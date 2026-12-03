@@ -13,6 +13,14 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def same_bytes(left, right):
+    with left.open("rb") as a, right.open("rb") as b:
+        while chunk := a.read(1 << 20):
+            if chunk != b.read(len(chunk)):
+                return False
+        return b.read(1) == b""
+
+
 def run(command, stdout=None):
     start = time.perf_counter()
     result = subprocess.run(command, stdout=stdout or subprocess.PIPE, stderr=subprocess.PIPE)
@@ -27,6 +35,8 @@ def main():
     parser.add_argument("--suite", choices=["cpu", "fulgur"], required=True)
     parser.add_argument("--fulgur", type=Path, default=ROOT / "build/Release/fulgur.exe")
     parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--preset", action="append", choices=["fast", "balanced", "high"])
+    parser.add_argument("--corpus", choices=["dev", "validation"], default="dev")
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("--runs must be positive")
@@ -41,12 +51,14 @@ def main():
             configurations["lzma2-" + mode] = (zip7, ["a", "-t7z", "-mx=5", "-m0=LZMA2",
                 "-mmt=" + mode, "-mtm=off", "-mtc=off", "-mta=off", "-bb0", "-y"])
     else:
-        for preset in ["fast", "balanced"]:
+        for preset in args.preset or ["fast", "balanced"]:
             configurations[preset] = (args.fulgur.resolve(), ["-q", "-l", preset])
-    rows = json.loads((ROOT / "bench/dev-manifest.json").read_text(encoding="utf-8"))
-    corpus = {row["name"]: (ROOT / "data/dev" / row["name"]).read_bytes() for row in rows}
+    rows = json.loads((ROOT / f"bench/{args.corpus}-manifest.json").read_text(encoding="utf-8"))
+    corpus = ROOT / "data" / args.corpus
     for row in rows:
-        assert hashlib.sha256(corpus[row["name"]]).hexdigest() == row["sha256"]
+        with (corpus / row["name"]).open("rb") as source:
+            if hashlib.file_digest(source, "sha256").hexdigest() != row["sha256"]:
+                raise RuntimeError(f"Corpus hash mismatch: {row['name']}")
     trials = []
     with tempfile.TemporaryDirectory(dir=ROOT / "data") as temp:
         decoded = Path(temp) / "decoded"
@@ -54,7 +66,7 @@ def main():
         for repeat in range(args.runs):
             for index, row in enumerate(rows):
                 name = row["name"]
-                source = ROOT / "data/dev" / name
+                source = corpus / name
                 rotation = (repeat + index) % len(names)
                 for label in names[rotation:] + names[:rotation]:
                     tool, flags = configurations[label]
@@ -71,7 +83,7 @@ def main():
                             decompress, _ = run([tool, "x", "-so", "-bb0", packed], output)
                     else:
                         decompress, _ = run([tool, "-q", "-d", "-o", decoded, packed])
-                    if decoded.read_bytes() != corpus[name]:
+                    if not same_bytes(source, decoded):
                         raise RuntimeError(f"Round trip failed: {label} {name}")
                     trials.append(dict(file=name, category=row["category"], codec=label,
                                        input=row["bytes"], output=packed.stat().st_size,

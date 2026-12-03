@@ -10,6 +10,8 @@ static unsigned get32(const byte *p) {
     return unsigned(p[0]) | unsigned(p[1]) << 8 | unsigned(p[2]) << 16 | unsigned(p[3]) << 24;
 }
 
+static unsigned get16(const byte *p) { return unsigned(p[0]) | unsigned(p[1]) << 8; }
+
 static unsigned adler32(const byte *src, size_t size) {
     unsigned a = 1, b = 0;
     while (size) {
@@ -29,27 +31,97 @@ static unsigned adler32(const byte *src, size_t size) {
     return b << 16 | a;
 }
 
-static bool varint(const byte *&p, const byte *endp, unsigned &value) {
+static bool varint(const byte *&p, const byte *endp, unsigned &value, unsigned limit = max_tile) {
     if (p == endp) return false;
     value = *p++;
     if (value < 128) return true;
-    if (p == endp || *p == 0 || *p > 128) return false;
-    value = (value & 127) + (unsigned(*p++) << 7);
-    return value <= max_tile;
+    if (p == endp) return false;
+    const unsigned middle = *p++;
+    if (middle == 0) return false;
+    value = (value & 127) + ((middle & 127) << 7);
+    if (middle >= 128) {
+        if (p == endp || *p == 0 || *p >= 128) return false;
+        value += unsigned(*p++) << 14;
+    }
+    return value <= limit;
 }
 
 static fg_status read_magic(const byte *src) {
     if (std::memcmp(src, magic, 4) != 0) return FG_BAD_DATA;
-    return std::memcmp(src + 4, magic + 4, 4) == 0 ? FG_OK : FG_UNSUPPORTED;
+    const auto version = get32(src + 4);
+    return version >= 1 && version <= magic[4] ? FG_OK : FG_UNSUPPORTED;
 }
 
-static bool valid_record(unsigned raw, unsigned packed, unsigned checksum) {
-    if (raw == 0) return packed == 0 && checksum == 0;
-    return raw <= max_tile && packed != 0 && packed <= raw;
+struct Record {
+    unsigned raw, packed, checksum;
+    bool entropy, linked;
+    Record(const byte *header, unsigned version)
+        : raw(get32(header)), packed(get32(header + 4)), checksum(get32(header + 8)),
+          entropy(version >= 2 && (packed & entropy_flag) != 0),
+          linked(version >= 3 && (packed & linked_flag) != 0) {
+        if (entropy) packed &= ~entropy_flag;
+        if (linked) packed &= ~linked_flag;
+    }
+    bool valid(unsigned history) const {
+        if (raw == 0) return packed == 0 && checksum == 0 && !entropy && !linked;
+        return raw <= max_tile && packed != 0 && packed <= raw && (!entropy || packed < raw) &&
+               (!linked || (history != 0 && raw <= group_size - history));
+    }
+};
+
+static bool decode_entropy(const byte *src, unsigned packed, byte *out, unsigned &decoded) {
+    const byte *endp = src + packed;
+    if (packed < 2 + 256 + ans_lanes * 6) return false;
+    const unsigned expected = get16(src);
+    src += 2;
+    if (expected <= packed || expected > decoded) return false;
+    unsigned frequency[256], start[256];
+    byte symbols[ans_scale];
+    unsigned total = 0;
+    for (unsigned i = 0; i < 256; ++i) {
+        unsigned f;
+        if (!varint(src, endp, f) || f > ans_scale - total) return false;
+        frequency[i] = f;
+        start[i] = total;
+        std::memset(symbols + total, i, f);
+        total += f;
+    }
+    if (total != ans_scale || endp - src < ans_lanes * 2) return false;
+    const byte *sizes = src;
+    src += ans_lanes * 2;
+    for (unsigned lane = 0; lane < ans_lanes; ++lane) {
+        const unsigned count = get16(sizes + 2 * lane);
+        if (count < 4 || count > unsigned(endp - src)) return false;
+        const byte *limit = src + count;
+        unsigned state = get32(src);
+        src += 4;
+        if (state < ans_lower || state >= (ans_lower << 8)) return false;
+        for (unsigned i = lane * expected / ans_lanes; i < (lane + 1) * expected / ans_lanes; ++i) {
+            const unsigned slot = state & (ans_scale - 1);
+            const unsigned symbol = symbols[slot];
+            out[i] = byte(symbol);
+            state = frequency[symbol] * (state >> ans_bits) + slot - start[symbol];
+            while (state < ans_lower) {
+                if (src == limit) return false;
+                state = (state << 8) | *src++;
+            }
+        }
+        if (state != ans_lower || src != limit) return false;
+    }
+    decoded = expected;
+    return src == endp;
 }
 
-static fg_status decode(const byte *src, unsigned packed, byte *dst,
-                        unsigned raw, unsigned checksum) {
+static fg_status decode(const byte *src, byte *dst, const Record &info, unsigned history) {
+    const unsigned raw = info.raw;
+    unsigned packed = info.packed;
+    byte decoded[max_tile];
+    if (info.entropy) {
+        unsigned count = raw;
+        if (!decode_entropy(src, packed, decoded, count)) return FG_BAD_DATA;
+        src = decoded;
+        packed = count;
+    }
     if (packed == raw) {
         std::memcpy(dst, src, raw);
     } else {
@@ -65,23 +137,24 @@ static fg_status decode(const byte *src, unsigned packed, byte *dst,
             if (out == raw) break;
 
             unsigned length, distance;
-            if (!varint(src, endp, length) || !varint(src, endp, distance) ||
-                distance == 0 || distance > out || length + 4 > raw - out)
+            if (!varint(src, endp, length) || !varint(src, endp, distance, group_size) ||
+                distance == 0 || distance > history + out || length + 4 > raw - out)
                 return FG_BAD_DATA;
             length += 4;
+            const byte *match = dst + out - distance;
             if (distance >= length) {
-                std::memcpy(dst + out, dst + out - distance, length);
+                std::memcpy(dst + out, match, length);
             } else if (distance == 1) {
-                std::memset(dst + out, dst[out - 1], length);
+                std::memset(dst + out, *match, length);
             } else {
                 for (unsigned i = 0; i < length; ++i)
-                    dst[out + i] = dst[out + i - distance];
+                    dst[out + i] = match[i];
             }
             out += length;
         }
         if (src != endp) return FG_BAD_DATA;
     }
-    return adler32(dst, raw) == checksum ? FG_OK : FG_BAD_DATA;
+    return adler32(dst, raw) == info.checksum ? FG_OK : FG_BAD_DATA;
 }
 
 static fg_status fill(fg_read_fn reader, void *user, byte *buf, size_t size, size_t &read) {
@@ -117,7 +190,8 @@ const char *fg_status_string(fg_status status) {
 fg_status fg_encoder_create(fg_encoder **encoder, fg_preset preset, int device) {
     if (!encoder) return FG_INVALID_ARGUMENT;
     *encoder = nullptr;
-    if ((preset != FG_FAST && preset != FG_BALANCED) || device < -1) return FG_INVALID_ARGUMENT;
+    if ((preset != FG_FAST && preset != FG_BALANCED && preset != FG_HIGH) || device < -1)
+        return FG_INVALID_ARGUMENT;
 #ifdef FG_CUDA
     return gpu_create(encoder, preset, device);
 #else
@@ -177,25 +251,29 @@ fg_status fg_decompress(const void *src, size_t size, void *dst, size_t capacity
     auto *output = static_cast<byte *>(dst);
     auto status = read_magic(input);
     if (status != FG_OK) return status;
+    const unsigned version = input[4];
     input += sizeof(magic);
     size -= sizeof(magic);
     size_t offset = 0;
+    unsigned history = 0;
     while (size >= record) {
-        const unsigned raw = get32(input), packed = get32(input + 4), checksum = get32(input + 8);
+        const Record info(input, version);
         input += record;
         size -= record;
-        if (!valid_record(raw, packed, checksum) || packed > size) return FG_BAD_DATA;
-        if (raw == 0) {
+        if (!info.valid(history) || info.packed > size) return FG_BAD_DATA;
+        if (info.raw == 0) {
             if (size != 0) return FG_BAD_DATA;
             *written = offset;
             return FG_OK;
         }
-        if (raw > capacity - offset) return FG_NO_SPACE;
-        status = decode(input, packed, output + offset, raw, checksum);
+        if (info.raw > capacity - offset) return FG_NO_SPACE;
+        if (!info.linked) history = 0;
+        status = decode(input, output + offset, info, history);
         if (status != FG_OK) return status;
-        offset += raw;
-        input += packed;
-        size -= packed;
+        offset += info.raw;
+        history += info.raw;
+        input += info.packed;
+        size -= info.packed;
     }
     return FG_BAD_DATA;
 }
@@ -226,26 +304,33 @@ fg_status fg_compress_stream(fg_encoder *encoder, fg_read_fn reader, fg_write_fn
 
 fg_status fg_decompress_stream(fg_read_fn reader, fg_write_fn writer, void *user) {
     if (!reader || !writer) return FG_INVALID_ARGUMENT;
-    byte input[max_tile], output[max_tile], header[record];
+    byte input[max_tile], header[record];
     size_t got;
     auto status = fill(reader, user, header, sizeof(magic), got);
     if (status != FG_OK) return status;
     if (got != sizeof(magic)) return FG_BAD_DATA;
     status = read_magic(header);
     if (status != FG_OK) return status;
+    const unsigned version = header[4];
+    const unsigned capacity = version >= 3 ? group_size : max_tile;
+    std::unique_ptr<byte[]> output(new (std::nothrow) byte[capacity]);
+    if (!output) return FG_NO_MEMORY;
+    unsigned history = 0;
     while (true) {
         status = fill(reader, user, header, record, got);
         if (status != FG_OK) return status;
         if (got != record) return FG_BAD_DATA;
-        const unsigned raw = get32(header), packed = get32(header + 4), checksum = get32(header + 8);
-        if (!valid_record(raw, packed, checksum)) return FG_BAD_DATA;
-        status = fill(reader, user, input, raw ? packed : 1, got);
+        const Record info(header, version);
+        if (!info.valid(history)) return FG_BAD_DATA;
+        status = fill(reader, user, input, info.raw ? info.packed : 1, got);
         if (status != FG_OK) return status;
-        if (!raw) return got == 0 ? FG_OK : FG_BAD_DATA;
-        if (got != packed) return FG_BAD_DATA;
-        status = decode(input, packed, output, raw, checksum);
+        if (!info.raw) return got == 0 ? FG_OK : FG_BAD_DATA;
+        if (got != info.packed) return FG_BAD_DATA;
+        if (!info.linked) history = 0;
+        status = decode(input, output.get() + history, info, history);
         if (status != FG_OK) return status;
-        status = writer(user, output, raw);
+        status = writer(user, output.get() + history, info.raw);
         if (status != FG_OK) return status;
+        history += info.raw;
     }
 }

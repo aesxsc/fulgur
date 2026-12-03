@@ -21,7 +21,7 @@ typedef enum fg_status {
     FG_OK, FG_INVALID_ARGUMENT, FG_NO_SPACE, FG_BAD_DATA, FG_UNSUPPORTED,
     FG_NO_MEMORY, FG_GPU_ERROR, FG_IO_ERROR
 } fg_status;
-typedef enum fg_preset { FG_FAST = 1, FG_BALANCED = 2 } fg_preset;
+typedef enum fg_preset { FG_FAST = 1, FG_BALANCED = 2, FG_HIGH = 3 } fg_preset;
 
 /* Contexts own their GPU allocations. Use each context from one operation at a
    time. Device -1 selects the default device. A failed create sets *encoder to NULL. */

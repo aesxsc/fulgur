@@ -11,18 +11,25 @@ struct fg_encoder {
     fg_preset preset = FG_FAST;
     cudaStream_t stream = nullptr;
     byte *input = nullptr, *scratch = nullptr, *packed = nullptr, *host = nullptr;
-    unsigned *table = nullptr, *lengths = nullptr, *offsets = nullptr;
+    byte *entropy = nullptr, *flags = nullptr;
+    unsigned *lengths = nullptr, *offsets = nullptr, *directory = nullptr;
     void *scan = nullptr;
     size_t scan_size = 0;
     unsigned tiles = 0;
+#ifdef FG_BENCHMARK
+    gpu_metrics *metrics = nullptr;
+    cudaEvent_t marks[3]{};
+#endif
 
     void release_buffers() {
         cudaFree(input); input = nullptr;
         cudaFree(scratch); scratch = nullptr;
         cudaFree(packed); packed = nullptr;
-        cudaFree(table); table = nullptr;
+        cudaFree(entropy); entropy = nullptr;
+        cudaFree(flags); flags = nullptr;
         cudaFree(lengths); lengths = nullptr;
         cudaFree(offsets); offsets = nullptr;
+        cudaFree(directory); directory = nullptr;
         cudaFree(scan); scan = nullptr;
         if (host) cudaFreeHost(host);
         host = nullptr;
@@ -31,8 +38,9 @@ struct fg_encoder {
 };
 
 namespace {
-constexpr unsigned lanes = 32;
-
+constexpr unsigned directory_log = 13;
+constexpr unsigned directory_slots = 1 << directory_log;
+constexpr unsigned group_tiles = group_size / max_tile;
 __device__ unsigned load4(const byte *p) {
     return unsigned(p[0]) | unsigned(p[1]) << 8 | unsigned(p[2]) << 16 | unsigned(p[3]) << 24;
 }
@@ -41,10 +49,10 @@ __device__ void put32(byte *p, unsigned x) {
     p[0] = byte(x); p[1] = byte(x >> 8); p[2] = byte(x >> 16); p[3] = byte(x >> 24);
 }
 
-__device__ unsigned varsize(unsigned val) { return val < 128 ? 1 : 2; }
+__device__ unsigned varsize(unsigned val) { return val < 128 ? 1 : val < 16384 ? 2 : 3; }
 
 __device__ void putvar(byte *&p, unsigned val) {
-    if (val >= 128) {
+    while (val >= 128) {
         *p++ = byte(val | 128);
         val >>= 7;
     }
@@ -62,36 +70,102 @@ __device__ unsigned match(const byte *src, unsigned at, unsigned prev, unsigned 
     return len;
 }
 
-template<unsigned Log, bool Two>
-__global__ void encode(const byte *input, unsigned size, unsigned tile_size,
-                       unsigned *tables, byte *scratch, unsigned *records) {
-    const unsigned tile = blockIdx.x * lanes + threadIdx.x;
+__global__ void publish_directory(const byte *input, unsigned size, unsigned *directory) {
+    __shared__ unsigned latest[directory_slots];
+    const unsigned base = blockIdx.x * max_tile;
+    const unsigned count = min(max_tile, size - base);
+    for (unsigned i = threadIdx.x; i < directory_slots; i += blockDim.x) latest[i] = 0;
+    __syncthreads();
+    for (unsigned epoch = 0; epoch + 4 <= count; epoch += blockDim.x) {
+        const unsigned pos = epoch + threadIdx.x;
+        const bool valid = pos + 4 <= count;
+        const unsigned mask = __ballot_sync(0xffffffff, valid);
+        if (valid) {
+            const unsigned word = load4(input + base + pos);
+            const unsigned key = (word * 2654435761u) >> (32 - directory_log);
+            const unsigned peers = __match_any_sync(mask, key);
+            if ((threadIdx.x & 31) == 31u - __clz(peers))
+                atomicMax(&latest[key], base + pos + 1);
+        }
+    }
+    __syncthreads();
+    auto *dst = directory + blockIdx.x * directory_slots;
+    for (unsigned i = threadIdx.x; i < directory_slots; i += blockDim.x) dst[i] = latest[i];
+}
+
+__global__ void prefix_directory(unsigned *directory, unsigned tiles) {
+    const unsigned key = blockIdx.x * blockDim.x + threadIdx.x;
+    const unsigned first = blockIdx.y * group_tiles;
+    const unsigned last = min(tiles, first + group_tiles);
+    unsigned previous = 0;
+    for (unsigned tile = first; tile < last; ++tile) {
+        unsigned &slot = directory[tile * directory_slots + key];
+        const unsigned own = slot;
+        slot = previous;
+        if (own) previous = own;
+    }
+}
+
+template<unsigned Log, unsigned Tile, bool Linked = false>
+__global__ void encode(const byte *input, unsigned size, byte *scratch, unsigned *records,
+                       const unsigned *directory) {
+    const unsigned tile = blockIdx.x;
+    constexpr unsigned tile_size = Tile;
     const unsigned start = tile * tile_size;
-    if (start >= size) return;
     constexpr unsigned slots = 1 << Log;
-    unsigned *table = tables + blockIdx.x * slots * lanes + threadIdx.x;
-    for (unsigned i = 0; i < slots; ++i) table[i * lanes] = 0;
+    __shared__ unsigned table[slots];
+    __shared__ uint16_t candidates[Tile];
+    for (unsigned i = threadIdx.x; i < slots; i += blockDim.x) table[i] = 0;
+    __syncthreads();
     const byte *src = input + start;
     const unsigned raw = min(tile_size, size - start);
+
+    // Read the previous epoch before publishing this one's latest positions.
+    // Warp peers supply same-epoch positions for identical 4-byte keys.
+    const unsigned lane = threadIdx.x & 31;
+    for (unsigned epoch = 0; epoch + 4 <= raw; epoch += blockDim.x) {
+        const unsigned pos = epoch + threadIdx.x;
+        const bool valid = pos + 4 <= raw;
+        const unsigned mask = __ballot_sync(0xffffffff, valid);
+        unsigned hash = 0, peers = 0;
+        if (valid) {
+            const unsigned word = load4(src + pos);
+            hash = (word * 2654435761u) >> (32 - Log);
+            peers = __match_any_sync(mask, word);
+            const unsigned earlier = peers & ((1u << lane) - 1);
+            const unsigned previous = earlier ? pos - lane + 32 - __clz(earlier) : table[hash];
+            candidates[pos] = uint16_t(previous);
+        }
+        __syncthreads();
+        // A repeating key needs one atomic per warp, not one per position.
+        if (valid && lane == 31u - __clz(peers))
+            atomicMax(&table[hash], pos + 1);
+        __syncthreads();
+    }
+    if (threadIdx.x != 0) return;
     byte *dst = scratch + start, *out = dst;
     unsigned anchor = 0, at = 0;
     records[tile] = raw + record;
     while (at + 4 <= raw) {
-        const unsigned key = (load4(src + at) * 2654435761u >> (32 - Log)) * lanes;
-        const unsigned previous = table[key];
-        const unsigned nearest = previous & 65535;
-        table[key] = (Two ? previous << 16 : 0) | (at + 1);
+        const unsigned nearest = candidates[at];
         unsigned len = 0, distance = 0;
         if (nearest) {
             len = match(src, at, nearest - 1, raw);
             distance = at - nearest + 1;
         }
-        if (Two && len != raw - at && (previous >> 16)) {
-            const unsigned other = (previous >> 16) - 1;
-            const unsigned candidate = match(src, at, other, raw);
-            if (candidate > len) {
-                len = candidate;
-                distance = at - other;
+        if constexpr (Linked) {
+            if (tile % group_tiles != 0 && len < raw - at) {
+                const unsigned key = (load4(src + at) * 2654435761u) >> (32 - directory_log);
+                const unsigned old = directory[tile * directory_slots + key];
+                if (old) {
+                    const unsigned remote_distance = start + at - old + 1;
+                    const unsigned remote_len = match(input, start + at, old - 1, start + raw);
+                    if (remote_len >= 4 &&
+                        (len < 4 || remote_len + varsize(distance) > len + varsize(remote_distance))) {
+                        len = remote_len;
+                        distance = remote_distance;
+                    }
+                }
             }
         }
         if (len < 4 || len <= varsize(distance) + 2) {
@@ -124,15 +198,127 @@ __device__ T warp_sum(T value) {
     return value;
 }
 
+__device__ void put16(byte *p, unsigned x) {
+    p[0] = byte(x);
+    p[1] = byte(x >> 8);
+}
+
+__global__ void entropy_encode(const byte *input, unsigned size, const byte *scratch,
+                               unsigned *records, byte *encoded, byte *flags) {
+    constexpr unsigned threads = 128;
+    constexpr unsigned lane_capacity = 2 * (max_tile / ans_lanes) + 4;
+    const unsigned t = threadIdx.x;
+    const unsigned base = blockIdx.x * max_tile;
+    const unsigned raw = min(max_tile, size - base);
+    const unsigned payload = records[blockIdx.x] - record;
+    if (t == 0) flags[blockIdx.x] = 0;
+    if (payload <= 2 + 256 + ans_lanes * 6) return;
+    const byte *src = (raw == payload ? input : scratch) + base;
+    __shared__ unsigned hist[4][256], start[256], freq[256], reciprocal[256];
+    __shared__ byte streams[ans_lanes][lane_capacity];
+    __shared__ unsigned lengths[ans_lanes], offsets[ans_lanes];
+    __shared__ unsigned total, header;
+    for (unsigned i = t; i < 256; i += threads)
+        for (unsigned w = 0; w < 4; ++w) hist[w][i] = 0;
+    __syncthreads();
+    const unsigned lane = t & 31;
+    for (unsigned at = t; at < ((payload + 127) & ~127u); at += threads) {
+        const bool valid = at < payload;
+        const unsigned mask = __ballot_sync(0xffffffff, valid);
+        if (valid) {
+            const unsigned symbol = src[at];
+            const unsigned peers = __match_any_sync(mask, symbol);
+            if (lane == unsigned(__ffs(peers) - 1))
+                atomicAdd(&hist[t / 32][symbol], unsigned(__popc(peers)));
+        }
+    }
+    __syncthreads();
+    if (t == 0) {
+        unsigned different = 0, dominant = 0, peak = 0;
+        for (unsigned i = 0; i < 256; ++i) {
+            const unsigned count = hist[0][i] + hist[1][i] + hist[2][i] + hist[3][i];
+            hist[0][i] = count;
+            different += count != 0;
+            if (count > peak) { peak = count; dominant = i; }
+        }
+        unsigned sum = 0;
+        for (unsigned i = 0; i < 256; ++i) {
+            const unsigned count = hist[0][i];
+            freq[i] = count ? 1 + count * (ans_scale - different) / payload : 0;
+            sum += freq[i];
+        }
+        freq[dominant] += ans_scale - sum;
+        sum = 0;
+        for (unsigned i = 0; i < 256; ++i) {
+            start[i] = sum;
+            sum += freq[i];
+        }
+    }
+    __syncthreads();
+    for (unsigned i = t; i < 256; i += threads)
+        reciprocal[i] = freq[i] > 1 ? unsigned((1ull << 32) / freq[i]) : 0;
+    __syncthreads();
+    if (t < ans_lanes) {
+        byte *const endp = streams[t] + lane_capacity;
+        byte *out = endp;
+        unsigned state = ans_lower;
+        const unsigned first = t * payload / ans_lanes;
+        for (unsigned j = (t + 1) * payload / ans_lanes; j > first;) {
+            const unsigned symbol = src[--j], f = freq[symbol];
+            const unsigned limit = ((ans_lower >> ans_bits) << 8) * f;
+            while (state >= limit) {
+                *--out = byte(state);
+                state >>= 8;
+            }
+            // The floor reciprocal underestimates the quotient by at most one.
+            unsigned q = f == 1 ? state : __umulhi(state, reciprocal[symbol]);
+            unsigned remainder = state - q * f;
+            if (remainder >= f) { ++q; remainder -= f; }
+            state = (q << ans_bits) + remainder + start[symbol];
+        }
+        out -= 4;
+        put32(out, state);
+        lengths[t] = unsigned(endp - out);
+    }
+    __syncthreads();
+    byte *dst = encoded + base;
+    if (t == 0) {
+        header = 2 + ans_lanes * 2;
+        for (unsigned i = 0; i < 256; ++i) header += varsize(freq[i]);
+        total = header;
+        for (unsigned i = 0; i < ans_lanes; ++i) {
+            offsets[i] = total;
+            total += lengths[i];
+        }
+        if (total < payload) {
+            put16(dst, payload);
+            byte *fields = dst + 2;
+            for (unsigned i = 0; i < 256; ++i) putvar(fields, freq[i]);
+            for (unsigned i = 0; i < ans_lanes; ++i) put16(fields + 2 * i, lengths[i]);
+            records[blockIdx.x] = total + record;
+            flags[blockIdx.x] = 1;
+        }
+    }
+    __syncthreads();
+    if (total < payload) {
+        const unsigned stream = t / (threads / ans_lanes);
+        const unsigned count = lengths[stream];
+        for (unsigned i = t % (threads / ans_lanes); i < count; i += threads / ans_lanes)
+            dst[offsets[stream] + i] = streams[stream][lane_capacity - count + i];
+    }
+}
+
 __global__ void pack(const byte *input, unsigned size, unsigned tile_size,
                      const byte *scratch, const unsigned *records,
-                     const unsigned *offsets, byte *packed) {
+                     const unsigned *offsets, byte *packed,
+                     const byte *encoded, const byte *flags, bool long_history) {
     const unsigned start = blockIdx.x * tile_size;
     const unsigned raw = min(tile_size, size - start);
     const unsigned payload = records[blockIdx.x] - record;
     const byte *src = input + start;
     byte *dst = packed + offsets[blockIdx.x];
-    const byte *body = payload == raw ? src : scratch + start;
+    const bool entropy = flags && flags[blockIdx.x];
+    const byte *body = entropy ? encoded + start : payload == raw ? src : scratch + start;
 
     unsigned a = 0, b = 0;
     for (unsigned i = threadIdx.x; i < raw; i += blockDim.x) {
@@ -158,24 +344,26 @@ __global__ void pack(const byte *input, unsigned size, unsigned tile_size,
             b += weights[i];
         }
         put32(dst, raw);
-        put32(dst + 4, payload);
+        const bool linked = long_history && blockIdx.x % group_tiles != 0;
+        put32(dst + 4, payload | (entropy ? entropy_flag : 0u) | (linked ? linked_flag : 0u));
         put32(dst + 8, ((b % 65521) << 16) | (a % 65521));
     }
 }
-
-unsigned slots(fg_preset preset) { return preset == FG_FAST ? 1024 : 4096; }
 
 cudaError_t reserve(fg_encoder &enc, unsigned count) {
     if (count <= enc.tiles) return cudaSuccess;
     enc.release_buffers();
     const unsigned input = count * tile_size(enc.preset);
     const unsigned output = input + count * record;
-    const unsigned table = ((count + lanes - 1) / lanes) * lanes * slots(enc.preset);
     cudaError_t err;
     if ((err = cudaMalloc(&enc.input, input)) != cudaSuccess ||
         (err = cudaMalloc(&enc.scratch, input)) != cudaSuccess ||
         (err = cudaMalloc(&enc.packed, output)) != cudaSuccess ||
-        (err = cudaMalloc(&enc.table, table * sizeof(unsigned))) != cudaSuccess ||
+        (enc.preset != FG_FAST &&
+         ((err = cudaMalloc(&enc.entropy, input)) != cudaSuccess ||
+          (err = cudaMalloc(&enc.flags, count)) != cudaSuccess)) ||
+        (enc.preset == FG_HIGH &&
+         (err = cudaMalloc(&enc.directory, count * directory_slots * sizeof(unsigned))) != cudaSuccess) ||
         (err = cudaMalloc(&enc.lengths, (count + 1) * sizeof(unsigned))) != cudaSuccess ||
         (err = cudaMalloc(&enc.offsets, (count + 1) * sizeof(unsigned))) != cudaSuccess ||
         (err = cub::DeviceScan::ExclusiveSum(nullptr, enc.scan_size, enc.lengths,
@@ -216,11 +404,28 @@ void fg::gpu_destroy(fg_encoder *encoder) {
     int previous = 0;
     if (cudaGetDevice(&previous) == cudaSuccess && cudaSetDevice(encoder->device) == cudaSuccess) {
         encoder->release_buffers();
+#ifdef FG_BENCHMARK
+        for (auto event : encoder->marks)
+            if (event) cudaEventDestroy(event);
+#endif
         cudaStreamDestroy(encoder->stream);
         cudaSetDevice(previous);
     }
     delete encoder;
 }
+
+#ifdef FG_BENCHMARK
+fg_status fg::gpu_measure(fg_encoder *enc, gpu_metrics *metrics) {
+    auto err = cudaSetDevice(enc->device);
+    if (err != cudaSuccess) return status(err);
+    if (metrics) {
+        for (auto &event : enc->marks)
+            if (!event && (err = cudaEventCreate(&event)) != cudaSuccess) return status(err);
+    }
+    enc->metrics = metrics;
+    return FG_OK;
+}
+#endif
 
 fg_status fg::gpu_compress(fg_encoder *encoder, const byte *src, unsigned size,
                            byte *dst, size_t capacity, unsigned *written) {
@@ -236,25 +441,68 @@ fg_status fg::gpu_compress(fg_encoder *encoder, const byte *src, unsigned size,
     };
     err = cudaMemcpyAsync(enc.input, src, size, cudaMemcpyHostToDevice, enc.stream);
     if (err != cudaSuccess) return fail(err);
-    const unsigned blocks = (count + lanes - 1) / lanes;
-    if (enc.preset == FG_FAST)
-        encode<10, false><<<blocks, lanes, 0, enc.stream>>>(
-            enc.input, size, tile, enc.table, enc.scratch, enc.lengths);
-    else
-        encode<12, true><<<blocks, lanes, 0, enc.stream>>>(
-            enc.input, size, tile, enc.table, enc.scratch, enc.lengths);
-    if ((err = cudaGetLastError()) != cudaSuccess ||
-        (err = cudaMemsetAsync(enc.lengths + count, 0, sizeof(unsigned), enc.stream)) != cudaSuccess ||
+#ifdef FG_BENCHMARK
+    if (enc.metrics && (err = cudaEventRecord(enc.marks[0], enc.stream)) != cudaSuccess)
+        return fail(err);
+#endif
+    if (enc.preset == FG_HIGH) {
+        publish_directory<<<count, 128, 0, enc.stream>>>(enc.input, size, enc.directory);
+        if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+        const dim3 grid(directory_slots / 128, (count + group_tiles - 1) / group_tiles);
+        prefix_directory<<<grid, 128, 0, enc.stream>>>(enc.directory, count);
+        if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+        encode<12, max_tile, true><<<count, 128, 0, enc.stream>>>(
+            enc.input, size, enc.scratch, enc.lengths, enc.directory);
+    } else if (enc.preset == FG_FAST) {
+        encode<10, min_tile><<<count, 128, 0, enc.stream>>>(
+            enc.input, size, enc.scratch, enc.lengths, nullptr);
+    } else {
+        encode<12, max_tile><<<count, 128, 0, enc.stream>>>(
+            enc.input, size, enc.scratch, enc.lengths, nullptr);
+    }
+    if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+    if (enc.preset != FG_FAST) {
+        entropy_encode<<<count, 128, 0, enc.stream>>>(enc.input, size, enc.scratch, enc.lengths,
+                                                      enc.entropy, enc.flags);
+        if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+    }
+#ifdef FG_BENCHMARK
+    if (enc.metrics && (err = cudaEventRecord(enc.marks[1], enc.stream)) != cudaSuccess)
+        return fail(err);
+#endif
+    if ((err = cudaMemsetAsync(enc.lengths + count, 0, sizeof(unsigned), enc.stream)) != cudaSuccess ||
         (err = cub::DeviceScan::ExclusiveSum(enc.scan, enc.scan_size, enc.lengths,
                                             enc.offsets, count + 1, enc.stream)) != cudaSuccess)
         return fail(err);
     pack<<<count, 128, 0, enc.stream>>>(enc.input, size, tile, enc.scratch,
-                                       enc.lengths, enc.offsets, enc.packed);
-    if ((err = cudaGetLastError()) != cudaSuccess ||
-        (err = cudaMemcpyAsync(enc.host, enc.offsets + count, sizeof(unsigned),
+                                       enc.lengths, enc.offsets, enc.packed, enc.entropy, enc.flags,
+                                       enc.preset == FG_HIGH);
+    if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+#ifdef FG_BENCHMARK
+    if (enc.metrics && (err = cudaEventRecord(enc.marks[2], enc.stream)) != cudaSuccess)
+        return fail(err);
+#endif
+    if ((err = cudaMemcpyAsync(enc.host, enc.offsets + count, sizeof(unsigned),
                                cudaMemcpyDeviceToHost, enc.stream)) != cudaSuccess ||
         (err = cudaStreamSynchronize(enc.stream)) != cudaSuccess)
         return fail(err);
+#ifdef FG_BENCHMARK
+    if (enc.metrics) {
+        float encode_ms, compact_ms;
+        if ((err = cudaEventElapsedTime(&encode_ms, enc.marks[0], enc.marks[1])) != cudaSuccess ||
+            (err = cudaEventElapsedTime(&compact_ms, enc.marks[1], enc.marks[2])) != cudaSuccess)
+            return fail(err);
+        enc.metrics->encode_ms += encode_ms;
+        enc.metrics->compact_ms += compact_ms;
+        const size_t records = enc.tiles * record;
+        const size_t input = enc.tiles * tile;
+        enc.metrics->pinned_bytes = input + records;
+        enc.metrics->device_bytes = 3 * input + records + 8 * (enc.tiles + 1) + enc.scan_size;
+        if (enc.entropy) enc.metrics->device_bytes += input + enc.tiles;
+        if (enc.directory)
+            enc.metrics->device_bytes += enc.tiles * directory_slots * sizeof(unsigned);
+    }
+#endif
     unsigned total;
     std::memcpy(&total, enc.host, sizeof(total));
     if (total > capacity) return FG_NO_SPACE;
