@@ -1,0 +1,11 @@
+/build*/
+/out/
+/tools/
+/data/
+/.vs/
+/.cache/
+CMakeUserPresets.json
+__pycache__/
+*.pdb
+*.obj
+*.pyc
