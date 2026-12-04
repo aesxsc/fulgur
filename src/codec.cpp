@@ -31,19 +31,16 @@ static unsigned adler32(const byte *src, size_t size) {
     return b << 16 | a;
 }
 
-static bool varint(const byte *&p, const byte *endp, unsigned &value, unsigned limit = max_tile) {
-    if (p == endp) return false;
-    value = *p++;
-    if (value < 128) return true;
-    if (p == endp) return false;
-    const unsigned middle = *p++;
-    if (middle == 0) return false;
-    value = (value & 127) + ((middle & 127) << 7);
-    if (middle >= 128) {
-        if (p == endp || *p == 0 || *p >= 128) return false;
-        value += unsigned(*p++) << 14;
+static bool varint(const byte *&p, const byte *endp, unsigned &value, unsigned limit = max_tile,
+                   bool reverse = false) {
+    value = 0;
+    for (unsigned shift = 0; shift <= 14; shift += 7) {
+        if (p == endp) return false;
+        const unsigned x = reverse ? *--p : *p++;
+        value |= (x & 127) << shift;
+        if (!(x & 128)) return value <= limit && (shift == 0 || x != 0);
     }
-    return value <= limit;
+    return false;
 }
 
 static fg_status read_magic(const byte *src) {
@@ -54,71 +51,129 @@ static fg_status read_magic(const byte *src) {
 
 struct Record {
     unsigned raw, packed, checksum;
-    bool entropy, linked;
+    bool entropy, linked, split, repeats;
     Record(const byte *header, unsigned version)
         : raw(get32(header)), packed(get32(header + 4)), checksum(get32(header + 8)),
           entropy(version >= 2 && (packed & entropy_flag) != 0),
-          linked(version >= 3 && (packed & linked_flag) != 0) {
+          linked(version >= 3 && (packed & linked_flag) != 0),
+          split(version >= 4 && (packed & split_flag) != 0),
+          repeats(version >= 4 && (packed & repeat_flag) != 0) {
         if (entropy) packed &= ~entropy_flag;
         if (linked) packed &= ~linked_flag;
+        if (split) packed &= ~split_flag;
+        if (repeats) packed &= ~repeat_flag;
     }
     bool valid(unsigned history) const {
-        if (raw == 0) return packed == 0 && checksum == 0 && !entropy && !linked;
+        if (raw == 0) return packed == 0 && checksum == 0 && !entropy && !linked && !split && !repeats;
         return raw <= max_tile && packed != 0 && packed <= raw && (!entropy || packed < raw) &&
+               (!split || entropy) &&
                (!linked || (history != 0 && raw <= group_size - history));
     }
 };
 
-static bool decode_entropy(const byte *src, unsigned packed, byte *out, unsigned &decoded) {
+struct RansLane {
+    const byte *next, *end;
+    byte *output;
+    unsigned state;
+
+    template<bool Split>
+    bool step(const unsigned (&tables)[2][ans_scale], const byte *boundary) {
+        const unsigned model = Split && output >= boundary;
+        const unsigned entry = tables[model][state & (ans_scale - 1)];
+        *output++ = byte(entry);
+        state = ((entry >> 8) & 2047) * (state >> ans_bits) + (entry >> 19);
+        while (state < ans_lower) {
+            if (next == end) return false;
+            state = (state << 8) | *next++;
+        }
+        return true;
+    }
+};
+
+template<bool Split>
+static bool decode_lanes(RansLane (&lanes)[ans_lanes], const unsigned (&tables)[2][ans_scale],
+                         const byte *out, unsigned expected, unsigned literals) {
+    const auto *boundary = out + literals;
+    const unsigned common = expected / ans_lanes;
+    // Four independent states let the CPU overlap table lookups and arithmetic.
+    for (unsigned lane = 0; lane < ans_lanes; lane += 4) {
+        auto &a = lanes[lane], &b = lanes[lane + 1], &c = lanes[lane + 2], &d = lanes[lane + 3];
+        for (unsigned i = 0; i < common; ++i) {
+            const bool ok_a = a.step<Split>(tables, boundary), ok_b = b.step<Split>(tables, boundary);
+            const bool ok_c = c.step<Split>(tables, boundary), ok_d = d.step<Split>(tables, boundary);
+            if (!(ok_a && ok_b && ok_c && ok_d)) return false;
+        }
+    }
+    for (unsigned lane = 0; lane < ans_lanes; ++lane) {
+        auto &cursor = lanes[lane];
+        if (cursor.output < out + (lane + 1) * expected / ans_lanes &&
+            !cursor.step<Split>(tables, boundary)) return false;
+        if (cursor.state != ans_lower || cursor.next != cursor.end) return false;
+    }
+    return true;
+}
+
+static bool decode_entropy(const byte *src, unsigned packed, byte *out, unsigned &decoded,
+                           bool split, unsigned &literals) {
     const byte *endp = src + packed;
-    if (packed < 2 + 256 + ans_lanes * 6) return false;
+    if (packed < (split ? 4 + 64 : 2 + 256) + ans_lanes * 6) return false;
     const unsigned expected = get16(src);
     src += 2;
-    if (expected <= packed || expected > decoded) return false;
-    unsigned frequency[256], start[256];
-    byte symbols[ans_scale];
-    unsigned total = 0;
-    for (unsigned i = 0; i < 256; ++i) {
-        unsigned f;
-        if (!varint(src, endp, f) || f > ans_scale - total) return false;
-        frequency[i] = f;
-        start[i] = total;
-        std::memset(symbols + total, i, f);
-        total += f;
+    if (expected <= packed || expected > decoded || (split && expected == decoded)) return false;
+    if (split) {
+        literals = get16(src);
+        src += 2;
+        if (literals >= expected) return false;
     }
-    if (total != ans_scale || endp - src < ans_lanes * 2) return false;
+    unsigned tables[2][ans_scale];
+    for (unsigned model = 0; model < (split ? 2u : 1u); ++model) {
+        const byte *bitmap = src;
+        if (split) {
+            if (endp - src < 32) return false;
+            src += 32;
+        }
+        unsigned total = 0;
+        for (unsigned i = 0; i < 256; ++i) {
+            unsigned f = 0;
+            if (!split || (bitmap[i / 8] & (1u << (i % 8)))) {
+                if (!varint(src, endp, f) || f > ans_scale - total || (split && !f))
+                    return false;
+            }
+            for (unsigned offset = 0; offset < f; ++offset)
+                tables[model][total + offset] = i | (f << 8) | (offset << 19);
+            total += f;
+        }
+        const unsigned required = split && model == 0 && !literals ? 0 : ans_scale;
+        if (total != required) return false;
+    }
+    if (endp - src < ans_lanes * 2) return false;
     const byte *sizes = src;
     src += ans_lanes * 2;
+    RansLane lanes[ans_lanes];
     for (unsigned lane = 0; lane < ans_lanes; ++lane) {
         const unsigned count = get16(sizes + 2 * lane);
         if (count < 4 || count > unsigned(endp - src)) return false;
-        const byte *limit = src + count;
-        unsigned state = get32(src);
-        src += 4;
+        const unsigned state = get32(src);
         if (state < ans_lower || state >= (ans_lower << 8)) return false;
-        for (unsigned i = lane * expected / ans_lanes; i < (lane + 1) * expected / ans_lanes; ++i) {
-            const unsigned slot = state & (ans_scale - 1);
-            const unsigned symbol = symbols[slot];
-            out[i] = byte(symbol);
-            state = frequency[symbol] * (state >> ans_bits) + slot - start[symbol];
-            while (state < ans_lower) {
-                if (src == limit) return false;
-                state = (state << 8) | *src++;
-            }
-        }
-        if (state != ans_lower || src != limit) return false;
+        lanes[lane] = {src + 4, src + count, out + lane * expected / ans_lanes, state};
+        src += count;
     }
+    if (src != endp) return false;
+    const bool ok = split ? decode_lanes<true>(lanes, tables, out, expected, literals)
+                          : decode_lanes<false>(lanes, tables, out, expected, literals);
+    if (!ok) return false;
     decoded = expected;
-    return src == endp;
+    return true;
 }
 
 static fg_status decode(const byte *src, byte *dst, const Record &info, unsigned history) {
     const unsigned raw = info.raw;
     unsigned packed = info.packed;
+    unsigned split_literals = 0;
     byte decoded[max_tile];
     if (info.entropy) {
         unsigned count = raw;
-        if (!decode_entropy(src, packed, decoded, count)) return FG_BAD_DATA;
+        if (!decode_entropy(src, packed, decoded, count, info.split, split_literals)) return FG_BAD_DATA;
         src = decoded;
         packed = count;
     }
@@ -126,21 +181,29 @@ static fg_status decode(const byte *src, byte *dst, const Record &info, unsigned
         std::memcpy(dst, src, raw);
     } else {
         const byte *endp = src + packed;
-        unsigned out = 0;
+        const byte *control = endp;
+        const byte *literal_end = info.split ? src + split_literals : endp;
+        const auto count = [&](unsigned &val, unsigned limit) {
+            if (info.split) return varint(control, literal_end, val, limit, true);
+            return varint(src, endp, val, limit);
+        };
+        unsigned out = 0, previous_distance = 0;
         while (out < raw) {
             unsigned literals;
-            if (!varint(src, endp, literals) || literals > raw - out ||
-                literals > unsigned(endp - src)) return FG_BAD_DATA;
+            if (!count(literals, max_tile) || literals > raw - out ||
+                literals > unsigned(literal_end - src)) return FG_BAD_DATA;
             std::memcpy(dst + out, src, literals);
             out += literals;
             src += literals;
             if (out == raw) break;
 
             unsigned length, distance;
-            if (!varint(src, endp, length) || !varint(src, endp, distance, group_size) ||
-                distance == 0 || distance > history + out || length + 4 > raw - out)
+            if (!count(length, max_tile) || !count(distance, group_size)) return FG_BAD_DATA;
+            if (distance == 0 && info.repeats) distance = previous_distance;
+            if (distance == 0 || distance > history + out || length + 4 > raw - out)
                 return FG_BAD_DATA;
             length += 4;
+            previous_distance = distance;
             const byte *match = dst + out - distance;
             if (distance >= length) {
                 std::memcpy(dst + out, match, length);
@@ -152,7 +215,7 @@ static fg_status decode(const byte *src, byte *dst, const Record &info, unsigned
             }
             out += length;
         }
-        if (src != endp) return FG_BAD_DATA;
+        if (src != literal_end || (info.split && control != literal_end)) return FG_BAD_DATA;
     }
     return adler32(dst, raw) == info.checksum ? FG_OK : FG_BAD_DATA;
 }

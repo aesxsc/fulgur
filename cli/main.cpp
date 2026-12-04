@@ -16,6 +16,8 @@
 #include <windows.h>
 #include <fcntl.h>
 #include <io.h>
+#else
+#include <unistd.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -34,13 +36,31 @@ struct Options {
 struct FileIO {
     FILE *input = nullptr, *output = nullptr;
     size_t input_bytes = 0, output_bytes = 0;
+    const char *progress_label = nullptr;
+    std::chrono::steady_clock::time_point next_progress;
 };
+
+bool interactive_stderr() {
+#ifdef _WIN32
+    return _isatty(_fileno(stderr)) != 0;
+#else
+    return isatty(fileno(stderr)) != 0;
+#endif
+}
 
 fg_status read_file(void *user, void *dst, size_t capacity, size_t *count) {
     if (interrupted) return FG_IO_ERROR;
     auto &io = *static_cast<FileIO *>(user);
     *count = std::fread(dst, 1, capacity, io.input);
     io.input_bytes += *count;
+    if (io.progress_label && io.input_bytes >= (32u << 20)) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= io.next_progress) {
+            std::fprintf(stderr, "%s: %zu MiB read, %zu MiB written\n",
+                         io.progress_label, io.input_bytes >> 20, io.output_bytes >> 20);
+            io.next_progress = now + std::chrono::seconds(5);
+        }
+    }
     return std::ferror(io.input) ? FG_IO_ERROR : FG_OK;
 }
 
@@ -113,6 +133,10 @@ bool process(const Options &opt, const std::string &name, fg_encoder *encoder) {
     }
 
     FileIO io;
+    if (!opt.quiet && interactive_stderr()) {
+        io.progress_label = name.c_str();
+        io.next_progress = start + std::chrono::seconds(5);
+    }
     io.input = from_stdin ? stdin : open_file(source, false);
     if (!io.input) {
         std::fprintf(stderr, "fulgur: %s: cannot open input\n", name.c_str());

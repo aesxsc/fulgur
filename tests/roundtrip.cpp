@@ -61,6 +61,28 @@ static void decoder() {
         const auto status = fg_decompress(mutated.data(), mutated.size(), out.data(), out.size(), &size);
         CHECK(status != FG_OK || (size == 8 && out == Bytes(8, 'a')));
     }
+
+    // Second record is entirely a copy from the first record.
+    Bytes linked = {'F','U','L','G',3,0,0,0, 4,0,0,0, 4,0,0,0,
+                    0x8b,1,0xd8,3, 'a','b','c','d', 4,0,0,0, 3,0,0,64,
+                    0x8b,1,0xd8,3, 0,0,4, 0,0,0,0,0,0,0,0,0,0,0,0};
+    const Bytes twice = {'a','b','c','d','a','b','c','d'};
+    CHECK(fg_decompress(linked.data(), linked.size(), out.data(), out.size(), &size) == FG_OK);
+    CHECK(size == twice.size() && out == twice);
+    IO linked_io{linked, {}};
+    CHECK(fg_decompress_stream(read_some, write_some, &linked_io) == FG_OK);
+    CHECK(linked_io.output == twice);
+    linked[38] = 5;
+    CHECK(fg_decompress(linked.data(), linked.size(), out.data(), out.size(), &size) == FG_BAD_DATA);
+
+    Bytes repeated = {'F','U','L','G',4,0,0,0, 12,0,0,0, 7,0,0,32,
+                      0x8d,0x04,0x9a,0x1d, 1,'a',0,1,0,3,0,
+                      0,0,0,0,0,0,0,0,0,0,0,0};
+    out.resize(12);
+    CHECK(fg_decompress(repeated.data(), repeated.size(), out.data(), out.size(), &size) == FG_OK);
+    CHECK(size == 12 && out == Bytes(12, 'a'));
+    repeated[23] = 0;
+    CHECK(fg_decompress(repeated.data(), repeated.size(), out.data(), out.size(), &size) == FG_BAD_DATA);
 }
 
 static void gpu() {
@@ -97,7 +119,10 @@ static void gpu() {
             Bytes packed(fg_compress_bound(input.size())), decoded(input.size());
             size_t bytes, restored;
             CHECK(fg_compress(encoder, input.data(), input.size(), packed.data(), packed.size(), &bytes) == FG_OK);
-            CHECK(packed[4] == 3 && (packed[15] & 128) != 0);
+            CHECK(packed[4] == 4 && (packed[15] & 128) != 0);
+            CHECK(fg_decompress(packed.data(), bytes, decoded.data(), decoded.size(), &restored) == FG_OK);
+            CHECK(input == decoded && restored == input.size());
+            packed[4] = 2;
             CHECK(fg_decompress(packed.data(), bytes, decoded.data(), decoded.size(), &restored) == FG_OK);
             CHECK(input == decoded && restored == input.size());
             packed[22] = 0x80;
@@ -106,6 +131,17 @@ static void gpu() {
         }
         if (preset == FG_HIGH) {
             constexpr unsigned tile = 16384;
+            Bytes low_alphabet(tile), encoded(fg_compress_bound(tile)), decoded(tile);
+            for (auto &b : low_alphabet) b = uint8_t(random() % 8);
+            size_t count, written;
+            CHECK(fg_compress(encoder, low_alphabet.data(), tile, encoded.data(), encoded.size(), &count) == FG_OK);
+            CHECK(encoded[15] & 16);
+            CHECK(fg_decompress(encoded.data(), count, decoded.data(), tile, &written) == FG_OK);
+            CHECK(written == tile && decoded == low_alphabet);
+            encoded[22] = 0xff;
+            encoded[23] = 0xff;
+            CHECK(fg_decompress(encoded.data(), count, decoded.data(), tile, &written) == FG_BAD_DATA);
+
             Bytes input(4 * tile);
             for (auto &b : input) b = uint8_t(random());
             std::copy_n(input.begin(), tile, input.begin() + 3 * tile);

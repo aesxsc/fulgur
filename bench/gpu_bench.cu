@@ -90,7 +90,8 @@ void test_nvcomp(const char *name, const Bytes &input, const char *codec,
     cuda_check(cudaEventCreate(&encode_begin));
     cuda_check(cudaEventCreate(&encode_end));
     {
-        Manager manager(65536, compress_options, decompress_options, stream, nvcomp::ComputeAndVerify);
+        Manager manager(65536, compress_options, decompress_options, stream,
+                        nvcomp::ChecksumPolicy::ComputeAndVerify);
         const auto config = manager.configure_compression(input.size());
         DeviceBuffer source(input.size()), output(config.max_compressed_buffer_size), decoded(input.size());
         Bytes packed(config.max_compressed_buffer_size), restored(input.size());

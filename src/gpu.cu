@@ -11,7 +11,7 @@ struct fg_encoder {
     fg_preset preset = FG_FAST;
     cudaStream_t stream = nullptr;
     byte *input = nullptr, *scratch = nullptr, *packed = nullptr, *host = nullptr;
-    byte *entropy = nullptr, *flags = nullptr;
+    byte *entropy = nullptr, *flags = nullptr, *split = nullptr;
     unsigned *lengths = nullptr, *offsets = nullptr, *directory = nullptr;
     void *scan = nullptr;
     size_t scan_size = 0;
@@ -27,6 +27,7 @@ struct fg_encoder {
         cudaFree(packed); packed = nullptr;
         cudaFree(entropy); entropy = nullptr;
         cudaFree(flags); flags = nullptr;
+        cudaFree(split); split = nullptr;
         cudaFree(lengths); lengths = nullptr;
         cudaFree(offsets); offsets = nullptr;
         cudaFree(directory); directory = nullptr;
@@ -106,6 +107,47 @@ __global__ void prefix_directory(unsigned *directory, unsigned tiles) {
     }
 }
 
+struct Match {
+    unsigned length = 0, distance = 0;
+    bool previous = false;
+    __device__ unsigned code() const { return previous ? 0 : distance; }
+    __device__ int savings() const {
+        if (length < 4) return 0;
+        return int(length) - int(1 + varsize(length - 4) + varsize(code()));
+    }
+};
+
+template<bool Linked>
+__device__ Match find_match(const byte *input, unsigned start, unsigned raw,
+                            unsigned at, const uint16_t *candidates, const unsigned *directory,
+                            unsigned last_distance) {
+    const byte *src = input + start;
+    Match best;
+    const unsigned nearest = candidates[at];
+    if (nearest) {
+        const unsigned distance = at - nearest + 1;
+        best = {match(src, at, nearest - 1, raw), distance, distance == last_distance};
+    }
+    if constexpr (Linked) {
+        if (last_distance && !best.previous) {
+            const Match repeated{match(input, start + at, start + at - last_distance, start + raw),
+                                 last_distance, true};
+            if (repeated.savings() >= best.savings()) best = repeated;
+        }
+        if (directory && best.length < raw - at) {
+            const unsigned key = (load4(src + at) * 2654435761u) >> (32 - directory_log);
+            const unsigned old = directory[key];
+            if (old) {
+                const unsigned distance = start + at - old + 1;
+                const Match remote{match(input, start + at, old - 1, start + raw),
+                                   distance, distance == last_distance};
+                if (remote.savings() > best.savings()) best = remote;
+            }
+        }
+    }
+    return best;
+}
+
 template<unsigned Log, unsigned Tile, bool Linked = false>
 __global__ void encode(const byte *input, unsigned size, byte *scratch, unsigned *records,
                        const unsigned *directory) {
@@ -144,34 +186,31 @@ __global__ void encode(const byte *input, unsigned size, byte *scratch, unsigned
     }
     if (threadIdx.x != 0) return;
     byte *dst = scratch + start, *out = dst;
-    unsigned anchor = 0, at = 0;
+    unsigned anchor = 0, at = 0, last_distance = 0;
     records[tile] = raw + record;
+    const unsigned *prior = nullptr;
+    if constexpr (Linked) {
+        if (tile % group_tiles) prior = directory + tile * directory_slots;
+    }
     while (at + 4 <= raw) {
-        const unsigned nearest = candidates[at];
-        unsigned len = 0, distance = 0;
-        if (nearest) {
-            len = match(src, at, nearest - 1, raw);
-            distance = at - nearest + 1;
-        }
+        auto best = find_match<Linked>(input, start, raw, at, candidates, prior, last_distance);
         if constexpr (Linked) {
-            if (tile % group_tiles != 0 && len < raw - at) {
-                const unsigned key = (load4(src + at) * 2654435761u) >> (32 - directory_log);
-                const unsigned old = directory[tile * directory_slots + key];
-                if (old) {
-                    const unsigned remote_distance = start + at - old + 1;
-                    const unsigned remote_len = match(input, start + at, old - 1, start + raw);
-                    if (remote_len >= 4 &&
-                        (len < 4 || remote_len + varsize(distance) > len + varsize(remote_distance))) {
-                        len = remote_len;
-                        distance = remote_distance;
-                    }
+            if (best.savings() > 0 && best.length <= 32 && at + 5 <= raw) {
+                const auto next = find_match<true>(input, start, raw, at + 1, candidates, prior,
+                                                   last_distance);
+                const unsigned literals = at - anchor;
+                const unsigned literal_cost = 1 + varsize(literals + 1) - varsize(literals);
+                if (next.savings() > best.savings() + int(literal_cost)) {
+                    ++at;
+                    best = next;
                 }
             }
         }
-        if (len < 4 || len <= varsize(distance) + 2) {
+        if (best.savings() <= 0) {
             ++at;
             continue;
         }
+        const unsigned len = best.length, distance = best.code();
         const unsigned literals = at - anchor;
         const unsigned cost = varsize(literals) + literals + varsize(len - 4) + varsize(distance);
         if (unsigned(out - dst) + cost >= raw) return;
@@ -179,6 +218,7 @@ __global__ void encode(const byte *input, unsigned size, byte *scratch, unsigned
         while (anchor < at) *out++ = src[anchor++];
         putvar(out, len - 4);
         putvar(out, distance);
+        if constexpr (Linked) last_distance = best.distance;
         at += len;
         anchor = at;
     }
@@ -203,8 +243,20 @@ __device__ void put16(byte *p, unsigned x) {
     p[1] = byte(x >> 8);
 }
 
+__device__ unsigned split_field(const byte *&src, byte *&control) {
+    unsigned x, value = 0, shift = 0;
+    do {
+        x = *src++;
+        *--control = byte(x);
+        value |= (x & 127) << shift;
+        shift += 7;
+    } while (x & 128);
+    return value;
+}
+
+template<bool Split>
 __global__ void entropy_encode(const byte *input, unsigned size, const byte *scratch,
-                               unsigned *records, byte *encoded, byte *flags) {
+                               unsigned *records, byte *encoded, byte *flags, byte *partitioned) {
     constexpr unsigned threads = 128;
     constexpr unsigned lane_capacity = 2 * (max_tile / ans_lanes) + 4;
     const unsigned t = threadIdx.x;
@@ -212,12 +264,32 @@ __global__ void entropy_encode(const byte *input, unsigned size, const byte *scr
     const unsigned raw = min(max_tile, size - base);
     const unsigned payload = records[blockIdx.x] - record;
     if (t == 0) flags[blockIdx.x] = 0;
-    if (payload <= 2 + 256 + ans_lanes * 6) return;
+    const bool split = Split && raw != payload;
+    if (payload <= (split ? 4 + 64 : 2 + 256) + ans_lanes * 6) return;
     const byte *src = (raw == payload ? input : scratch) + base;
-    __shared__ unsigned hist[4][256], start[256], freq[256], reciprocal[256];
+    constexpr unsigned models = Split ? 2 : 1;
+    __shared__ unsigned hist[4][256], start[models][256], freq[models][256], reciprocal[models][256];
     __shared__ byte streams[ans_lanes][lane_capacity];
     __shared__ unsigned lengths[ans_lanes], offsets[ans_lanes];
-    __shared__ unsigned total, header;
+    __shared__ unsigned total, header, nliterals;
+    if (split) {
+        auto *flat = partitioned + base;
+        if (t == 0) {
+            auto *literal = flat;
+            auto *control = flat + payload;
+            const auto *cursor = src;
+            const auto *endp = cursor + payload;
+            while (cursor < endp) {
+                unsigned count = split_field(cursor, control);
+                while (count--) *literal++ = *cursor++;
+                if (cursor == endp) break;
+                split_field(cursor, control);
+                split_field(cursor, control);
+            }
+            nliterals = unsigned(literal - flat);
+        }
+        src = flat;
+    }
     for (unsigned i = t; i < 256; i += threads)
         for (unsigned w = 0; w < 4; ++w) hist[w][i] = 0;
     __syncthreads();
@@ -227,36 +299,44 @@ __global__ void entropy_encode(const byte *input, unsigned size, const byte *scr
         const unsigned mask = __ballot_sync(0xffffffff, valid);
         if (valid) {
             const unsigned symbol = src[at];
-            const unsigned peers = __match_any_sync(mask, symbol);
+            const unsigned model = split && at >= nliterals;
+            const unsigned peers = __match_any_sync(mask, symbol | (model << 8));
             if (lane == unsigned(__ffs(peers) - 1))
-                atomicAdd(&hist[t / 32][symbol], unsigned(__popc(peers)));
+                atomicAdd(&hist[split ? 2 * model + (t / 32 % 2) : t / 32][symbol],
+                          unsigned(__popc(peers)));
         }
     }
     __syncthreads();
     if (t == 0) {
-        unsigned different = 0, dominant = 0, peak = 0;
-        for (unsigned i = 0; i < 256; ++i) {
-            const unsigned count = hist[0][i] + hist[1][i] + hist[2][i] + hist[3][i];
-            hist[0][i] = count;
-            different += count != 0;
-            if (count > peak) { peak = count; dominant = i; }
-        }
-        unsigned sum = 0;
-        for (unsigned i = 0; i < 256; ++i) {
-            const unsigned count = hist[0][i];
-            freq[i] = count ? 1 + count * (ans_scale - different) / payload : 0;
-            sum += freq[i];
-        }
-        freq[dominant] += ans_scale - sum;
-        sum = 0;
-        for (unsigned i = 0; i < 256; ++i) {
-            start[i] = sum;
-            sum += freq[i];
+        for (unsigned model = 0; model < (split ? 2u : 1u); ++model) {
+            const unsigned row = model * 2;
+            const unsigned length = split ? (model == 0 ? nliterals : payload - nliterals) : payload;
+            unsigned different = 0, dominant = 0, peak = 0;
+            for (unsigned i = 0; i < 256; ++i) {
+                unsigned count = hist[row][i] + hist[row + 1][i];
+                if (!split) count += hist[2][i] + hist[3][i];
+                hist[row][i] = count;
+                different += count != 0;
+                if (count > peak) { peak = count; dominant = i; }
+            }
+            unsigned sum = 0;
+            for (unsigned i = 0; i < 256; ++i) {
+                const unsigned count = hist[row][i];
+                freq[model][i] = count ? 1 + count * (ans_scale - different) / length : 0;
+                sum += freq[model][i];
+            }
+            if (length) freq[model][dominant] += ans_scale - sum;
+            sum = 0;
+            for (unsigned i = 0; i < 256; ++i) {
+                start[model][i] = sum;
+                sum += freq[model][i];
+            }
         }
     }
     __syncthreads();
-    for (unsigned i = t; i < 256; i += threads)
-        reciprocal[i] = freq[i] > 1 ? unsigned((1ull << 32) / freq[i]) : 0;
+    for (unsigned model = 0; model < (split ? 2u : 1u); ++model)
+        for (unsigned i = t; i < 256; i += threads)
+            reciprocal[model][i] = freq[model][i] > 1 ? unsigned((1ull << 32) / freq[model][i]) : 0;
     __syncthreads();
     if (t < ans_lanes) {
         byte *const endp = streams[t] + lane_capacity;
@@ -264,17 +344,17 @@ __global__ void entropy_encode(const byte *input, unsigned size, const byte *scr
         unsigned state = ans_lower;
         const unsigned first = t * payload / ans_lanes;
         for (unsigned j = (t + 1) * payload / ans_lanes; j > first;) {
-            const unsigned symbol = src[--j], f = freq[symbol];
+            const unsigned symbol = src[--j], model = split && j >= nliterals, f = freq[model][symbol];
             const unsigned limit = ((ans_lower >> ans_bits) << 8) * f;
             while (state >= limit) {
                 *--out = byte(state);
                 state >>= 8;
             }
             // The floor reciprocal underestimates the quotient by at most one.
-            unsigned q = f == 1 ? state : __umulhi(state, reciprocal[symbol]);
+            unsigned q = f == 1 ? state : __umulhi(state, reciprocal[model][symbol]);
             unsigned remainder = state - q * f;
             if (remainder >= f) { ++q; remainder -= f; }
-            state = (q << ans_bits) + remainder + start[symbol];
+            state = (q << ans_bits) + remainder + start[model][symbol];
         }
         out -= 4;
         put32(out, state);
@@ -283,8 +363,10 @@ __global__ void entropy_encode(const byte *input, unsigned size, const byte *scr
     __syncthreads();
     byte *dst = encoded + base;
     if (t == 0) {
-        header = 2 + ans_lanes * 2;
-        for (unsigned i = 0; i < 256; ++i) header += varsize(freq[i]);
+        header = (split ? 4 + 64 : 2) + ans_lanes * 2;
+        for (unsigned model = 0; model < (split ? 2u : 1u); ++model)
+            for (unsigned i = 0; i < 256; ++i)
+                if (!split || freq[model][i]) header += varsize(freq[model][i]);
         total = header;
         for (unsigned i = 0; i < ans_lanes; ++i) {
             offsets[i] = total;
@@ -293,10 +375,24 @@ __global__ void entropy_encode(const byte *input, unsigned size, const byte *scr
         if (total < payload) {
             put16(dst, payload);
             byte *fields = dst + 2;
-            for (unsigned i = 0; i < 256; ++i) putvar(fields, freq[i]);
+            if (split) {
+                put16(fields, nliterals);
+                fields += 2;
+            }
+            for (unsigned model = 0; model < (split ? 2u : 1u); ++model) {
+                byte *bitmap = fields;
+                if (split) {
+                    for (unsigned i = 0; i < 32; ++i) *fields++ = 0;
+                }
+                for (unsigned i = 0; i < 256; ++i) {
+                    const unsigned count = freq[model][i];
+                    if (split && count) bitmap[i / 8] |= byte(1u << (i % 8));
+                    if (!split || count) putvar(fields, count);
+                }
+            }
             for (unsigned i = 0; i < ans_lanes; ++i) put16(fields + 2 * i, lengths[i]);
             records[blockIdx.x] = total + record;
-            flags[blockIdx.x] = 1;
+            flags[blockIdx.x] = split ? 3 : 1;
         }
     }
     __syncthreads();
@@ -317,7 +413,8 @@ __global__ void pack(const byte *input, unsigned size, unsigned tile_size,
     const unsigned payload = records[blockIdx.x] - record;
     const byte *src = input + start;
     byte *dst = packed + offsets[blockIdx.x];
-    const bool entropy = flags && flags[blockIdx.x];
+    const unsigned mode = flags ? flags[blockIdx.x] : 0;
+    const bool entropy = mode & 1;
     const byte *body = entropy ? encoded + start : payload == raw ? src : scratch + start;
 
     unsigned a = 0, b = 0;
@@ -345,7 +442,8 @@ __global__ void pack(const byte *input, unsigned size, unsigned tile_size,
         }
         put32(dst, raw);
         const bool linked = long_history && blockIdx.x % group_tiles != 0;
-        put32(dst + 4, payload | (entropy ? entropy_flag : 0u) | (linked ? linked_flag : 0u));
+        put32(dst + 4, payload | (entropy ? entropy_flag : 0u) | (linked ? linked_flag : 0u) |
+                        (long_history ? repeat_flag : 0u) | ((mode & 2) ? split_flag : 0u));
         put32(dst + 8, ((b % 65521) << 16) | (a % 65521));
     }
 }
@@ -363,7 +461,8 @@ cudaError_t reserve(fg_encoder &enc, unsigned count) {
          ((err = cudaMalloc(&enc.entropy, input)) != cudaSuccess ||
           (err = cudaMalloc(&enc.flags, count)) != cudaSuccess)) ||
         (enc.preset == FG_HIGH &&
-         (err = cudaMalloc(&enc.directory, count * directory_slots * sizeof(unsigned))) != cudaSuccess) ||
+         ((err = cudaMalloc(&enc.directory, count * directory_slots * sizeof(unsigned))) != cudaSuccess ||
+          (err = cudaMalloc(&enc.split, input)) != cudaSuccess)) ||
         (err = cudaMalloc(&enc.lengths, (count + 1) * sizeof(unsigned))) != cudaSuccess ||
         (err = cudaMalloc(&enc.offsets, (count + 1) * sizeof(unsigned))) != cudaSuccess ||
         (err = cub::DeviceScan::ExclusiveSum(nullptr, enc.scan_size, enc.lengths,
@@ -461,9 +560,13 @@ fg_status fg::gpu_compress(fg_encoder *encoder, const byte *src, unsigned size,
             enc.input, size, enc.scratch, enc.lengths, nullptr);
     }
     if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
-    if (enc.preset != FG_FAST) {
-        entropy_encode<<<count, 128, 0, enc.stream>>>(enc.input, size, enc.scratch, enc.lengths,
-                                                      enc.entropy, enc.flags);
+    if (enc.preset == FG_HIGH) {
+        entropy_encode<true><<<count, 128, 0, enc.stream>>>(enc.input, size, enc.scratch, enc.lengths,
+                                                            enc.entropy, enc.flags, enc.split);
+        if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+    } else if (enc.preset == FG_BALANCED) {
+        entropy_encode<false><<<count, 128, 0, enc.stream>>>(enc.input, size, enc.scratch, enc.lengths,
+                                                             enc.entropy, enc.flags, nullptr);
         if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
     }
 #ifdef FG_BENCHMARK
@@ -501,6 +604,7 @@ fg_status fg::gpu_compress(fg_encoder *encoder, const byte *src, unsigned size,
         if (enc.entropy) enc.metrics->device_bytes += input + enc.tiles;
         if (enc.directory)
             enc.metrics->device_bytes += enc.tiles * directory_slots * sizeof(unsigned);
+        if (enc.split) enc.metrics->device_bytes += input;
     }
 #endif
     unsigned total;
