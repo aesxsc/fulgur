@@ -1,6 +1,6 @@
-# Fulgur format, experimental versions 1–4
+# Fulgur format, experimental versions 1–7
 
-All fixed-width fields are unsigned and little-endian. The stream starts with four magic bytes `46 55 4c 47` followed by a 32-bit version number. The current encoder writes version 4. The decoder also accepts versions 1–3.
+All fixed-width fields are unsigned and little-endian. The stream starts with four magic bytes `46 55 4c 47` followed by a 32-bit version number. The current encoder writes version 7. The decoder also accepts versions 1–6.
 
 Every following record starts with three 32-bit fields in order: uncompressed byte count, payload byte count, Adler-32 of the reconstructed bytes. An all-zero record ends the stream. EOF must immediately follow that record. Any other zero-sized record is invalid. An empty stream is 20 bytes.
 
@@ -29,3 +29,19 @@ Bit 28 marks a split LZ stream inside a version 2-style entropy record. Bit 31 m
 Two sparse frequency tables follow the literal count. The first describes literals, the second integer bytes. Each starts with a 32-byte bitmap in symbol order, with the bit for symbol `s` at `1 << (s % 8)` in byte `s / 8`. Nonzero varint frequencies follow in symbol order. A table totals 1,024 except that an empty literal region has a zero table. The original sixteen stream sizes and states follow. Use the appropriate table for each intermediate output position within the same sixteen rANS states. The intermediate count must be strictly smaller than the raw record size.
 
 Bit 29 enables repeat-distance coding, leaving bits 0–27 for stored length. A zero distance repeats the previous match distance from the same record. The first match needs a positive distance. A record can use both split entropy and repeat-distance coding.
+
+## Version 5 wide history experiment
+
+A linked group can reconstruct up to 8,388,608 bytes. A valid distance is bounded by the available reconstructed history and may use four canonical base-128 bytes. Versions 3 and 4 retain their 1,048,576-byte group limit. Stored record lengths and entropy tables are unchanged.
+
+## Version 6 recent distances
+
+When bit 29 is set, codes 0, 1 and 2 select the three most recently used distinct distances in order. Codes of 3 or greater represent an explicit distance equal to the code minus two. All three entries start empty at each record. Referencing an empty entry is invalid. Each match moves its distance to the front and discards the oldest distance if the list already holds three distinct entries.
+
+## Version 7 control slots
+
+Bit 27 enables control slots and requires both entropy and split markers. The payload starts with 16-bit counts for total rANS symbols and literal bytes, followed by a 32-bit count of side-stream bits. The total symbol count is below the raw record size. The control region contains at least three symbols, with count congruent to zero or one modulo three.
+
+Four sparse tables follow for literals, literal counts, match lengths minus four, and distance codes. The literal table has a 32-byte bitmap. Each control table has an eight-byte bitmap and permits symbols 0 through 63. Frequencies and the sixteen rANS streams follow the version 4 rules. The slot model at decoded symbol position `p` in the control region is `1 + (total_symbols - 1 - p) % 3`, where model zero describes literals. Consume control slots in reverse symbol order.
+
+Slots 0 through 15 directly represent their own value. A larger slot represents a value whose highest set bit is at zero-based position `m = 4 + (slot - 16) / 2`. Its leading two bits represent `2 + (slot % 2)`, followed by `m - 1` side-stream bits. The side stream follows the rANS streams and is read in field order, lowest bit first within each byte. Its final unused bits are zero. The decoder consumes exactly the declared number of side-stream bits and applies all original field and history bounds.

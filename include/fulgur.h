@@ -38,7 +38,8 @@ FG_API fg_status fg_decompress(const void *src, size_t size, void *dst,
 
 /* Read must report <= capacity bytes or return an error. Zero means EOF.
    Write must consume the entire span or return an error. Returning an error
-   aborts the operation. Callbacks execute synchronously on the caller's thread. */
+   aborts the operation. Callbacks execute synchronously on the caller's thread.
+   Compression may read ahead by one batch before writing the previous batch. */
 typedef fg_status (*fg_read_fn)(void *user, void *dst, size_t capacity, size_t *read);
 typedef fg_status (*fg_write_fn)(void *user, const void *src, size_t size);
 FG_API fg_status fg_compress_stream(fg_encoder *encoder, fg_read_fn read,

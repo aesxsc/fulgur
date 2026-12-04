@@ -7,13 +7,15 @@ constexpr unsigned min_tile = 8192;
 constexpr unsigned max_tile = 16384;
 constexpr unsigned batch = 8 << 20;
 constexpr unsigned record = 12;
-constexpr unsigned group_size = 1 << 20;
-constexpr byte magic[] = {'F', 'U', 'L', 'G', 4, 0, 0, 0};
+constexpr unsigned legacy_group_size = 1 << 20;
+constexpr unsigned group_size = batch;
+constexpr byte magic[] = {'F', 'U', 'L', 'G', 7, 0, 0, 0};
 constexpr byte end[record] = {};
 constexpr unsigned entropy_flag = 1u << 31;
 constexpr unsigned linked_flag = 1u << 30;
 constexpr unsigned repeat_flag = 1u << 29;
 constexpr unsigned split_flag = 1u << 28;
+constexpr unsigned slot_flag = 1u << 27;
 constexpr unsigned ans_lanes = 16;
 constexpr unsigned ans_bits = 10;
 constexpr unsigned ans_scale = 1u << ans_bits;
@@ -21,6 +23,35 @@ constexpr unsigned ans_lower = 1u << 23;
 constexpr unsigned tile_size(fg_preset preset) {
     return preset == FG_FAST ? min_tile : max_tile;
 }
+
+#ifdef __CUDACC__
+#define FG_HOST_DEVICE __host__ __device__
+#else
+#define FG_HOST_DEVICE
+#endif
+struct recent_distances {
+    unsigned first = 0, second = 0, third = 0;
+
+    FG_HOST_DEVICE unsigned code(unsigned distance) const {
+        if (distance == first) return 0;
+        if (distance == second) return 1;
+        if (distance == third) return 2;
+        return distance + 2;
+    }
+    FG_HOST_DEVICE unsigned resolve(unsigned code) const {
+        if (code == 0) return first;
+        if (code == 1) return second;
+        if (code == 2) return third;
+        return code - 2;
+    }
+    FG_HOST_DEVICE void use(unsigned distance) {
+        if (distance == first) return;
+        if (distance != second) third = second;
+        second = first;
+        first = distance;
+    }
+};
+#undef FG_HOST_DEVICE
 
 #ifdef FG_CUDA
 fg_status gpu_create(fg_encoder **encoder, fg_preset preset, int device);
@@ -30,9 +61,31 @@ fg_status gpu_compress(fg_encoder *encoder, const byte *src, unsigned size,
 #ifdef FG_BENCHMARK
 struct gpu_metrics {
     double encode_ms = 0, compact_ms = 0;
+    double upload_ms = 0, directory_ms = 0, lz_ms = 0, entropy_ms = 0, download_ms = 0;
+    double keys_ms = 0, sort_ms = 0, verify_ms = 0;
     size_t device_bytes = 0, pinned_bytes = 0;
 };
 fg_status gpu_measure(fg_encoder *encoder, gpu_metrics *metrics);
+struct literal_observer {
+    void *user;
+    void (*observe)(void *, const byte *, unsigned, unsigned, unsigned);
+    void (*finish)(void *, bool, bool);
+    void (*field)(void *, unsigned, unsigned) = nullptr;
+    void (*match)(void *, unsigned) = nullptr;
+
+    void literals(const byte *tile, unsigned offset, unsigned size, unsigned history) const {
+        observe(user, tile, offset, size, history);
+    }
+    void record_end(bool entropy, bool split) const { finish(user, entropy, split); }
+    void control(unsigned kind, unsigned value) const {
+        if (field) field(user, kind, value);
+    }
+    void matched(unsigned distance) const {
+        if (match) match(user, distance);
+    }
+};
+fg_status decompress_observed(const void *src, size_t size, void *dst, size_t capacity,
+                              size_t *written, literal_observer observer);
 #endif
 #endif
 }

@@ -1,6 +1,6 @@
 # Fulgur
 
-Fulgur is an experimental CUDA lossless compressor with a portable CPU decoder, C ABI, and streaming CLI. Its presets use ordered LZ matching, optional byte rANS, and up to 1 MiB of linked history. The encoder reuses fixed-size GPU batches to bound resource use for inputs of any file size. See the [benchmark protocol](bench/PROTOCOL.md) and the [experimental format](docs/format.md).
+Fulgur is an experimental CUDA lossless compressor with a portable CPU decoder, C ABI, and streaming CLI. The high preset uses ordered LZ matching, separate rANS control models, and up to 8 MiB of linked history. The encoder reuses fixed-size GPU batches to bound resource use for inputs of any file size. See the [benchmark protocol](bench/PROTOCOL.md) and the [experimental format](docs/format.md).
 
 - **Fast** uses independent 8 KiB LZ records.
 - **Balanced** uses 16 KiB records with byte rANS.

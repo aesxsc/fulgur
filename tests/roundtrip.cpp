@@ -12,7 +12,7 @@
 } } while (false)
 
 using Bytes = std::vector<uint8_t>;
-struct IO { Bytes input, output; size_t offset = 0; };
+struct IO { Bytes input, output; size_t offset = 0, writes = 0, fail_on_write = 0; };
 
 static fg_status read_some(void *ptr, void *dst, size_t capacity, size_t *count) {
     auto &io = *static_cast<IO *>(ptr);
@@ -22,9 +22,10 @@ static fg_status read_some(void *ptr, void *dst, size_t capacity, size_t *count)
     return FG_OK;
 }
 static fg_status write_some(void *ptr, const void *src, size_t size) {
-    auto &out = static_cast<IO *>(ptr)->output;
+    auto &io = *static_cast<IO *>(ptr);
+    if (++io.writes == io.fail_on_write) return FG_IO_ERROR;
     const auto *begin = static_cast<const uint8_t *>(src);
-    out.insert(out.end(), begin, begin + size);
+    io.output.insert(io.output.end(), begin, begin + size);
     return FG_OK;
 }
 
@@ -83,6 +84,48 @@ static void decoder() {
     CHECK(size == 12 && out == Bytes(12, 'a'));
     repeated[23] = 0;
     CHECK(fg_decompress(repeated.data(), repeated.size(), out.data(), out.size(), &size) == FG_BAD_DATA);
+
+    Bytes list = {'F','U','L','G',6,0,0,0, 31,0,0,0, 25,0,0,32,
+                  243,11,222,191, 7,'a','b','c','d','e','f','g',0,9,
+                  0,0,7, 0,0,5, 0,0,2, 0,0,1, 0,0,0,
+                  0,0,0,0,0,0,0,0,0,0,0,0};
+    const char expected[] = "abcdefgabcdgabcabcaabcabcabcabc";
+    out.resize(sizeof(expected) - 1);
+    CHECK(fg_decompress(list.data(), list.size(), out.data(), out.size(), &size) == FG_OK);
+    CHECK(size == out.size() && std::memcmp(out.data(), expected, size) == 0);
+    for (auto code : {0, 1, 2}) {
+        list[29] = uint8_t(code);
+        CHECK(fg_decompress(list.data(), list.size(), out.data(), out.size(), &size) == FG_BAD_DATA);
+    }
+
+    // One literal and a 299-byte distance-one copy. Each rANS model has one symbol.
+    Bytes slots = {'F','U','L','G',7,0,0,0, 44,1,0,0, 169,0,0,0xb8,
+                   0xad,0x71,0xa8,0xd8, 4,0,1,0,7,0,0,0};
+    const auto singleton = [&](unsigned bytes, unsigned symbol) {
+        const auto start = slots.size();
+        slots.resize(start + bytes);
+        slots[start + symbol / 8] = uint8_t(1u << (symbol % 8));
+        slots.insert(slots.end(), {128, 8});
+    };
+    singleton(32, 'a');
+    singleton(8, 1);
+    singleton(8, 24);
+    singleton(8, 3);
+    for (unsigned i = 0; i < 16; ++i) slots.insert(slots.end(), {4, 0});
+    for (unsigned i = 0; i < 16; ++i) slots.insert(slots.end(), {0, 0, 128, 0});
+    const auto side = slots.size();
+    slots.push_back(39);
+    slots.resize(slots.size() + 12);
+    out.resize(300);
+    CHECK(fg_decompress(slots.data(), slots.size(), out.data(), out.size(), &size) == FG_OK);
+    CHECK(size == 300 && out == Bytes(300, 'a'));
+    slots[side] ^= 128;
+    CHECK(fg_decompress(slots.data(), slots.size(), out.data(), out.size(), &size) == FG_BAD_DATA);
+    slots[side] ^= 128;
+    for (auto bits : {6, 8, 9}) {
+        slots[24] = uint8_t(bits);
+        CHECK(fg_decompress(slots.data(), slots.size(), out.data(), out.size(), &size) == FG_BAD_DATA);
+    }
 }
 
 static void gpu() {
@@ -103,6 +146,11 @@ static void gpu() {
                 CHECK(restored == n && decoded == input);
                 if (n == sizes[13] && pattern == 1) {
                     IO stream{input, {}};
+                    if (preset == FG_HIGH) {
+                        stream.fail_on_write = 2;
+                        CHECK(fg_compress_stream(encoder, read_some, write_some, &stream) == FG_IO_ERROR);
+                        stream = {input, {}};
+                    }
                     CHECK(fg_compress_stream(encoder, read_some, write_some, &stream) == FG_OK);
                     CHECK(stream.output == Bytes(packed.begin(), packed.begin() + bytes));
                     IO result{std::move(stream.output), {}};
@@ -119,7 +167,7 @@ static void gpu() {
             Bytes packed(fg_compress_bound(input.size())), decoded(input.size());
             size_t bytes, restored;
             CHECK(fg_compress(encoder, input.data(), input.size(), packed.data(), packed.size(), &bytes) == FG_OK);
-            CHECK(packed[4] == 4 && (packed[15] & 128) != 0);
+            CHECK(packed[4] == 7 && (packed[15] & 128) != 0);
             CHECK(fg_decompress(packed.data(), bytes, decoded.data(), decoded.size(), &restored) == FG_OK);
             CHECK(input == decoded && restored == input.size());
             packed[4] = 2;
@@ -135,9 +183,12 @@ static void gpu() {
             for (auto &b : low_alphabet) b = uint8_t(random() % 8);
             size_t count, written;
             CHECK(fg_compress(encoder, low_alphabet.data(), tile, encoded.data(), encoded.size(), &count) == FG_OK);
-            CHECK(encoded[15] & 16);
+            CHECK((encoded[15] & 24) == 24);
             CHECK(fg_decompress(encoded.data(), count, decoded.data(), tile, &written) == FG_OK);
             CHECK(written == tile && decoded == low_alphabet);
+            encoded[27] ^= 128;
+            CHECK(fg_decompress(encoded.data(), count, decoded.data(), tile, &written) == FG_BAD_DATA);
+            encoded[27] ^= 128;
             encoded[22] = 0xff;
             encoded[23] = 0xff;
             CHECK(fg_decompress(encoded.data(), count, decoded.data(), tile, &written) == FG_BAD_DATA);
@@ -154,6 +205,19 @@ static void gpu() {
             CHECK(restored.output == input);
             stream.output[15] |= 64;
             restored = {stream.output, {}};
+            CHECK(fg_decompress_stream(read_some, write_some, &restored) == FG_BAD_DATA);
+
+            Bytes wide((3u << 20) + tile);
+            for (auto &b : wide) b = uint8_t(random());
+            std::copy_n(wide.begin(), tile, wide.end() - tile);
+            IO wide_stream{wide, {}};
+            CHECK(fg_compress_stream(encoder, read_some, write_some, &wide_stream) == FG_OK);
+            CHECK(wide_stream.output.size() < wide.size() - 10000);
+            restored = {wide_stream.output, {}};
+            CHECK(fg_decompress_stream(read_some, write_some, &restored) == FG_OK);
+            CHECK(restored.output == wide);
+            wide_stream.output[4] = 4;
+            restored = {wide_stream.output, {}};
             CHECK(fg_decompress_stream(read_some, write_some, &restored) == FG_BAD_DATA);
         }
         fg_encoder_destroy(encoder);

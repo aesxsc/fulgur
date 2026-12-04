@@ -22,6 +22,10 @@ Use an x64 Release build of Zstandard 1.6.0 source (commit `916e8e70b33317d469a4
 
 For official validation, freeze a separate manifest and category vote definitions before running any comparisons. Every file must reconstruct exactly. Keep non-winning categories and individual files in reports. Use the same fixed preset across the full manifest.
 
+## Block-sorting development comparison
+
+The optional `block-sort` suite runs libbsc 3.4.1 with 25 MB default blocks, automatic threads, default checksums and adaptive QLFC. Encode with `e input output -m0 -e2`, with separate `-G` and `-p` variants. Decode all archives with `d input output` without CUDA acceleration. The CUDA-enabled case uses GPU block sorting when applicable and CPU entropy coding. This suite uses the same cold CLI timing and exact comparison procedure as the CPU suite.
+
 The first holdout is the exact input list in `validation.py`. It combines a Wikipedia dump, Linux source tar, NOAA observations, BERT weights, held-out Silesia files, open video and fixed synthetic controls. Each named category receives one vote. Overall totals are byte-weighted. The large public text, source and structured files provide separate real-world categories, with smaller categories retained in the report. The synthetic stream exceeding VRAM is a separate stress test and is excluded from the comparison totals. No holdout files were used to choose or tune these presets.
 
 The 1.6.0 library reports level 3's `windowLog=21` for all development files and every holdout file except the 49-byte file (`windowLog=10`). Its default strategy is `dfast` and it uses no external dictionary. For that 2 MiB window, the [1.6.0 multithreaded source](https://github.com/meta/zstd/blob/v1.6.0/lib/compress/zstdmt_compress.c) sets the automatic target job size to 8 MiB. Source length can limit the number of jobs that actually run.

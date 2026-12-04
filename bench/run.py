@@ -35,8 +35,9 @@ def run(command, stdout=None):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
-    parser.add_argument("--suite", choices=["cpu", "fulgur", "secondary"], required=True)
+    parser.add_argument("--suite", choices=["cpu", "fulgur", "secondary", "block-sort"], required=True)
     parser.add_argument("--fulgur", type=Path, default=ROOT / "build/Release/fulgur.exe")
+    parser.add_argument("--bsc", type=Path)
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--preset", action="append", choices=["fast", "balanced", "high"])
     parser.add_argument("--corpus", choices=["dev", "validation"], default="dev")
@@ -69,6 +70,13 @@ def main():
     elif args.suite == "fulgur":
         for preset in args.preset or ["fast", "balanced"]:
             configurations[preset] = (args.fulgur.resolve(), ["-q", "-l", preset])
+    elif args.suite == "block-sort":
+        if not args.bsc:
+            parser.error("the block-sort suite requires --bsc")
+        bsc = args.bsc.resolve()
+        configurations["bsc-bwt-cpu"] = (bsc, ["-m0", "-e2"])
+        configurations["bsc-bwt-cuda-enabled"] = (bsc, ["-m0", "-e2", "-G"])
+        configurations["bsc-bwt-no-preprocess"] = (bsc, ["-m0", "-e2", "-p"])
     else:
         for level in (1, 6, 9, 15, 19):
             configurations[f"zstd{level}-auto"] = (zstd, ["-q", f"-{level}", "--check", "-T0"])
@@ -125,6 +133,8 @@ def main():
                         command = [tool, *flags, packed, source]
                     elif tool == lz4:
                         command = [tool, *flags, source, packed]
+                    elif args.suite == "block-sort":
+                        command = [tool, "e", source, packed, *flags]
                     if tool == libdeflate:
                         with packed.open("wb") as output:
                             compress, _ = run([tool, *flags, source], output)
@@ -138,6 +148,8 @@ def main():
                             decompress, _ = run([tool, "x", "-so", "-bb0", packed], output)
                     elif tool == lz4:
                         decompress, _ = run([tool, "-q", "-d", packed, decoded])
+                    elif args.suite == "block-sort":
+                        decompress, _ = run([tool, "d", packed, decoded])
                     elif tool == libdeflate:
                         with decoded.open("wb") as output:
                             decompress, _ = run([tool, "-d", "-c", packed], output)

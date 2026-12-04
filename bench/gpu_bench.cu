@@ -19,10 +19,13 @@
 #include <fstream>
 #include <filesystem>
 #include <memory>
+#include <string_view>
 #include <vector>
 
 using Bytes = std::vector<fg::byte>;
 using Clock = std::chrono::steady_clock;
+
+bool probe_literal_models(const char *name, const Bytes &input);
 
 static void check(const char *message, bool ok) {
     if (!ok) { std::fprintf(stderr, "%s\n", message); std::exit(1); }
@@ -64,10 +67,13 @@ static void test_fulgur(const char *name, const Bytes &input, fg_preset preset) 
         if (instrumented) fg_check(fg::gpu_measure(ctx, nullptr));
         const char *codec = preset == FG_FAST ? "fulgur-fast" :
                             preset == FG_BALANCED ? "fulgur-balanced" : "fulgur-high";
-        std::printf("%s,%s,%d,%zu,%zu,%.6f,%.6f,%.6f,%.6f,%.6f,%zu,%zu,%zu\n",
+        std::printf("%s,%s,%d,%zu,%zu,%.6f,%.6f,%.6f,%.6f,%.6f,%zu,%zu,%zu,"
+                    "%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f\n",
                     name, codec, iteration,
                     input.size(), size, init_ms, encode_ms, decode_ms, metrics.encode_ms,
-                    metrics.compact_ms, metrics.device_bytes, metrics.pinned_bytes, peak_working_set());
+                    metrics.compact_ms, metrics.device_bytes, metrics.pinned_bytes, peak_working_set(),
+                    metrics.upload_ms, metrics.directory_ms, metrics.lz_ms, metrics.entropy_ms,
+                    metrics.download_ms, metrics.keys_ms, metrics.sort_ms, metrics.verify_ms);
     }
 }
 
@@ -118,7 +124,7 @@ void test_nvcomp(const char *name, const Bytes &input, const char *codec,
             cuda_check(cudaStreamSynchronize(stream));
             const double decode_ms = elapsed(start);
             check("nvCOMP round trip failed", *decompress.get_status() == nvcompSuccess && restored == input);
-            std::printf("%s,%s,%d,%zu,%zu,%.6f,%.6f,%.6f,%.6f,0,0,0,%zu\n",
+            std::printf("%s,%s,%d,%zu,%zu,%.6f,%.6f,%.6f,%.6f,0,0,0,%zu,,,,,,,,\n",
                         name, codec, iteration, input.size(), size, init_ms, encode_ms, decode_ms,
                         device_ms, peak_working_set());
         }
@@ -130,10 +136,19 @@ void test_nvcomp(const char *name, const Bytes &input, const char *codec,
 #endif
 
 int main(int argc, char **argv) {
-    check("usage: fg_bench FILE [FILE ...]", argc > 1);
-    std::puts("file,codec,iteration,bytes,packed,init_ms,host_encode_ms,host_decode_ms,"
-              "device_encode_ms,device_compact_ms,device_allocated,pinned_allocated,process_peak_working_set");
-    for (int i = 1; i < argc; ++i) {
+    check("usage: fg_bench [--literal-model] FILE [FILE ...]", argc > 1);
+    const bool probe = std::string_view(argv[1]) == "--literal-model";
+    check("provide one or more input files", !probe || argc > 2);
+    if (probe)
+        std::puts("file,input_bytes,archive_bytes,literals,baseline_literal_estimate,tile_ctx8_gain,"
+                  "group_o0_gain,group_ctx8_gain,baseline_control_estimate,split_varint_gain,"
+                  "slot_gain,slot_adaptive_gain,matched_literal_adaptive_gain");
+    else
+        std::puts("file,codec,iteration,bytes,packed,init_ms,host_encode_ms,host_decode_ms,"
+              "device_encode_ms,device_compact_ms,device_allocated,pinned_allocated,process_peak_working_set,"
+              "device_upload_ms,device_directory_ms,device_lz_ms,device_entropy_ms,device_download_ms,"
+              "device_keys_ms,device_sort_ms,device_verify_ms");
+    for (int i = probe ? 2 : 1; i < argc; ++i) {
         const std::filesystem::path path(argv[i]);
         std::ifstream file(path, std::ios::binary | std::ios::ate);
         const auto size = file.tellg();
@@ -142,6 +157,10 @@ int main(int argc, char **argv) {
         file.seekg(0);
         check("failed to read input", bool(file.read(reinterpret_cast<char *>(input.data()), size)));
         const auto name = path.filename().string();
+        if (probe) {
+            check("literal analysis or byte verification failed", probe_literal_models(name.c_str(), input));
+            continue;
+        }
         test_fulgur(name.c_str(), input, FG_FAST);
         test_fulgur(name.c_str(), input, FG_BALANCED);
         test_fulgur(name.c_str(), input, FG_HIGH);

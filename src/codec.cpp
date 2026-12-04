@@ -4,6 +4,12 @@
 #include <cstring>
 #include <memory>
 #include <new>
+#ifdef FG_CUDA
+#include <condition_variable>
+#include <mutex>
+#include <system_error>
+#include <thread>
+#endif
 
 namespace fg {
 static unsigned get32(const byte *p) {
@@ -34,7 +40,7 @@ static unsigned adler32(const byte *src, size_t size) {
 static bool varint(const byte *&p, const byte *endp, unsigned &value, unsigned limit = max_tile,
                    bool reverse = false) {
     value = 0;
-    for (unsigned shift = 0; shift <= 14; shift += 7) {
+    for (unsigned shift = 0; shift <= 21; shift += 7) {
         if (p == endp) return false;
         const unsigned x = reverse ? *--p : *p++;
         value |= (x & 127) << shift;
@@ -51,23 +57,29 @@ static fg_status read_magic(const byte *src) {
 
 struct Record {
     unsigned raw, packed, checksum;
-    bool entropy, linked, split, repeats;
+    unsigned history_limit;
+    bool entropy, linked, split, slots, repeats, repeat_list;
     Record(const byte *header, unsigned version)
         : raw(get32(header)), packed(get32(header + 4)), checksum(get32(header + 8)),
+          history_limit(version >= 5 ? group_size : legacy_group_size),
           entropy(version >= 2 && (packed & entropy_flag) != 0),
           linked(version >= 3 && (packed & linked_flag) != 0),
           split(version >= 4 && (packed & split_flag) != 0),
-          repeats(version >= 4 && (packed & repeat_flag) != 0) {
+          slots(version >= 7 && (packed & slot_flag) != 0),
+          repeats(version >= 4 && (packed & repeat_flag) != 0),
+          repeat_list(version >= 6 && repeats) {
         if (entropy) packed &= ~entropy_flag;
         if (linked) packed &= ~linked_flag;
         if (split) packed &= ~split_flag;
+        if (slots) packed &= ~slot_flag;
         if (repeats) packed &= ~repeat_flag;
     }
     bool valid(unsigned history) const {
-        if (raw == 0) return packed == 0 && checksum == 0 && !entropy && !linked && !split && !repeats;
+        if (raw == 0)
+            return packed == 0 && checksum == 0 && !entropy && !linked && !split && !slots && !repeats;
         return raw <= max_tile && packed != 0 && packed <= raw && (!entropy || packed < raw) &&
-               (!split || entropy) &&
-               (!linked || (history != 0 && raw <= group_size - history));
+               (!split || entropy) && (!slots || split) &&
+               (!linked || (history != 0 && raw <= history_limit - history));
     }
 };
 
@@ -76,9 +88,14 @@ struct RansLane {
     byte *output;
     unsigned state;
 
-    template<bool Split>
-    bool step(const unsigned (&tables)[2][ans_scale], const byte *boundary) {
-        const unsigned model = Split && output >= boundary;
+    template<unsigned Models>
+    bool step(const unsigned (&tables)[4][ans_scale], const byte *boundary, const byte *limit) {
+        unsigned model = 0;
+        if constexpr (Models == 4) {
+            if (output >= boundary) model = 1 + unsigned(limit - 1 - output) % 3;
+        } else if constexpr (Models == 2) {
+            model = output >= boundary;
+        }
         const unsigned entry = tables[model][state & (ans_scale - 1)];
         *output++ = byte(entry);
         state = ((entry >> 8) & 2047) * (state >> ans_bits) + (entry >> 19);
@@ -90,50 +107,93 @@ struct RansLane {
     }
 };
 
-template<bool Split>
-static bool decode_lanes(RansLane (&lanes)[ans_lanes], const unsigned (&tables)[2][ans_scale],
+template<unsigned Models>
+static bool decode_lanes(RansLane (&lanes)[ans_lanes], const unsigned (&tables)[4][ans_scale],
                          const byte *out, unsigned expected, unsigned literals) {
     const auto *boundary = out + literals;
+    const auto *limit = out + expected;
     const unsigned common = expected / ans_lanes;
     // Four independent states let the CPU overlap table lookups and arithmetic.
     for (unsigned lane = 0; lane < ans_lanes; lane += 4) {
         auto &a = lanes[lane], &b = lanes[lane + 1], &c = lanes[lane + 2], &d = lanes[lane + 3];
         for (unsigned i = 0; i < common; ++i) {
-            const bool ok_a = a.step<Split>(tables, boundary), ok_b = b.step<Split>(tables, boundary);
-            const bool ok_c = c.step<Split>(tables, boundary), ok_d = d.step<Split>(tables, boundary);
+            const bool ok_a = a.step<Models>(tables, boundary, limit);
+            const bool ok_b = b.step<Models>(tables, boundary, limit);
+            const bool ok_c = c.step<Models>(tables, boundary, limit);
+            const bool ok_d = d.step<Models>(tables, boundary, limit);
             if (!(ok_a && ok_b && ok_c && ok_d)) return false;
         }
     }
     for (unsigned lane = 0; lane < ans_lanes; ++lane) {
         auto &cursor = lanes[lane];
         if (cursor.output < out + (lane + 1) * expected / ans_lanes &&
-            !cursor.step<Split>(tables, boundary)) return false;
+            !cursor.step<Models>(tables, boundary, limit)) return false;
         if (cursor.state != ans_lower || cursor.next != cursor.end) return false;
     }
     return true;
 }
 
+struct SideReader {
+    const byte *next = nullptr;
+    unsigned remaining = 0, buffered = 0;
+    uint64_t pending = 0;
+
+    bool field(unsigned slot, unsigned limit, unsigned &value) {
+        value = slot;
+        if (slot < 16) return slot <= limit;
+        const unsigned msb = 4 + (slot - 16) / 2;
+        const unsigned tail = msb - 1;
+        if (tail > remaining) return false;
+        while (buffered < tail) {
+            pending |= uint64_t(*next++) << buffered;
+            buffered += 8;
+        }
+        const unsigned mask = (1u << tail) - 1;
+        value = ((2 + (slot & 1)) << tail) | (unsigned(pending) & mask);
+        pending >>= tail;
+        buffered -= tail;
+        remaining -= tail;
+        return value <= limit;
+    }
+};
+
 static bool decode_entropy(const byte *src, unsigned packed, byte *out, unsigned &decoded,
-                           bool split, unsigned &literals) {
+                           const Record &info, unsigned &literals, SideReader &sides) {
+    const bool split = info.split, slots = info.slots;
     const byte *endp = src + packed;
-    if (packed < (split ? 4 + 64 : 2 + 256) + ans_lanes * 6) return false;
+    if (packed < (slots ? 8 + 56 : split ? 4 + 64 : 2 + 256) + ans_lanes * 6) return false;
     const unsigned expected = get16(src);
     src += 2;
-    if (expected <= packed || expected > decoded || (split && expected == decoded)) return false;
+    if ((!slots && expected <= packed) || expected > decoded || (split && expected == decoded))
+        return false;
     if (split) {
         literals = get16(src);
         src += 2;
         if (literals >= expected) return false;
     }
-    unsigned tables[2][ans_scale];
-    for (unsigned model = 0; model < (split ? 2u : 1u); ++model) {
+    if (slots) {
+        const unsigned controls = expected - literals;
+        if (controls < 3 || controls % 3 == 2) return false;
+        const unsigned bits = get32(src);
+        if (bits > max_tile * 7) return false;
+        src += 4;
+        const unsigned bytes = (bits + 7) / 8;
+        if (bytes > unsigned(endp - src)) return false;
+        if ((bits & 7) && (endp[-1] >> (bits & 7))) return false;
+        endp -= bytes;
+        sides = {endp, bits};
+    }
+    unsigned tables[4][ans_scale];
+    const unsigned models = slots ? 4 : split ? 2 : 1;
+    for (unsigned model = 0; model < models; ++model) {
+        const unsigned alphabet = slots && model ? 64 : 256;
         const byte *bitmap = src;
         if (split) {
-            if (endp - src < 32) return false;
-            src += 32;
+            if (endp - src < alphabet / 8) return false;
+            src += alphabet / 8;
         }
         unsigned total = 0;
-        for (unsigned i = 0; i < 256; ++i) {
+        for (unsigned i = 0; i < alphabet; ++i) {
             unsigned f = 0;
             if (!split || (bitmap[i / 8] & (1u << (i % 8)))) {
                 if (!varint(src, endp, f) || f > ans_scale - total || (split && !f))
@@ -159,51 +219,73 @@ static bool decode_entropy(const byte *src, unsigned packed, byte *out, unsigned
         src += count;
     }
     if (src != endp) return false;
-    const bool ok = split ? decode_lanes<true>(lanes, tables, out, expected, literals)
-                          : decode_lanes<false>(lanes, tables, out, expected, literals);
+    const bool ok = slots ? decode_lanes<4>(lanes, tables, out, expected, literals)
+                  : split ? decode_lanes<2>(lanes, tables, out, expected, literals)
+                          : decode_lanes<1>(lanes, tables, out, expected, literals);
     if (!ok) return false;
     decoded = expected;
     return true;
 }
 
-static fg_status decode(const byte *src, byte *dst, const Record &info, unsigned history) {
+struct ignore_literals {
+    void literals(const byte *, unsigned, unsigned, unsigned) const {}
+    void record_end(bool, bool) const {}
+    void control(unsigned, unsigned) const {}
+    void matched(unsigned) const {}
+};
+
+template<typename Observer = ignore_literals>
+static fg_status decode(const byte *src, byte *dst, const Record &info, unsigned history,
+                        Observer observer = {}) {
     const unsigned raw = info.raw;
     unsigned packed = info.packed;
     unsigned split_literals = 0;
     byte decoded[max_tile];
+    SideReader sides;
     if (info.entropy) {
         unsigned count = raw;
-        if (!decode_entropy(src, packed, decoded, count, info.split, split_literals)) return FG_BAD_DATA;
+        if (!decode_entropy(src, packed, decoded, count, info, split_literals, sides)) return FG_BAD_DATA;
         src = decoded;
         packed = count;
     }
     if (packed == raw) {
         std::memcpy(dst, src, raw);
+        observer.literals(dst, 0, raw, history);
     } else {
         const byte *endp = src + packed;
         const byte *control = endp;
         const byte *literal_end = info.split ? src + split_literals : endp;
         const auto count = [&](unsigned &val, unsigned limit) {
+            if (info.slots) return control != literal_end && sides.field(*--control, limit, val);
             if (info.split) return varint(control, literal_end, val, limit, true);
             return varint(src, endp, val, limit);
         };
         unsigned out = 0, previous_distance = 0;
+        recent_distances recent;
+        const unsigned code_limit = info.history_limit + (info.repeat_list ? 2 : 0);
         while (out < raw) {
             unsigned literals;
             if (!count(literals, max_tile) || literals > raw - out ||
                 literals > unsigned(literal_end - src)) return FG_BAD_DATA;
+            observer.control(0, literals);
             std::memcpy(dst + out, src, literals);
+            observer.literals(dst, out, literals, history);
             out += literals;
             src += literals;
             if (out == raw) break;
 
             unsigned length, distance;
-            if (!count(length, max_tile) || !count(distance, group_size)) return FG_BAD_DATA;
-            if (distance == 0 && info.repeats) distance = previous_distance;
+            if (!count(length, max_tile) || !count(distance, code_limit)) return FG_BAD_DATA;
+            observer.control(1, length);
+            observer.control(2, distance);
+            if (info.repeat_list) distance = recent.resolve(distance);
+            else if (distance == 0 && info.repeats) distance = previous_distance;
             if (distance == 0 || distance > history + out || length + 4 > raw - out)
                 return FG_BAD_DATA;
+            observer.matched(distance);
             length += 4;
-            previous_distance = distance;
+            if (info.repeat_list) recent.use(distance);
+            else previous_distance = distance;
             const byte *match = dst + out - distance;
             if (distance >= length) {
                 std::memcpy(dst + out, match, length);
@@ -215,9 +297,12 @@ static fg_status decode(const byte *src, byte *dst, const Record &info, unsigned
             }
             out += length;
         }
-        if (src != literal_end || (info.split && control != literal_end)) return FG_BAD_DATA;
+        if (src != literal_end || (info.split && control != literal_end) || sides.remaining)
+            return FG_BAD_DATA;
     }
-    return adler32(dst, raw) == info.checksum ? FG_OK : FG_BAD_DATA;
+    if (adler32(dst, raw) != info.checksum) return FG_BAD_DATA;
+    observer.record_end(info.entropy, info.split);
+    return FG_OK;
 }
 
 static fg_status fill(fg_read_fn reader, void *user, byte *buf, size_t size, size_t &read) {
@@ -232,6 +317,66 @@ static fg_status fill(fg_read_fn reader, void *user, byte *buf, size_t size, siz
     }
     return FG_OK;
 }
+
+#ifdef FG_CUDA
+constexpr unsigned stream_capacity = batch + (batch / min_tile) * record;
+
+struct StreamBuffer {
+    std::unique_ptr<byte[]> input{new (std::nothrow) byte[batch]};
+    std::unique_ptr<byte[]> output{new (std::nothrow) byte[stream_capacity]};
+    size_t size = 0;
+    unsigned packed = 0;
+    fg_status status = FG_OK;
+
+    bool ready() const { return input && output; }
+};
+
+class StreamWorker {
+    fg_encoder *encoder;
+    std::mutex mutex;
+    std::condition_variable changed;
+    StreamBuffer *pending = nullptr;
+    bool closing = false;
+    std::thread worker;
+
+    void run() {
+        std::unique_lock<std::mutex> lock(mutex);
+        for (;;) {
+            changed.wait(lock, [&] { return pending || closing; });
+            auto *job = pending;
+            if (!job) return;
+            lock.unlock();
+            job->status = gpu_compress(encoder, job->input.get(), unsigned(job->size),
+                                       job->output.get(), stream_capacity, &job->packed);
+            lock.lock();
+            pending = nullptr;
+            changed.notify_one();
+        }
+    }
+
+public:
+    explicit StreamWorker(fg_encoder *context) : encoder(context), worker([this] { run(); }) {}
+    ~StreamWorker() {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            closing = true;
+            changed.notify_one();
+        }
+        worker.join();
+    }
+
+    void submit(StreamBuffer &job) {
+        std::lock_guard<std::mutex> lock(mutex);
+        pending = &job;
+        changed.notify_one();
+    }
+
+    void wait() {
+        std::unique_lock<std::mutex> lock(mutex);
+        changed.wait(lock, [&] { return pending == nullptr; });
+    }
+};
+#endif
 }
 
 using namespace fg;
@@ -305,7 +450,9 @@ fg_status fg_compress(fg_encoder *encoder, const void *src, size_t size,
 #endif
 }
 
-fg_status fg_decompress(const void *src, size_t size, void *dst, size_t capacity, size_t *written) {
+template<typename Observer>
+static fg_status decompress_buffer(const void *src, size_t size, void *dst, size_t capacity,
+                                   size_t *written, Observer observer) {
     if (!written) return FG_INVALID_ARGUMENT;
     *written = 0;
     if ((!src && size) || (!dst && capacity)) return FG_INVALID_ARGUMENT;
@@ -331,7 +478,7 @@ fg_status fg_decompress(const void *src, size_t size, void *dst, size_t capacity
         }
         if (info.raw > capacity - offset) return FG_NO_SPACE;
         if (!info.linked) history = 0;
-        status = decode(input, output + offset, info, history);
+        status = decode(input, output + offset, info, history, observer);
         if (status != FG_OK) return status;
         offset += info.raw;
         history += info.raw;
@@ -341,27 +488,60 @@ fg_status fg_decompress(const void *src, size_t size, void *dst, size_t capacity
     return FG_BAD_DATA;
 }
 
+fg_status fg_decompress(const void *src, size_t size, void *dst, size_t capacity, size_t *written) {
+    return decompress_buffer(src, size, dst, capacity, written, ignore_literals{});
+}
+
+#ifdef FG_BENCHMARK
+fg_status fg::decompress_observed(const void *src, size_t size, void *dst, size_t capacity,
+                                   size_t *written, literal_observer observer) {
+    return decompress_buffer(src, size, dst, capacity, written, observer);
+}
+#endif
+
 fg_status fg_compress_stream(fg_encoder *encoder, fg_read_fn reader, fg_write_fn writer, void *user) {
     if (!encoder || !reader || !writer) return FG_INVALID_ARGUMENT;
 #ifndef FG_CUDA
     return FG_UNSUPPORTED;
 #else
-    constexpr auto capacity = batch + (batch / min_tile) * record;
-    std::unique_ptr<byte[]> input(new (std::nothrow) byte[batch]);
-    std::unique_ptr<byte[]> output(new (std::nothrow) byte[capacity]);
-    if (!input || !output) return FG_NO_MEMORY;
+    StreamBuffer first;
+    if (!first.ready()) return FG_NO_MEMORY;
     auto status = writer(user, magic, sizeof(magic));
-    while (status == FG_OK) {
-        size_t size;
-        status = fill(reader, user, input.get(), batch, size);
-        if (status != FG_OK) return status;
-        if (!size) return writer(user, end, record);
-        unsigned count = 0;
-        status = gpu_compress(encoder, input.get(), unsigned(size), output.get(), capacity, &count);
-        if (status != FG_OK) return status;
-        status = writer(user, output.get(), count);
+    if (status != FG_OK) return status;
+    status = fill(reader, user, first.input.get(), batch, first.size);
+    if (status != FG_OK) return status;
+    if (first.size < batch) {
+        if (first.size) {
+            status = gpu_compress(encoder, first.input.get(), unsigned(first.size),
+                                  first.output.get(), stream_capacity, &first.packed);
+            if (status == FG_OK) status = writer(user, first.output.get(), first.packed);
+        }
+        return status == FG_OK ? writer(user, end, record) : status;
     }
-    return status;
+
+    StreamBuffer second;
+    if (!second.ready()) return FG_NO_MEMORY;
+    auto *current = &first, *ahead = &second;
+    try {
+        StreamWorker worker(encoder);
+        worker.submit(*current);
+        for (;;) {
+            ahead->size = 0;
+            if (current->size == batch) {
+                status = fill(reader, user, ahead->input.get(), batch, ahead->size);
+                if (status != FG_OK) return status;
+            }
+            worker.wait();
+            if (current->status != FG_OK) return current->status;
+            if (ahead->size) worker.submit(*ahead);
+            status = writer(user, current->output.get(), current->packed);
+            if (status != FG_OK) return status;
+            if (!ahead->size) return writer(user, end, record);
+            std::swap(current, ahead);
+        }
+    } catch (const std::system_error &) {
+        return FG_NO_MEMORY;
+    }
 #endif
 }
 
@@ -375,7 +555,7 @@ fg_status fg_decompress_stream(fg_read_fn reader, fg_write_fn writer, void *user
     status = read_magic(header);
     if (status != FG_OK) return status;
     const unsigned version = header[4];
-    const unsigned capacity = version >= 3 ? group_size : max_tile;
+    const unsigned capacity = version >= 5 ? group_size : version >= 3 ? legacy_group_size : max_tile;
     std::unique_ptr<byte[]> output(new (std::nothrow) byte[capacity]);
     if (!output) return FG_NO_MEMORY;
     unsigned history = 0;
