@@ -5,6 +5,7 @@ Fulgur is an experimental CUDA lossless compressor with a portable CPU decoder, 
 - **Fast** uses independent 8 KiB LZ records.
 - **Balanced** uses 16 KiB records with byte rANS.
 - **High** adds linked history, repeat distances, and separate rANS models for literals and match fields.
+- **Max-ratio** uses FBW v53, with GPU block sorting or adaptive LZ selected per member. It requires the optional encoder build.
 
 ## Build on Windows
 
@@ -27,9 +28,24 @@ build-ninja/fulgur.exe --help
 
 File output is staged beside its destination and published on success. Existing output requires `-f`. Standard input uses `-` and standard output uses `-c`. When piping with older PowerShell versions, use a binary-safe process runner for the pipe.
 
+### Optional max-ratio encoder
+
+Build a CUDA-enabled libbsc using the version in the [third-party notices](licenses/third-party.md). Supply the library and its libcubwt header in an isolated include directory. This keeps the upstream file named `version` outside the C++ standard header search path.
+
+```powershell
+$headerDir = (New-Item -ItemType Directory -Force out/cubwt-headers).FullName
+Copy-Item -LiteralPath tools/libbsc/libbsc/bwt/libcubwt/libcubwt.cuh -Destination $headerDir
+cmake -S . -B build-bwt-ninja -G Ninja "-DCMAKE_CUDA_COMPILER=$env:CUDA_PATH/bin/nvcc.exe" -DCMAKE_CUDA_RUNTIME_LIBRARY=Shared -DCMAKE_BUILD_TYPE=Release -DFULGUR_BWT=ON -DFULGUR_LIBCUBWT_INCLUDE_DIR="$headerDir" -DFULGUR_LIBBSC_LIBRARY="$PWD/build-bsc-ninja/libbsc.lib"
+cmake --build build-bwt-ninja
+ctest --test-dir build-bwt-ninja --output-on-failure
+build-bwt-ninja/fulgur.exe -l max-ratio -o input-max.fg input.bin
+```
+
+`FG_MAX_RATIO` returns `FG_UNSUPPORTED` in builds with the optional encoder disabled. Each FBW member consumes at most 64 MiB of input. Each context reuses its GPU and host workspaces. The CUDA-free build can decode its output.
+
 ## Library
 
-Include [fulgur.h](include/fulgur.h) and link the `libfulgur` CMake target. Create one `fg_encoder` per concurrent compression operation and reuse it across requests. `fg_compress_bound` sizes an output buffer and returns zero if the bound overflows. The buffer decoder accepts caller-provided storage. The stream decoder uses bounded record storage and callbacks for arbitrarily long streams. Decode is synchronous, requires no context, and can run concurrently on independent buffers.
+Include [fulgur.h](include/fulgur.h) and link the `libfulgur` CMake target. Create one `fg_encoder` per concurrent compression operation and reuse it across requests. `fg_compress_bound` sizes an output buffer and returns zero if the bound overflows. The buffer decoder accepts caller-provided storage. The stream decoder uses bounded record storage and callbacks for arbitrarily long streams. Decode is synchronous, requires no context, and can run concurrently on independent buffers. Both decode APIs and the CLI recognize FBW v51 and v53 archives. The default build writes FULG v7.
 
 For manual linking and use outside the source tree, run `cmake --install build-ninja --prefix out/fulgur`. The install contains the header, library, executable, and BSD license. Integrators distributing CUDA builds should document the runtime dependencies of their selected toolkit and build.
 

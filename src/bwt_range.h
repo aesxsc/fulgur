@@ -185,46 +185,53 @@ BWT_BOTH unsigned fixed(Coder &coder, unsigned value, unsigned bits) {
 // byte's own previous magnitude bucket, and a tile-wide trend prior keyed on
 // the previous value's magnitude bucket. The mantissa probabilities remain
 // shared by the top three bits of the byte.
-template <typename Coder>
+template <bool Learned = true, typename Coder>
 BWT_BOTH unsigned integer(Coder &coder, unsigned value, unsigned limit, std::uint16_t *local,
                           std::uint16_t *prior, std::uint16_t *trend, std::uint16_t *tail,
                           Byte &history, Byte &trend_state, std::int32_t (*mix)[3],
                           std::uint16_t *chain) {
-    constexpr std::int32_t half_probability = std::int32_t(total_probability / 2);
-    constexpr std::int32_t mix_min = -(1 << 15);
-    constexpr std::int32_t mix_max = 1 << 17;
-    constexpr std::uint32_t dot_bias = 1u << 30;
-    constexpr std::uint32_t dot_round = dot_bias + (1u << 15);
-    constexpr std::int32_t dot_unbias = std::int32_t(dot_bias >> 16) - half_probability;
-    constexpr std::uint32_t prod_bias = 1u << 27;
-    constexpr std::uint32_t prod_round = prod_bias + (1u << (mix_shift - 1));
-    constexpr std::int32_t prod_unbias = std::int32_t(prod_bias >> mix_shift);
     unsigned exp = 0;
     while (2u << exp <= limit) {
-        const std::int32_t d[3] = {std::int32_t(local[exp]) - half_probability,
-                                   std::int32_t(prior[exp]) - half_probability,
-                                   std::int32_t(trend[exp]) - half_probability};
-        std::int32_t *w = mix[exp];
-        const std::int32_t dot = w[0] * d[0] + w[1] * d[1] + w[2] * d[2];
-        const std::int32_t mixed =
-            std::int32_t((static_cast<std::uint32_t>(dot) + dot_round) >> 16) - dot_unbias;
-        // The range coder renormalizes by one byte per step.
-        const unsigned probability = mixed < 32 ? 32u : mixed > 4064 ? 4064u : unsigned(mixed);
-        const unsigned digit = transfer(coder, (2u << exp) <= value, probability);
-        const std::int32_t pred = mixed < 0 ? 0
-            : mixed > std::int32_t(total_probability) ? std::int32_t(total_probability) : mixed;
-        const std::int32_t err = std::int32_t((1u - digit) << 12) - pred;
-        const std::int32_t sum_d = d[0] + d[1] + d[2];
-        for (unsigned i = 0; i < 3; ++i) {
-            const std::int32_t feature = 4 * d[i] - sum_d;
-            const std::int32_t product = feature * err;
-            const std::int32_t delta =
-                std::int32_t((static_cast<std::uint32_t>(product) + prod_round) >> mix_shift) -
-                prod_unbias;
-            std::int32_t updated = w[i] + delta;
-            if (updated > mix_max) updated = mix_max;
-            else if (updated < mix_min) updated = mix_min;
-            w[i] = updated;
+        unsigned digit;
+        if constexpr (Learned) {
+            constexpr std::int32_t half_probability = std::int32_t(total_probability / 2);
+            constexpr std::int32_t mix_min = -(1 << 15);
+            constexpr std::int32_t mix_max = 1 << 17;
+            constexpr std::uint32_t dot_bias = 1u << 30;
+            constexpr std::uint32_t dot_round = dot_bias + (1u << 15);
+            constexpr std::int32_t dot_unbias = std::int32_t(dot_bias >> 16) - half_probability;
+            constexpr std::uint32_t prod_bias = 1u << 27;
+            constexpr std::uint32_t prod_round = prod_bias + (1u << (mix_shift - 1));
+            constexpr std::int32_t prod_unbias = std::int32_t(prod_bias >> mix_shift);
+            const std::int32_t d[3] = {std::int32_t(local[exp]) - half_probability,
+                                       std::int32_t(prior[exp]) - half_probability,
+                                       std::int32_t(trend[exp]) - half_probability};
+            std::int32_t *w = mix[exp];
+            const std::int32_t dot = w[0] * d[0] + w[1] * d[1] + w[2] * d[2];
+            const std::int32_t mixed =
+                std::int32_t((static_cast<std::uint32_t>(dot) + dot_round) >> 16) - dot_unbias;
+            // The range coder renormalizes by one byte per step.
+            const unsigned probability = mixed < 32 ? 32u : mixed > 4064 ? 4064u : unsigned(mixed);
+            digit = transfer(coder, (2u << exp) <= value, probability);
+            const std::int32_t pred = mixed < 0 ? 0
+                : mixed > std::int32_t(total_probability) ? std::int32_t(total_probability) : mixed;
+            const std::int32_t err = std::int32_t((1u - digit) << 12) - pred;
+            const std::int32_t sum_d = d[0] + d[1] + d[2];
+            for (unsigned i = 0; i < 3; ++i) {
+                const std::int32_t feature = 4 * d[i] - sum_d;
+                const std::int32_t product = feature * err;
+                const std::int32_t delta =
+                    std::int32_t((static_cast<std::uint32_t>(product) + prod_round) >> mix_shift) -
+                    prod_unbias;
+                std::int32_t updated = w[i] + delta;
+                if (updated > mix_max) updated = mix_max;
+                else if (updated < mix_min) updated = mix_min;
+                w[i] = updated;
+            }
+        } else {
+            const unsigned mixed = (2u * local[exp] + prior[exp] + trend[exp] + 2u) / 4;
+            const unsigned probability = mixed < 32 ? 32 : mixed > 4064 ? 4064 : mixed;
+            digit = transfer(coder, (2u << exp) <= value, probability);
         }
         train(local[exp], digit, 4);
         train(prior[exp], digit, 5);
@@ -269,7 +276,7 @@ BWT_BOTH inline unsigned reverse_runs(const Byte *input, unsigned size, Byte *ra
     return live;
 }
 
-template<bool Ranks>
+template<bool Ranks, bool Learned = true>
 BWT_BOTH unsigned encode_field(const Byte *input, unsigned size, Byte *output, unsigned capacity,
                                const Byte *ranks, TileModel &model,
                                const Byte *initial, unsigned live) {
@@ -288,13 +295,13 @@ BWT_BOTH unsigned encode_field(const Byte *input, unsigned size, Byte *output, u
             train(model.retire, rank == 0, 6);
             auto &history = model.rank_history[byte];
             if (rank)
-                integer(writer, rank, live - 1, model.ranks[byte], model.rank_prior[history],
+                integer<Learned>(writer, rank, live - 1, model.ranks[byte], model.rank_prior[history],
                         model.rank_trend[model.rank_trend_state], model.rank_tail[group], history,
                         model.rank_trend_state, model.rank_mix[group], model.rank_chain[byte]);
         } else {
             const unsigned limit = size - at - live + unsigned(!rank);
             auto &history = model.run_history[byte];
-            integer(writer, end - at, limit, model.runs[byte], model.run_prior[history],
+            integer<Learned>(writer, end - at, limit, model.runs[byte], model.run_prior[history],
                     model.run_trend[model.run_trend_state], model.run_tail[group], history,
                     model.run_trend_state, model.run_mix[group], model.run_chain[byte]);
         }
@@ -305,6 +312,7 @@ BWT_BOTH unsigned encode_field(const Byte *input, unsigned size, Byte *output, u
     return used < capacity ? used : capacity;
 }
 
+template <bool Learned = true>
 inline bool decode_tile(const Byte *input, unsigned size, Byte *output, unsigned raw) {
     if (size < 14) return false;
     const unsigned rank_size = unsigned(input[0]) | unsigned(input[1]) << 8 |
@@ -331,7 +339,7 @@ inline bool decode_tile(const Byte *input, unsigned size, Byte *output, unsigned
         train(model.retire, retire, 6);
         auto &rank_history = model.rank_history[byte];
         const unsigned rank = retire ? 0
-            : integer(reader, 0, live - 1, model.ranks[byte], model.rank_prior[rank_history],
+            : integer<Learned>(reader, 0, live - 1, model.ranks[byte], model.rank_prior[rank_history],
                       model.rank_trend[model.rank_trend_state], model.rank_tail[group],
                       rank_history, model.rank_trend_state, model.rank_mix[group], model.rank_chain[byte]);
         // The other active bytes must still occur. A non-retired byte must
@@ -340,7 +348,7 @@ inline bool decode_tile(const Byte *input, unsigned size, Byte *output, unsigned
         if (raw - at <= future) return false;
         const unsigned limit = raw - at - future;
         auto &run_history = model.run_history[byte];
-        const unsigned count = integer(runs, 0, limit, model.runs[byte],
+        const unsigned count = integer<Learned>(runs, 0, limit, model.runs[byte],
                                        model.run_prior[run_history],
                                        model.run_trend[model.run_trend_state],
                                        model.run_tail[group], run_history,

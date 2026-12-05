@@ -66,6 +66,18 @@ def main():
         size, speed, decode = measure(rows.values())
         print(f"| {codec} | {size:,} | {speed:.1f} | {decode:.1f} |")
 
+    memory_rows = [row for rows in trials.values() for row in rows
+                   if "compress_peak_working_set" in row]
+    if memory_rows:
+        print("\n| Configuration | Peak encode working set MiB | Peak decode working set MiB |")
+        print("|---|---:|---:|")
+        for codec in data:
+            measured = [row for row in memory_rows if row["codec"] == codec]
+            if measured:
+                encode = max(row["compress_peak_working_set"] for row in measured) / (1 << 20)
+                decode = max(row["decompress_peak_working_set"] for row in measured) / (1 << 20)
+                print(f"| {codec} | {encode:.1f} | {decode:.1f} |")
+
     for competitor in primary:
         print(f"\n## Against {competitor}\n")
         print("Cells show percentage change in stored bytes and throughput. A strict win requires "

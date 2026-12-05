@@ -26,9 +26,15 @@ def main():
     decoders.add_argument("--decoder", type=Path, help="verify both archives with this CPU-only Fulgur CLI")
     decoders.add_argument("--bwt-decoder", type=Path,
                         help="use --encode for both BWT binaries and this shared CPU decoder")
+    parser.add_argument("--candidate-bwt-decoder", type=Path,
+                        help="use a separate CPU BWT decoder for the candidate tile configuration")
+    parser.add_argument("--candidate-preset",
+                        help="use the Fulgur CLI and this preset for the candidate")
     parser.add_argument("--zstd-baseline", choices=["-T0", "-T32"],
                         help="use Zstandard level 3 with checksum and this thread setting for baseline")
     args = parser.parse_args()
+    if args.candidate_bwt_decoder and (not args.bwt_decoder or not args.allow_different_archives):
+        parser.error("a separate BWT decoder requires --bwt-decoder and --allow-different-archives")
     if args.zstd_baseline and (args.bwt_decoder or not args.allow_different_archives):
         parser.error("Zstandard comparison requires --allow-different-archives and a Fulgur candidate")
     root = Path.cwd()
@@ -44,8 +50,14 @@ def main():
     report = dict(manifest_sha256=sha256(manifest), repetitions_of_corpus=4,
                   flags=["--encode"] if args.bwt_decoder else ["-q", "-l", "high"],
                   binaries={name: sha256(path) for name, path in binaries.items()}, trials=[])
+    if args.candidate_preset:
+        report["candidate_flags"] = ["-q", "-l", args.candidate_preset]
     if decoder:
         report["binaries"]["decoder"] = sha256(decoder)
+    candidate_decoder = args.candidate_bwt_decoder
+    if candidate_decoder:
+        candidate_decoder = candidate_decoder.resolve()
+        report["binaries"]["candidate_decoder"] = sha256(candidate_decoder)
     if args.zstd_baseline:
         report["baseline_flags"] = ["-q", "-3", "--check", args.zstd_baseline]
     with tempfile.TemporaryDirectory(dir=root / "data") as directory:
@@ -62,14 +74,19 @@ def main():
         for repeat in range(3):
             order = list(binaries.items())
             for name, binary in order if repeat % 2 == 0 else reversed(order):
+                flags = report.get(f"{name}_flags", report["flags"])
                 if args.zstd_baseline and name == "baseline":
-                    encode, _ = run([binary, *report["baseline_flags"], "-o", packed, input_path])
+                    encode, _ = run([binary, *flags, "-o", packed, input_path])
                     decode, _ = run([binary, "-q", "-d", "-o", restored, packed])
                 elif args.bwt_decoder:
-                    encode, _ = run([binary, "--encode", input_path, packed])
-                    decode, _ = run([decoder, "--decode", packed, restored])
+                    if flags == ["--encode"]:
+                        encode, _ = run([binary, *flags, input_path, packed])
+                    else:
+                        encode, _ = run([binary, *flags, "-o", packed, input_path])
+                    selected_decoder = candidate_decoder if name == "candidate" and candidate_decoder else decoder
+                    decode, _ = run([selected_decoder, "--decode", packed, restored])
                 else:
-                    encode, _ = run([binary, *report["flags"], "-o", packed, input_path])
+                    encode, _ = run([binary, *flags, "-o", packed, input_path])
                     decode, _ = run([decoder or binary, "-q", "-d", "-o", restored, packed])
                 if not same_bytes(input_path, restored):
                     raise RuntimeError(f"Decompression mismatch: {name}")

@@ -408,11 +408,14 @@ static fg_status fill(fg_read_fn reader, void *user, byte *buf, size_t size, siz
 }
 
 #ifdef FG_CUDA
-constexpr unsigned stream_capacity = batch + (batch / min_tile) * record;
-
 struct StreamBuffer {
-    std::unique_ptr<byte[]> input{new (std::nothrow) byte[batch]};
-    std::unique_ptr<byte[]> output{new (std::nothrow) byte[stream_capacity]};
+    explicit StreamBuffer(unsigned chunk)
+        : capacity(chunk + (chunk / min_tile) * record), input(new (std::nothrow) byte[chunk]),
+          output(new (std::nothrow) byte[capacity]) {}
+
+    const unsigned capacity;
+    std::unique_ptr<byte[]> input;
+    std::unique_ptr<byte[]> output;
     size_t size = 0;
     unsigned packed = 0;
     fg_status status = FG_OK;
@@ -436,7 +439,7 @@ class StreamWorker {
             if (!job) return;
             lock.unlock();
             job->status = gpu_compress(encoder, job->input.get(), unsigned(job->size),
-                                       job->output.get(), stream_capacity, &job->packed);
+                                       job->output.get(), job->capacity, &job->packed);
             lock.lock();
             pending = nullptr;
             changed.notify_one();
@@ -487,7 +490,8 @@ const char *fg_status_string(fg_status status) {
 fg_status fg_encoder_create(fg_encoder **encoder, fg_preset preset, int device) {
     if (!encoder) return FG_INVALID_ARGUMENT;
     *encoder = nullptr;
-    if ((preset != FG_FAST && preset != FG_BALANCED && preset != FG_HIGH) || device < -1)
+    if ((preset != FG_FAST && preset != FG_BALANCED && preset != FG_HIGH &&
+         preset != FG_MAX_RATIO) || device < -1)
         return FG_INVALID_ARGUMENT;
 #ifdef FG_CUDA
     return gpu_create(encoder, preset, device);
@@ -518,23 +522,28 @@ fg_status fg_compress(fg_encoder *encoder, const void *src, size_t size,
 #ifndef FG_CUDA
     return FG_UNSUPPORTED;
 #else
-    if (capacity < sizeof(magic) + record) return FG_NO_SPACE;
+    const bool fbw = gpu_is_fbw(encoder);
+    const auto *header = fbw ? fbw_magic : magic;
+    const size_t header_size = fbw ? sizeof(fbw_magic) : sizeof(magic);
+    const size_t end_size = fbw ? 4 : record;
+    const unsigned chunk_size = fbw ? fbw_block_size : batch;
+    if (capacity < header_size + end_size) return FG_NO_SPACE;
     auto *output = static_cast<byte *>(dst);
     auto *input = static_cast<const byte *>(src);
-    std::memcpy(output, magic, sizeof(magic));
-    size_t offset = sizeof(magic);
+    std::memcpy(output, header, header_size);
+    size_t offset = header_size;
     while (size) {
-        const auto chunk = unsigned(std::min<size_t>(size, batch));
+        const auto chunk = unsigned(std::min<size_t>(size, chunk_size));
         unsigned count = 0;
         const auto status = gpu_compress(encoder, input, chunk, output + offset,
-                                         capacity - record - offset, &count);
+                                         capacity - end_size - offset, &count);
         if (status != FG_OK) return status;
         offset += count;
         input += chunk;
         size -= chunk;
     }
-    std::memcpy(output + offset, end, record);
-    *written = offset + record;
+    std::memcpy(output + offset, end, end_size);
+    *written = offset + end_size;
     return FG_OK;
 #endif
 }
@@ -595,22 +604,27 @@ fg_status fg_compress_stream(fg_encoder *encoder, fg_read_fn reader, fg_write_fn
 #ifndef FG_CUDA
     return FG_UNSUPPORTED;
 #else
-    StreamBuffer first;
+    const bool fbw = gpu_is_fbw(encoder);
+    const auto *header = fbw ? fbw_magic : magic;
+    const size_t header_size = fbw ? sizeof(fbw_magic) : sizeof(magic);
+    const size_t end_size = fbw ? 4 : record;
+    const unsigned chunk_size = fbw ? fbw_block_size : batch;
+    StreamBuffer first(chunk_size);
     if (!first.ready()) return FG_NO_MEMORY;
-    auto status = writer(user, magic, sizeof(magic));
+    auto status = writer(user, header, header_size);
     if (status != FG_OK) return status;
-    status = fill(reader, user, first.input.get(), batch, first.size);
+    status = fill(reader, user, first.input.get(), chunk_size, first.size);
     if (status != FG_OK) return status;
-    if (first.size < batch) {
+    if (first.size < chunk_size) {
         if (first.size) {
             status = gpu_compress(encoder, first.input.get(), unsigned(first.size),
-                                  first.output.get(), stream_capacity, &first.packed);
+                                  first.output.get(), first.capacity, &first.packed);
             if (status == FG_OK) status = writer(user, first.output.get(), first.packed);
         }
-        return status == FG_OK ? writer(user, end, record) : status;
+        return status == FG_OK ? writer(user, end, end_size) : status;
     }
 
-    StreamBuffer second;
+    StreamBuffer second(chunk_size);
     if (!second.ready()) return FG_NO_MEMORY;
     auto *current = &first, *ahead = &second;
     try {
@@ -622,11 +636,11 @@ fg_status fg_compress_stream(fg_encoder *encoder, fg_read_fn reader, fg_write_fn
         bool checked_peer = false;
         for (;;) {
             ahead->size = 0;
-            if (current->size == batch) {
-                status = fill(reader, user, ahead->input.get(), batch, ahead->size);
+            if (current->size == chunk_size) {
+                status = fill(reader, user, ahead->input.get(), chunk_size, ahead->size);
                 if (status != FG_OK) return status;
             }
-            if (!checked_peer && ahead->size == batch) {
+            if (!fbw && !checked_peer && ahead->size == chunk_size) {
                 checked_peer = true;
                 fg_encoder *context = nullptr;
                 if (gpu_create_peer(&context, *encoder) == FG_OK) {
@@ -641,7 +655,7 @@ fg_status fg_compress_stream(fg_encoder *encoder, fg_read_fn reader, fg_write_fn
             if (ahead->size && ahead_worker == current_worker) ahead_worker->submit(*ahead);
             status = writer(user, current->output.get(), current->packed);
             if (status != FG_OK) return status;
-            if (!ahead->size) return writer(user, end, record);
+            if (!ahead->size) return writer(user, end, end_size);
             std::swap(current, ahead);
             std::swap(current_worker, ahead_worker);
         }

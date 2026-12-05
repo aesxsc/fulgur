@@ -30,6 +30,11 @@ static fg_status write_some(void *ptr, const void *src, size_t size) {
 }
 
 static void decoder() {
+#ifndef FG_TEST_BWT
+    fg_encoder *unavailable = nullptr;
+    CHECK(fg_encoder_create(&unavailable, FG_MAX_RATIO, -1) == FG_UNSUPPORTED);
+    CHECK(unavailable == nullptr);
+#endif
     // Independent handwritten block containing literal 'a' then a length-7 copy at distance one.
     const Bytes valid = {'F','U','L','G',1,0,0,0, 8,0,0,0, 4,0,0,0,
                          9,3,0xac,0x0d, 1,'a',3,1, 0,0,0,0,0,0,0,0,0,0,0,0};
@@ -259,6 +264,27 @@ static void gpu() {
         }
         fg_encoder_destroy(encoder);
     }
+#ifdef FG_TEST_BWT
+    fg_encoder *encoder = nullptr;
+    CHECK(fg_encoder_create(&encoder, FG_MAX_RATIO, -1) == FG_OK);
+    for (unsigned count : {0u, 1u, (1u << 18) - 1, (1u << 18) + 1}) {
+        Bytes input(count);
+        for (auto &byte : input) byte = uint8_t(random() % 8);
+        Bytes archive(fg_compress_bound(count));
+        size_t stored;
+        CHECK(fg_compress(encoder, input.data(), count, archive.data(), archive.size(), &stored) == FG_OK);
+        archive.resize(stored);
+        CHECK(stored >= 10 && archive[0] == 'F' && archive[1] == 'B' && archive[2] == 'W' &&
+              archive[3] == 53 && archive[4] == 18 && archive[5] == 26);
+        IO stream{input, {}};
+        CHECK(fg_compress_stream(encoder, read_some, write_some, &stream) == FG_OK);
+        CHECK(stream.output == archive);
+        IO restored{archive, {}};
+        CHECK(fg_decompress_stream(read_some, write_some, &restored) == FG_OK);
+        CHECK(restored.output == input);
+    }
+    fg_encoder_destroy(encoder);
+#endif
 }
 
 int main(int argc, char **) {

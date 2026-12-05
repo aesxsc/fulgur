@@ -21,10 +21,12 @@ typedef enum fg_status {
     FG_OK, FG_INVALID_ARGUMENT, FG_NO_SPACE, FG_BAD_DATA, FG_UNSUPPORTED,
     FG_NO_MEMORY, FG_GPU_ERROR, FG_IO_ERROR
 } fg_status;
-typedef enum fg_preset { FG_FAST = 1, FG_BALANCED = 2, FG_HIGH = 3 } fg_preset;
+typedef enum fg_preset { FG_FAST = 1, FG_BALANCED = 2, FG_HIGH = 3, FG_MAX_RATIO = 4 } fg_preset;
 
 /* Contexts own their GPU allocations. Use each context from one operation at a
-   time. Device -1 selects the default device. A failed create sets *encoder to NULL. */
+   time. Device -1 selects the default device. FG_MAX_RATIO requires the opt-in
+   FULGUR_BWT build and otherwise returns FG_UNSUPPORTED. A failed create sets
+   *encoder to NULL. */
 FG_API fg_status fg_encoder_create(fg_encoder **encoder, fg_preset preset, int device);
 FG_API void fg_encoder_destroy(fg_encoder *encoder);
 FG_API size_t fg_compress_bound(size_t size);

@@ -22,14 +22,18 @@ def same_bytes(left, right):
         return b.read(1) == b""
 
 
-def run(command, stdout=None):
+def run(command, stdout=None, *, memory=None):
     start = time.perf_counter()
-    result = subprocess.run(command, stdout=stdout or subprocess.PIPE, stderr=subprocess.PIPE)
-    elapsed = time.perf_counter() - start
-    if result.returncode:
-        diagnostics = (result.stderr or result.stdout or b"")[-2000:].decode(errors="replace")
-        raise RuntimeError(f"{command[0]} exited with status {result.returncode}\n{diagnostics}")
-    return elapsed, result.stdout
+    with subprocess.Popen(command, stdout=stdout or subprocess.PIPE, stderr=subprocess.PIPE) as child:
+        output, errors = child.communicate()
+        elapsed = time.perf_counter() - start
+        if child.returncode:
+            diagnostics = (errors or output or b"")[-2000:].decode(errors="replace")
+            raise RuntimeError(f"{command[0]} exited with status {child.returncode}\n{diagnostics}")
+        if memory is not None:
+            from windows_memory import peak_working_set
+            memory.append(peak_working_set(child))
+    return elapsed, output
 
 
 def lzma2_flags(threads):
@@ -46,16 +50,20 @@ def main():
     parser.add_argument("--bwt-encoder", type=Path)
     parser.add_argument("--bwt-decoder", type=Path)
     parser.add_argument("--runs", type=int, default=3)
-    parser.add_argument("--preset", action="append", choices=["fast", "balanced", "high"])
+    parser.add_argument("--preset", action="append", choices=["fast", "balanced", "high", "max-ratio"])
     parser.add_argument("--corpus", choices=["dev", "validation", "validation-supplement"], default="dev")
     parser.add_argument("--cpu-configuration", action="append",
                         choices=["zstd3-single", "zstd3-t1", "zstd3-auto", "zstd3-t32",
                                  "lzma2-1", "lzma2-on", "lzma2-32",
                                  "lzma2-chunk32m", "lzma2-chunk64m"])
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--windows-peak-ram", action="store_true",
+                        help="record each process's peak working set outside the timing boundary")
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("--runs must be positive")
+    if args.windows_peak_ram and os.name != "nt":
+        parser.error("--windows-peak-ram requires Windows")
     zstd = ROOT / "tools/zstd/zstd-v1.6.0-win64/zstd.exe"
     zip7 = ROOT / "tools/7zip/x64/7za.exe"
     lz4 = None
@@ -119,6 +127,8 @@ def main():
         settings["configurations"]["bwt-hybrid"]["decoder"] = dict(
             executable=bwt_decoder.name, flags=["--decode"],
             sha256=hashlib.sha256(bwt_decoder.read_bytes()).hexdigest())
+    if args.windows_peak_ram:
+        settings["windows_peak_ram"] = True
     os.makedirs(args.output.parent, exist_ok=True)
     partial = args.output.with_suffix(".partial.json")
     pending = args.output.with_suffix(".pending.json")
@@ -154,34 +164,38 @@ def main():
                         command = [tool, "e", source, packed, *flags]
                     elif label == "bwt-hybrid":
                         command = [tool, *flags, source, packed]
+                    memory = [] if args.windows_peak_ram else None
                     if tool == libdeflate:
                         with packed.open("wb") as output:
-                            compress, _ = run([tool, *flags, source], output)
+                            compress, _ = run([tool, *flags, source], output, memory=memory)
                     else:
-                        compress, _ = run(command)
+                        compress, _ = run(command, memory=memory)
                     observed = None
                     if tool == zip7:
                         _, listing = run([tool, "l", "-slt", packed])
                         observed = re.findall(r"^Method = (.*)$", listing.decode(errors="replace"), re.M)
                         with decoded.open("wb") as output:
-                            decompress, _ = run([tool, "x", "-so", "-bb0", packed], output)
+                            decompress, _ = run([tool, "x", "-so", "-bb0", packed], output, memory=memory)
                     elif tool == lz4:
-                        decompress, _ = run([tool, "-q", "-d", packed, decoded])
+                        decompress, _ = run([tool, "-q", "-d", packed, decoded], memory=memory)
                     elif args.suite == "block-sort":
-                        decompress, _ = run([tool, "d", packed, decoded])
+                        decompress, _ = run([tool, "d", packed, decoded], memory=memory)
                     elif label == "bwt-hybrid":
-                        decompress, _ = run([bwt_decoder, "--decode", packed, decoded])
+                        decompress, _ = run([bwt_decoder, "--decode", packed, decoded], memory=memory)
                     elif tool == libdeflate:
                         with decoded.open("wb") as output:
-                            decompress, _ = run([tool, "-d", "-c", packed], output)
+                            decompress, _ = run([tool, "-d", "-c", packed], output, memory=memory)
                     else:
-                        decompress, _ = run([tool, "-q", "-d", "-o", decoded, packed])
+                        decompress, _ = run([tool, "-q", "-d", "-o", decoded, packed], memory=memory)
                     if not same_bytes(source, decoded):
                         raise RuntimeError(f"Round trip failed: {label} {name}")
-                    trials.append(dict(file=name, category=row["category"], codec=label,
-                                       input=row["bytes"], output=packed.stat().st_size,
-                                       compress_s=compress, decompress_s=decompress,
-                                       settings=observed, repeat=repeat))
+                    trial = dict(file=name, category=row["category"], codec=label,
+                                 input=row["bytes"], output=packed.stat().st_size,
+                                 compress_s=compress, decompress_s=decompress,
+                                 settings=observed, repeat=repeat)
+                    if memory is not None:
+                        trial["compress_peak_working_set"], trial["decompress_peak_working_set"] = memory
+                    trials.append(trial)
                     packed.unlink()
                     decoded.unlink()
                     pending.write_text(json.dumps(dict(settings=settings, trials=trials)),

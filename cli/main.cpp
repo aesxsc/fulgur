@@ -97,7 +97,8 @@ const char help[] =
     "  -d, --decompress  Decode to a file or stdout\n"
     "  -c, --stdout      Write binary output to stdout (one input)\n"
     "  -o PATH           Write to PATH (one input). Use - for stdout\n"
-    "  -l fast|balanced|high  Select GPU encoder preset (default: fast)\n"
+    "  -l fast|balanced|high|max-ratio\n"
+    "                   Select GPU preset (max-ratio requires an optional build)\n"
     "  --device INDEX    Select CUDA device (default: 0)\n"
     "  -f, --force       Replace an existing output file\n"
     "  -q, --quiet       Suppress verbose reporting\n"
@@ -202,7 +203,8 @@ int run(const std::vector<std::string> &args) {
             if (args[i] == "fast") opt.preset = FG_FAST;
             else if (args[i] == "balanced") opt.preset = FG_BALANCED;
             else if (args[i] == "high") opt.preset = FG_HIGH;
-            else return usage_error("preset must be fast, balanced, or high");
+            else if (args[i] == "max-ratio") opt.preset = FG_MAX_RATIO;
+            else return usage_error("preset must be fast, balanced, high, or max-ratio");
         } else if (a == "--device") {
             if (++i == args.size()) return usage_error("missing device index");
             const char *last = args[i].data() + args[i].size();

@@ -29,6 +29,9 @@ struct fg_encoder {
     void *scan = nullptr, *sort = nullptr;
     size_t scan_size = 0, sort_size = 0;
     unsigned tiles = 0;
+#ifdef FG_BWT
+    fbw::Encoder *hybrid = nullptr;
+#endif
 #ifdef FG_BENCHMARK
     gpu_metrics *metrics = nullptr;
     cudaEvent_t marks[timing_points]{};
@@ -926,7 +929,14 @@ fg_status status(cudaError_t err) {
 }
 }
 
+bool fg::gpu_is_fbw(const fg_encoder *encoder) {
+    return encoder->preset == FG_MAX_RATIO;
+}
+
 fg_status fg::gpu_create(fg_encoder **encoder, fg_preset preset, int device) {
+#ifndef FG_BWT
+    if (preset == FG_MAX_RATIO) return FG_UNSUPPORTED;
+#endif
     if (device == -1) device = 0;
     auto result = cudaSetDevice(device);
     if (result != cudaSuccess) return status(result);
@@ -939,6 +949,15 @@ fg_status fg::gpu_create(fg_encoder **encoder, fg_preset preset, int device) {
         delete ctx;
         return status(result);
     }
+#ifdef FG_BWT
+    if (preset == FG_MAX_RATIO) {
+        const auto created = fbw::create_encoder(&ctx->hybrid, device);
+        if (created != FG_OK) {
+            gpu_destroy(ctx);
+            return created;
+        }
+    }
+#endif
     *encoder = ctx;
     return FG_OK;
 }
@@ -947,6 +966,9 @@ void fg::gpu_destroy(fg_encoder *encoder) {
     if (!encoder) return;
     int previous = 0;
     if (cudaGetDevice(&previous) == cudaSuccess && cudaSetDevice(encoder->device) == cudaSuccess) {
+#ifdef FG_BWT
+        fbw::destroy_encoder(encoder->hybrid);
+#endif
         encoder->release_buffers();
 #ifdef FG_BENCHMARK
         for (auto event : encoder->marks)
@@ -999,6 +1021,9 @@ fg_status fg::gpu_compress(fg_encoder *encoder, const byte *src, unsigned size,
     auto &enc = *encoder;
     auto err = cudaSetDevice(enc.device);
     if (err != cudaSuccess) return status(err);
+#ifdef FG_BWT
+    if (enc.hybrid) return fbw::encode_member(enc.hybrid, src, size, dst, capacity, written);
+#endif
     const unsigned tile = tile_size(enc.preset), count = (size + tile - 1) / tile;
     err = reserve(enc, count);
     if (err != cudaSuccess) return status(err);

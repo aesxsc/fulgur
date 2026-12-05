@@ -22,6 +22,12 @@ constexpr unsigned periodic_member = ~1u;
 constexpr unsigned verbatim_member = ~2u;
 static_assert(bwt::tile_log == 18 && sizeof(fbw_magic) == 6);
 
+bool read_fbw_header(const byte *header) {
+    return std::memcmp(header, fbw_magic, 3) == 0 &&
+           (header[3] == 51 || header[3] == fbw_magic[3]) &&
+           header[4] == fbw_magic[4] && header[5] == fbw_magic[5];
+}
+
 using Buffer = std::vector<byte>;
 
 unsigned get32(const byte *p) {
@@ -82,7 +88,7 @@ struct Workspace {
 };
 
 fg_status decode_record(const byte *&input, const byte *end, unsigned raw, unsigned primary,
-                        byte *output, Workspace &work) {
+                        byte *output, Workspace &work, bool learned) {
     if (primary == verbatim_member) {
         unsigned integrity;
         if (!read_word(input, end, integrity) || raw > size_t(end - input)) return FG_BAD_DATA;
@@ -147,7 +153,11 @@ fg_status decode_record(const byte *&input, const byte *end, unsigned raw, unsig
                 byte *dst = work.transformed.data() + tile * bwt::tile_size;
                 const auto &part = work.parts[tile];
                 if (part.packed == part.raw) std::memcpy(dst, part.data, part.raw);
-                else if (!bwt::decode_tile(part.data, part.packed, dst, part.raw)) return false;
+                else {
+                    const bool valid = learned ? bwt::decode_tile<true>(part.data, part.packed, dst, part.raw)
+                                               : bwt::decode_tile<false>(part.data, part.packed, dst, part.raw);
+                    if (!valid) return false;
+                }
                 if (adler32(dst, part.raw) != part.integrity) return false;
             }
             return true;
@@ -262,7 +272,7 @@ fg_status fbw_decompress(const void *src, size_t size, void *dst, size_t capacit
     if ((!src && size) || (!dst && capacity)) return FG_INVALID_ARGUMENT;
     if (size < sizeof(fbw_magic)) return FG_BAD_DATA;
     const auto *begin = static_cast<const byte *>(src);
-    if (std::memcmp(begin, fbw_magic, sizeof(fbw_magic)) != 0) return FG_UNSUPPORTED;
+    if (!read_fbw_header(begin)) return FG_UNSUPPORTED;
     try {
         const byte *input = begin + sizeof(fbw_magic), *end = begin + size;
         auto *output = static_cast<byte *>(dst);
@@ -278,7 +288,7 @@ fg_status fbw_decompress(const void *src, size_t size, void *dst, size_t capacit
             }
             if (raw > block_size || !read_word(input, end, primary)) return FG_BAD_DATA;
             if (raw > capacity - offset) return FG_NO_SPACE;
-            const auto status = decode_record(input, end, raw, primary, output + offset, work);
+            const auto status = decode_record(input, end, raw, primary, output + offset, work, begin[3] == 51);
             if (status != FG_OK) return status;
             offset += raw;
         }
@@ -289,7 +299,7 @@ fg_status fbw_decompress(const void *src, size_t size, void *dst, size_t capacit
 
 fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_fn writer,
                                 void *user) {
-    if (std::memcmp(header, fbw_magic, sizeof(fbw_magic)) != 0) return FG_UNSUPPORTED;
+    if (!read_fbw_header(header)) return FG_UNSUPPORTED;
     try {
         StreamInput input{reader, user};
         Workspace work;
@@ -312,7 +322,7 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
             if (status != FG_OK) return status;
             restored.resize(raw);
             const byte *cursor = record.data(), *end = record.data() + record.size();
-            status = decode_record(cursor, end, raw, primary, restored.data(), work);
+            status = decode_record(cursor, end, raw, primary, restored.data(), work, header[3] == 51);
             if (status != FG_OK || cursor != end) return status == FG_OK ? FG_BAD_DATA : status;
             status = writer(user, restored.data(), raw);
             if (status != FG_OK) return status;

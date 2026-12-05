@@ -12,7 +12,8 @@ constexpr unsigned largest_record = 1u << 18;
 constexpr unsigned adaptive_history_size = 64 << 20;
 constexpr unsigned group_size = batch;
 constexpr byte magic[] = {'F', 'U', 'L', 'G', 7, 0, 0, 0};
-constexpr byte fbw_magic[] = {'F', 'B', 'W', 51, 18, 26};
+constexpr byte fbw_magic[] = {'F', 'B', 'W', 53, 18, 26};
+constexpr unsigned fbw_block_size = 1u << fbw_magic[5];
 constexpr byte end[record] = {};
 
 fg_status fbw_decompress(const void *src, size_t size, void *dst, size_t capacity,
@@ -65,11 +66,23 @@ struct recent_distances {
 #undef FG_HOST_DEVICE
 
 #ifdef FG_CUDA
+bool gpu_is_fbw(const fg_encoder *encoder);
 fg_status gpu_create(fg_encoder **encoder, fg_preset preset, int device);
 fg_status gpu_create_peer(fg_encoder **peer, const fg_encoder &encoder);
 void gpu_destroy(fg_encoder *encoder);
 fg_status gpu_compress(fg_encoder *encoder, const byte *src, unsigned size,
                        byte *dst, size_t capacity, unsigned *written);
+#ifdef FG_BWT
+// Optional FBW v53 max-ratio driver, defined in fbw.cu. Builds without it
+// reject FG_MAX_RATIO in gpu_create.
+namespace fbw {
+struct Encoder;
+fg_status create_encoder(Encoder **encoder, int device);
+void destroy_encoder(Encoder *encoder);
+fg_status encode_member(Encoder *encoder, const byte *src, unsigned size, byte *dst,
+                        size_t capacity, unsigned *written);
+}
+#endif
 #ifdef FG_BENCHMARK
 struct gpu_metrics {
     double encode_ms = 0, compact_ms = 0;
