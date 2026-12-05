@@ -261,6 +261,51 @@ static void gpu() {
             wide_stream.output[4] = 4;
             restored = {wide_stream.output, {}};
             CHECK(fg_decompress_stream(read_some, write_some, &restored) == FG_BAD_DATA);
+
+            // Mixed segment boundaries: alternating repeats, a >1 KiB cross-segment match,
+            // an incompressible gap (>64 B literals across a 512 B boundary), and an unaligned
+            // partial trailing tile with trailing literals; also checks repeat-call determinism.
+            Bytes frontier(2 * tile + 531);
+            for (auto &b : frontier) b = uint8_t(random());
+            Bytes motif_a(80), motif_b(80), motif_c(80);
+            for (auto &b : motif_a) b = uint8_t(random());
+            for (auto &b : motif_b) b = uint8_t(random());
+            for (auto &b : motif_c) b = uint8_t(random());
+            auto place = [&](size_t dst_off, const Bytes &src_buf) {
+                std::copy(src_buf.begin(), src_buf.end(), frontier.begin() + dst_off);
+            };
+            place(64, motif_a);
+            place(160, motif_b);
+            place(256, motif_c);
+            for (size_t pos = 440; pos + 80 <= 4096; pos += 84) {
+                const auto &m = ((pos / 84) % 3 == 0) ? motif_a : ((pos / 84) % 3 == 1) ? motif_b : motif_c;
+                place(pos, m);
+            }
+            // Multi-segment copy landing across two 512-byte boundaries inside tile 0.
+            std::copy_n(frontier.begin() + 440, 1300, frontier.begin() + 512 * 10 - 20);
+            // Leave [512*15 - 100, 512*16 + 600) random, then copy structured repeats into tile 1 & 2.
+            std::copy_n(frontier.begin() + 440, 2000, frontier.begin() + 512 * 18);
+            std::copy_n(frontier.begin() + 440, 12000, frontier.begin() + tile + 96);
+            std::copy_n(frontier.begin() + 440, 400, frontier.begin() + 2 * tile + 16);
+            Bytes packed_a(fg_compress_bound(frontier.size()));
+            Bytes packed_b(fg_compress_bound(frontier.size()));
+            Bytes restored_buf(frontier.size());
+            size_t len_a = 0, len_b = 0, dec_len = 0;
+            CHECK(fg_compress(encoder, frontier.data(), frontier.size(),
+                              packed_a.data(), packed_a.size(), &len_a) == FG_OK);
+            CHECK(fg_compress(encoder, frontier.data(), frontier.size(),
+                              packed_b.data(), packed_b.size(), &len_b) == FG_OK);
+            CHECK(len_a == len_b && std::memcmp(packed_a.data(), packed_b.data(), len_a) == 0);
+            CHECK(fg_decompress(packed_a.data(), len_a,
+                                restored_buf.data(), restored_buf.size(), &dec_len) == FG_OK);
+            CHECK(dec_len == frontier.size() && restored_buf == frontier);
+            IO frontier_stream{frontier, {}};
+            CHECK(fg_compress_stream(encoder, read_some, write_some, &frontier_stream) == FG_OK);
+            CHECK(frontier_stream.output.size() == len_a &&
+                  std::memcmp(frontier_stream.output.data(), packed_a.data(), len_a) == 0);
+            restored = {frontier_stream.output, {}};
+            CHECK(fg_decompress_stream(read_some, write_some, &restored) == FG_OK);
+            CHECK(restored.output == frontier);
         }
         fg_encoder_destroy(encoder);
     }

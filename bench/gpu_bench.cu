@@ -137,6 +137,16 @@ void test_nvcomp(const char *name, const Bytes &input, const char *codec,
 
 int main(int argc, char **argv) {
     check("usage: fg_bench [--literal-model] FILE [FILE ...]", argc > 1);
+#ifdef _WIN32
+    wchar_t lease[128]{};
+    const auto length = GetEnvironmentVariableW(L"FULGUR_BENCHMARK_TIMED", lease, 128);
+    constexpr std::wstring_view prefix = L"Global\\Fulgur.Benchmark.";
+    check("run fg_bench through py -3 bench/exclusive.py --", length > prefix.size() &&
+          length < 128 && std::wstring_view(lease, prefix.size()) == prefix);
+    const auto gate = OpenEventW(SYNCHRONIZE, FALSE, lease);
+    check("benchmark lease expired", gate != nullptr);
+    CloseHandle(gate);
+#endif
     const bool probe = std::string_view(argv[1]) == "--literal-model";
     check("provide one or more input files", !probe || argc > 2);
     if (probe)

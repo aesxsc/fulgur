@@ -46,6 +46,8 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--suite", choices=["cpu", "fulgur", "secondary", "block-sort", "bwt-hybrid"], required=True)
     parser.add_argument("--fulgur", type=Path, default=ROOT / "build/Release/fulgur.exe")
+    parser.add_argument("--fulgur-decoder", type=Path,
+                        help="verify the Fulgur suite with a separate CPU-only CLI")
     parser.add_argument("--bsc", type=Path)
     parser.add_argument("--bwt-encoder", type=Path)
     parser.add_argument("--bwt-decoder", type=Path)
@@ -64,6 +66,8 @@ def main():
         parser.error("--runs must be positive")
     if args.windows_peak_ram and os.name != "nt":
         parser.error("--windows-peak-ram requires Windows")
+    if args.fulgur_decoder and args.suite != "fulgur":
+        parser.error("--fulgur-decoder requires the Fulgur suite")
     zstd = ROOT / "tools/zstd/zstd-v1.6.0-win64/zstd.exe"
     zip7 = ROOT / "tools/7zip/x64/7za.exe"
     lz4 = None
@@ -127,6 +131,12 @@ def main():
         settings["configurations"]["bwt-hybrid"]["decoder"] = dict(
             executable=bwt_decoder.name, flags=["--decode"],
             sha256=hashlib.sha256(bwt_decoder.read_bytes()).hexdigest())
+    fulgur_decoder = args.fulgur_decoder.resolve() if args.fulgur_decoder else None
+    if fulgur_decoder:
+        decoder = dict(executable=fulgur_decoder.name, flags=["-q", "-d", "-o"],
+                       sha256=hashlib.sha256(fulgur_decoder.read_bytes()).hexdigest())
+        for config in settings["configurations"].values():
+            config["decoder"] = decoder
     if args.windows_peak_ram:
         settings["windows_peak_ram"] = True
     os.makedirs(args.output.parent, exist_ok=True)
@@ -186,7 +196,8 @@ def main():
                         with decoded.open("wb") as output:
                             decompress, _ = run([tool, "-d", "-c", packed], output, memory=memory)
                     else:
-                        decompress, _ = run([tool, "-q", "-d", "-o", decoded, packed], memory=memory)
+                        decompress, _ = run([fulgur_decoder or tool, "-q", "-d", "-o", decoded, packed],
+                                            memory=memory)
                     if not same_bytes(source, decoded):
                         raise RuntimeError(f"Round trip failed: {label} {name}")
                     trial = dict(file=name, category=row["category"], codec=label,
@@ -218,4 +229,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    from exclusive import entrypoint
+
+    entrypoint(main)

@@ -81,6 +81,51 @@ __device__ void putvar(byte *&p, unsigned val) {
 
 __device__ unsigned match(const byte *src, unsigned at, unsigned prev, unsigned size) {
     unsigned len = 0;
+#ifdef FG_FRONTIER_PARSER
+    const unsigned count = size - at;
+    const unsigned misalignment = (at - prev) & 15u;
+    if (count >= 32) {
+        // Input and tile bases are 16-byte aligned. Alignment is relative to
+        // each string's start so the scalar loop can finish any short tail.
+        const unsigned initial = (0u - at) & 15u;
+        while (len < initial && src[at + len] == src[prev + len]) ++len;
+        if (len != initial) return len;
+        if (!misalignment) {
+            while (len + 16 <= count) {
+                const auto current = *reinterpret_cast<const uint4 *>(src + at + len);
+                const auto previous = *reinterpret_cast<const uint4 *>(src + prev + len);
+                const unsigned x = current.x ^ previous.x, y = current.y ^ previous.y;
+                const unsigned z = current.z ^ previous.z, w = current.w ^ previous.w;
+                if (x | y | z | w) {
+                    if (x) return len + (__ffs(x) - 1) / 8;
+                    if (y) return len + 4 + (__ffs(y) - 1) / 8;
+                    if (z) return len + 8 + (__ffs(z) - 1) / 8;
+                    return len + 12 + (__ffs(w) - 1) / 8;
+                }
+                len += 16;
+            }
+        } else {
+            const unsigned shift = ((prev + len) & 3u) * 8;
+            while (len + 19 <= count) {
+                const auto current = *reinterpret_cast<const uint4 *>(src + at + len);
+                const auto *previous = reinterpret_cast<const unsigned *>(src + ((prev + len) & ~3u));
+                const unsigned p0 = previous[0], p1 = previous[1], p2 = previous[2];
+                const unsigned p3 = previous[3], p4 = previous[4];
+                const unsigned x = current.x ^ __funnelshift_r(p0, p1, shift);
+                const unsigned y = current.y ^ __funnelshift_r(p1, p2, shift);
+                const unsigned z = current.z ^ __funnelshift_r(p2, p3, shift);
+                const unsigned w = current.w ^ __funnelshift_r(p3, p4, shift);
+                if (x | y | z | w) {
+                    if (x) return len + (__ffs(x) - 1) / 8;
+                    if (y) return len + 4 + (__ffs(y) - 1) / 8;
+                    if (z) return len + 8 + (__ffs(z) - 1) / 8;
+                    return len + 12 + (__ffs(w) - 1) / 8;
+                }
+                len += 16;
+            }
+        }
+    }
+#endif
     while (len + 4 <= size - at) {
         const unsigned diff = load4(src + at + len) ^ load4(src + prev + len);
         if (diff) return len + (__ffs(diff) - 1) / 8;
@@ -136,6 +181,9 @@ constexpr unsigned verify_ranks = 512;
 constexpr unsigned rank_halo = 128;
 constexpr unsigned staged_ranks = verify_ranks + rank_halo;
 
+#ifdef FG_FRONTIER_PARSER
+#include "rank_verify.cuh"
+#else
 struct VerifyTile {
     unsigned keys[staged_ranks], positions[staged_ranks];
     unsigned bytes[3][staged_ranks];
@@ -248,6 +296,7 @@ __global__ void sorted_matches(const byte *input, unsigned size, const unsigned 
     for (unsigned i = threadIdx.x; i < verify_ranks && base + i < size; i += verify_threads)
         verify_rank(input, size, base + i, i + rank_halo, tile, prepared);
 }
+#endif
 
 __device__ Match extend_prepared(const byte *input, unsigned current, unsigned end,
                                  unsigned candidate, const recent_distances &recent) {
@@ -383,6 +432,7 @@ __device__ unsigned read_control(const byte *&in) {
 
 constexpr unsigned price_unit = 16;
 
+#ifndef FG_FRONTIER_PARSER
 __device__ Match price_candidate(const byte *input, unsigned pos, unsigned end, unsigned packed,
                                  const Match (&next)[3]) {
     const unsigned distance = packed & (group_size - 1);
@@ -410,6 +460,7 @@ __device__ void price_edge(unsigned at, unsigned length, unsigned distance, unsi
         chosen_length = length;
     }
 }
+#endif
 
 __device__ __forceinline__ void copy_literals(byte *tokens, byte *flat, const byte *source,
                                               unsigned count, unsigned lane) {
@@ -449,6 +500,9 @@ struct SplitInfo {
     unsigned literal_count, control_offset, symbol_count, side_bits;
 };
 
+#ifdef FG_FRONTIER_PARSER
+#include "wavefront_parse.cuh"
+#else
 __global__ void encode_priced(const byte *input, unsigned size, byte *scratch, unsigned *records,
                               const PreparedMatches *prepared, unsigned *prices,
                               unsigned *choices, byte *partitioned, byte *side_buffer,
@@ -615,6 +669,7 @@ __global__ void encode_priced(const byte *input, unsigned size, byte *scratch, u
         records[tile] = out + record;
     }
 }
+#endif
 
 template <typename T>
 __device__ T warp_sum(T value) {
@@ -890,8 +945,15 @@ cudaError_t find_sorted_matches(fg_encoder &enc, unsigned size) {
 #ifdef FG_BENCHMARK
     if ((err = mark(enc, verify_begin)) != cudaSuccess) return err;
 #endif
+#ifdef FG_FRONTIER_PARSER
+    err = cudaMemsetAsync(enc.prepared, 0, size_t(size) * sizeof(PreparedMatches), enc.stream);
+    if (err != cudaSuccess) return err;
+    sorted_matches_staged<<<(size + verify_ranks - 1) / verify_ranks, verify_threads, 0, enc.stream>>>(
+        enc.input, size, keys.Current(), positions.Current(), enc.prepared);
+#else
     sorted_matches<<<(size + verify_ranks - 1) / verify_ranks, verify_threads, 0, enc.stream>>>(
         enc.input, size, keys.Current(), positions.Current(), enc.prepared);
+#endif
     return cudaGetLastError();
 }
 
@@ -1046,11 +1108,30 @@ fg_status fg::gpu_compress(fg_encoder *encoder, const byte *src, unsigned size,
     if ((err = mark(enc, lz_begin)) != cudaSuccess) return fail(err);
 #endif
     if (enc.preset == FG_HIGH) {
+#ifdef FG_FRONTIER_PARSER
+        unsigned *const literal_prices = enc.keys[0];
+        unsigned *const tile_seg_mask = literal_prices + count * 256u;
+        unsigned *const tile_greedy = tile_seg_mask + count;
+        auto *const split_info = reinterpret_cast<SplitInfo *>(enc.positions[0]);
+        auto *const side_buffer = reinterpret_cast<byte *>(enc.positions[1]);
+        prep_tiles<<<count, 256, 0, enc.stream>>>(
+            enc.input, size, enc.lengths, enc.prepared,
+            literal_prices, tile_seg_mask, tile_greedy, split_info);
+        if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+        price_segments<<<count * 8u, 128, 0, enc.stream>>>(
+            enc.input, size, enc.prepared, literal_prices,
+            tile_seg_mask, tile_greedy, enc.keys[1]);
+        if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+        emit_tiles<<<count, 32, 0, enc.stream>>>(
+            enc.input, size, enc.scratch, enc.lengths, enc.prepared,
+            enc.keys[1], tile_seg_mask, tile_greedy, enc.split, side_buffer, split_info);
+#else
         encode_priced<<<count, 32, 0, enc.stream>>>(
             enc.input, size, enc.scratch, enc.lengths, enc.prepared,
             enc.keys[0], enc.keys[1], enc.split,
             reinterpret_cast<byte *>(enc.positions[1]),
             reinterpret_cast<SplitInfo *>(enc.positions[0]));
+#endif
     } else if (enc.preset == FG_FAST) {
         encode<10, min_tile><<<count, 128, 0, enc.stream>>>(
             enc.input, size, enc.scratch, enc.lengths);
