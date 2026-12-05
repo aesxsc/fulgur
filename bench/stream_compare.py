@@ -20,7 +20,17 @@ def main():
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--allow-different-archives", action="store_true",
+                        help="require stable archive bytes for each binary independently")
+    decoders = parser.add_mutually_exclusive_group()
+    decoders.add_argument("--decoder", type=Path, help="verify both archives with this CPU-only Fulgur CLI")
+    decoders.add_argument("--bwt-decoder", type=Path,
+                        help="use --encode for both BWT binaries and this shared CPU decoder")
+    parser.add_argument("--zstd-baseline", choices=["-T0", "-T32"],
+                        help="use Zstandard level 3 with checksum and this thread setting for baseline")
     args = parser.parse_args()
+    if args.zstd_baseline and (args.bwt_decoder or not args.allow_different_archives):
+        parser.error("Zstandard comparison requires --allow-different-archives and a Fulgur candidate")
     root = Path.cwd()
     manifest = root / "bench/dev-manifest.json"
     rows = json.loads(manifest.read_bytes())
@@ -29,9 +39,15 @@ def main():
         if sha256(path) != row["sha256"]:
             raise RuntimeError(f"Corpus hash mismatch: {path.name}")
     binaries = {"baseline": args.baseline.resolve(), "candidate": args.candidate.resolve()}
+    decoder = args.bwt_decoder or args.decoder
+    decoder = decoder.resolve() if decoder else None
     report = dict(manifest_sha256=sha256(manifest), repetitions_of_corpus=4,
-                  flags=["-q", "-l", "high"],
+                  flags=["--encode"] if args.bwt_decoder else ["-q", "-l", "high"],
                   binaries={name: sha256(path) for name, path in binaries.items()}, trials=[])
+    if decoder:
+        report["binaries"]["decoder"] = sha256(decoder)
+    if args.zstd_baseline:
+        report["baseline_flags"] = ["-q", "-3", "--check", args.zstd_baseline]
     with tempfile.TemporaryDirectory(dir=root / "data") as directory:
         directory = Path(directory)
         input_path, packed, restored = [directory / name for name in ("input", "packed", "restored")]
@@ -42,23 +58,33 @@ def main():
                         shutil.copyfileobj(source, output, 1 << 20)
         report["input_bytes"] = input_path.stat().st_size
         report["input_sha256"] = sha256(input_path)
-        archive_hash = None
+        archive_hashes = {}
         for repeat in range(3):
             order = list(binaries.items())
             for name, binary in order if repeat % 2 == 0 else reversed(order):
-                encode, _ = run([binary, *report["flags"], "-o", packed, input_path])
-                decode, _ = run([binary, "-q", "-d", "-o", restored, packed])
+                if args.zstd_baseline and name == "baseline":
+                    encode, _ = run([binary, *report["baseline_flags"], "-o", packed, input_path])
+                    decode, _ = run([binary, "-q", "-d", "-o", restored, packed])
+                elif args.bwt_decoder:
+                    encode, _ = run([binary, "--encode", input_path, packed])
+                    decode, _ = run([decoder, "--decode", packed, restored])
+                else:
+                    encode, _ = run([binary, *report["flags"], "-o", packed, input_path])
+                    decode, _ = run([decoder or binary, "-q", "-d", "-o", restored, packed])
                 if not same_bytes(input_path, restored):
                     raise RuntimeError(f"Decompression mismatch: {name}")
                 digest = sha256(packed)
-                if archive_hash is not None and archive_hash != digest:
+                key = name if args.allow_different_archives else "shared"
+                if archive_hashes.setdefault(key, digest) != digest:
                     raise RuntimeError(f"Compressed bytes differ: {name}")
-                archive_hash = digest
                 report["trials"].append(dict(codec=name, repeat=repeat, archive_bytes=packed.stat().st_size,
                                              encode_s=encode, decode_s=decode))
                 packed.unlink()
                 restored.unlink()
-        report["archive_sha256"] = archive_hash
+        if args.allow_different_archives:
+            report["archive_sha256_by_codec"] = archive_hashes
+        else:
+            report["archive_sha256"] = archive_hashes["shared"]
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
 

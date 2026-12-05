@@ -126,6 +126,43 @@ static void decoder() {
         slots[24] = uint8_t(bits);
         CHECK(fg_decompress(slots.data(), slots.size(), out.data(), out.size(), &size) == FG_BAD_DATA);
     }
+
+    // FBW v51: verbatim "ab", then a raw two-byte period expanded to "ababab".
+    const Bytes fbw = {'F','B','W',51,18,26,
+                       2,0,0,0, 0xfd,0xff,0xff,0xff, 0xc4,0,0x26,1, 'a','b',
+                       6,0,0,0, 0xfe,0xff,0xff,0xff, 2,0,0,0, 2,0,0,0,
+                       0x4a,2,0x04,8, 'a','b', 0,0,0,0};
+    const Bytes fbw_expected = {'a','b','a','b','a','b','a','b'};
+    out.resize(fbw_expected.size());
+    CHECK(fg_decompress(fbw.data(), fbw.size(), out.data(), out.size(), &size) == FG_OK);
+    CHECK(size == fbw_expected.size() && out == fbw_expected);
+    CHECK(fg_decompress(fbw.data(), fbw.size(), out.data(), out.size() - 1, &size) == FG_NO_SPACE);
+    for (size_t i = 0; i < fbw.size(); ++i)
+        CHECK(fg_decompress(fbw.data(), i, out.data(), out.size(), &size) != FG_OK);
+    auto bad_fbw = fbw;
+    bad_fbw[18] ^= 1;
+    CHECK(fg_decompress(bad_fbw.data(), bad_fbw.size(), out.data(), out.size(), &size) == FG_BAD_DATA);
+    bad_fbw = fbw;
+    bad_fbw[36] ^= 1;
+    CHECK(fg_decompress(bad_fbw.data(), bad_fbw.size(), out.data(), out.size(), &size) == FG_BAD_DATA);
+    bad_fbw = fbw;
+    bad_fbw.push_back(0);
+    CHECK(fg_decompress(bad_fbw.data(), bad_fbw.size(), out.data(), out.size(), &size) == FG_BAD_DATA);
+    IO fbw_io{fbw, {}};
+    CHECK(fg_decompress_stream(read_some, write_some, &fbw_io) == FG_OK);
+    CHECK(fbw_io.output == fbw_expected);
+    fbw_io.input.push_back(0);
+    fbw_io.offset = 0;
+    fbw_io.output.clear();
+    CHECK(fg_decompress_stream(read_some, write_some, &fbw_io) == FG_BAD_DATA);
+    bad_fbw = fbw;
+    bad_fbw[4] = 17;
+    CHECK(fg_decompress(bad_fbw.data(), bad_fbw.size(), out.data(), out.size(), &size) == FG_UNSUPPORTED);
+    bad_fbw = fbw;
+    bad_fbw[5] = 25;
+    CHECK(fg_decompress(bad_fbw.data(), bad_fbw.size(), out.data(), out.size(), &size) == FG_UNSUPPORTED);
+    IO bad_params{bad_fbw, {}};
+    CHECK(fg_decompress_stream(read_some, write_some, &bad_params) == FG_UNSUPPORTED);
 }
 
 static void gpu() {
@@ -134,7 +171,7 @@ static void gpu() {
         fg_encoder *encoder = nullptr;
         CHECK(fg_encoder_create(&encoder, preset, -1) == FG_OK);
         const unsigned sizes[] = {0, 1, 3, 4, 127, 128, 8191, 8192, 8193, 16383, 16384,
-                                  16385, 131133, (8u << 20) + 333};
+                                  16385, 131133, (16u << 20) + 333};
         for (unsigned n : sizes) {
             for (unsigned pattern = 0; pattern < 3; ++pattern) {
                 Bytes input(n), packed(fg_compress_bound(n)), decoded(n);

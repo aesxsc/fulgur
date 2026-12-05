@@ -1,0 +1,324 @@
+#define BWT_TILE_LOG 18
+#include "bwt_range.h"
+#include "bwt_inverse.h"
+#include "internal.h"
+
+#include <algorithm>
+#include <array>
+#include <cstring>
+#include <new>
+#include <vector>
+
+namespace fg {
+namespace {
+constexpr unsigned block_log = 26;
+constexpr unsigned block_size = 1u << block_log;
+constexpr unsigned tile_count = block_size / bwt::tile_size;
+constexpr unsigned index_stride = 256 << 10;
+constexpr unsigned index_count = block_size / index_stride;
+constexpr unsigned max_period = 64 << 10;
+constexpr unsigned lz_member = ~0u;
+constexpr unsigned periodic_member = ~1u;
+constexpr unsigned verbatim_member = ~2u;
+static_assert(bwt::tile_log == 18 && sizeof(fbw_magic) == 6);
+
+using Buffer = std::vector<byte>;
+
+unsigned get32(const byte *p) {
+    return unsigned(p[0]) | unsigned(p[1]) << 8 | unsigned(p[2]) << 16 | unsigned(p[3]) << 24;
+}
+
+bool read_word(const byte *&input, const byte *end, unsigned &value) {
+    if (end - input < 4) return false;
+    value = get32(input);
+    input += 4;
+    return true;
+}
+
+void append_word(Buffer &buffer, unsigned value) {
+    for (unsigned i = 0; i < 32; i += 8) buffer.push_back(byte(value >> i));
+}
+
+unsigned adler32(const byte *src, unsigned size) {
+    unsigned a = 1, b = 0;
+    while (size) {
+        const unsigned count = std::min(size, 4096u);
+        size -= count;
+        for (unsigned i = 0; i < count; ++i) {
+            a += *src++;
+            b += a;
+        }
+        a %= 65521;
+        b %= 65521;
+    }
+    return b << 16 | a;
+}
+
+unsigned member_stride(unsigned raw) {
+    unsigned stride = index_stride;
+    while ((raw + stride - 1) / stride > 255) stride *= 2;
+    return stride;
+}
+
+fg_status nested_fulgur(const byte *src, unsigned packed, byte *dst, unsigned raw) {
+    // FBW members nest only the ordinary FULG format, never another FBW frame.
+    if (packed < 4 || std::memcmp(src, magic, 4) != 0) return FG_BAD_DATA;
+    size_t written = 0;
+    const auto status = fg_decompress(src, packed, dst, raw, &written);
+    if (status == FG_NO_SPACE) return FG_BAD_DATA;
+    if (status != FG_OK) return status;
+    return written == raw ? FG_OK : FG_BAD_DATA;
+}
+
+struct Tile {
+    const byte *data;
+    unsigned packed, raw, integrity;
+};
+
+struct Workspace {
+    Buffer transformed;
+    std::vector<unsigned> links;
+    std::array<Tile, tile_count> parts;
+};
+
+fg_status decode_record(const byte *&input, const byte *end, unsigned raw, unsigned primary,
+                        byte *output, Workspace &work) {
+    if (primary == verbatim_member) {
+        unsigned integrity;
+        if (!read_word(input, end, integrity) || raw > size_t(end - input)) return FG_BAD_DATA;
+        std::memcpy(output, input, raw);
+        if (adler32(output, raw) != integrity) return FG_BAD_DATA;
+        input += raw;
+        return FG_OK;
+    }
+    if (primary == periodic_member) {
+        unsigned period, packed, integrity;
+        if (!read_word(input, end, period) || !read_word(input, end, packed) ||
+            !read_word(input, end, integrity) || !period ||
+            period > std::min(max_period, raw / 2) || !packed || packed > period ||
+            packed > size_t(end - input)) return FG_BAD_DATA;
+        if (packed == period) {
+            std::memcpy(output, input, period);
+        } else {
+            const auto status = nested_fulgur(input, packed, output, period);
+            if (status != FG_OK) return status;
+        }
+        for (unsigned at = period; at < raw;) {
+            const unsigned count = std::min(at, raw - at);
+            std::memcpy(output + at, output, count);
+            at += count;
+        }
+        if (adler32(output, raw) != integrity) return FG_BAD_DATA;
+        input += packed;
+        return FG_OK;
+    }
+    if (primary == lz_member) {
+        unsigned packed;
+        if (!read_word(input, end, packed) || !packed ||
+            size_t(packed) > fg_compress_bound(raw) || packed > size_t(end - input))
+            return FG_BAD_DATA;
+        const auto status = nested_fulgur(input, packed, output, raw);
+        if (status != FG_OK) return status;
+        input += packed;
+        return FG_OK;
+    }
+
+    if (primary > raw || (raw < 16) != (primary == 0)) return FG_BAD_DATA;
+    std::array<unsigned, index_count> indexes{};
+    indexes[0] = primary;
+    const unsigned stride = member_stride(raw);
+    const unsigned checkpoints = primary ? (raw - 1) / stride : 0;
+    for (unsigned i = 1; i <= checkpoints; ++i)
+        if (!read_word(input, end, indexes[i])) return FG_BAD_DATA;
+
+    const unsigned tiles = (raw + bwt::tile_size - 1) / bwt::tile_size;
+    for (unsigned tile = 0; tile < tiles; ++tile) {
+        unsigned packed, integrity;
+        const unsigned count = std::min<unsigned>(bwt::tile_size, raw - tile * bwt::tile_size);
+        if (!read_word(input, end, packed) || !read_word(input, end, integrity) ||
+            !packed || packed > count || packed > size_t(end - input)) return FG_BAD_DATA;
+        work.parts[tile] = {input, packed, count, integrity ^ primary};
+        input += packed;
+    }
+    work.transformed.resize(raw);
+    const bool decoded = bwt::parallel_ranges(tiles, 1 + (raw - 1) / (1 << 20),
+        [&](unsigned first, unsigned last) {
+            for (unsigned tile = first; tile < last; ++tile) {
+                byte *dst = work.transformed.data() + tile * bwt::tile_size;
+                const auto &part = work.parts[tile];
+                if (part.packed == part.raw) std::memcpy(dst, part.data, part.raw);
+                else if (!bwt::decode_tile(part.data, part.packed, dst, part.raw)) return false;
+                if (adler32(dst, part.raw) != part.integrity) return false;
+            }
+            return true;
+        });
+    if (!decoded) return FG_BAD_DATA;
+    if (primary) {
+        work.links.resize(raw + 1);
+        if (!bwt::inverse_bwt_sampled(work.transformed.data(), output, raw, indexes.data(), stride,
+                                      work.links.data())) return FG_BAD_DATA;
+    } else {
+        std::memcpy(output, work.transformed.data(), raw);
+    }
+    return FG_OK;
+}
+
+struct StreamInput {
+    fg_read_fn reader;
+    void *user;
+
+    fg_status read(void *dst, size_t size, size_t &got) {
+        got = 0;
+        while (got < size) {
+            size_t count = 0;
+            const auto status = reader(user, static_cast<byte *>(dst) + got, size - got, &count);
+            if (status != FG_OK) return status;
+            if (count > size - got) return FG_IO_ERROR;
+            if (!count) break;
+            got += count;
+        }
+        return FG_OK;
+    }
+
+    fg_status word(unsigned &value) {
+        byte bytes[4];
+        size_t got;
+        const auto status = read(bytes, sizeof(bytes), got);
+        if (status != FG_OK) return status;
+        if (got != sizeof(bytes)) return FG_BAD_DATA;
+        value = get32(bytes);
+        return FG_OK;
+    }
+
+    fg_status payload(Buffer &buffer, unsigned count) {
+        const auto previous = buffer.size();
+        buffer.resize(previous + count);
+        size_t got;
+        const auto status = read(buffer.data() + previous, count, got);
+        if (status != FG_OK) return status;
+        return got == count ? FG_OK : FG_BAD_DATA;
+    }
+};
+
+fg_status stream_field(StreamInput &input, Buffer &buffer, unsigned &value) {
+    const auto status = input.word(value);
+    if (status != FG_OK) return status;
+    append_word(buffer, value);
+    return FG_OK;
+}
+
+fg_status read_record(StreamInput &input, Buffer &buffer, unsigned raw, unsigned primary) {
+    buffer.clear();
+    if (primary == verbatim_member) {
+        unsigned integrity;
+        auto status = stream_field(input, buffer, integrity);
+        if (status != FG_OK) return status;
+        return input.payload(buffer, raw);
+    }
+    if (primary == periodic_member) {
+        unsigned period, packed, integrity;
+        auto status = stream_field(input, buffer, period);
+        if (status != FG_OK) return status;
+        status = stream_field(input, buffer, packed);
+        if (status != FG_OK) return status;
+        status = stream_field(input, buffer, integrity);
+        if (status != FG_OK) return status;
+        if (!period || period > std::min(max_period, raw / 2) || !packed || packed > period)
+            return FG_BAD_DATA;
+        return input.payload(buffer, packed);
+    }
+    if (primary == lz_member) {
+        unsigned packed;
+        const auto status = stream_field(input, buffer, packed);
+        if (status != FG_OK) return status;
+        if (!packed || size_t(packed) > fg_compress_bound(raw)) return FG_BAD_DATA;
+        return input.payload(buffer, packed);
+    }
+    if (primary > raw || (raw < 16) != (primary == 0)) return FG_BAD_DATA;
+    const unsigned checkpoints = primary ? (raw - 1) / member_stride(raw) : 0;
+    for (unsigned i = 1; i <= checkpoints; ++i) {
+        unsigned index;
+        const auto status = stream_field(input, buffer, index);
+        if (status != FG_OK) return status;
+    }
+    for (unsigned at = 0; at < raw; at += bwt::tile_size) {
+        unsigned packed, integrity;
+        auto status = stream_field(input, buffer, packed);
+        if (status != FG_OK) return status;
+        status = stream_field(input, buffer, integrity);
+        if (status != FG_OK) return status;
+        if (!packed || packed > std::min<unsigned>(bwt::tile_size, raw - at)) return FG_BAD_DATA;
+        status = input.payload(buffer, packed);
+        if (status != FG_OK) return status;
+    }
+    return FG_OK;
+}
+} // namespace
+
+fg_status fbw_decompress(const void *src, size_t size, void *dst, size_t capacity,
+                         size_t *written) {
+    if (!written) return FG_INVALID_ARGUMENT;
+    *written = 0;
+    if ((!src && size) || (!dst && capacity)) return FG_INVALID_ARGUMENT;
+    if (size < sizeof(fbw_magic)) return FG_BAD_DATA;
+    const auto *begin = static_cast<const byte *>(src);
+    if (std::memcmp(begin, fbw_magic, sizeof(fbw_magic)) != 0) return FG_UNSUPPORTED;
+    try {
+        const byte *input = begin + sizeof(fbw_magic), *end = begin + size;
+        auto *output = static_cast<byte *>(dst);
+        size_t offset = 0;
+        Workspace work;
+        for (;;) {
+            unsigned raw, primary;
+            if (!read_word(input, end, raw)) return FG_BAD_DATA;
+            if (!raw) {
+                if (input != end) return FG_BAD_DATA;
+                *written = offset;
+                return FG_OK;
+            }
+            if (raw > block_size || !read_word(input, end, primary)) return FG_BAD_DATA;
+            if (raw > capacity - offset) return FG_NO_SPACE;
+            const auto status = decode_record(input, end, raw, primary, output + offset, work);
+            if (status != FG_OK) return status;
+            offset += raw;
+        }
+    } catch (const std::bad_alloc &) {
+        return FG_NO_MEMORY;
+    }
+}
+
+fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_fn writer,
+                                void *user) {
+    if (std::memcmp(header, fbw_magic, sizeof(fbw_magic)) != 0) return FG_UNSUPPORTED;
+    try {
+        StreamInput input{reader, user};
+        Workspace work;
+        Buffer record, restored;
+        for (;;) {
+            unsigned raw, primary;
+            auto status = input.word(raw);
+            if (status != FG_OK) return status;
+            if (!raw) {
+                byte extra;
+                size_t got;
+                status = input.read(&extra, 1, got);
+                if (status != FG_OK) return status;
+                return got == 0 ? FG_OK : FG_BAD_DATA;
+            }
+            if (raw > block_size) return FG_BAD_DATA;
+            status = input.word(primary);
+            if (status != FG_OK) return status;
+            status = read_record(input, record, raw, primary);
+            if (status != FG_OK) return status;
+            restored.resize(raw);
+            const byte *cursor = record.data(), *end = record.data() + record.size();
+            status = decode_record(cursor, end, raw, primary, restored.data(), work);
+            if (status != FG_OK || cursor != end) return status == FG_OK ? FG_BAD_DATA : status;
+            status = writer(user, restored.data(), raw);
+            if (status != FG_OK) return status;
+        }
+    } catch (const std::bad_alloc &) {
+        return FG_NO_MEMORY;
+    }
+}
+} // namespace fg

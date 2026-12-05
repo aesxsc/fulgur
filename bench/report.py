@@ -29,12 +29,13 @@ def repetitions(trials, files):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("cpu", type=Path)
-    parser.add_argument("fulgur", type=Path)
+    parser.add_argument("fulgur", type=Path, nargs="?")
     parser.add_argument("--extra", type=Path, action="append", default=[])
     args = parser.parse_args()
-    cpu_file, gpu_file = load(args.cpu), load(args.fulgur)
+    cpu_file = load(args.cpu)
+    separate_gpu = [load(args.fulgur)] if args.fulgur else []
     data, trials = defaultdict(dict), defaultdict(list)
-    for result in (cpu_file, *map(load, args.extra), gpu_file):
+    for result in (cpu_file, *map(load, args.extra), *separate_gpu):
         if set(result["configurations"]) & data.keys():
             raise SystemExit("Duplicate configuration across result files")
         for row in result["files"]:
@@ -48,9 +49,15 @@ def main():
     for codec, rows in data.items():
         if set(rows) != set(files):
             raise SystemExit(f"mismatched corpus for {codec}")
+    families = [("zstd3-auto", "zstd3-t32"), ("lzma2-on", "lzma2-32")]
     primary = [max(variants, key=lambda c: measure(data[c].values())[1])
-               for variants in [("zstd3-auto", "zstd3-t32"), ("lzma2-on", "lzma2-32")]]
-    presets = sorted(gpu_file["configurations"])
+               for variants in families if all(codec in data for codec in variants)]
+    if not primary:
+        raise SystemExit("No complete primary baseline family in the result files")
+    baselines = {codec for variants in families for codec in variants}
+    presets = sorted(separate_gpu[0]["configurations"] if separate_gpu else data.keys() - baselines)
+    if not presets:
+        raise SystemExit("No candidate codecs in the result files")
     print("# File-to-file compression results\n")
     print(f"Inputs: {len(files)} files. Each row uses per-file medians and reports decimal MB/s.\n")
     print("| Configuration | Output bytes | Encode MB/s | Decode MB/s |")

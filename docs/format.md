@@ -45,3 +45,17 @@ Bit 27 enables control slots and requires both entropy and split markers. The pa
 Four sparse tables follow for literals, literal counts, match lengths minus four, and distance codes. The literal table has a 32-byte bitmap. Each control table has an eight-byte bitmap and permits symbols 0 through 63. Frequencies and the sixteen rANS streams follow the version 4 rules. The slot model at decoded symbol position `p` in the control region is `1 + (total_symbols - 1 - p) % 3`, where model zero describes literals. Consume control slots in reverse symbol order.
 
 Slots 0 through 15 directly represent their own value. A larger slot represents a value whose highest set bit is at zero-based position `m = 4 + (slot - 16) / 2`. Its leading two bits represent `2 + (slot % 2)`, followed by `m - 1` side-stream bits. The side stream follows the rANS streams and is read in field order, lowest bit first within each byte. Its final unused bits are zero. The decoder consumes exactly the declared number of side-stream bits and applies all original field and history bounds.
+
+## Adaptive FULG records in versions 35, 36, 49, and 50
+
+The decoder also accepts experimental adaptive LZ records with up to 64 MiB of linked history. With the repeated-distance flag, versions 35 and 49 allow up to 128 KiB of raw data per record and versions 36 and 50 up to 256 KiB. Other records keep the 16 KiB bound. Bit 25 of the stored length selects the adaptive range coder. Versions 49 and 50 can use bit 26 to encode recent-distance codes before the length and allow two-byte recent matches. When that flag is set, bit 24 enables the one-byte rep0 literal prediction. The encoder still writes FULG version 7 by default.
+
+## FBW version 51 decode support
+
+The buffer and stream decoders also accept the six-byte header `46 42 57 33 12 1a` (hexadecimal): FBW version 51 with 256 KiB entropy tiles and at most 64 MiB per block. Other tile or block logs are unsupported. Each block starts with a 32-bit raw size and member selector. A zero raw size ends the stream and must be followed immediately by EOF.
+
+Selector `0xfffffffd` stores an Adler-32 word followed by verbatim raw bytes. Selector `0xffffffff` stores a 32-bit nested FULG payload length followed by that payload. Selector `0xfffffffe` stores a period, packed prefix length, Adler-32 of the expanded block, and either a raw prefix when both lengths match or a nested FULG prefix. Periods are nonzero, at most 65,536 bytes, and at most half the block. Nested payloads must be FULG, not recursively nested FBW frames.
+
+Other selectors are a primary BWT row index. Blocks shorter than 16 bytes use selector zero and omit the inverse transform; larger blocks require an index from 1 through the raw size. Sampled inverse checkpoints follow the primary index. The checkpoint stride starts at 256 KiB and doubles until `ceil(raw / stride) <= 255`; `floor((raw - 1) / stride)` additional indexes are stored. Each tile then has a packed length, Adler-32 of its transformed bytes XORed with the primary index, and its payload. A packed length equal to the tile's raw length selects verbatim bytes; otherwise the payload uses the version-51 reverse-MTF range representation. All lengths, checkpoint indexes, tile outputs, nested output sizes, checksums, and final stream boundaries are validated.
+
+libfulgur does not encode FBW. FBW decoding is CPU-only and uses the same `fg_decompress` and `fg_decompress_stream` APIs as FULG.

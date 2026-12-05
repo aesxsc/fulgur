@@ -128,12 +128,31 @@ __device__ unsigned pack_match(Match m) {
     return (m.length << distance_bits) | m.distance;
 }
 
+constexpr unsigned verify_threads = 256;
+constexpr unsigned verify_ranks = 512;
+constexpr unsigned rank_halo = 128;
+constexpr unsigned staged_ranks = verify_ranks + rank_halo;
+
+struct VerifyTile {
+    unsigned keys[staged_ranks], positions[staged_ranks];
+    unsigned bytes[3][staged_ranks];
+
+    __device__ unsigned prefix(unsigned slot, unsigned previous, unsigned limit) const {
+        for (unsigned word = 0; word < 3; ++word) {
+            const unsigned difference = bytes[word][slot] ^ bytes[word][previous];
+            if (difference)
+                return min(limit, 4 + word * 4 + unsigned((__ffs(difference) - 1) / 8));
+        }
+        return min(limit, 16u);
+    }
+};
+
 __device__ Match long_predecessor(const byte *input, unsigned pos, unsigned end, unsigned rank,
-                                  const unsigned *keys, const unsigned *positions,
+                                  unsigned slot, const VerifyTile &tile,
                                   Match nearest, Match alternate) {
     if (pos + 8 > end || !nearest.length ||
         (nearest.distance == 1 && nearest.length == min(quick_limit, end - pos))) return {};
-    const unsigned key = keys[rank], high = load4(input + pos + 4);
+    const unsigned key = tile.keys[slot];
     // The full short prefix group is position ordered. Look for an exact longer
     // prefix at nearby and spaced ranks without building another radix index.
     constexpr unsigned probes[] = {1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 24, 32, 48, 64, 96, 128};
@@ -141,13 +160,24 @@ __device__ Match long_predecessor(const byte *input, unsigned pos, unsigned end,
     Match best;
     for (unsigned gap : probes) {
         if (gap > rank) break;
-        const unsigned difference = keys[rank - gap] ^ key;
+        const unsigned previous = slot - gap;
+        const unsigned difference = tile.keys[previous] ^ key;
         if (difference & key_mask) break;
         if (difference) continue;
-        const unsigned prev = positions[rank - gap], distance = pos - prev;
-        if (distance == nearest.distance || distance == alternate.distance ||
-            load4(input + prev + 4) != high) continue;
-        const auto candidate = extend_key(input, pos, prev, limit);
+        const unsigned prev = tile.positions[previous], distance = pos - prev;
+        if (distance == nearest.distance || distance == alternate.distance) continue;
+        unsigned length = tile.prefix(slot, previous, limit - pos);
+        if (length < 8) continue;
+        // Lengths up to 32 all use one length byte. The candidate must
+        // strictly beat the saved score, so a failed sentinel is decisive.
+        const unsigned needed = unsigned(best.savings()) + 3 + varsize(distance);
+        if (needed > limit - pos) break;
+        if (length == 16 && pos + 16 < limit) {
+            if (needed > 16 && load4(input + pos + needed - 4) != load4(input + prev + needed - 4))
+                continue;
+            length += match(input, pos + 16, prev + 16, limit);
+        }
+        const Match candidate{length, distance, distance};
         if (candidate.savings() > best.savings()) {
             best = candidate;
             if (best.length == limit - pos) break;
@@ -156,24 +186,23 @@ __device__ Match long_predecessor(const byte *input, unsigned pos, unsigned end,
     return best;
 }
 
-__global__ void sorted_matches(const byte *input, unsigned size, const unsigned *keys,
-                               const unsigned *positions, PreparedMatches *prepared) {
-    const unsigned rank = blockIdx.x * blockDim.x + threadIdx.x;
-    if (rank >= size) return;
-    const unsigned pos = positions[rank];
+__device__ void verify_rank(const byte *input, unsigned size, unsigned rank,
+                            unsigned slot, const VerifyTile &tile, PreparedMatches *prepared) {
+    const unsigned pos = tile.positions[slot];
     const unsigned end = min(size, (pos / max_tile + 1) * max_tile);
     if (pos + 4 > end) return;
-    const unsigned key = keys[rank];
+    const unsigned key = tile.keys[slot];
     const unsigned limit = min(end, pos + quick_limit);
     Match nearest, alternate;
     constexpr unsigned probes = 8;
     for (unsigned d = 1; d <= probes && d <= rank; ++d) {
-        const unsigned difference = keys[rank - d] ^ key;
+        const unsigned previous = slot - d;
+        const unsigned difference = tile.keys[previous] ^ key;
         if (difference & key_mask) break;
         if (difference) continue;
-        const unsigned prev = positions[rank - d];
+        const unsigned distance = pos - tile.positions[previous];
         // SortPairs preserves the ascending position order within each key.
-        const auto candidate = extend_key(input, pos, prev, limit);
+        const Match candidate{tile.prefix(slot, previous, limit - pos), distance, distance};
         if (candidate.length && !nearest.length) {
             nearest = candidate;
             if (nearest.distance == 1 && nearest.length == limit - pos) break;
@@ -184,8 +213,37 @@ __global__ void sorted_matches(const byte *input, unsigned size, const unsigned 
             if (alternate.length == limit - pos) break;
         }
     }
-    const auto long_key = long_predecessor(input, pos, end, rank, keys, positions, nearest, alternate);
+    const auto long_key = long_predecessor(input, pos, end, rank, slot, tile, nearest, alternate);
     prepared[pos] = {pack_match(nearest), pack_match(alternate), pack_match(long_key)};
+}
+
+__global__ void sorted_matches(const byte *input, unsigned size, const unsigned *keys,
+                               const unsigned *positions, PreparedMatches *prepared) {
+    __shared__ VerifyTile tile;
+    const unsigned base = blockIdx.x * verify_ranks;
+    for (unsigned slot = threadIdx.x; slot < staged_ranks; slot += verify_threads) {
+        if (base + slot < rank_halo) continue;
+        const unsigned rank = base + slot - rank_halo;
+        if (rank >= size) continue;
+        const unsigned key = keys[rank];
+        const unsigned pos = positions[rank];
+        tile.keys[slot] = key;
+        tile.positions[slot] = pos;
+        const bool orphan = (!rank || ((keys[rank - 1] ^ key) & key_mask)) &&
+                            (rank + 1 == size || ((keys[rank + 1] ^ key) & key_mask));
+        if (orphan) continue;
+        for (unsigned word = 0; word < 3; ++word) {
+            const unsigned start = pos + 4 + word * 4;
+            unsigned value = 0;
+            if (start + 4 <= size) value = load4(input + start);
+            else for (unsigned i = 0; i < 4 && start + i < size; ++i)
+                value |= unsigned(input[start + i]) << (i * 8);
+            tile.bytes[word][slot] = value;
+        }
+    }
+    __syncthreads();
+    for (unsigned i = threadIdx.x; i < verify_ranks && base + i < size; i += verify_threads)
+        verify_rank(input, size, base + i, i + rank_halo, tile, prepared);
 }
 
 __device__ Match extend_prepared(const byte *input, unsigned current, unsigned end,
@@ -350,9 +408,48 @@ __device__ void price_edge(unsigned at, unsigned length, unsigned distance, unsi
     }
 }
 
+__device__ __forceinline__ void copy_literals(byte *tokens, byte *flat, const byte *source,
+                                              unsigned count, unsigned lane) {
+    for (unsigned i = lane; i < count; i += 32) {
+        const byte value = source[i];
+        tokens[i] = value;
+        flat[i] = value;
+    }
+}
+
+struct SideWriter {
+    byte *out;
+    unsigned bits = 0, pending = 0, count = 0;
+
+    __device__ unsigned slot(unsigned value) {
+        if (value < 16) return value;
+        const unsigned msb = 31 - __clz(value);
+        const unsigned tail = msb - 1;
+        pending |= (value & ((1u << tail) - 1)) << bits;
+        bits += tail;
+        count += tail;
+        while (bits >= 8) {
+            *out++ = byte(pending);
+            pending >>= 8;
+            bits -= 8;
+        }
+        return 16 + 2 * (msb - 4) + ((value >> tail) & 1);
+    }
+    __device__ void finish() {
+        if (bits) *out = byte(pending);
+    }
+};
+
+// One record per tile. Zero symbols means that the emitter did not complete
+// a partition and the entropy kernel should read the ordinary token stream.
+struct SplitInfo {
+    unsigned literal_count, control_offset, symbol_count, side_bits;
+};
+
 __global__ void encode_priced(const byte *input, unsigned size, byte *scratch, unsigned *records,
                               const PreparedMatches *prepared, unsigned *prices,
-                              unsigned *choices) {
+                              unsigned *choices, byte *partitioned, byte *side_buffer,
+                              SplitInfo *split_info) {
     const unsigned tile = blockIdx.x, start = tile * max_tile;
     const unsigned raw = min(max_tile, size - start);
     const unsigned lane = threadIdx.x;
@@ -361,7 +458,10 @@ __global__ void encode_priced(const byte *input, unsigned size, byte *scratch, u
     auto *decision = choices + start;
     constexpr unsigned segments = 32;
     byte *dst = scratch + start;
-    if (lane == 0) records[tile] = raw + record;
+    if (lane == 0) {
+        records[tile] = raw + record;
+        split_info[tile] = {};
+    }
     if (raw < 4) return;
     __shared__ unsigned literal[256];
     __shared__ bool use_greedy;
@@ -428,41 +528,89 @@ __global__ void encode_priced(const byte *input, unsigned size, byte *scratch, u
         decision[at] = chosen_length ? ((chosen_length - 1) << distance_bits) | chosen_distance : 0;
     }
     __syncthreads();
-    if (lane != 0) return;
-    byte *out = dst;
-    unsigned anchor = 0, at = 0;
     recent_distances recent;
-    records[tile] = raw + record;
+    unsigned anchor = 0, at = 0, out = 0, literal_out = 0;
+    byte *const flat = partitioned + start;
+    byte *control = flat + raw;
+    SideWriter sides{side_buffer + start};
+    unsigned window_base = 0, window_choices = 0, window_mask = 0;
+    bool window_valid = false;
     while (at + 4 <= raw) {
-        const unsigned choice = decision[at];
-        if (!choice) {
-            ++at;
+        if (!window_valid || at - window_base >= 32) {
+            window_base = at;
+            const unsigned index = window_base + lane;
+            window_choices = index + 4 <= raw ? decision[index] : 0;
+            window_mask = __ballot_sync(0xffffffffu, window_choices != 0);
+            window_valid = true;
+            if (!window_mask) {
+                at = min(window_base + 32, raw);
+                window_valid = false;
+                continue;
+            }
+        }
+        const unsigned shift = at - window_base;
+        const unsigned available = window_mask & (0xffffffffu << shift);
+        if (!available) {
+            at = min(window_base + 32, raw);
+            window_valid = false;
             continue;
         }
-        unsigned length = (choice >> distance_bits) + 1;
-        const unsigned distance = choice & (group_size - 1), code = recent.code(distance);
-        if ((at + length) % step == 0 && at + length < raw) {
-            const unsigned continuation = at + length;
-            length += match(input, start + continuation, start + continuation - distance, start + raw);
+        const int first = __ffs(available) - 1;
+        const unsigned offset = window_base + unsigned(first);
+        unsigned packed = __shfl_sync(0xffffffffu, window_choices, first);
+        unsigned length = (packed >> distance_bits) + 1;
+        const unsigned distance = packed & (group_size - 1), code = recent.code(distance);
+        if ((offset + length) % step == 0 && offset + length < raw) {
+            if (lane == 0)
+                length += match(input, start + offset + length,
+                                start + offset + length - distance, start + raw);
+            length = __shfl_sync(0xffffffffu, length, 0);
         }
-        const unsigned literals = at - anchor;
-        if (unsigned(out - dst) + varsize(literals) + literals + varsize(length - 4) + varsize(code) >= raw)
-            return;
-        putvar(out, literals);
-        while (anchor < at) *out++ = src[anchor++];
-        putvar(out, length - 4);
-        putvar(out, code);
+        const unsigned literals = offset - anchor;
+        const unsigned literal_size = varsize(literals);
+        const unsigned length_size = varsize(length - 4), code_size = varsize(code);
+        const unsigned cost = literal_size + literals + length_size + code_size;
+        if (out + cost >= raw) return;
+        if (lane == 0) {
+            byte *field = dst + out;
+            putvar(field, literals);
+        }
+        copy_literals(dst + out + literal_size, flat + literal_out, src + anchor, literals, lane);
+        literal_out += literals;
+        if (lane == 0) {
+            *--control = byte(sides.slot(literals));
+            *--control = byte(sides.slot(length - 4));
+            *--control = byte(sides.slot(code));
+        }
+        if (lane == 0) {
+            byte *field = dst + out + literal_size + literals;
+            putvar(field, length - 4);
+            putvar(field, code);
+        }
+        out += cost;
         recent.use(distance);
-        at += length;
+        at = offset + length;
         anchor = at;
     }
     if (anchor != raw) {
         const unsigned literals = raw - anchor;
-        if (unsigned(out - dst) + varsize(literals) + literals >= raw) return;
-        putvar(out, literals);
-        while (anchor < raw) *out++ = src[anchor++];
+        const unsigned literal_size = varsize(literals);
+        if (out + literal_size + literals >= raw) return;
+        if (lane == 0) {
+            byte *field = dst + out;
+            putvar(field, literals);
+        }
+        copy_literals(dst + out + literal_size, flat + literal_out, src + anchor, literals, lane);
+        literal_out += literals;
+        if (lane == 0) *--control = byte(sides.slot(literals));
+        out += literal_size + literals;
     }
-    records[tile] = unsigned(out - dst) + record;
+    if (lane == 0) {
+        sides.finish();
+        const unsigned controls = unsigned(flat + raw - control);
+        split_info[tile] = {literal_out, raw - controls - literal_out, literal_out + controls, sides.count};
+        records[tile] = out + record;
+    }
 }
 
 template <typename T>
@@ -477,29 +625,6 @@ __device__ void put16(byte *p, unsigned x) {
     p[1] = byte(x >> 8);
 }
 
-struct SideWriter {
-    byte *out;
-    unsigned bits = 0, pending = 0, count = 0;
-
-    __device__ unsigned slot(unsigned value) {
-        if (value < 16) return value;
-        const unsigned msb = 31 - __clz(value);
-        const unsigned tail = msb - 1;
-        pending |= (value & ((1u << tail) - 1)) << bits;
-        bits += tail;
-        count += tail;
-        while (bits >= 8) {
-            *out++ = byte(pending);
-            pending >>= 8;
-            bits -= 8;
-        }
-        return 16 + 2 * (msb - 4) + ((value >> tail) & 1);
-    }
-    __device__ void finish() {
-        if (bits) *out = byte(pending);
-    }
-};
-
 __device__ unsigned model_at(unsigned at, unsigned size, unsigned literals) {
     return at < literals ? 0 : 1 + (size - 1 - at) % 3;
 }
@@ -511,7 +636,7 @@ __device__ unsigned model_base(unsigned model) {
 template<bool Slots>
 __global__ void entropy_encode(const byte *input, unsigned size, const byte *scratch,
                                unsigned *records, byte *encoded, byte *flags, byte *partitioned,
-                               byte *side_buffer) {
+                               byte *side_buffer, const SplitInfo *split_info) {
     constexpr unsigned threads = 128;
     constexpr unsigned lane_capacity = 2 * (max_tile / ans_lanes) + 4;
     const unsigned t = threadIdx.x;
@@ -530,24 +655,32 @@ __global__ void entropy_encode(const byte *input, unsigned size, const byte *scr
     if (split) {
         auto *flat = partitioned + base;
         if (t == 0) {
-            auto *literal = flat;
-            auto *control = flat + payload;
-            const auto *cursor = src;
-            const auto *endp = cursor + payload;
-            SideWriter sides{side_buffer + base};
-            while (cursor < endp) {
-                unsigned count = read_control(cursor);
-                *--control = byte(sides.slot(count));
-                while (count--) *literal++ = *cursor++;
-                if (cursor == endp) break;
-                *--control = byte(sides.slot(read_control(cursor)));
-                *--control = byte(sides.slot(read_control(cursor)));
+            const auto prepared = split_info[blockIdx.x];
+            if (prepared.symbol_count) {
+                nliterals = prepared.literal_count;
+                control_offset = prepared.control_offset;
+                symbol_count = prepared.symbol_count;
+                side_bits = prepared.side_bits;
+            } else {
+                auto *literal = flat;
+                auto *control = flat + payload;
+                const auto *cursor = src;
+                const auto *endp = cursor + payload;
+                SideWriter sides{side_buffer + base};
+                while (cursor < endp) {
+                    unsigned count = read_control(cursor);
+                    *--control = byte(sides.slot(count));
+                    while (count--) *literal++ = *cursor++;
+                    if (cursor == endp) break;
+                    *--control = byte(sides.slot(read_control(cursor)));
+                    *--control = byte(sides.slot(read_control(cursor)));
+                }
+                sides.finish();
+                nliterals = unsigned(literal - flat);
+                control_offset = unsigned(control - literal);
+                symbol_count = nliterals + unsigned(flat + payload - control);
+                side_bits = sides.count;
             }
-            sides.finish();
-            nliterals = unsigned(literal - flat);
-            control_offset = unsigned(control - literal);
-            symbol_count = nliterals + unsigned(flat + payload - control);
-            side_bits = sides.count;
         }
         src = flat;
     }
@@ -754,7 +887,7 @@ cudaError_t find_sorted_matches(fg_encoder &enc, unsigned size) {
 #ifdef FG_BENCHMARK
     if ((err = mark(enc, verify_begin)) != cudaSuccess) return err;
 #endif
-    sorted_matches<<<blocks, threads, 0, enc.stream>>>(
+    sorted_matches<<<(size + verify_ranks - 1) / verify_ranks, verify_threads, 0, enc.stream>>>(
         enc.input, size, keys.Current(), positions.Current(), enc.prepared);
     return cudaGetLastError();
 }
@@ -825,6 +958,18 @@ void fg::gpu_destroy(fg_encoder *encoder) {
     delete encoder;
 }
 
+fg_status fg::gpu_create_peer(fg_encoder **peer, const fg_encoder &encoder) {
+    if (encoder.preset != FG_HIGH) return FG_UNSUPPORTED;
+    auto result = gpu_create(peer, encoder.preset, encoder.device);
+    if (result != FG_OK) return result;
+    const auto err = reserve(**peer, batch / max_tile);
+    if (err != cudaSuccess) {
+        gpu_destroy(*peer);
+        *peer = nullptr;
+    }
+    return status(err);
+}
+
 #ifdef FG_BENCHMARK
 static cudaError_t mark(fg_encoder &enc, TimingPoint point) {
     return enc.metrics ? cudaEventRecord(enc.marks[point], enc.stream) : cudaSuccess;
@@ -878,7 +1023,9 @@ fg_status fg::gpu_compress(fg_encoder *encoder, const byte *src, unsigned size,
     if (enc.preset == FG_HIGH) {
         encode_priced<<<count, 32, 0, enc.stream>>>(
             enc.input, size, enc.scratch, enc.lengths, enc.prepared,
-            enc.keys[0], enc.keys[1]);
+            enc.keys[0], enc.keys[1], enc.split,
+            reinterpret_cast<byte *>(enc.positions[1]),
+            reinterpret_cast<SplitInfo *>(enc.positions[0]));
     } else if (enc.preset == FG_FAST) {
         encode<10, min_tile><<<count, 128, 0, enc.stream>>>(
             enc.input, size, enc.scratch, enc.lengths);
@@ -893,11 +1040,12 @@ fg_status fg::gpu_compress(fg_encoder *encoder, const byte *src, unsigned size,
     if (enc.preset == FG_HIGH) {
         entropy_encode<true><<<count, 128, 0, enc.stream>>>(enc.input, size, enc.scratch, enc.lengths,
                                                             enc.entropy, enc.flags, enc.split,
-                                                            reinterpret_cast<byte *>(enc.keys[0]));
+                                                            reinterpret_cast<byte *>(enc.positions[1]),
+                                                            reinterpret_cast<const SplitInfo *>(enc.positions[0]));
         if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
     } else if (enc.preset == FG_BALANCED) {
         entropy_encode<false><<<count, 128, 0, enc.stream>>>(enc.input, size, enc.scratch, enc.lengths,
-                                                             enc.entropy, enc.flags, nullptr, nullptr);
+                                                             enc.entropy, enc.flags, nullptr, nullptr, nullptr);
         if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
     }
 #ifdef FG_BENCHMARK

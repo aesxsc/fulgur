@@ -32,15 +32,22 @@ def run(command, stdout=None):
     return elapsed, result.stdout
 
 
+def lzma2_flags(threads):
+    return ["a", "-t7z", "-mx=5", "-m0=LZMA2", "-mmt=" + threads,
+            "-mtm=off", "-mtc=off", "-mta=off", "-bb0", "-y"]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
-    parser.add_argument("--suite", choices=["cpu", "fulgur", "secondary", "block-sort"], required=True)
+    parser.add_argument("--suite", choices=["cpu", "fulgur", "secondary", "block-sort", "bwt-hybrid"], required=True)
     parser.add_argument("--fulgur", type=Path, default=ROOT / "build/Release/fulgur.exe")
     parser.add_argument("--bsc", type=Path)
+    parser.add_argument("--bwt-encoder", type=Path)
+    parser.add_argument("--bwt-decoder", type=Path)
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--preset", action="append", choices=["fast", "balanced", "high"])
-    parser.add_argument("--corpus", choices=["dev", "validation"], default="dev")
+    parser.add_argument("--corpus", choices=["dev", "validation", "validation-supplement"], default="dev")
     parser.add_argument("--cpu-configuration", action="append",
                         choices=["zstd3-single", "zstd3-t1", "zstd3-auto", "zstd3-t32",
                                  "lzma2-1", "lzma2-on", "lzma2-32",
@@ -59,8 +66,7 @@ def main():
                             ("auto", "-T0"), ("t32", "-T32")]:
             configurations["zstd3-" + label] = (zstd, ["-q", "-3", "--check", mode])
         for mode in ["1", "on", "32"]:
-            configurations["lzma2-" + mode] = (zip7, ["a", "-t7z", "-mx=5", "-m0=LZMA2",
-                "-mmt=" + mode, "-mtm=off", "-mtc=off", "-mta=off", "-bb0", "-y"])
+            configurations["lzma2-" + mode] = (zip7, lzma2_flags(mode))
         if args.cpu_configuration:
             for chunk in (32, 64):
                 flags = configurations["lzma2-32"][1].copy()
@@ -70,6 +76,12 @@ def main():
     elif args.suite == "fulgur":
         for preset in args.preset or ["fast", "balanced"]:
             configurations[preset] = (args.fulgur.resolve(), ["-q", "-l", preset])
+    elif args.suite == "bwt-hybrid":
+        if not args.bwt_encoder or not args.bwt_decoder:
+            parser.error("the bwt-hybrid suite requires --bwt-encoder and --bwt-decoder")
+        configurations["bwt-hybrid"] = (args.bwt_encoder.resolve(), ["--encode"])
+        for mode in ["on", "32"]:
+            configurations["lzma2-" + mode] = (zip7, lzma2_flags(mode))
     elif args.suite == "block-sort":
         if not args.bsc:
             parser.error("the block-sort suite requires --bsc")
@@ -102,6 +114,11 @@ def main():
                                                sha256=hashlib.sha256(tool.read_bytes()).hexdigest())
                                     for name, (tool, flags) in configurations.items()},
                     manifest_sha256=hashlib.sha256(manifest).hexdigest(), repeats=args.runs)
+    if args.suite == "bwt-hybrid":
+        bwt_decoder = args.bwt_decoder.resolve()
+        settings["configurations"]["bwt-hybrid"]["decoder"] = dict(
+            executable=bwt_decoder.name, flags=["--decode"],
+            sha256=hashlib.sha256(bwt_decoder.read_bytes()).hexdigest())
     os.makedirs(args.output.parent, exist_ok=True)
     partial = args.output.with_suffix(".partial.json")
     pending = args.output.with_suffix(".pending.json")
@@ -135,6 +152,8 @@ def main():
                         command = [tool, *flags, source, packed]
                     elif args.suite == "block-sort":
                         command = [tool, "e", source, packed, *flags]
+                    elif label == "bwt-hybrid":
+                        command = [tool, *flags, source, packed]
                     if tool == libdeflate:
                         with packed.open("wb") as output:
                             compress, _ = run([tool, *flags, source], output)
@@ -150,6 +169,8 @@ def main():
                         decompress, _ = run([tool, "-q", "-d", packed, decoded])
                     elif args.suite == "block-sort":
                         decompress, _ = run([tool, "d", packed, decoded])
+                    elif label == "bwt-hybrid":
+                        decompress, _ = run([bwt_decoder, "--decode", packed, decoded])
                     elif tool == libdeflate:
                         with decoded.open("wb") as output:
                             decompress, _ = run([tool, "-d", "-c", packed], output)

@@ -8,14 +8,25 @@ constexpr unsigned max_tile = 16384;
 constexpr unsigned batch = 8 << 20;
 constexpr unsigned record = 12;
 constexpr unsigned legacy_group_size = 1 << 20;
+constexpr unsigned largest_record = 1u << 18;
+constexpr unsigned adaptive_history_size = 64 << 20;
 constexpr unsigned group_size = batch;
 constexpr byte magic[] = {'F', 'U', 'L', 'G', 7, 0, 0, 0};
+constexpr byte fbw_magic[] = {'F', 'B', 'W', 51, 18, 26};
 constexpr byte end[record] = {};
+
+fg_status fbw_decompress(const void *src, size_t size, void *dst, size_t capacity,
+                         size_t *written);
+fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_fn writer,
+                              void *user);
 constexpr unsigned entropy_flag = 1u << 31;
 constexpr unsigned linked_flag = 1u << 30;
 constexpr unsigned repeat_flag = 1u << 29;
 constexpr unsigned split_flag = 1u << 28;
 constexpr unsigned slot_flag = 1u << 27;
+constexpr unsigned short_repeat_flag = 1u << 26;
+constexpr unsigned adaptive_flag = 1u << 25;
+constexpr unsigned rep0_literal_flag = 1u << 24;
 constexpr unsigned ans_lanes = 16;
 constexpr unsigned ans_bits = 10;
 constexpr unsigned ans_scale = 1u << ans_bits;
@@ -55,6 +66,7 @@ struct recent_distances {
 
 #ifdef FG_CUDA
 fg_status gpu_create(fg_encoder **encoder, fg_preset preset, int device);
+fg_status gpu_create_peer(fg_encoder **peer, const fg_encoder &encoder);
 void gpu_destroy(fg_encoder *encoder);
 fg_status gpu_compress(fg_encoder *encoder, const byte *src, unsigned size,
                        byte *dst, size_t capacity, unsigned *written);
