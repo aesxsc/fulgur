@@ -68,12 +68,13 @@ static void test_fulgur(const char *name, const Bytes &input, fg_preset preset) 
         const char *codec = preset == FG_FAST ? "fulgur-fast" :
                             preset == FG_BALANCED ? "fulgur-balanced" : "fulgur-high";
         std::printf("%s,%s,%d,%zu,%zu,%.6f,%.6f,%.6f,%.6f,%.6f,%zu,%zu,%zu,"
-                    "%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f\n",
+                    "%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f\n",
                     name, codec, iteration,
                     input.size(), size, init_ms, encode_ms, decode_ms, metrics.encode_ms,
                     metrics.compact_ms, metrics.device_bytes, metrics.pinned_bytes, peak_working_set(),
                     metrics.upload_ms, metrics.directory_ms, metrics.lz_ms, metrics.entropy_ms,
-                    metrics.download_ms, metrics.keys_ms, metrics.sort_ms, metrics.verify_ms);
+                    metrics.download_ms, metrics.keys_ms, metrics.sort_ms, metrics.verify_ms,
+                    metrics.prep_ms, metrics.price_ms, metrics.emit_ms);
     }
 }
 
@@ -124,7 +125,7 @@ void test_nvcomp(const char *name, const Bytes &input, const char *codec,
             cuda_check(cudaStreamSynchronize(stream));
             const double decode_ms = elapsed(start);
             check("nvCOMP round trip failed", *decompress.get_status() == nvcompSuccess && restored == input);
-            std::printf("%s,%s,%d,%zu,%zu,%.6f,%.6f,%.6f,%.6f,0,0,0,%zu,,,,,,,,\n",
+            std::printf("%s,%s,%d,%zu,%zu,%.6f,%.6f,%.6f,%.6f,0,0,0,%zu,,,,,,,,,,,\n",
                         name, codec, iteration, input.size(), size, init_ms, encode_ms, decode_ms,
                         device_ms, peak_working_set());
         }
@@ -157,7 +158,7 @@ int main(int argc, char **argv) {
         std::puts("file,codec,iteration,bytes,packed,init_ms,host_encode_ms,host_decode_ms,"
               "device_encode_ms,device_compact_ms,device_allocated,pinned_allocated,process_peak_working_set,"
               "device_upload_ms,device_directory_ms,device_lz_ms,device_entropy_ms,device_download_ms,"
-              "device_keys_ms,device_sort_ms,device_verify_ms");
+              "device_keys_ms,device_sort_ms,device_verify_ms,device_prep_ms,device_price_ms,device_emit_ms");
     for (int i = probe ? 2 : 1; i < argc; ++i) {
         const std::filesystem::path path(argv[i]);
         std::ifstream file(path, std::ios::binary | std::ios::ate);

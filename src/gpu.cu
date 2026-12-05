@@ -8,7 +8,8 @@
 using namespace fg;
 
 #ifdef FG_BENCHMARK
-enum TimingPoint { upload_begin, directory_begin, sort_begin, verify_begin, lz_begin, entropy_begin, compact_begin,
+enum TimingPoint { upload_begin, directory_begin, sort_begin, verify_begin, lz_begin, price_begin, emit_begin,
+                   entropy_begin, compact_begin,
                    size_begin, size_end, download_begin, download_end, timing_points };
 static cudaError_t mark(fg_encoder &enc, TimingPoint point);
 #endif
@@ -1112,19 +1113,26 @@ fg_status fg::gpu_compress(fg_encoder *encoder, const byte *src, unsigned size,
         unsigned *const literal_prices = enc.keys[0];
         unsigned *const tile_seg_mask = literal_prices + count * 256u;
         unsigned *const tile_greedy = tile_seg_mask + count;
+        unsigned *const choice_masks = tile_greedy + count;
         auto *const split_info = reinterpret_cast<SplitInfo *>(enc.positions[0]);
         auto *const side_buffer = reinterpret_cast<byte *>(enc.positions[1]);
         prep_tiles<<<count, 256, 0, enc.stream>>>(
             enc.input, size, enc.lengths, enc.prepared,
             literal_prices, tile_seg_mask, tile_greedy, split_info);
         if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+#ifdef FG_BENCHMARK
+        if ((err = mark(enc, price_begin)) != cudaSuccess) return fail(err);
+#endif
         price_segments<<<count * 8u, 128, 0, enc.stream>>>(
             enc.input, size, enc.prepared, literal_prices,
-            tile_seg_mask, tile_greedy, enc.keys[1]);
+            tile_seg_mask, tile_greedy, enc.keys[1], choice_masks);
         if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+#ifdef FG_BENCHMARK
+        if ((err = mark(enc, emit_begin)) != cudaSuccess) return fail(err);
+#endif
         emit_tiles<<<count, 32, 0, enc.stream>>>(
             enc.input, size, enc.scratch, enc.lengths, enc.prepared,
-            enc.keys[1], tile_seg_mask, tile_greedy, enc.split, side_buffer, split_info);
+            enc.keys[1], tile_seg_mask, tile_greedy, choice_masks, enc.split, side_buffer, split_info);
 #else
         encode_priced<<<count, 32, 0, enc.stream>>>(
             enc.input, size, enc.scratch, enc.lengths, enc.prepared,
@@ -1205,6 +1213,13 @@ fg_status fg::gpu_compress(fg_encoder *encoder, const byte *src, unsigned size,
              (err = accumulate(enc, sort_begin, verify_begin, m.sort_ms)) != cudaSuccess ||
              (err = accumulate(enc, verify_begin, lz_begin, m.verify_ms)) != cudaSuccess))
             return fail(err);
+#ifdef FG_FRONTIER_PARSER
+        if (enc.preset == FG_HIGH &&
+            ((err = accumulate(enc, lz_begin, price_begin, m.prep_ms)) != cudaSuccess ||
+             (err = accumulate(enc, price_begin, emit_begin, m.price_ms)) != cudaSuccess ||
+             (err = accumulate(enc, emit_begin, entropy_begin, m.emit_ms)) != cudaSuccess))
+            return fail(err);
+#endif
         const size_t records = enc.tiles * record;
         const size_t input = enc.tiles * tile;
         enc.metrics->pinned_bytes = input + records;

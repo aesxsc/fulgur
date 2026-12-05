@@ -12,10 +12,15 @@
 } } while (false)
 
 using Bytes = std::vector<uint8_t>;
-struct IO { Bytes input, output; size_t offset = 0, writes = 0, fail_on_write = 0; };
+struct IO {
+    Bytes input, output;
+    size_t offset = 0, writes = 0, fail_on_write = 0;
+    size_t fail_on_read = 0, first_payload_after = 0;
+};
 
 static fg_status read_some(void *ptr, void *dst, size_t capacity, size_t *count) {
     auto &io = *static_cast<IO *>(ptr);
+    if (io.fail_on_read && io.offset >= io.fail_on_read) return FG_IO_ERROR;
     *count = std::min({capacity, size_t(3001), io.input.size() - io.offset});
     if (*count) std::memcpy(dst, io.input.data() + io.offset, *count);
     io.offset += *count;
@@ -24,6 +29,7 @@ static fg_status read_some(void *ptr, void *dst, size_t capacity, size_t *count)
 static fg_status write_some(void *ptr, const void *src, size_t size) {
     auto &io = *static_cast<IO *>(ptr);
     if (++io.writes == io.fail_on_write) return FG_IO_ERROR;
+    if (io.writes == 2) io.first_payload_after = io.offset;
     const auto *begin = static_cast<const uint8_t *>(src);
     io.output.insert(io.output.end(), begin, begin + size);
     return FG_OK;
@@ -220,6 +226,24 @@ static void gpu() {
             CHECK(fg_decompress(packed.data(), bytes, decoded.data(), decoded.size(), &restored) == FG_BAD_DATA);
         }
         if (preset == FG_HIGH) {
+            constexpr size_t stream_batch = 8u << 20;
+            IO pipelined{Bytes(3 * stream_batch + 333), {}};
+            for (size_t i = 0; i < pipelined.input.size(); ++i)
+                pipelined.input[i] = uint8_t(i % 29 + i / stream_batch);
+            pipelined.fail_on_read = 3 * stream_batch;
+            CHECK(fg_compress_stream_pipelined(encoder, read_some, write_some, &pipelined) == FG_IO_ERROR);
+            pipelined.fail_on_read = pipelined.offset = pipelined.writes = 0;
+            pipelined.output.clear();
+            CHECK(fg_compress_stream_pipelined(encoder, read_some, write_some, &pipelined) == FG_OK);
+            CHECK(pipelined.first_payload_after <= 3 * stream_batch);
+            IO ordinary{std::move(pipelined.input), {}};
+            CHECK(fg_compress_stream(encoder, read_some, write_some, &ordinary) == FG_OK);
+            CHECK(ordinary.first_payload_after == 2 * stream_batch);
+            CHECK(ordinary.output == pipelined.output);
+            IO reconstructed{std::move(pipelined.output), {}};
+            CHECK(fg_decompress_stream(read_some, write_some, &reconstructed) == FG_OK);
+            CHECK(reconstructed.output == ordinary.input);
+
             constexpr unsigned tile = 16384;
             Bytes low_alphabet(tile), encoded(fg_compress_bound(tile)), decoded(tile);
             for (auto &b : low_alphabet) b = uint8_t(random() % 8);

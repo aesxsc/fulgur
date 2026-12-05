@@ -88,6 +88,7 @@ struct gpu_metrics {
     double encode_ms = 0, compact_ms = 0;
     double upload_ms = 0, directory_ms = 0, lz_ms = 0, entropy_ms = 0, download_ms = 0;
     double keys_ms = 0, sort_ms = 0, verify_ms = 0;
+    double prep_ms = 0, price_ms = 0, emit_ms = 0;
     size_t device_bytes = 0, pinned_bytes = 0;
 };
 fg_status gpu_measure(fg_encoder *encoder, gpu_metrics *metrics);

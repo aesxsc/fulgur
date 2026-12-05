@@ -20,6 +20,8 @@ def main():
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--corpus-repetitions", type=int, default=4,
+                        help="concatenate this many copies of the development corpus (default: 4)")
     parser.add_argument("--allow-different-archives", action="store_true",
                         help="require stable archive bytes for each binary independently")
     decoders = parser.add_mutually_exclusive_group()
@@ -33,6 +35,8 @@ def main():
     parser.add_argument("--zstd-baseline", choices=["-T0", "-T32"],
                         help="use Zstandard level 3 with checksum and this thread setting for baseline")
     args = parser.parse_args()
+    if args.corpus_repetitions < 1:
+        parser.error("--corpus-repetitions must be positive")
     if args.candidate_bwt_decoder and (not args.bwt_decoder or not args.allow_different_archives):
         parser.error("a separate BWT decoder requires --bwt-decoder and --allow-different-archives")
     if args.zstd_baseline and (args.bwt_decoder or not args.allow_different_archives):
@@ -47,7 +51,7 @@ def main():
     binaries = {"baseline": args.baseline.resolve(), "candidate": args.candidate.resolve()}
     decoder = args.bwt_decoder or args.decoder
     decoder = decoder.resolve() if decoder else None
-    report = dict(manifest_sha256=sha256(manifest), repetitions_of_corpus=4,
+    report = dict(manifest_sha256=sha256(manifest), repetitions_of_corpus=args.corpus_repetitions,
                   flags=["--encode"] if args.bwt_decoder else ["-q", "-l", "high"],
                   binaries={name: sha256(path) for name, path in binaries.items()}, trials=[])
     if args.candidate_preset:
@@ -64,7 +68,7 @@ def main():
         directory = Path(directory)
         input_path, packed, restored = [directory / name for name in ("input", "packed", "restored")]
         with input_path.open("wb") as output:
-            for _ in range(4):
+            for _ in range(args.corpus_repetitions):
                 for path in sources:
                     with path.open("rb") as source:
                         shutil.copyfileobj(source, output, 1 << 20)

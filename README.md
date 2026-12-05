@@ -9,6 +9,23 @@ Fulgur is an experimental CUDA lossless compressor with a portable CPU decoder, 
 
 ## Build on Windows
 
+Run the supported build from the repository root in PowerShell 7. The script
+selects the x64 Visual Studio toolchain, builds the archive dependency, and
+installs the CLI, library, headers, and license notices.
+
+```powershell
+py -3 bench/exclusive.py --resource -- pwsh -NoProfile -File ops/build_windows.ps1
+py -3 bench/exclusive.py --resource -- pwsh -NoProfile -File ops/build_windows.ps1 -Mode Portable
+```
+
+The first command installs `out/install/production/bin/fulgur.exe` with CUDA
+and all four presets. It uses the matching CUDA runtime. The second installs
+`out/install/portable/bin/fulgur.exe` for CPU-only decoding and archive
+inspection and extraction. Use `-Mode Development` for the wavefront encoder
+and `build/development/fg_bench.exe`.
+
+### Manual build
+
 Use an x64 Visual Studio 2022 Developer PowerShell with MSVC, Ninja, CMake, and CUDA Toolkit 13.3. The tested configuration targets SM 8.9. Set `CMAKE_CUDA_ARCHITECTURES` explicitly for another supported GPU.
 
 ```powershell
@@ -28,7 +45,33 @@ build-ninja/fulgur.exe --help
 
 File output is staged beside its destination and published on success. Existing output requires `-f`. Standard input uses `-` and standard output uses `-c`. When piping with older PowerShell versions, use a binary-safe process runner for the pipe.
 
-Configure with `-DFULGUR_FRONTIER_PARSER=ON` to try the parallel GPU parser with the `high` preset. It writes the existing v7 format and needs no decoder changes. On the 712 MB development stream it encoded at 1,162–1,182 MB/s and stored 1,015 additional bytes compared with the default parser. [Trial data](bench/results/neon-verified-parse-frontier-stream.json)
+### Directory archives
+
+```powershell
+fulgur "Project assets"
+fulgur -a -o backup.tar.fg "Project assets" notes.txt
+fulgur --list backup.tar.fg
+fulgur --test backup.tar.fg
+fulgur -x -o restored backup.tar.fg
+```
+
+A directory creates a `.tar.fg` archive. Use `-a` to collect several paths
+under their base names. Extraction creates a new destination and refuses
+existing destinations. The archive retains paths, file data, empty directories,
+modification times, and portable permission bits. The CLI keeps one bounded
+tar buffer between the archive layer and codec, alongside the codec's own
+streaming buffers.
+
+Symbolic links, junctions, reparse points, and special objects are rejected.
+Regular hard-linked source files are archived as independent copies. The
+extractor rejects tar hard-link records. Windows uses inherited ACLs and
+portable attributes. Extraction omits ownership, special mode bits, ACLs,
+alternate data streams, and extended attributes. Build the archive CLI
+manually with `-DFULGUR_ARCHIVE=ON` and libarchive. [Archive format](docs/format.md)
+
+For high-preset compression from a regular file, the CLI can keep three batches in flight. Library callers can choose the same pipeline with `fg_compress_stream_pipelined`, which allows up to two batches of read-ahead and adds one bounded CUDA working set when available. `fg_compress_stream` allows one batch of read-ahead. Both call the reader and writer on the caller's thread.
+
+Configure with `-DFULGUR_FRONTIER_PARSER=ON` to try the parallel GPU parser and staged verification with the `high` preset. It writes the existing v7 format and needs no decoder changes. On the 712 MB development stream it encoded at 1,217–1,288 MB/s and stored 1,015 additional bytes compared with the default parser. [Trial data](bench/results/zstd3-t0-wavefront-stream.json)
 
 ### Optional max-ratio encoder
 

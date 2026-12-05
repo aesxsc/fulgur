@@ -46,6 +46,11 @@ typedef fg_status (*fg_read_fn)(void *user, void *dst, size_t capacity, size_t *
 typedef fg_status (*fg_write_fn)(void *user, const void *src, size_t size);
 FG_API fg_status fg_compress_stream(fg_encoder *encoder, fg_read_fn read,
                                    fg_write_fn write, void *user);
+/* Allows two batches of read-ahead for FG_HIGH. Allocation failure for the
+   optional extra buffers or CUDA context uses the ordinary stream depth. The
+   callback threading, error behavior and output format are the same. */
+FG_API fg_status fg_compress_stream_pipelined(fg_encoder *encoder, fg_read_fn read,
+                                             fg_write_fn write, void *user);
 FG_API fg_status fg_decompress_stream(fg_read_fn read, fg_write_fn write, void *user);
 FG_API const char *fg_status_string(fg_status status);
 

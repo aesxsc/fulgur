@@ -162,20 +162,20 @@ class Conditions:
         except (OSError, psutil.Error) as error:
             self.monitor_error = str(error)
 
-    def __enter__(self):
+    def admit(self):
+        """Test two consecutive quiet intervals without holding the lease indefinitely."""
         self.sample()
-        quiet = 0
-        while quiet < 2:
+        for _ in range(2):
             time.sleep(1)
-            if self.sample():
-                quiet += 1
-            else:
-                quiet = 0
-                if not self.waited_for_quiet:
-                    print("Waiting for quiet benchmark conditions.", file=sys.stderr)
-                    self.waited_for_quiet = True
+            if not self.sample():
+                self.gpu.close()
+                return False
         self.rows.clear()
         self.flags.clear()
+        self.consecutive.clear()
+        return True
+
+    def __enter__(self):
         self.thread.start()
         return self
 

@@ -1,5 +1,22 @@
 # Fulgur format, experimental versions 1–7
 
+## Directory archive envelope
+
+`FGAR` version 1 starts with eight bytes `46 47 41 52 01 00 00 00`. The
+remaining bytes are exactly one FULG or FBW stream whose uncompressed contents
+are a standard tar/PAX archive. The archive-capable CLI validates both layers.
+The library's ordinary stream decoder begins at byte eight. A tar reader can
+consume the decoded bytes directly.
+
+The writer emits only regular files and directories with relative UTF-8
+paths. Extraction stages entries in a new sibling directory and publishes
+that directory after both streams verify. It rejects absolute or traversing
+paths, link and special-file entries, sparse members, and existing output
+directories. File modification times and portable permission bits travel
+with tar metadata. Ownership and privilege-changing permissions are omitted.
+
+## FULG stream
+
 All fixed-width fields are unsigned and little-endian. The stream starts with four magic bytes `46 55 4c 47` followed by a 32-bit version number. The current encoder writes version 7. The decoder also accepts versions 1–6.
 
 Every following record starts with three 32-bit fields in order: uncompressed byte count, payload byte count, Adler-32 of the reconstructed bytes. An all-zero record ends the stream. EOF must immediately follow that record. Any other zero-sized record is invalid. An empty stream is 20 bytes.

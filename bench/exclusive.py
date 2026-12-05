@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 import uuid
 
 
@@ -134,23 +135,34 @@ def exclusive():
 
 
 def guarded(action, *, timed=True, conditions=None, label=None):
-    with exclusive() as first:
-        if not timed or os.name != "nt":
+    if not timed or os.name != "nt":
+        with exclusive():
             return action()
-        if not first:
-            if os.environ.get(TIMED) != os.environ[LEASE]:
-                raise RuntimeError("Run timed benchmarks under a timed lease instead of --resource")
-            return action()
-        from benchmark_conditions import Conditions
 
-        api = kernel()
-        os.environ[TIMED] = os.environ[LEASE]
-        try:
-            with Conditions(conditions, label, lambda: job_accounting(api)) as monitor:
-                result = action()
-        finally:
-            os.environ.pop(TIMED, None)
-        return 75 if monitor.contaminated and not result else result
+    from benchmark_conditions import Conditions
+
+    api = kernel()
+    waiting = False
+    while True:
+        with exclusive() as first:
+            if not first:
+                if os.environ.get(TIMED) != os.environ[LEASE]:
+                    raise RuntimeError("Run timed benchmarks under a timed lease instead of --resource")
+                return action()
+            monitor = Conditions(conditions, label, lambda: job_accounting(api))
+            monitor.waited_for_quiet = waiting
+            if monitor.admit():
+                os.environ[TIMED] = os.environ[LEASE]
+                try:
+                    with monitor:
+                        result = action()
+                finally:
+                    os.environ.pop(TIMED, None)
+                return 75 if monitor.contaminated and not result else result
+        if not waiting:
+            print("Waiting for quiet benchmark conditions.", file=sys.stderr)
+            waiting = True
+        time.sleep(5)
 
 
 def entrypoint(action, *, timed=True):

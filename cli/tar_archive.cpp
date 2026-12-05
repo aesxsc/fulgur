@@ -1,0 +1,411 @@
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#endif
+
+#include "tar_archive.h"
+
+#include <archive.h>
+#include <archive_entry.h>
+
+#include <algorithm>
+#include <array>
+#include <condition_variable>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
+#include <string_view>
+#include <thread>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <sys/stat.h>
+#endif
+
+namespace fg_archive {
+namespace fs = std::filesystem;
+namespace {
+constexpr unsigned char signature[] = {'F', 'G', 'A', 'R', 1, 0, 0, 0};
+constexpr size_t block_size = 128u << 10;
+
+class Pipe {
+    std::array<unsigned char, block_size> data;
+    std::mutex mutex;
+    std::condition_variable change;
+    size_t begin = 0, end = 0;
+    uint64_t total = 0;
+    fg_status result = FG_OK;
+    bool finished = false;
+
+public:
+    void finish(fg_status status) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!finished) {
+            result = status;
+            finished = true;
+        }
+        change.notify_all();
+    }
+    static fg_status push(void *opaque, const void *source, size_t size) {
+        auto &pipe = *static_cast<Pipe *>(opaque);
+        auto *src = static_cast<const unsigned char *>(source);
+        std::unique_lock<std::mutex> lock(pipe.mutex);
+        while (size) {
+            pipe.change.wait(lock, [&] { return pipe.begin == pipe.end || pipe.finished; });
+            if (pipe.finished) return FG_IO_ERROR;
+            const size_t count = std::min(size, pipe.data.size());
+            std::memcpy(pipe.data.data(), src, count);
+            pipe.begin = 0;
+            pipe.end = count;
+            pipe.total += count;
+            src += count;
+            size -= count;
+            pipe.change.notify_all();
+        }
+        return FG_OK;
+    }
+    static fg_status pull(void *opaque, void *destination, size_t capacity, size_t *count) {
+        auto &pipe = *static_cast<Pipe *>(opaque);
+        std::unique_lock<std::mutex> lock(pipe.mutex);
+        pipe.change.wait(lock, [&] { return pipe.begin != pipe.end || pipe.finished; });
+        *count = std::min(capacity, pipe.end - pipe.begin);
+        if (*count) {
+            std::memcpy(destination, pipe.data.data() + pipe.begin, *count);
+            pipe.begin += *count;
+            pipe.change.notify_all();
+            return FG_OK;
+        }
+        return pipe.result;
+    }
+    uint64_t transferred() const { return total; } // Called after the worker joins.
+};
+
+struct Source {
+    Pipe *pipe;
+    std::array<unsigned char, block_size> storage;
+};
+la_ssize_t tar_read(archive *, void *opaque, const void **data) {
+    auto &source = *static_cast<Source *>(opaque);
+    size_t count = 0;
+    *data = source.storage.data();
+    return Pipe::pull(source.pipe, source.storage.data(), source.storage.size(), &count) == FG_OK
+           ? static_cast<la_ssize_t>(count) : -1;
+}
+la_ssize_t tar_write(archive *, void *opaque, const void *data, size_t size) {
+    return Pipe::push(opaque, data, size) == FG_OK ? static_cast<la_ssize_t>(size) : -1;
+}
+
+void require(archive *file, int status) {
+    if (status == ARCHIVE_OK) return;
+    const char *description = archive_error_string(file);
+    throw std::runtime_error(description ? description : "tar processing failed");
+}
+
+bool ordinary(const fs::path &path, const fs::file_status status) {
+    if (!fs::is_directory(status) && !fs::is_regular_file(status)) return false;
+#ifdef _WIN32
+    const DWORD bits = GetFileAttributesW(path.c_str());
+    if (bits == INVALID_FILE_ATTRIBUTES || (bits & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+#endif
+    return true;
+}
+
+bool portable_component(std::string_view name) {
+    if (name.empty() || name == "." || name == ".." || name.back() == ' ' || name.back() == '.')
+        return false;
+    if (name.find_first_of("\\:*?\"<>|") != name.npos) return false;
+    for (const unsigned char c : name)
+        if (c < 32 || c == 127) return false;
+    std::string stem(name.substr(0, name.find('.')));
+    while (!stem.empty() && stem.back() == ' ') stem.pop_back();
+    for (char &c : stem) if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
+    if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" ||
+        stem == "CONIN$" || stem == "CONOUT$" || stem == "CLOCK$") return false;
+    if (stem.compare(0, 3, "COM") == 0 || stem.compare(0, 3, "LPT") == 0) {
+        const auto number = std::string_view(stem).substr(3);
+        if ((number.size() == 1 && number.front() >= '0' && number.front() <= '9') ||
+            number == "\xc2\xb9" || number == "\xc2\xb2" || number == "\xc2\xb3") return false;
+    }
+    return true;
+}
+
+fs::path pathname(std::string_view name, bool directory) {
+    if (directory && !name.empty() && name.back() == '/') name.remove_suffix(1);
+    if (name.empty() || name.size() > 4096 || name.back() == '/')
+        throw std::runtime_error("invalid archive pathname");
+    fs::path result;
+    for (;;) {
+        const size_t slash = name.find('/');
+        const auto part = name.substr(0, slash);
+        if (!portable_component(part)) throw std::runtime_error("unsafe archive pathname");
+        const auto component = fs::u8path(part.begin(), part.end());
+        if (component.has_root_path() || component.has_parent_path())
+            throw std::runtime_error("unsafe archive pathname");
+        result /= component;
+        if (slash == name.npos) return result;
+        name.remove_prefix(slash + 1);
+    }
+}
+
+bool archive_path(archive *tar, const fs::path &source, const fs::path &relative,
+                  std::array<char, block_size> &buffer) {
+    const auto status = fs::symlink_status(source);
+    if (!ordinary(source, status)) throw std::runtime_error("source contains a link or special file");
+    const bool directory = fs::is_directory(status);
+    const auto name = relative.generic_u8string();
+    pathname(name, directory);
+    const std::unique_ptr<archive_entry, decltype(&archive_entry_free)> item(archive_entry_new(), archive_entry_free);
+    if (!item) throw std::bad_alloc();
+    archive_entry_set_pathname_utf8(item.get(), name.c_str());
+    archive_entry_set_filetype(item.get(), directory ? AE_IFDIR : AE_IFREG);
+    archive_entry_set_perm(item.get(), static_cast<int>(status.permissions()) & 0777);
+#ifdef _WIN32
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(source.c_str(), GetFileExInfoStandard, &data))
+        throw std::runtime_error("cannot read source modification time");
+    const auto modified = data.ftLastWriteTime;
+    constexpr int64_t ticks_per_second = 10000000;
+    constexpr int64_t unix_epoch = 116444736000000000LL;
+    const int64_t ticks = int64_t((uint64_t(modified.dwHighDateTime) << 32) |
+                                  modified.dwLowDateTime) - unix_epoch;
+    const int64_t subseconds = (ticks % ticks_per_second + ticks_per_second) % ticks_per_second;
+    archive_entry_set_mtime(item.get(), (ticks - subseconds) / ticks_per_second, long(subseconds * 100));
+#else
+    struct stat data{};
+    if (lstat(source.c_str(), &data) != 0) throw std::runtime_error("cannot read source modification time");
+#ifdef __APPLE__
+    archive_entry_set_mtime(item.get(), data.st_mtimespec.tv_sec, data.st_mtimespec.tv_nsec);
+#else
+    archive_entry_set_mtime(item.get(), data.st_mtim.tv_sec, data.st_mtim.tv_nsec);
+#endif
+#endif
+    const uintmax_t size = directory ? 0 : fs::file_size(source);
+    if (size > uintmax_t(INT64_MAX)) throw std::runtime_error("source file too large for tar");
+    archive_entry_set_size(item.get(), static_cast<la_int64_t>(size));
+    require(tar, archive_write_header(tar, item.get()));
+
+    if (!directory) {
+        std::ifstream input(source, std::ios::binary);
+        if (!input) throw std::runtime_error("cannot open archive source");
+        for (uintmax_t left = size; left;) {
+            const auto n = static_cast<std::streamsize>(std::min<uintmax_t>(buffer.size(), left));
+            if (!input.read(buffer.data(), n) || archive_write_data(tar, buffer.data(), n) != n)
+                throw std::runtime_error("cannot read or write complete archive member");
+            left -= n;
+        }
+        if (input.peek() != std::char_traits<char>::eof() || input.bad())
+            throw std::runtime_error("archive source changed during compression");
+    }
+    require(tar, archive_write_finish_entry(tar));
+    return directory;
+}
+
+void encode_tar(Pipe &pipe, const std::vector<fs::path> &inputs) {
+    const std::unique_ptr<archive, decltype(&archive_write_free)> tar(archive_write_new(), archive_write_free);
+    if (!tar) throw std::bad_alloc();
+    require(tar.get(), archive_write_set_format_pax_restricted(tar.get()));
+    require(tar.get(), archive_write_set_bytes_per_block(tar.get(), 0));
+    require(tar.get(), archive_write_open(tar.get(), &pipe, nullptr, tar_write, nullptr));
+    std::array<char, block_size> buffer;
+    for (const auto &input : inputs) {
+        const fs::path source = fs::absolute(input).lexically_normal();
+        const fs::path filename = source.filename().empty() ? source.parent_path().filename() : source.filename();
+        if (archive_path(tar.get(), source, filename, buffer)) {
+            for (const auto &child : fs::recursive_directory_iterator(source))
+                archive_path(tar.get(), child.path(), filename / child.path().lexically_relative(source), buffer);
+        }
+    }
+    require(tar.get(), archive_write_close(tar.get()));
+}
+
+void decode_tar(Pipe &pipe, Action action, const fs::path &staging) {
+    Source source{&pipe, {}};
+    const std::unique_ptr<archive, decltype(&archive_read_free)> tar(archive_read_new(), archive_read_free);
+    if (!tar) throw std::bad_alloc();
+    require(tar.get(), archive_read_support_format_tar(tar.get()));
+    require(tar.get(), archive_read_open(tar.get(), &source, nullptr, tar_read, nullptr));
+    const std::unique_ptr<archive, decltype(&archive_write_free)> disk(
+        action == Action::extract ? archive_write_disk_new() : nullptr, archive_write_free);
+    if (action == Action::extract && !disk) throw std::bad_alloc();
+    if (disk) {
+        require(disk.get(), archive_write_disk_set_options(
+            disk.get(), ARCHIVE_EXTRACT_TIME | ARCHIVE_EXTRACT_PERM | ARCHIVE_EXTRACT_NO_OVERWRITE |
+                        ARCHIVE_EXTRACT_SECURE_NODOTDOT | ARCHIVE_EXTRACT_SECURE_SYMLINKS));
+    }
+    for (;;) {
+        archive_entry *entry = nullptr;
+        const int next = archive_read_next_header(tar.get(), &entry);
+        if (next == ARCHIVE_EOF) break;
+        require(tar.get(), next);
+        const auto type = archive_entry_filetype(entry);
+        const bool directory = type == AE_IFDIR;
+        const auto size = archive_entry_size(entry);
+        if ((!directory && type != AE_IFREG) || archive_entry_symlink(entry) ||
+            archive_entry_hardlink(entry) || archive_entry_sparse_count(entry) ||
+            size < 0 || (directory && size != 0))
+            throw std::runtime_error("unsupported tar member type");
+        const char *name = archive_entry_pathname_utf8(entry);
+        if (!name) throw std::runtime_error("invalid UTF-8 tar pathname");
+        const auto relative = pathname(name, directory);
+        if (action == Action::list) {
+            if (std::printf("%12lld %s%s\n", static_cast<long long>(size),
+                            relative.generic_u8string().c_str(), directory ? "/" : "") < 0)
+                throw std::runtime_error("cannot write archive listing");
+        }
+        if (disk) {
+            const auto target = staging / relative;
+            std::error_code error;
+            const auto existing = fs::symlink_status(target, error);
+            if ((error && error != std::errc::no_such_file_or_directory) ||
+                (fs::exists(existing) && !(directory && fs::is_directory(existing) && ordinary(target, existing))))
+                throw std::runtime_error("archive member conflicts with a previous path");
+            auto safe_mode = archive_entry_perm(entry) & 0777;
+            safe_mode |= directory ? 0700 : 0600; // Keep staging accessible until publication.
+            archive_entry_set_perm(entry, safe_mode);
+#ifdef _WIN32
+            archive_entry_copy_pathname_w(entry, target.c_str());
+#else
+            archive_entry_copy_pathname(entry, target.c_str());
+#endif
+            require(disk.get(), archive_write_header(disk.get(), entry));
+        }
+        la_int64_t consumed = 0;
+        for (;;) {
+            const void *chunk = nullptr;
+            size_t length = 0;
+            la_int64_t offset = 0;
+            const int status = archive_read_data_block(tar.get(), &chunk, &length, &offset);
+            if (status == ARCHIVE_EOF) break;
+            require(tar.get(), status);
+            if (offset != consumed || offset > size || length > uintmax_t(size - offset))
+                throw std::runtime_error("tar member data exceeds its size");
+            if (disk && archive_write_data_block(disk.get(), chunk, length, offset) < 0)
+                require(disk.get(), ARCHIVE_FATAL);
+            consumed += static_cast<la_int64_t>(length);
+        }
+        if (consumed != size) throw std::runtime_error("incomplete tar member");
+        if (disk) require(disk.get(), archive_write_finish_entry(disk.get()));
+    }
+    if (disk) require(disk.get(), archive_write_close(disk.get()));
+    require(tar.get(), archive_read_close(tar.get()));
+
+    // Do not stop the Fulgur decoder until it has verified the final record.
+    size_t n = 0;
+    do {
+        if (Pipe::pull(&pipe, source.storage.data(), source.storage.size(), &n) != FG_OK)
+            throw std::runtime_error("incomplete Fulgur stream");
+        if (std::any_of(source.storage.begin(), source.storage.begin() + n,
+                        [](unsigned char c) { return c != 0; }))
+            throw std::runtime_error("trailing tar data");
+    } while (n);
+}
+}
+
+bool has_signature(const fs::path &source) {
+    std::ifstream file(source, std::ios::binary);
+    char first[4];
+    return bool(file.read(first, sizeof first)) && std::memcmp(first, signature, sizeof first) == 0;
+}
+
+bool safe_ancestors(const fs::path &path, std::error_code &error) {
+    auto current = fs::absolute(path, error);
+    if (error) return false;
+    for (;;) {
+        const auto status = fs::symlink_status(current, error);
+        if (error || !fs::is_directory(status) || !ordinary(current, status)) return false;
+        if (current == current.root_path()) return true;
+        current = current.parent_path();
+    }
+}
+
+bool contains(const fs::path &root, const fs::path &path) {
+    auto ancestor = root.begin(), part = path.begin();
+    while (ancestor != root.end()) {
+        if (part == path.end()) return false;
+#ifdef _WIN32
+        if (CompareStringOrdinal(ancestor->c_str(), -1, part->c_str(), -1, TRUE) != CSTR_EQUAL)
+            return false;
+#else
+        if (*ancestor != *part) return false;
+#endif
+        ++ancestor;
+        ++part;
+    }
+    return true;
+}
+
+fg_status create(fg_encoder *encoder, const std::vector<fs::path> &inputs,
+                 fg_write_fn writer, void *user, bool pipelined, uint64_t &tar_bytes, std::string &error) {
+    auto result = writer(user, signature, sizeof signature);
+    if (result != FG_OK) return result;
+    Pipe pipe;
+    std::thread worker([&] {
+        try {
+            encode_tar(pipe, inputs);
+            pipe.finish(FG_OK);
+        } catch (const std::exception &e) {
+            error = e.what();
+            pipe.finish(FG_IO_ERROR);
+        }
+    });
+    struct Context { Pipe *pipe; fg_write_fn write; void *user; } state{&pipe, writer, user};
+    auto source = [](void *opaque, void *dst, size_t capacity, size_t *count) {
+        return Pipe::pull(static_cast<Context *>(opaque)->pipe, dst, capacity, count);
+    };
+    auto target = [](void *opaque, const void *data, size_t size) {
+        auto &ctx = *static_cast<Context *>(opaque);
+        return ctx.write(ctx.user, data, size);
+    };
+    auto compress = pipelined ? fg_compress_stream_pipelined : fg_compress_stream;
+    result = compress(encoder, source, target, &state);
+    pipe.finish(result);
+    worker.join();
+    tar_bytes = pipe.transferred();
+    return result;
+}
+
+fg_status read(fg_read_fn reader, void *user, Action action,
+               const fs::path &staging, std::string &error) {
+    unsigned char header[sizeof signature];
+    size_t received = 0;
+    while (received < sizeof header) {
+        size_t got = 0;
+        const auto status = reader(user, header + received, sizeof header - received, &got);
+        if (status != FG_OK) return status;
+        if (!got || got > sizeof header - received) return FG_BAD_DATA;
+        received += got;
+    }
+    if (std::memcmp(header, signature, sizeof header)) return FG_BAD_DATA;
+    Pipe pipe;
+    std::thread worker([&] {
+        try {
+            decode_tar(pipe, action, staging);
+        } catch (const std::exception &e) {
+            error = e.what();
+            pipe.finish(FG_BAD_DATA);
+        }
+    });
+    struct Context { Pipe *pipe; fg_read_fn read; void *user; } state{&pipe, reader, user};
+    auto source = [](void *opaque, void *dst, size_t cap, size_t *count) {
+        auto &ctx = *static_cast<Context *>(opaque);
+        return ctx.read(ctx.user, dst, cap, count);
+    };
+    auto target = [](void *opaque, const void *data, size_t size) {
+        return Pipe::push(static_cast<Context *>(opaque)->pipe, data, size);
+    };
+    auto result = fg_decompress_stream(source, target, &state);
+    if (result == FG_OK) {
+        unsigned char tail;
+        size_t count = 0;
+        result = reader(user, &tail, 1, &count);
+        if (result == FG_OK && count) result = FG_BAD_DATA;
+    }
+    pipe.finish(result);
+    worker.join();
+    return result == FG_OK && !error.empty() ? FG_BAD_DATA : result;
+}
+}

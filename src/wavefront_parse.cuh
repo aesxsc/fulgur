@@ -139,7 +139,7 @@ __global__ void prep_tiles(const byte *input, unsigned size, unsigned *records,
 
 __global__ void price_segments(const byte *input, unsigned size, const PreparedMatches *prepared,
                                const unsigned *literal_prices, unsigned *tile_seg_mask,
-                               const unsigned *tile_greedy, unsigned *choices) {
+                               const unsigned *tile_greedy, unsigned *choices, unsigned *choice_masks) {
     constexpr unsigned segments = 32u;
     constexpr unsigned step = max_tile / segments;
     static_assert(step <= 1u << (32 - distance_bits));
@@ -191,6 +191,7 @@ __global__ void price_segments(const byte *input, unsigned size, const PreparedM
                 seg_price[at - seg_begin] = s + right_price;
                 decision[at] = 0u;
             }
+            if (!lane) choice_masks[(start + w_base) / 32u] = 0u;
             for (unsigned k = 0; k < 3u; ++k) {
                 carry_len[k] = 0u;
                 carry_dist[k] = 0u;
@@ -327,17 +328,28 @@ __global__ void price_segments(const byte *input, unsigned size, const PreparedM
             seg_price[at - seg_begin] = my_price;
             decision[at] = best_len ? ((best_len - 1u) << distance_bits) | best_dist : 0u;
         }
-        seg_has_decision |= (__ballot_sync(0xffffffffu, active && best_len != 0u) != 0u);
+        const unsigned mask = __ballot_sync(0xffffffffu, active && best_len != 0u);
+        if (!lane) choice_masks[(start + w_base) / 32u] = mask;
+        seg_has_decision |= mask != 0;
         __syncwarp();
     }
     if (lane == 0u && seg_has_decision)
         atomicOr(&tile_seg_mask[tile], 1u << seg);
 }
 
+// Start at a known literal and skip over the remaining literal choices.
+__device__ unsigned next_choice(const unsigned *masks, unsigned at, unsigned stop) {
+    unsigned window = at / 32u;
+    unsigned choices = masks[window] & (~0u << (at & 31u));
+    while (!choices && (window + 1u) * 32u < stop)
+        choices = masks[++window];
+    return choices ? min(stop, window * 32u + unsigned(__ffs(choices) - 1)) : stop;
+}
+
 __global__ void emit_tiles(const byte *input, unsigned size, byte *scratch, unsigned *records,
                            const PreparedMatches *prepared, const unsigned *choices,
                            const unsigned *tile_seg_mask, const unsigned *tile_greedy,
-                           byte *partitioned, byte *side_buffer, SplitInfo *split_info) {
+                           const unsigned *choice_masks, byte *partitioned, byte *side_buffer, SplitInfo *split_info) {
     const unsigned tile = blockIdx.x, start = tile * max_tile;
     const unsigned raw = min(max_tile, size - start);
     const unsigned lane = threadIdx.x;
@@ -355,6 +367,7 @@ __global__ void emit_tiles(const byte *input, unsigned size, byte *scratch, unsi
     const unsigned seg_stop = min(raw, seg_begin + step);
     const bool seg_has_dec = (seg_mask & (1u << lane)) != 0u;
     const unsigned *const decision = choices + start;
+    const unsigned *const masks = choice_masks + start / 32u;
     const unsigned trace_limit = min(seg_stop, raw - 3u);
 
     unsigned entry = seg_begin;
@@ -384,10 +397,11 @@ __global__ void emit_tiles(const byte *input, unsigned size, byte *scratch, unsi
                 unsigned at = entry;
                 unsigned anchor = entry;
                 while (at < trace_limit) {
-                    const unsigned packed = decision[at];
+                    unsigned packed = decision[at];
                     if (!packed) {
-                        ++at;
-                        continue;
+                        at = next_choice(masks, at, trace_limit);
+                        if (at >= trace_limit) break;
+                        packed = decision[at];
                     }
                     unsigned length = (packed >> distance_bits) + 1u;
                     const unsigned distance = packed & (group_size - 1u);
@@ -509,7 +523,10 @@ __global__ void emit_tiles(const byte *input, unsigned size, byte *scratch, unsi
         unsigned anchor = prev_anchor;
         for (unsigned emitted = 0u; emitted < match_count; ++emitted) {
             unsigned packed = decision[at];
-            while (!packed) packed = decision[++at];
+            if (!packed) {
+                at = next_choice(masks, at, trace_limit);
+                packed = decision[at];
+            }
             unsigned length = (packed >> distance_bits) + 1u;
             const unsigned distance = packed & (group_size - 1u);
             if ((at + length) % step == 0u && at + length < raw) {

@@ -468,6 +468,38 @@ public:
         changed.wait(lock, [&] { return pending == nullptr; });
     }
 };
+
+// The first buffer is already submitted and the second was filled by the
+// two-stream caller. Add another slot while preserving input order.
+static fg_status compress_three_streams(StreamBuffer &first, StreamBuffer &second, StreamBuffer &third,
+                                         StreamWorker &worker, StreamWorker &peer, StreamWorker &third_worker,
+                                         fg_read_fn reader, fg_write_fn writer, void *user) {
+    StreamBuffer *slots[] = {&first, &second, &third};
+    StreamWorker *workers[] = {&worker, &peer, &third_worker};
+    peer.submit(second);
+    auto status = fill(reader, user, third.input.get(), batch, third.size);
+    if (status != FG_OK) return status;
+    if (third.size) third_worker.submit(third);
+    bool reached_end = third.size < batch;
+    for (unsigned slot = 0; ; slot = (slot + 1u) % 3u) {
+        auto &buffer = *slots[slot];
+        if (!buffer.size) return writer(user, end, record);
+        auto &owner = *workers[slot];
+        owner.wait();
+        if (buffer.status != FG_OK) return buffer.status;
+        status = writer(user, buffer.output.get(), buffer.packed);
+        if (status != FG_OK) return status;
+        if (reached_end) {
+            buffer.size = 0;
+        } else {
+            status = fill(reader, user, buffer.input.get(), batch, buffer.size);
+            if (status != FG_OK) return status;
+            if (buffer.size) owner.submit(buffer);
+            reached_end = buffer.size < batch;
+        }
+    }
+}
+
 #endif
 }
 
@@ -599,7 +631,8 @@ fg_status fg::decompress_observed(const void *src, size_t size, void *dst, size_
 }
 #endif
 
-fg_status fg_compress_stream(fg_encoder *encoder, fg_read_fn reader, fg_write_fn writer, void *user) {
+static fg_status compress_stream(fg_encoder *encoder, fg_read_fn reader,
+                                 fg_write_fn writer, void *user, bool extra_read_ahead) {
     if (!encoder || !reader || !writer) return FG_INVALID_ARGUMENT;
 #ifndef FG_CUDA
     return FG_UNSUPPORTED;
@@ -647,6 +680,22 @@ fg_status fg_compress_stream(fg_encoder *encoder, fg_read_fn reader, fg_write_fn
                     peer.reset(context);
                     peer_worker.emplace(context);
                     ahead_worker = &*peer_worker;
+                    fg_encoder *third_context = nullptr;
+                    if (extra_read_ahead && gpu_create_peer(&third_context, *encoder) == FG_OK) {
+                        const std::unique_ptr<fg_encoder, decltype(&gpu_destroy)> third_peer(third_context, gpu_destroy);
+                        StreamBuffer third(chunk_size);
+                        if (third.ready()) {
+                            std::optional<StreamWorker> third_worker;
+                            try {
+                                third_worker.emplace(third_context);
+                            } catch (const std::system_error &) {
+                                // Keep serving the stream with the existing two slots.
+                            }
+                            if (third_worker)
+                                return compress_three_streams(*current, *ahead, third, *current_worker,
+                                                              *ahead_worker, *third_worker, reader, writer, user);
+                        }
+                    }
                 }
             }
             if (ahead->size && ahead_worker != current_worker) ahead_worker->submit(*ahead);
@@ -663,6 +712,14 @@ fg_status fg_compress_stream(fg_encoder *encoder, fg_read_fn reader, fg_write_fn
         return FG_NO_MEMORY;
     }
 #endif
+}
+
+fg_status fg_compress_stream(fg_encoder *encoder, fg_read_fn reader, fg_write_fn writer, void *user) {
+    return compress_stream(encoder, reader, writer, user, false);
+}
+
+fg_status fg_compress_stream_pipelined(fg_encoder *encoder, fg_read_fn reader, fg_write_fn writer, void *user) {
+    return compress_stream(encoder, reader, writer, user, true);
 }
 
 fg_status fg_decompress_stream(fg_read_fn reader, fg_write_fn writer, void *user) {
