@@ -11,14 +11,14 @@ using namespace fg;
 enum TimingPoint { upload_begin, directory_begin, sort_begin, verify_begin, lz_begin, price_begin, emit_begin,
                    entropy_begin, compact_begin,
                    size_begin, size_end, download_begin, download_end, timing_points };
-static cudaError_t mark(fg_encoder &enc, TimingPoint point);
+static cudaError_t mark(GpuEncoder &enc, TimingPoint point);
 #endif
 
 struct PreparedMatches {
     unsigned local, remote, long_key;
 };
 
-struct fg_encoder {
+struct GpuEncoder {
     int device = 0;
     fg_preset preset = FG_FAST;
     cudaStream_t stream = nullptr;
@@ -915,7 +915,7 @@ __global__ void pack(const byte *input, unsigned size, unsigned tile_size,
     }
 }
 
-cudaError_t reserve_sort(fg_encoder &enc, unsigned input) {
+cudaError_t reserve_sort(GpuEncoder &enc, unsigned input) {
     cudaError_t err;
     for (unsigned i = 0; i < 2; ++i) {
         if ((err = cudaMalloc(&enc.keys[i], input * sizeof(unsigned))) != cudaSuccess ||
@@ -929,7 +929,7 @@ cudaError_t reserve_sort(fg_encoder &enc, unsigned input) {
     return err == cudaSuccess ? cudaMalloc(&enc.sort, enc.sort_size) : err;
 }
 
-cudaError_t find_sorted_matches(fg_encoder &enc, unsigned size) {
+cudaError_t find_sorted_matches(GpuEncoder &enc, unsigned size) {
     constexpr unsigned threads = 256;
     const unsigned blocks = (size + threads - 1) / threads;
     build_keys<<<blocks, threads, 0, enc.stream>>>(enc.input, size, enc.keys[0], enc.positions[0]);
@@ -958,7 +958,7 @@ cudaError_t find_sorted_matches(fg_encoder &enc, unsigned size) {
     return cudaGetLastError();
 }
 
-cudaError_t reserve(fg_encoder &enc, unsigned count) {
+cudaError_t reserve(GpuEncoder &enc, unsigned count) {
     if (count <= enc.tiles) return cudaSuccess;
     enc.release_buffers();
     const unsigned input = count * tile_size(enc.preset);
@@ -992,18 +992,21 @@ fg_status status(cudaError_t err) {
 }
 }
 
-bool fg::gpu_is_fbw(const fg_encoder *encoder) {
-    return encoder->preset == FG_MAX_RATIO;
-}
-
-fg_status fg::gpu_create(fg_encoder **encoder, fg_preset preset, int device) {
+fg_status fg::gpu_create(GpuEncoder **encoder, fg_preset preset, int device) {
 #ifndef FG_BWT
     if (preset == FG_MAX_RATIO) return FG_UNSUPPORTED;
 #endif
     if (device == -1) device = 0;
-    auto result = cudaSetDevice(device);
+    cudaDeviceProp properties{};
+    auto result = cudaGetDeviceProperties(&properties, device);
     if (result != cudaSuccess) return status(result);
-    auto *ctx = new (std::nothrow) fg_encoder;
+    if (properties.major * 10 + properties.minor < 75) return FG_UNSUPPORTED;
+    result = cudaSetDevice(device);
+    if (result != cudaSuccess) return status(result);
+    cudaFuncAttributes attributes{};
+    result = cudaFuncGetAttributes(&attributes, pack);
+    if (result != cudaSuccess) return status(result);
+    auto *ctx = new (std::nothrow) GpuEncoder;
     if (!ctx) return FG_NO_MEMORY;
     ctx->device = device;
     ctx->preset = preset;
@@ -1025,7 +1028,7 @@ fg_status fg::gpu_create(fg_encoder **encoder, fg_preset preset, int device) {
     return FG_OK;
 }
 
-void fg::gpu_destroy(fg_encoder *encoder) {
+void fg::gpu_destroy(GpuEncoder *encoder) {
     if (!encoder) return;
     int previous = 0;
     if (cudaGetDevice(&previous) == cudaSuccess && cudaSetDevice(encoder->device) == cudaSuccess) {
@@ -1043,7 +1046,7 @@ void fg::gpu_destroy(fg_encoder *encoder) {
     delete encoder;
 }
 
-fg_status fg::gpu_create_peer(fg_encoder **peer, const fg_encoder &encoder) {
+fg_status fg::gpu_create_peer(GpuEncoder **peer, const GpuEncoder &encoder) {
     if (encoder.preset != FG_HIGH) return FG_UNSUPPORTED;
     auto result = gpu_create(peer, encoder.preset, encoder.device);
     if (result != FG_OK) return result;
@@ -1055,19 +1058,33 @@ fg_status fg::gpu_create_peer(fg_encoder **peer, const fg_encoder &encoder) {
     return status(err);
 }
 
+byte *fg::gpu_allocate_upload_slab(const GpuEncoder &encoder, size_t bytes) {
+    if (encoder.preset != FG_HIGH) return nullptr;
+    byte *buffer = nullptr;
+    if (cudaHostAlloc(&buffer, bytes, cudaHostAllocPortable) != cudaSuccess) {
+        cudaGetLastError();
+        return nullptr;
+    }
+    return buffer;
+}
+
+void fg::gpu_free_upload_slab(byte *buffer) {
+    cudaFreeHost(buffer);
+}
+
 #ifdef FG_BENCHMARK
-static cudaError_t mark(fg_encoder &enc, TimingPoint point) {
+static cudaError_t mark(GpuEncoder &enc, TimingPoint point) {
     return enc.metrics ? cudaEventRecord(enc.marks[point], enc.stream) : cudaSuccess;
 }
 
-static cudaError_t accumulate(fg_encoder &enc, TimingPoint first, TimingPoint last, double &sum) {
+static cudaError_t accumulate(GpuEncoder &enc, TimingPoint first, TimingPoint last, double &sum) {
     float ms = 0;
     const auto result = cudaEventElapsedTime(&ms, enc.marks[first], enc.marks[last]);
     if (result == cudaSuccess) sum += ms;
     return result;
 }
 
-fg_status fg::gpu_measure(fg_encoder *enc, gpu_metrics *metrics) {
+fg_status fg::gpu_measure_context(GpuEncoder *enc, gpu_metrics *metrics) {
     auto err = cudaSetDevice(enc->device);
     if (err != cudaSuccess) return status(err);
     if (metrics) {
@@ -1079,7 +1096,7 @@ fg_status fg::gpu_measure(fg_encoder *enc, gpu_metrics *metrics) {
 }
 #endif
 
-fg_status fg::gpu_compress(fg_encoder *encoder, const byte *src, unsigned size,
+fg_status fg::gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
                            byte *dst, size_t capacity, unsigned *written) {
     auto &enc = *encoder;
     auto err = cudaSetDevice(enc.device);

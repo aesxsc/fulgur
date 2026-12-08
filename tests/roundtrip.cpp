@@ -5,6 +5,7 @@
 #include <cstring>
 #include <limits>
 #include <random>
+#include <string_view>
 #include <vector>
 
 #define CHECK(condition) do { if (!(condition)) { \
@@ -356,7 +357,50 @@ static void gpu() {
 #endif
 }
 
-int main(int argc, char **) {
+static void cpu() {
+    CHECK(fg_encoder_backend(nullptr) == FG_BACKEND_NONE);
+    fg_encoder *invalid = nullptr;
+    CHECK(fg_encoder_create_with_backend(&invalid, FG_FAST, FG_BACKEND_CPU, 0) == FG_INVALID_ARGUMENT);
+    std::mt19937 random(972111);
+    for (auto preset : {FG_FAST, FG_BALANCED, FG_HIGH, FG_MAX_RATIO}) {
+        fg_encoder *encoder = nullptr;
+        CHECK(fg_encoder_create_with_backend(&encoder, preset, FG_BACKEND_CPU, -1) == FG_OK);
+        CHECK(fg_encoder_backend(encoder) == FG_BACKEND_CPU);
+        for (unsigned length : {0u, 1u, 8191u, 16384u, 16387u, 262147u, 1048579u}) {
+            Bytes input(length);
+            for (size_t i = 0; i < length; ++i)
+                input[i] = uint8_t(length == 8191 ? random() : (random() % 6 + i / 251) % 13);
+            Bytes compressed(fg_compress_bound(length));
+            size_t size = 0;
+            CHECK(fg_compress(encoder, input.data(), input.size(), compressed.data(), compressed.size(), &size) == FG_OK);
+            compressed.resize(size);
+            CHECK(preset == FG_MAX_RATIO ? compressed[3] == 53 : compressed[4] == 7);
+            if (length == 262147) CHECK(size < input.size());
+            Bytes restored(length);
+            size_t decoded = 0;
+            CHECK(fg_decompress(compressed.data(), size, restored.data(), restored.size(), &decoded) == FG_OK);
+            CHECK(decoded == length && restored == input);
+            IO streaming{input, {}};
+            CHECK(fg_compress_stream(encoder, read_some, write_some, &streaming) == FG_OK);
+            CHECK(streaming.output == compressed);
+            IO decode{compressed, {}};
+            CHECK(fg_decompress_stream(read_some, write_some, &decode) == FG_OK);
+            CHECK(decode.output == input);
+            compressed.pop_back();
+            CHECK(fg_decompress(compressed.data(), compressed.size(), restored.data(), restored.size(), &decoded) == FG_BAD_DATA);
+        }
+        fg_encoder_destroy(encoder);
+    }
+}
+
+int main(int argc, char **argv) {
     if (argc == 1) decoder();
-    else gpu();
+    else if (std::string_view(argv[1]) == "--cpu") cpu();
+    else if (std::string_view(argv[1]) == "--cuda") {
+        fg_encoder *probe = nullptr;
+        if (fg_encoder_create(&probe, FG_FAST, -1) != FG_OK) return 77;
+        CHECK(fg_encoder_backend(probe) == FG_BACKEND_CUDA);
+        fg_encoder_destroy(probe);
+        gpu();
+    } else return 2;
 }

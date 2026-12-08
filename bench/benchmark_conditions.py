@@ -121,10 +121,11 @@ class Conditions:
         sensors = gpu_sensors()
         total_cpu = cpu.user + cpu.system
         disk = io.read_bytes + io.write_bytes if io else None
+        disk_writes = io.write_bytes if io else None
         owned_cpu, owned_disk = self.job_accounting()
-        snapshot = (now, total_cpu, disk, owned_cpu, owned_disk)
+        snapshot = (now, total_cpu, disk, owned_cpu, owned_disk, disk_writes)
         if self.previous:
-            before, original_cpu, original_disk, original_owned_cpu, original_owned_disk = self.previous
+            before, original_cpu, original_disk, original_owned_cpu, original_owned_disk, prior_writes = self.previous
             elapsed = now - before
             cpu_percent = max(0, total_cpu - original_cpu - (owned_cpu - original_owned_cpu)) / elapsed
             cpu_percent *= 100 / (psutil.cpu_count() or 1)
@@ -134,9 +135,15 @@ class Conditions:
                             if disk_mib is not None else None)
             thermal = any(sensor[field].lower() == "active" for sensor in (sensors or [])
                           for field in sensor if field.endswith("thermal_slowdown"))
+            written = (disk_writes - prior_writes
+                       if disk_writes is not None and prior_writes is not None and disk_writes >= prior_writes
+                       else None)
             self.rows.append(dict(utc=datetime.now(timezone.utc).isoformat(),
                                   background_cpu_percent=round(cpu_percent, 2),
                                   disk_mib_s=round(disk_mib, 2) if disk_mib is not None else None,
+                                  host_disk_write_bytes=written,
+                                  available_ram_bytes=psutil.virtual_memory().available,
+                                  pagefile_used_bytes=psutil.swap_memory().used,
                                   estimated_background_disk_mib_s=round(outside_disk, 2)
                                   if outside_disk is not None else None,
                                   background_gpu_engine_percent=gpu_busy, nvidia=sensors))

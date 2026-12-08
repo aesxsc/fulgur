@@ -1,0 +1,9 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(Threads)
+if("@FULGUR_CUDA@" AND NOT "@BUILD_SHARED_LIBS@")
+    find_dependency(CUDAToolkit)
+endif()
+include("${CMAKE_CURRENT_LIST_DIR}/FulgurTargets.cmake")
+check_required_components(Fulgur)

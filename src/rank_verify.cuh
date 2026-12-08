@@ -238,7 +238,8 @@ __device__ void verify_rank_staged(const byte *input, unsigned size, unsigned sl
     }
 }
 
-__global__ void sorted_matches_staged(const byte *input, unsigned size, const unsigned *keys,
+__global__ __launch_bounds__(verify_threads, 5)
+void sorted_matches_staged(const byte *input, unsigned size, const unsigned *keys,
                                          const unsigned *positions, PreparedMatches *prepared) {
     __shared__ RankVerifyTile tile;
     const unsigned base = blockIdx.x * verify_ranks;

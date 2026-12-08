@@ -8,6 +8,7 @@ import shutil
 import tempfile
 
 from run import run, same_bytes
+from scratch import archive_in_memory, CHUNK_BYTES, verify_stdout
 
 
 def sha256(path):
@@ -15,13 +16,47 @@ def sha256(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
+def concatenated_input(sources, rows, repetitions, cache):
+    aggregate = hashlib.sha256()
+    size = 0
+    for repeat in range(repetitions):
+        for path, row in zip(sources, rows):
+            member = hashlib.sha256()
+            with path.open("rb") as source:
+                while chunk := source.read(CHUNK_BYTES):
+                    aggregate.update(chunk)
+                    size += len(chunk)
+                    if repeat == 0:
+                        member.update(chunk)
+            if repeat == 0 and member.hexdigest() != row["sha256"]:
+                raise RuntimeError(f"Corpus hash mismatch: {path.name}")
+    digest = aggregate.hexdigest()
+    target = cache / digest
+    if target.is_file() and target.stat().st_size == size and sha256(target) == digest:
+        return target, size, digest, 0
+    cache.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=cache) as temporary:
+        staged = Path(temporary) / "input"
+        with staged.open("wb") as output:
+            for _ in range(repetitions):
+                for path in sources:
+                    with path.open("rb") as source:
+                        shutil.copyfileobj(source, output, CHUNK_BYTES)
+        if sha256(staged) != digest:
+            raise RuntimeError("Corpus changed while preparing the concatenated input")
+        staged.replace(target)
+    return target, size, digest, size
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--corpus-repetitions", type=int, default=4,
-                        help="concatenate this many copies of the development corpus (default: 4)")
+    parser.add_argument("--corpus", choices=["dev", "real-dev", "real-extended", "real-specialized"],
+                        default="dev")
+    parser.add_argument("--corpus-repetitions", type=int,
+                        help="repeat the legacy development corpus for diagnostic comparisons")
     parser.add_argument("--allow-different-archives", action="store_true",
                         help="require stable archive bytes for each binary independently")
     decoders = parser.add_mutually_exclusive_group()
@@ -34,26 +69,51 @@ def main():
                         help="use the Fulgur CLI and this preset for the candidate")
     parser.add_argument("--zstd-baseline", choices=["-T0", "-T32"],
                         help="use Zstandard level 3 with checksum and this thread setting for baseline")
+    parser.add_argument("--candidate-first", action="store_true",
+                        help="reverse the starting order of the alternating trials")
+    parser.add_argument("--scratch-root", type=Path,
+                        help="archive scratch and reusable input cache location (default: data)")
+    storage = parser.add_mutually_exclusive_group()
+    storage.add_argument("--memory-output", action="store_true",
+                         help="time file-to-pipe encoding and retain at most --memory-limit-mib per archive")
+    storage.add_argument("--restore-file", action="store_true",
+                         help="measure decoder file-to-file timing and then compare the restored file")
+    parser.add_argument("--memory-limit-mib", type=int, default=1024,
+                        help="in-memory archive cap (default: 1024 MiB)")
     args = parser.parse_args()
-    if args.corpus_repetitions < 1:
+    repetitions = args.corpus_repetitions if args.corpus_repetitions is not None else (4 if args.corpus == "dev" else 1)
+    if repetitions < 1:
         parser.error("--corpus-repetitions must be positive")
+    if args.corpus != "dev" and repetitions != 1:
+        parser.error("real-world stream comparisons use exactly one copy of each manifest member")
     if args.candidate_bwt_decoder and (not args.bwt_decoder or not args.allow_different_archives):
         parser.error("a separate BWT decoder requires --bwt-decoder and --allow-different-archives")
     if args.zstd_baseline and (args.bwt_decoder or not args.allow_different_archives):
         parser.error("Zstandard comparison requires --allow-different-archives and a Fulgur candidate")
+    if args.memory_limit_mib < 1:
+        parser.error("--memory-limit-mib must be positive")
+    if args.memory_output and args.bwt_decoder:
+        parser.error("the fixed BWT experiment binaries require file outputs")
     root = Path.cwd()
-    manifest = root / "bench/dev-manifest.json"
+    manifest = root / "bench" / f"{args.corpus}-manifest.json"
     rows = json.loads(manifest.read_bytes())
-    sources = [root / "data/dev" / row["name"] for row in rows]
-    for path, row in zip(sources, rows):
-        if sha256(path) != row["sha256"]:
-            raise RuntimeError(f"Corpus hash mismatch: {path.name}")
+    sources = [root / "data" / args.corpus / row["name"] for row in rows]
+    scratch_root = (args.scratch_root or root / "data").resolve()
+    input_path, input_size, input_digest, input_written = concatenated_input(
+        sources, rows, repetitions, scratch_root / ".stream-cache")
+    restore_file = args.restore_file or args.bwt_decoder is not None
     binaries = {"baseline": args.baseline.resolve(), "candidate": args.candidate.resolve()}
     decoder = args.bwt_decoder or args.decoder
     decoder = decoder.resolve() if decoder else None
-    report = dict(manifest_sha256=sha256(manifest), repetitions_of_corpus=args.corpus_repetitions,
+    report = dict(manifest_sha256=sha256(manifest), repetitions_of_corpus=repetitions,
                   flags=["--encode"] if args.bwt_decoder else ["-q", "-l", "high"],
-                  binaries={name: sha256(path) for name, path in binaries.items()}, trials=[])
+                  binaries={name: sha256(path) for name, path in binaries.items()}, trials=[],
+                  input_bytes=input_size, input_sha256=input_digest,
+                  encode_boundary="file-to-pipe" if args.memory_output else "file-to-file",
+                  decode_boundary="file-to-file" if restore_file else (
+                      "pipe-to-pipe-with-verification" if args.memory_output
+                      else "file-to-pipe-with-verification"),
+                  scratch_root=str(scratch_root), scratch_file_bytes_written=input_written)
     if args.candidate_preset:
         report["candidate_flags"] = ["-q", "-l", args.candidate_preset]
     if decoder:
@@ -64,44 +124,48 @@ def main():
         report["binaries"]["candidate_decoder"] = sha256(candidate_decoder)
     if args.zstd_baseline:
         report["baseline_flags"] = ["-q", "-3", "--check", args.zstd_baseline]
-    with tempfile.TemporaryDirectory(dir=root / "data") as directory:
+    with tempfile.TemporaryDirectory(dir=scratch_root) as directory:
         directory = Path(directory)
-        input_path, packed, restored = [directory / name for name in ("input", "packed", "restored")]
-        with input_path.open("wb") as output:
-            for _ in range(args.corpus_repetitions):
-                for path in sources:
-                    with path.open("rb") as source:
-                        shutil.copyfileobj(source, output, 1 << 20)
-        report["input_bytes"] = input_path.stat().st_size
-        report["input_sha256"] = sha256(input_path)
+        packed, restored = directory / "packed", directory / "restored"
         archive_hashes = {}
+        order = list(binaries.items())
+        if args.candidate_first:
+            order.reverse()
         for repeat in range(3):
-            order = list(binaries.items())
             for name, binary in order if repeat % 2 == 0 else reversed(order):
                 flags = report.get(f"{name}_flags", report["flags"])
-                if args.zstd_baseline and name == "baseline":
-                    encode, _ = run([binary, *flags, "-o", packed, input_path])
-                    decode, _ = run([binary, "-q", "-d", "-o", restored, packed])
-                elif args.bwt_decoder:
-                    if flags == ["--encode"]:
-                        encode, _ = run([binary, *flags, input_path, packed])
-                    else:
-                        encode, _ = run([binary, *flags, "-o", packed, input_path])
-                    selected_decoder = candidate_decoder if name == "candidate" and candidate_decoder else decoder
-                    decode, _ = run([selected_decoder, "--decode", packed, restored])
+                selected_decoder = (binary if args.zstd_baseline and name == "baseline"
+                                    else (candidate_decoder if name == "candidate" and candidate_decoder
+                                          else decoder or binary))
+                if args.memory_output:
+                    encode, chunks, archive_size, digest = archive_in_memory(
+                        [binary, *flags, "-c", input_path], args.memory_limit_mib * CHUNK_BYTES)
+                    decode = verify_stdout([selected_decoder, "-q", "-d", "-c", "-"],
+                                           input_path, chunks=chunks)
+                    del chunks
                 else:
-                    encode, _ = run([binary, *flags, "-o", packed, input_path])
-                    decode, _ = run([decoder or binary, "-q", "-d", "-o", restored, packed])
-                if not same_bytes(input_path, restored):
-                    raise RuntimeError(f"Decompression mismatch: {name}")
-                digest = sha256(packed)
+                    encode_args = ([input_path, packed] if flags == ["--encode"]
+                                   else ["-o", packed, input_path])
+                    encode, _ = run([binary, *flags, *encode_args])
+                    archive_size = packed.stat().st_size
+                    digest = sha256(packed)
+                    report["scratch_file_bytes_written"] += archive_size
+                    if restore_file:
+                        decode_args = (["--decode", packed, restored] if args.bwt_decoder
+                                       else ["-q", "-d", "-o", restored, packed])
+                        decode, _ = run([selected_decoder, *decode_args])
+                        if not same_bytes(input_path, restored):
+                            raise RuntimeError(f"Decompression mismatch: {name}")
+                        report["scratch_file_bytes_written"] += input_size
+                        restored.unlink()
+                    else:
+                        decode = verify_stdout([selected_decoder, "-q", "-d", "-c", packed], input_path)
+                    packed.unlink()
                 key = name if args.allow_different_archives else "shared"
                 if archive_hashes.setdefault(key, digest) != digest:
                     raise RuntimeError(f"Compressed bytes differ: {name}")
-                report["trials"].append(dict(codec=name, repeat=repeat, archive_bytes=packed.stat().st_size,
+                report["trials"].append(dict(codec=name, repeat=repeat, archive_bytes=archive_size,
                                              encode_s=encode, decode_s=decode))
-                packed.unlink()
-                restored.unlink()
         if args.allow_different_archives:
             report["archive_sha256_by_codec"] = archive_hashes
         else:

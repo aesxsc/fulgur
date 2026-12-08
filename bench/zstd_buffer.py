@@ -1,7 +1,8 @@
-"""Verified warm zstd buffer baseline using the official Windows release DLL."""
+"""Verified warm Zstandard buffer baseline with checksum and reusable contexts."""
 import argparse
 import ctypes as c
 import csv
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -12,7 +13,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--dll", type=Path, default=ROOT / "tools/zstd/zstd-v1.6.0-win64/dll/libzstd.dll")
+    parser.add_argument("--dll", type=Path, default=ROOT / "build/deps/zstd-mt/lib/zstd.dll",
+                        help="multithreaded Zstandard DLL")
+    parser.add_argument("--corpus", choices=["dev", "real-dev", "real-extended", "real-specialized"],
+                        default="dev")
+    parser.add_argument("--workers", type=int, action="append", choices=[0, 1, 16, 32])
     args = parser.parse_args()
     zstd = c.CDLL(str(args.dll.resolve()))
 
@@ -39,14 +44,17 @@ def main():
 
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(["file", "codec", "iteration", "bytes", "packed", "host_encode_ms", "host_decode_ms"])
-    rows = json.loads((ROOT / "bench/dev-manifest.json").read_text(encoding="utf-8"))
+    manifest = ROOT / "bench" / f"{args.corpus}-manifest.json"
+    rows = json.loads(manifest.read_text(encoding="utf-8"))
     for row in rows:
         name = row["name"]
-        data = (ROOT / "data/dev" / name).read_bytes()
+        data = (ROOT / "data" / args.corpus / name).read_bytes()
+        if len(data) != row["bytes"] or hashlib.sha256(data).hexdigest() != row["sha256"]:
+            raise ValueError(f"Input differs from the frozen manifest: {name}")
         source = c.c_char_p(data)
         output = c.create_string_buffer(bound(len(data)))
         restored = c.create_string_buffer(len(data))
-        for workers in [0, 1, 16, 32]:
+        for workers in args.workers or [0, 1, 16, 32]:
             ctx = create()
             if not ctx:
                 raise MemoryError("ZSTD_createCCtx")

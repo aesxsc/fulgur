@@ -91,6 +91,46 @@ bool parallel_ranges(unsigned groups, unsigned requested, Function work) {
     return std::all_of(valid.begin(), valid.begin() + workers, [](bool good) { return good; });
 }
 
+inline void bwt_links_parallel(const std::uint8_t *transformed, unsigned size, unsigned primary,
+                               unsigned *link) {
+    if (size < (8u << 20)) {
+        bwt_links(transformed, size, primary, link);
+        return;
+    }
+    constexpr unsigned chunks = 8;
+    struct alignas(64) Histogram { unsigned next[256]{}; };
+    std::array<Histogram, chunks> rows;
+    const unsigned chunk_size = size / chunks;
+    parallel_ranges(chunks, chunks, [&](unsigned first, unsigned last) {
+        for (unsigned chunk = first; chunk < last; ++chunk) {
+            const unsigned end = chunk + 1 == chunks ? size : (chunk + 1) * chunk_size;
+            for (unsigned i = chunk * chunk_size; i < end; ++i)
+                ++rows[chunk].next[transformed[i]];
+        }
+        return true;
+    });
+    // Consecutive ranges contribute occurrences in the same order as the
+    // serial link builder. Row zero still represents the virtual sentinel.
+    unsigned offset = 1;
+    for (unsigned symbol = 0; symbol < 256; ++symbol) {
+        for (auto &row : rows) {
+            const unsigned count = row.next[symbol];
+            row.next[symbol] = offset;
+            offset += count;
+        }
+    }
+    link[primary] = 0;
+    parallel_ranges(chunks, chunks, [&](unsigned first, unsigned last) {
+        for (unsigned chunk = first; chunk < last; ++chunk) {
+            const unsigned end = chunk + 1 == chunks ? size : (chunk + 1) * chunk_size;
+            auto &next = rows[chunk].next;
+            for (unsigned i = chunk * chunk_size; i < end; ++i)
+                link[i + (i >= primary)] = next[transformed[i]]++;
+        }
+        return true;
+    });
+}
+
 inline bool inverse_bwt_sampled(const std::uint8_t *transformed, std::uint8_t *original,
                                 unsigned size, const unsigned *indexes, unsigned stride,
                                 unsigned *link) {
@@ -98,7 +138,7 @@ inline bool inverse_bwt_sampled(const std::uint8_t *transformed, std::uint8_t *o
     const unsigned count = 1 + (size - 1) / stride, primary = indexes[0];
     for (unsigned i = 0; i < count; ++i)
         if (indexes[i] == 0 || indexes[i] > size) return false;
-    bwt_links(transformed, size, primary, link);
+    bwt_links_parallel(transformed, size, primary, link);
     const unsigned groups = (count + inverse_width - 1) / inverse_width;
     return parallel_ranges(groups, 1 + (size - 1) / (4 << 20), [&](unsigned first, unsigned end) {
         return inverse_groups(transformed, original, size, indexes, stride, link, count,

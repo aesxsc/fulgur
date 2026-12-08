@@ -1,0 +1,47 @@
+param(
+    [Parameter(Mandatory)][string]$Build,
+    [Parameter(Mandatory)][string]$Output,
+    [switch]$Installer
+)
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+$buildDir = (Resolve-Path -LiteralPath $Build).Path
+$cache = Get-Content -LiteralPath (Join-Path $buildDir 'CMakeCache.txt')
+if ($cache -notcontains 'CMAKE_BUILD_TYPE:STRING=Release' -or
+    $cache -notcontains 'CMAKE_MSVC_RUNTIME_LIBRARY:UNINITIALIZED=MultiThreaded' -and
+    $cache -notcontains 'CMAKE_MSVC_RUNTIME_LIBRARY:STRING=MultiThreaded' -or
+    $cache -notcontains 'BUILD_SHARED_LIBS:BOOL=OFF' -and
+    $cache -notcontains 'BUILD_SHARED_LIBS:UNINITIALIZED=OFF' -or
+    $cache -notcontains 'FULGUR_ARCHIVE:BOOL=ON') {
+    throw 'Use a single-config Release build with static MSVC runtime, static Fulgur and archive support.'
+}
+if (-not ($cache | Where-Object { $_ -match '^FULGUR_LIBARCHIVE_LIBRARY:FILEPATH=.+\.lib$' })) {
+    throw 'Use a matching static libarchive for release packages.'
+}
+$flavor = 'cpu'
+if ($cache -contains 'FULGUR_CUDA:BOOL=ON') {
+    if ($cache -notcontains 'FULGUR_BWT:BOOL=ON') { throw 'The CUDA package requires GPU max-ratio support.' }
+    if (-not ($cache | Where-Object { $_ -match '^FULGUR_CUDA_NOTICE:FILEPATH=.+' })) {
+        throw 'Set FULGUR_CUDA_NOTICE to the CUDA Toolkit license.'
+    }
+    if ($cache -notcontains 'CMAKE_CUDA_RUNTIME_LIBRARY:STRING=Static' -and
+        $cache -notcontains 'CMAKE_CUDA_RUNTIME_LIBRARY:UNINITIALIZED=Static' -and
+        -not ($cache | Where-Object { $_ -match '^FULGUR_CUDA_RUNTIME_DLL:FILEPATH=.+\.dll$' })) {
+        throw 'Set FULGUR_CUDA_RUNTIME_DLL to the matching redistributable runtime.'
+    }
+    $flavor = 'cuda'
+}
+
+$outputDir = (New-Item -ItemType Directory -Force -Path $Output).FullName
+$config = Join-Path $buildDir 'CPackConfig.cmake'
+$packageVersion = [regex]::Match((Get-Content -LiteralPath $config -Raw),
+    'set\(CPACK_PACKAGE_VERSION "([^"\r\n]+)"\)').Groups[1].Value
+if (!$packageVersion) { throw 'Missing package version in CPack configuration.' }
+$name = "Fulgur-$packageVersion-windows-x64-$flavor"
+$generators = @('ZIP')
+if ($Installer) { $generators += 'NSIS64' }
+foreach ($generator in $generators) {
+    cpack --config $config -G $generator -B $outputDir `
+        -D "CPACK_INSTALL_CMAKE_PROJECTS=$buildDir;Fulgur;Runtime;/" -D "CPACK_PACKAGE_FILE_NAME=$name"
+}

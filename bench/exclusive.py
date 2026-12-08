@@ -173,17 +173,30 @@ def entrypoint(action, *, timed=True):
     raise SystemExit(guarded(action, timed=timed, label=Path(sys.argv[0]).stem))
 
 
+def discard_child_stdout(command):
+    # Windows CRT classifies NUL as a character device. Use a pipe so native
+    # codecs still see redirected binary stdout.
+    with subprocess.Popen(command, stdout=subprocess.PIPE) as child:
+        buffer = bytearray(1 << 20)
+        while child.stdout.readinto(buffer):
+            pass
+        return child.wait()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--resource", action="store_true",
                         help="serialize compilation, intensive tests or data acquisition")
     parser.add_argument("--conditions", type=Path, help="write the timed run's conditions JSON here")
+    parser.add_argument("--discard-stdout", action="store_true",
+                        help="sink child stdout directly, for profiling verified codecs")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command or (args.resource and args.conditions):
         parser.error("provide a command after -- and use --conditions only for timed runs")
-    return guarded(lambda: subprocess.call(command), timed=not args.resource,
+    run = discard_child_stdout if args.discard_stdout else subprocess.call
+    return guarded(lambda: run(command), timed=not args.resource,
                    conditions=args.conditions, label=Path(command[0]).stem)
 
 

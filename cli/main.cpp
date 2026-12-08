@@ -32,6 +32,7 @@ struct Options {
     bool decode = false, stdout_output = false, force = false, verbose = false, quiet = false;
     bool archive = false, extract = false, list = false, test = false;
     int device = -1;
+    fg_backend backend = FG_BACKEND_AUTO;
     fg_preset preset = FG_FAST;
     std::string output;
     std::vector<std::string> inputs;
@@ -60,8 +61,11 @@ fg_status read_file(void *user, void *dst, size_t capacity, size_t *count) {
     if (io.progress_label && io.input_bytes >= (32u << 20)) {
         const auto now = std::chrono::steady_clock::now();
         if (now >= io.next_progress) {
-            std::fprintf(stderr, "%s: %zu MiB read, %zu MiB written\n",
-                         io.progress_label, io.input_bytes >> 20, io.output_bytes >> 20);
+            if (io.output)
+                std::fprintf(stderr, "%s: %zu MiB read, %zu MiB written\n",
+                             io.progress_label, io.input_bytes >> 20, io.output_bytes >> 20);
+            else
+                std::fprintf(stderr, "%s: %zu MiB read\n", io.progress_label, io.input_bytes >> 20);
             io.next_progress = now + std::chrono::seconds(5);
         }
     }
@@ -116,8 +120,10 @@ const char help[] =
     "  -c, --stdout      Write binary output to stdout (one input)\n"
     "  -o PATH           Write to PATH (one input). Use - for stdout\n"
     "  -l fast|balanced|high|max-ratio\n"
-    "                   Select GPU preset (max-ratio requires an optional build)\n"
-    "  --device INDEX    Select CUDA device (default: 0)\n"
+    "                   Select compression preset (default: fast)\n"
+    "  --backend auto|cpu|cuda\n"
+    "                   Choose a compression backend (default: auto)\n"
+    "  --device INDEX    Require CUDA on the selected device\n"
     "  -f, --force       Replace an existing output file\n"
     "  -q, --quiet       Suppress verbose reporting\n"
     "  -v, --verbose     Report bytes, ratio, throughput, and elapsed time\n"
@@ -133,6 +139,7 @@ int usage_error(const char *msg) {
 bool read_archive(const Options &opt, const std::string &name) {
     const bool from_stdin = name == "-";
     const auto source = fs::u8path(name);
+    const auto start = std::chrono::steady_clock::now();
     const auto action = opt.list ? fg_archive::Action::list :
                         opt.test ? fg_archive::Action::test : fg_archive::Action::extract;
     std::error_code ec;
@@ -156,6 +163,10 @@ bool read_archive(const Options &opt, const std::string &name) {
         }
     }
     FileIO io;
+    if (!opt.quiet && interactive_stderr()) {
+        io.progress_label = name.c_str();
+        io.next_progress = start + std::chrono::seconds(5);
+    }
     io.input = from_stdin ? stdin : open_file(source, false);
     if (!io.input) {
         std::fprintf(stderr, "fulgur: %s: cannot open archive\n", name.c_str());
@@ -164,7 +175,7 @@ bool read_archive(const Options &opt, const std::string &name) {
     if (action == fg_archive::Action::extract) {
         const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
         staging = destination.parent_path() / (".fulgur-extract-" + std::to_string(nonce) + ".tmp");
-        if (!fs::create_directory(staging, ec)) {
+        if (!fg_archive::create_staging(staging, ec)) {
             if (!from_stdin) std::fclose(io.input);
             std::fprintf(stderr, "fulgur: cannot create extraction staging directory\n");
             return false;
@@ -181,14 +192,7 @@ bool read_archive(const Options &opt, const std::string &name) {
     if (!from_stdin) std::fclose(io.input);
     if (interrupted || (opt.list && std::fflush(stdout))) status = FG_IO_ERROR;
     if (!staging.empty()) {
-        if (status == FG_OK) {
-#ifdef _WIN32
-            if (!publish_file(staging, destination, false, ec)) status = FG_IO_ERROR;
-#else
-            if (fs::exists(fs::symlink_status(destination))) status = FG_IO_ERROR;
-            else { fs::rename(staging, destination, ec); if (ec) status = FG_IO_ERROR; }
-#endif
-        }
+        if (status == FG_OK && !fg_archive::publish_staging(staging, destination, ec)) status = FG_IO_ERROR;
         if (status != FG_OK) {
             if (detail.empty() && ec) detail = ec.message();
             fs::remove_all(staging, ec);
@@ -197,6 +201,12 @@ bool read_archive(const Options &opt, const std::string &name) {
     if (status != FG_OK)
         std::fprintf(stderr, "fulgur: %s: %s\n", name.c_str(),
                      detail.empty() ? fg_status_string(status) : detail.c_str());
+    else if (opt.verbose && !opt.quiet) {
+        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        std::fprintf(stderr, "%s: %zu archive bytes verified in %.3f s (%.2f MB/s)\n",
+                     name.c_str(), io.input_bytes, seconds,
+                     seconds > 0 ? double(io.input_bytes) / seconds / 1e6 : 0);
+    }
     return status == FG_OK;
 }
 #endif
@@ -329,8 +339,9 @@ bool process(const Options &opt, const std::string &name, fg_encoder *encoder) {
     if (opt.verbose && !opt.quiet) {
         const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
         const auto input_bytes = is_archive ? archive_input_bytes : uint64_t(io.input_bytes);
-        std::fprintf(stderr, "%s: %llu%s -> %zu bytes in %.3f s (%.2f MB/s, %.2f%% of input)\n",
-                     name.c_str(), static_cast<unsigned long long>(input_bytes),
+        const char *backend = fg_encoder_backend(encoder) == FG_BACKEND_CUDA ? "cuda" : "cpu";
+        std::fprintf(stderr, "%s [%s]: %llu%s -> %zu bytes in %.3f s (%.2f MB/s, %.2f%% of input)\n",
+                     name.c_str(), backend, static_cast<unsigned long long>(input_bytes),
                      is_archive ? " tar bytes" : " bytes", io.output_bytes, seconds,
                      seconds > 0 ? double(input_bytes) / seconds / 1e6 : 0,
                      input_bytes ? 100.0 * double(io.output_bytes) / double(input_bytes) : 0);
@@ -346,7 +357,7 @@ int run(const std::vector<std::string> &args) {
         if (positional) { opt.inputs.push_back(args[i]); continue; }
         if (a == "--") { positional = true; continue; }
         if (a == "--help" || a == "-h") { std::fputs(help, stdout); return 0; }
-        if (a == "--version") { std::puts("fulgur 0.1.0"); return 0; }
+        if (a == "--version") { std::puts("fulgur " FULGUR_VERSION_STRING); return 0; }
         if (a == "-d" || a == "--decompress") opt.decode = true;
 #ifdef FG_ARCHIVE
         else if (a == "-a" || a == "--archive") opt.archive = true;
@@ -368,6 +379,12 @@ int run(const std::vector<std::string> &args) {
             else if (args[i] == "high") opt.preset = FG_HIGH;
             else if (args[i] == "max-ratio") opt.preset = FG_MAX_RATIO;
             else return usage_error("preset must be fast, balanced, high, or max-ratio");
+        } else if (a == "--backend") {
+            if (++i == args.size()) return usage_error("missing backend");
+            if (args[i] == "auto") opt.backend = FG_BACKEND_AUTO;
+            else if (args[i] == "cpu") opt.backend = FG_BACKEND_CPU;
+            else if (args[i] == "cuda") opt.backend = FG_BACKEND_CUDA;
+            else return usage_error("backend must be auto, cpu, or cuda");
         } else if (a == "--device") {
             if (++i == args.size()) return usage_error("missing device index");
             const char *last = args[i].data() + args[i].size();
@@ -378,6 +395,11 @@ int run(const std::vector<std::string> &args) {
         else opt.inputs.push_back(args[i]);
     }
     if (opt.inputs.empty()) return usage_error("missing input");
+    if (opt.device >= 0 && opt.backend == FG_BACKEND_CPU)
+        return usage_error("--device requires CUDA");
+    if (opt.device >= 0) opt.backend = FG_BACKEND_CUDA;
+    if (opt.decode && (opt.backend == FG_BACKEND_CUDA || opt.device >= 0))
+        return usage_error("decoding uses the CPU");
     if (opt.archive && (opt.decode || (opt.inputs.size() > 1 && opt.output.empty() && !opt.stdout_output)))
         return usage_error("multi-input archiving needs an explicit output");
     if (int(opt.extract) + int(opt.list) + int(opt.test) > 1)
@@ -401,6 +423,9 @@ int run(const std::vector<std::string> &args) {
     for (const auto &input : opt.inputs)
         if (input == "-" && _setmode(_fileno(stdin), _O_BINARY) == -1)
             return usage_error("cannot set binary stdin");
+#else
+    if ((opt.stdout_output || opt.output == "-") && isatty(fileno(stdout)))
+        return usage_error("refusing binary output to a terminal");
 #endif
     std::signal(SIGINT, on_interrupt);
 #ifdef _WIN32
@@ -408,11 +433,14 @@ int run(const std::vector<std::string> &args) {
 #endif
     fg_encoder *raw = nullptr;
     if (!opt.decode) {
-        const auto status = fg_encoder_create(&raw, opt.preset, opt.device);
+        const auto status = fg_encoder_create_with_backend(&raw, opt.preset, opt.backend, opt.device);
         if (status != FG_OK) {
             std::fprintf(stderr, "fulgur: %s\n", fg_status_string(status));
             return 1;
         }
+        if (opt.backend == FG_BACKEND_AUTO && !opt.quiet && interactive_stderr() &&
+            fg_encoder_backend(raw) == FG_BACKEND_CPU)
+            std::fputs("fulgur: using the software encoder\n", stderr);
     }
     std::unique_ptr<fg_encoder, decltype(&fg_encoder_destroy)> encoder(raw, fg_encoder_destroy);
     bool success = true;

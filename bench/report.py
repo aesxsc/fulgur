@@ -34,8 +34,13 @@ def main():
     args = parser.parse_args()
     cpu_file = load(args.cpu)
     separate_gpu = [load(args.fulgur)] if args.fulgur else []
+    decode_boundary = cpu_file.get("decode_boundary", "file-to-file")
     data, trials = defaultdict(dict), defaultdict(list)
     for result in (cpu_file, *map(load, args.extra), *separate_gpu):
+        if result.get("decode_boundary", "file-to-file") != decode_boundary:
+            raise SystemExit("Cannot compare decoder timings from different measurement boundaries")
+        if result.get("manifest_sha256") != cpu_file.get("manifest_sha256"):
+            raise SystemExit("Benchmark reports use different corpus manifests")
         if set(result["configurations"]) & data.keys():
             raise SystemExit("Duplicate configuration across result files")
         for row in result["files"]:
@@ -59,6 +64,8 @@ def main():
     if not presets:
         raise SystemExit("No candidate codecs in the result files")
     print("# File-to-file compression results\n")
+    if decode_boundary != "file-to-file":
+        print(f"Decode measurement boundary is `{decode_boundary}`.\n")
     print(f"Inputs: {len(files)} files. Each row uses per-file medians and reports decimal MB/s.\n")
     print("| Configuration | Output bytes | Encode MB/s | Decode MB/s |")
     print("|---|---:|---:|---:|")

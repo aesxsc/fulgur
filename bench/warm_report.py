@@ -14,7 +14,10 @@ def summarize(path, expected, codec):
         rows = [row for row in csv_rows if not native or row["codec"] == codec]
     input_col, size_col = ("bytes", "packed") if native else ("input_bytes", "archive_bytes")
     encode_col, decode_col = ("host_encode_ms", "host_decode_ms") if native else ("encode_ms", "decode_ms")
-    iterations = set(range(6 if native else 4))
+    # Zstandard's buffer harness has the same four warm repetitions as the
+    # native CUDA harness, without the latter's separate phase-tracing row.
+    iteration_count = (5 if codec.startswith("zstd3-") else 6) if native else 4
+    iterations = set(range(iteration_count))
     trials = {name: {} for name in expected}
     for row in rows:
         name, iteration = row["file"], int(row["iteration"])
@@ -38,10 +41,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("results", type=Path, nargs="+")
     parser.add_argument("--codec", default="fulgur-high", help="codec name for native CSV files")
+    parser.add_argument("--manifest", type=Path, default=Path(__file__).with_name("dev-manifest.json"))
     parser.add_argument("--compare", type=Path, help="report each file whose size exceeds this run")
     args = parser.parse_args()
-    manifest = Path(__file__).with_name("dev-manifest.json")
-    expected = {row["name"]: row["bytes"] for row in json.loads(manifest.read_text(encoding="utf-8"))}
+    expected = {row["name"]: row["bytes"] for row in json.loads(args.manifest.read_text(encoding="utf-8"))}
     try:
         baseline = summarize(args.compare, expected, args.codec)[0] if args.compare else None
         for path in args.results:

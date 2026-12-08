@@ -8,6 +8,80 @@ Use the shared `Global\Fulgur.Benchmark` mutex across worktrees. The Python file
 
 The Windows monitor uses Python's `psutil`, the WDDM GPU Engine counters, and NVIDIA telemetry where available. It waits for quiet, then samples host activity outside the codec's timing boundary. Its CPU estimate subtracts benchmark-process CPU time. Its disk estimate compares physical disk and benchmark-process I/O, which can differ due to caching. Two consecutive samples above 10% external CPU use, 64 MiB/s of estimated external disk I/O, or 15 percentage points of external GPU engine use flag the run. NVIDIA thermal throttling also flags it. Conditions are written to the specified file or to `out/benchmark-conditions`. Exit status 75 identifies timings that need retesting. Retain the raw results and diagnostics when retesting.
 
+## Real-world corpus tiers
+
+The existing manifests and their historical benchmark criteria stay frozen.
+Use the `real-dev` and `real-extended` manifests for new development
+comparisons. The compact tier is suitable for routine checks. The extended
+tier combines distinct source and installation archives with genuine
+observations and model weights. `real-holdout` and `real-holdout-media` are
+independent supplements reserved for fixed-preset evaluation.
+`real-specialized` adds Q4 model weights, OpenAlex JSON Lines, and a real PBR
+normal map as a separate development tier.
+The `real-sustained` recipe identifies a 21.6 GB NIST RF observation file
+for a separate above-VRAM workload. Acquire and freeze it before measuring.
+The acquisition and file benchmarks accept `--data-root` when a larger
+drive is appropriate.
+`bench/run.py --scratch-root PATH` selects the drive for compressed and
+restored outputs independently of the corpus. Use the same storage paths
+for all comparable trials. `--stop-after N` writes the existing partial
+checkpoint and releases the lease after N newly verified trials. Resume
+with the same measurement settings and a separate conditions filename for
+each invocation. Retest a flagged invocation before aggregating its times.
+For an input that should skip the harness's pre-timing read,
+pass `--no-prewarm`. This checks the frozen digest while comparing the
+decoded bytes outside the timed interval. Timing starts with the existing
+filesystem cache. Use this setting and the same storage layout for both
+codecs in a comparison.
+
+Run `py -3 bench/real_corpus.py TIER` to fetch or verify a frozen tier.
+The manifest records each source, transformation, attribution, size, and
+SHA-256. Keep complete downloaded files unless the recorded recipe unpacked
+the original bytes or selected an original archive member. New competitive
+aggregates exclude synthetic inputs and duplicate inputs. Use
+`bench/run.py --corpus TIER` with the existing reference suites and report
+both total processed bytes divided by total time and per-category results.
+Use one copy per member for new concatenated-stream measurements.
+
+## Low-write development runs
+
+Use `bench/stream_compare.py --memory-output` for routine comparisons at
+the file-to-pipe encode boundary. The harness caches the concatenated input
+by SHA-256 under `data/.stream-cache`, verifies the cache before reuse and
+retains one compressed archive at a time in Python memory. Each decoder
+writes to a binary pipe and the verifier compares every byte with the
+original, including the end of the stream. Repeated trials write only
+the small result and conditions files once the input is cached. The default
+archive cap is 1 GiB and the run requires 4 GiB of available physical
+memory beyond the cap before starting. The encoder capture aborts if
+available memory drops below that reserve. Keep the standard physical
+route for workloads whose archive exceeds the cap.
+
+The default development stream and queue comparisons keep named archive
+outputs and stream reconstruction. Queue comparisons also accept
+`--memory-output`. Batch comparisons retain separate archive files
+and verify each through a pipe. `--restore-file` in these three
+harnesses selects their historical decoded-file boundary. Fixed BWT
+experiment tools use file outputs. `bench/run.py --stream-verify`
+avoids decoded writes in supported development suites while keeping
+file-to-file encode timing. For cold-process per-file development,
+`bench/run.py --memory-output` uses the same RAM cap and streamed verification
+with a pipe-capable Fulgur build or explicitly selected Zstandard configurations.
+It reuses the original corpus members and reports archive SHA-256, file-to-pipe
+encode and pipe-to-pipe decode. Report pipe decode measurements with their
+verification cost. Keep the original `bench/run.py` settings on
+physical storage for official comparisons and sustained storage results.
+
+`bench/stream_compare.py --scratch-root PATH` can place its input cache
+and named outputs on an existing RAM volume. Record the backing medium
+and use the same locations for every competitor. The report's
+`scratch_file_bytes_written` counts logical scratch payload bytes. It
+excludes result JSON, filesystem metadata and writeback from other
+processes. The lease's conditions report samples system-wide disk write
+deltas, available physical RAM and pagefile usage. Disk deltas include
+unrelated processes and can miss writeback after the run. Pagefile usage
+is an occupancy reading rather than a count of paging writes.
+
 ## File-to-file suite
 
 Three fresh process runs per case, in rotated order with competitors run serially. Pre-read the inputs before the suite. Wall time includes process startup, warmed system file cache I/O, output writes through process close, and codec initialization. Writes are not explicitly flushed to disk. Use medians per file and keep all trials. Verify the entire restored file byte for byte after each timed decode. Include all container bytes. Speed is total uncompressed bytes divided by the sum of per-file median times. Report spread and repeat trials if the outcome is close or variable. A strict speed win requires the slowest complete repetition to beat the fastest competitor repetition for the scope being claimed.
@@ -30,6 +104,66 @@ The native CUDA harness records iteration 0 as first use, iterations 1–4 as st
 
 Run `py -3 bench/warm_report.py <csv> ...` to check development trial counts and summarize total archive bytes and complete warm-host rates. Use `--compare <reference.csv>` to list per-file size increases. For an unchanged hybrid format, `stream_compare.py --bwt-decoder <decoder>` uses the same independent CPU executable for both GPU builds and requires identical archive hashes after exact reconstruction.
 
+`gpu_compare.py` runs the native harness in one fresh process per file, codec
+and repetition. It rotates codec order and checks each source manifest hash.
+The default matrix includes Fulgur fast, balanced, high and max-ratio, plus
+nvCOMP 6.1.0 CUDA 13 LZ4, Zstd, GDeflate modes 1, 2, 4 and 5, and Snappy.
+Build `fg_bench` with `FULGUR_BENCHMARK=ON`,
+`FULGUR_NVCOMP_ROOT` pointing to the installed SDK, and the optional
+FBW build flags for max-ratio. Put the nvCOMP SDK `bin` on PATH.
+
+The opt-in `nvcomp-zstd-128k`, `nvcomp-zstd-256k`, `nvcomp-ans` and
+`nvcomp-bitcomp` cases use the tuning harness at `b25cfa6`. ANS and
+Bitcomp use 64 KiB chunks with byte input and native checksums. Repeat
+each named `--case` with `--repeats 1` under three independent timed
+leases, rotating the selected codec list with `--order-offset`. Use a
+separate `--memory-sample` run on each suite's largest input. The
+framebuffer reading is an idle-adjusted sample and may miss transients.
+
+```powershell
+$env:CUDA_DEVICE_MAX_CONNECTIONS = '2'
+py -3 bench/exclusive.py --conditions out/gpu-extended-conditions.json -- py -3 bench/gpu_compare.py build/experiments/gpu-comparisons-v12/fg_bench.exe out/gpu-extended.json --corpus real-extended --memory-sample
+```
+
+Use iterations 1–4 for the warm comparison. Preserve first-operation
+timings separately. Both implementations accept the full uncompressed
+host buffer and return a complete checksummed host archive. Decode starts
+with the archived host bytes and returns the complete host output. nvCOMP
+uses its native frame and GPU decoder. Fulgur uses its portable CPU decoder.
+The harness compares the returned bytes outside the codec timer. Keep
+individual archive lengths for any variable-size codec. Require the
+candidate's worst observed aggregate size to be no larger than the
+competitor's best, and its slowest complete encode repeat to beat the
+competitor's fastest, for a strict measured compression Pareto win.
+For a contaminated suite, use `--case MEMBER` to retest a manifest entry
+under its own timed lease. Keep the full-suite report and its flags.
+Pass the selected reports to `py -3 bench/gpu_merge.py OUTPUT.json REPORT.json ...`.
+Keep each report beside its `-conditions.json` sidecar. The merge checks that
+every member has clean conditions and identical run settings, and aggregates
+bytes and times across the complete manifest before computing throughput.
+It sums each file's fastest and slowest repeats independently to bound
+throughput because separately timed files have no shared repeat order.
+If a three-repetition case is repeatedly flagged, use separate timed leases
+with `--case MEMBER --repeats 1` and increment `--order-offset` for each clean
+slice. `gpu_merge.py --split-repeats` requires three clean repetitions per
+member and accepts clean three-repetition reports too.
+If a codec group is still flagged, run `--case MEMBER --codec NAME --repeats 1`
+under independent leases and alternate the order of codec retests.
+Select the full comparison set with repeated `gpu_merge.py --codec NAME`
+arguments. This requires three clean repeats for every file and codec pair.
+Report decode throughput and memory as separate dimensions. The
+per-process peak working set includes input, output bounds, verification
+buffers and library overhead. `--memory-sample` runs a separate diagnostic
+on the largest file and reports the largest observed framebuffer increase
+after encode or decode on the idle device. It excludes the CUDA context
+baseline and may miss freed transient allocations.
+
+For the matched CPU buffer comparison, use
+`py -3 bench/zstd_buffer.py --corpus real-dev --dll build/deps/zstd-mt/lib/zstd.dll`
+with the multithreaded DLL built below. The four steady-state repetitions for
+each worker count use one reusable context per input. Summarize with
+`bench/warm_report.py --manifest bench/real-dev-manifest.json --codec zstd3-32`.
+
 On WDDM, run `bench/windows_gpu_peak.ps1` under the resource lease, separately from throughput tests. It samples dedicated GPU memory attributed to the encoding process and checks reconstruction with an independent decoder. Use a development stream long enough for several samples. The largest sample is a lower bound for the process peak. On a 712,308,604-byte development stream formed by concatenating the manifest in order four times, fixed FBW v53 sampled 4,701,298,688 bytes of dedicated usage across seven valid readings. [Diagnostic](results/bwt-v53-wddm-peak.json)
 
 Use an x64 Release build of Zstandard 1.6.0 source (commit `916e8e70b33317d469a41ee837e47317807815c8`) with MSVC and `-DZSTD_MULTITHREAD_SUPPORT=ON -DZSTD_BUILD_PROGRAMS=OFF -DZSTD_BUILD_STATIC=OFF` for the warm DLL baseline. The DLL bundled with the official Windows CLI lacks the worker parameter. The tested DLL SHA-256 is `5927e9e7245eb2d5b8e6a0c73982da6a9b66e87e18649e0d853ec370900e3ba1`. Use `bench/zstd_buffer.py --dll build-zstd/lib/Release/zstd.dll` to run it. Level 3 and checksums are enabled. Request 0, 1, 16 and 32 workers with default job/window settings. Treat iterations 1–4 as steady state.
@@ -39,6 +173,13 @@ For official validation, freeze a separate manifest and category vote definition
 ## Block-sorting development comparison
 
 The optional `block-sort` suite runs libbsc 3.4.1 with 25 MB default blocks, automatic threads, default checksums and adaptive QLFC. Encode with `e input output -m0 -e2`, with separate `-G` and `-p` variants. Decode all archives with `d input output` without CUDA acceleration. The CUDA-enabled case uses GPU block sorting when applicable and CPU entropy coding. This suite uses the same cold CLI timing and exact comparison procedure as the CPU suite.
+
+Use `--bsc-configuration` once per configuration to rotate, for example
+`bsc-st5-e0-cuda` and `bsc-st8-e0-cuda`. Orders 5, 6 and 8 use
+`-mN -G -p` and either `-e0` for fast QLFC or `-e2` for adaptive QLFC.
+The transform can use CUDA and QLFC runs on the CPU. Verify GPU execution
+separately because libbsc can fall back to CPU Sort Transform at orders
+5 and 6. The default BWT comparisons retain their original settings.
 
 The first holdout is the exact input list in `validation.py`. It combines a Wikipedia dump, Linux source tar, NOAA observations, BERT weights, held-out Silesia files, open video and fixed synthetic controls. Each named category receives one vote. Overall totals are byte-weighted. The large public text, source and structured files provide separate real-world categories, with smaller categories retained in the report. The synthetic stream exceeding VRAM is a separate stress test and is excluded from the comparison totals. No holdout files were used to choose or tune these presets.
 

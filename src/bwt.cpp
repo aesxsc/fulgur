@@ -135,7 +135,8 @@ fg_status decode_record(const byte *&input, const byte *end, unsigned raw, unsig
     const unsigned stride = member_stride(raw);
     const unsigned checkpoints = primary ? (raw - 1) / stride : 0;
     for (unsigned i = 1; i <= checkpoints; ++i)
-        if (!read_word(input, end, indexes[i])) return FG_BAD_DATA;
+        if (!read_word(input, end, indexes[i]) || !indexes[i] || indexes[i] > raw)
+            return FG_BAD_DATA;
 
     const unsigned tiles = (raw + bwt::tile_size - 1) / bwt::tile_size;
     for (unsigned tile = 0; tile < tiles; ++tile) {
@@ -201,12 +202,24 @@ struct StreamInput {
     }
 
     fg_status payload(Buffer &buffer, unsigned count) {
-        const auto previous = buffer.size();
-        buffer.resize(previous + count);
-        size_t got;
-        const auto status = read(buffer.data() + previous, count, got);
-        if (status != FG_OK) return status;
-        return got == count ? FG_OK : FG_BAD_DATA;
+        // A truncated large member should not allocate its advertised payload.
+        while (count) {
+            const auto previous = buffer.size();
+            const auto available = buffer.capacity() - previous;
+            const auto chunk = std::min<size_t>(count, std::max<size_t>(available, bwt::tile_size));
+            const auto required = previous + chunk;
+            if (required > buffer.capacity()) {
+                const auto limit = fg_compress_bound(block_size) + 8 * (tile_count + index_count);
+                buffer.reserve(std::min(limit, std::max(required, 2 * buffer.capacity())));
+            }
+            buffer.resize(required);
+            size_t got;
+            const auto status = read(buffer.data() + previous, chunk, got);
+            if (status != FG_OK) return status;
+            if (got != chunk) return FG_BAD_DATA;
+            count -= static_cast<unsigned>(chunk);
+        }
+        return FG_OK;
     }
 };
 
@@ -250,6 +263,7 @@ fg_status read_record(StreamInput &input, Buffer &buffer, unsigned raw, unsigned
         unsigned index;
         const auto status = stream_field(input, buffer, index);
         if (status != FG_OK) return status;
+        if (!index || index > raw) return FG_BAD_DATA;
     }
     for (unsigned at = 0; at < raw; at += bwt::tile_size) {
         unsigned packed, integrity;

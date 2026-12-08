@@ -16,6 +16,9 @@ fg_status create(fg_encoder *encoder, const std::vector<std::filesystem::path> &
 fg_status read(fg_read_fn reader, void *user, Action action,
                const std::filesystem::path &staging, std::string &error);
 bool safe_ancestors(const std::filesystem::path &path, std::error_code &error);
+bool create_staging(const std::filesystem::path &path, std::error_code &error);
+bool publish_staging(const std::filesystem::path &staging, const std::filesystem::path &destination,
+                     std::error_code &error);
 bool contains(const std::filesystem::path &root, const std::filesystem::path &path);
 
 }

@@ -1,4 +1,4 @@
-"""File-to-file benchmark. Outputs JSON with repeated verified measurements."""
+"""Per-file benchmark with repeated, verified physical or pipe measurements."""
 import argparse
 import hashlib
 import json
@@ -11,15 +11,20 @@ import subprocess
 import tempfile
 import time
 
+from scratch import archive_in_memory, CHUNK_BYTES, verify_stdout
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def same_bytes(left, right):
+def same_bytes(left, right, expected_sha256=None):
+    digest = hashlib.sha256() if expected_sha256 is not None else None
     with left.open("rb") as a, right.open("rb") as b:
         while chunk := a.read(1 << 20):
             if chunk != b.read(len(chunk)):
                 return False
-        return b.read(1) == b""
+            if digest is not None:
+                digest.update(chunk)
+        return b.read(1) == b"" and (digest is None or digest.hexdigest() == expected_sha256)
 
 
 def run(command, stdout=None, *, memory=None):
@@ -48,26 +53,56 @@ def main():
     parser.add_argument("--fulgur", type=Path, default=ROOT / "build/Release/fulgur.exe")
     parser.add_argument("--fulgur-decoder", type=Path,
                         help="verify the Fulgur suite with a separate CPU-only CLI")
+    parser.add_argument("--fulgur-arg", action="append", default=[],
+                        help="append an encoder option to the Fulgur command, e.g. --fulgur-arg=--quiet")
     parser.add_argument("--bsc", type=Path)
+    parser.add_argument("--bsc-configuration", action="append", metavar="NAME",
+                        help="select a block-sort configuration, repeat to rotate several")
     parser.add_argument("--bwt-encoder", type=Path)
     parser.add_argument("--bwt-decoder", type=Path)
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--preset", action="append", choices=["fast", "balanced", "high", "max-ratio"])
-    parser.add_argument("--corpus", choices=["dev", "validation", "validation-supplement"], default="dev")
+    parser.add_argument("--corpus", choices=["dev", "validation", "validation-supplement",
+                                           "real-dev", "real-extended", "real-specialized", "real-holdout",
+                                           "real-holdout-media", "real-sustained"], default="dev")
+    parser.add_argument("--data-root", type=Path, default=ROOT / "data")
+    parser.add_argument("--scratch-root", type=Path,
+                        help="store temporary archives and decoded files on this drive")
+    parser.add_argument("--no-prewarm", action="store_true",
+                        help="hash the input during reconstruction checks instead of before timing")
+    parser.add_argument("--stream-verify", action="store_true",
+                        help="verify decoder stdout byte for byte without writing a restored file")
+    parser.add_argument("--memory-output", action="store_true",
+                        help="retain one archive in RAM and verify through pipes (development only)")
+    parser.add_argument("--memory-limit-mib", type=int, default=1024,
+                        help="per-archive cap for --memory-output (default: 1024 MiB)")
     parser.add_argument("--cpu-configuration", action="append",
                         choices=["zstd3-single", "zstd3-t1", "zstd3-auto", "zstd3-t32",
                                  "lzma2-1", "lzma2-on", "lzma2-32",
                                  "lzma2-chunk32m", "lzma2-chunk64m"])
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--stop-after", type=int,
+                        help="release the benchmark lease after this many newly verified trials")
     parser.add_argument("--windows-peak-ram", action="store_true",
                         help="record each process's peak working set outside the timing boundary")
     args = parser.parse_args()
-    if args.runs < 1:
-        parser.error("--runs must be positive")
+    if args.runs < 1 or (args.stop_after is not None and args.stop_after < 1):
+        parser.error("--runs and --stop-after must be positive")
     if args.windows_peak_ram and os.name != "nt":
         parser.error("--windows-peak-ram requires Windows")
     if args.fulgur_decoder and args.suite != "fulgur":
         parser.error("--fulgur-decoder requires the Fulgur suite")
+    if args.fulgur_arg and args.suite != "fulgur":
+        parser.error("--fulgur-arg requires the Fulgur suite")
+    if args.bsc_configuration and args.suite != "block-sort":
+        parser.error("--bsc-configuration requires the block-sort suite")
+    if args.memory_limit_mib < 1:
+        parser.error("--memory-limit-mib must be positive")
+    if args.memory_output:
+        args.stream_verify = True
+    if args.stream_verify:
+        if args.suite in ("block-sort", "bwt-hybrid"):
+            parser.error("--stream-verify requires a suite whose decoders support stdout")
     zstd = ROOT / "tools/zstd/zstd-v1.6.0-win64/zstd.exe"
     zip7 = ROOT / "tools/7zip/x64/7za.exe"
     lz4 = None
@@ -87,7 +122,7 @@ def main():
             configurations = {name: configurations[name] for name in args.cpu_configuration}
     elif args.suite == "fulgur":
         for preset in args.preset or ["fast", "balanced"]:
-            configurations[preset] = (args.fulgur.resolve(), ["-q", "-l", preset])
+            configurations[preset] = (args.fulgur.resolve(), ["-q", "-l", preset, *args.fulgur_arg])
     elif args.suite == "bwt-hybrid":
         if not args.bwt_encoder or not args.bwt_decoder:
             parser.error("the bwt-hybrid suite requires --bwt-encoder and --bwt-decoder")
@@ -101,6 +136,15 @@ def main():
         configurations["bsc-bwt-cpu"] = (bsc, ["-m0", "-e2"])
         configurations["bsc-bwt-cuda-enabled"] = (bsc, ["-m0", "-e2", "-G"])
         configurations["bsc-bwt-no-preprocess"] = (bsc, ["-m0", "-e2", "-p"])
+        if args.bsc_configuration:
+            for order in (5, 6, 8):
+                for entropy in (0, 2):
+                    configurations[f"bsc-st{order}-e{entropy}-cuda"] = (
+                        bsc, [f"-m{order}", f"-e{entropy}", "-G", "-p"])
+            unknown = set(args.bsc_configuration) - configurations.keys()
+            if unknown:
+                parser.error(f"unknown block-sort configuration: {', '.join(sorted(unknown))}")
+            configurations = {name: configurations[name] for name in args.bsc_configuration}
     else:
         for level in (1, 6, 9, 15, 19):
             configurations[f"zstd{level}-auto"] = (zstd, ["-q", f"-{level}", "--check", "-T0"])
@@ -115,11 +159,20 @@ def main():
         libdeflate = next((ROOT / "tools/libdeflate").rglob("gzip.exe"), None)
         if libdeflate:
             configurations["deflate-libdeflate-6"] = (libdeflate, ["-6", "-c"])
+    if args.memory_output and (
+            args.suite not in ("cpu", "fulgur")
+            or (args.suite == "cpu" and any(tool != zstd for tool, _ in configurations.values()))):
+        parser.error("--memory-output requires a pipe-capable Fulgur build or explicit Zstandard configurations")
     manifest = (ROOT / f"bench/{args.corpus}-manifest.json").read_bytes()
     rows = json.loads(manifest)
-    corpus = ROOT / "data" / args.corpus
+    corpus = args.data_root.resolve() / args.corpus
     for row in rows:
-        with (corpus / row["name"]).open("rb") as source:
+        path = corpus / row["name"]
+        if args.no_prewarm:
+            if path.stat().st_size != row["bytes"]:
+                raise RuntimeError(f"Corpus size mismatch: {row['name']}")
+            continue
+        with path.open("rb") as source:
             if hashlib.file_digest(source, "sha256").hexdigest() != row["sha256"]:
                 raise RuntimeError(f"Corpus hash mismatch: {row['name']}")
     settings = dict(configurations={name: dict(executable=tool.name, flags=flags,
@@ -133,12 +186,25 @@ def main():
             sha256=hashlib.sha256(bwt_decoder.read_bytes()).hexdigest())
     fulgur_decoder = args.fulgur_decoder.resolve() if args.fulgur_decoder else None
     if fulgur_decoder:
-        decoder = dict(executable=fulgur_decoder.name, flags=["-q", "-d", "-o"],
+        decoder = dict(executable=fulgur_decoder.name,
+                       flags=["-q", "-d", "-c" if args.stream_verify else "-o"],
                        sha256=hashlib.sha256(fulgur_decoder.read_bytes()).hexdigest())
         for config in settings["configurations"].values():
             config["decoder"] = decoder
     if args.windows_peak_ram:
         settings["windows_peak_ram"] = True
+    if args.no_prewarm:
+        settings["no_prewarm"] = True
+    if args.stream_verify:
+        settings["decode_boundary"] = "file-to-pipe-with-byte-verification"
+    if args.memory_output:
+        settings.update(encode_boundary="file-to-pipe",
+                        decode_boundary="pipe-to-pipe-with-verification",
+                        memory_limit_mib=args.memory_limit_mib, scratch_file_bytes_written=0)
+    scratch = args.scratch_root.resolve() if args.scratch_root else corpus.parent
+    if args.scratch_root:
+        settings["scratch_root"] = str(scratch)
+    scratch.mkdir(parents=True, exist_ok=True)
     os.makedirs(args.output.parent, exist_ok=True)
     partial = args.output.with_suffix(".partial.json")
     pending = args.output.with_suffix(".pending.json")
@@ -149,7 +215,9 @@ def main():
             raise RuntimeError(f"Resume configuration mismatch: {partial}")
         trials = saved["trials"]
     completed = {(t["file"], t["codec"], t["repeat"]) for t in trials}
-    with tempfile.TemporaryDirectory(dir=ROOT / "data") as temp:
+    start_count = len(trials)
+    trial_count = args.runs * len(rows) * len(configurations)
+    with tempfile.TemporaryDirectory(dir=scratch) as temp:
         decoded = Path(temp) / "decoded"
         names = list(configurations)
         for repeat in range(args.runs):
@@ -161,63 +229,90 @@ def main():
                     if (name, label, repeat) in completed:
                         continue
                     tool, flags = configurations[label]
-                    suffix = ".zip" if label == "deflate-7zip-on" else ".7z" if tool == zip7 else ""
-                    if tool == libdeflate:
-                        suffix = ".gz"
-                    packed = Path(temp) / ("archive" + suffix)
-                    command = [tool, *flags, "-o", packed, source]
-                    if tool == zip7:
-                        command = [tool, *flags, packed, source]
-                    elif tool == lz4:
-                        command = [tool, *flags, source, packed]
-                    elif args.suite == "block-sort":
-                        command = [tool, "e", source, packed, *flags]
-                    elif label == "bwt-hybrid":
-                        command = [tool, *flags, source, packed]
+                    expected = row["sha256"] if args.no_prewarm else None
                     memory = [] if args.windows_peak_ram else None
-                    if tool == libdeflate:
-                        with packed.open("wb") as output:
-                            compress, _ = run([tool, *flags, source], output, memory=memory)
-                    else:
-                        compress, _ = run(command, memory=memory)
                     observed = None
-                    if tool == zip7:
-                        _, listing = run([tool, "l", "-slt", packed])
-                        observed = re.findall(r"^Method = (.*)$", listing.decode(errors="replace"), re.M)
-                        with decoded.open("wb") as output:
-                            decompress, _ = run([tool, "x", "-so", "-bb0", packed], output, memory=memory)
-                    elif tool == lz4:
-                        decompress, _ = run([tool, "-q", "-d", packed, decoded], memory=memory)
-                    elif args.suite == "block-sort":
-                        decompress, _ = run([tool, "d", packed, decoded], memory=memory)
-                    elif label == "bwt-hybrid":
-                        decompress, _ = run([bwt_decoder, "--decode", packed, decoded], memory=memory)
-                    elif tool == libdeflate:
-                        with decoded.open("wb") as output:
-                            decompress, _ = run([tool, "-d", "-c", packed], output, memory=memory)
+                    if args.memory_output:
+                        compress, chunks, archive_size, archive_sha256 = archive_in_memory(
+                            [tool, *flags, "-c", source], args.memory_limit_mib * CHUNK_BYTES,
+                            memory=memory)
+                        decompress = verify_stdout([fulgur_decoder or tool, "-q", "-d", "-c", "-"],
+                                                   source, chunks=chunks, expected_sha256=expected,
+                                                   memory=memory)
+                        del chunks
                     else:
-                        decompress, _ = run([fulgur_decoder or tool, "-q", "-d", "-o", decoded, packed],
-                                            memory=memory)
-                    if not same_bytes(source, decoded):
-                        raise RuntimeError(f"Round trip failed: {label} {name}")
+                        suffix = ".zip" if label == "deflate-7zip-on" else ".7z" if tool == zip7 else ""
+                        if tool == libdeflate:
+                            suffix = ".gz"
+                        packed = Path(temp) / ("archive" + suffix)
+                        command = [tool, *flags, "-o", packed, source]
+                        if tool == zip7:
+                            command = [tool, *flags, packed, source]
+                        elif tool == lz4:
+                            command = [tool, *flags, source, packed]
+                        elif args.suite == "block-sort":
+                            command = [tool, "e", source, packed, *flags]
+                        elif label == "bwt-hybrid":
+                            command = [tool, *flags, source, packed]
+                        if tool == libdeflate:
+                            with packed.open("wb") as output:
+                                compress, _ = run([tool, *flags, source], output, memory=memory)
+                        else:
+                            compress, _ = run(command, memory=memory)
+                        if tool == zip7:
+                            _, listing = run([tool, "l", "-slt", packed])
+                            observed = re.findall(r"^Method = (.*)$", listing.decode(errors="replace"), re.M)
+                            decode_command = [tool, "x", "-so", "-bb0", packed]
+                        elif tool == lz4:
+                            decode_command = ([tool, "-q", "-d", "-c", packed] if args.stream_verify
+                                              else [tool, "-q", "-d", packed, decoded])
+                        elif args.suite == "block-sort":
+                            decode_command = [tool, "d", packed, decoded]
+                        elif label == "bwt-hybrid":
+                            decode_command = [bwt_decoder, "--decode", packed, decoded]
+                        elif tool == libdeflate:
+                            decode_command = [tool, "-d", "-c", packed]
+                        else:
+                            output_flags = ["-c"] if args.stream_verify else ["-o", decoded]
+                            decode_command = [fulgur_decoder or tool, "-q", "-d", *output_flags, packed]
+                        if args.stream_verify:
+                            decompress = verify_stdout(decode_command, source, expected_sha256=expected,
+                                                       memory=memory)
+                        else:
+                            if tool in (zip7, libdeflate):
+                                with decoded.open("wb") as output:
+                                    decompress, _ = run(decode_command, output, memory=memory)
+                            else:
+                                decompress, _ = run(decode_command, memory=memory)
+                            if not same_bytes(source, decoded, expected):
+                                raise RuntimeError(f"Round trip failed: {label} {name}")
+                        archive_size = packed.stat().st_size
+                        packed.unlink()
+                        if not args.stream_verify:
+                            decoded.unlink()
                     trial = dict(file=name, category=row["category"], codec=label,
-                                 input=row["bytes"], output=packed.stat().st_size,
+                                 input=row["bytes"], output=archive_size,
                                  compress_s=compress, decompress_s=decompress,
                                  settings=observed, repeat=repeat)
                     if memory is not None:
                         trial["compress_peak_working_set"], trial["decompress_peak_working_set"] = memory
+                    if args.memory_output:
+                        trial["archive_sha256"] = archive_sha256
                     trials.append(trial)
-                    packed.unlink()
-                    decoded.unlink()
                     pending.write_text(json.dumps(dict(settings=settings, trials=trials)),
                                        encoding="utf-8")
                     pending.replace(partial)
+                    if (args.stop_after is not None and len(trials) - start_count >= args.stop_after
+                            and len(trials) < trial_count):
+                        print(f"Saved {len(trials)}/{trial_count} verified trials in {partial}", flush=True)
+                        return
                 print(f"{repeat + 1}/{args.runs} {name}", flush=True)
     by_file = []
     for label in configurations:
         for row in rows:
             group = [t for t in trials if t["codec"] == label and t["file"] == row["name"]]
-            assert len({t["output"] for t in group}) == 1, (label, row["name"])
+            if len({(t["output"], t.get("archive_sha256")) for t in group}) != 1:
+                raise RuntimeError(f"Archive changed across trials: {label} {row['name']}")
             by_file.append(dict(codec=label, file=row["name"], category=row["category"],
                                 input=row["bytes"], output=group[0]["output"],
                                 compress_s=statistics.median(t["compress_s"] for t in group),

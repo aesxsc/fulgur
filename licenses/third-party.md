@@ -1,6 +1,6 @@
 # Optional CUDA BWT dependency
 
-The tested optional encoder links libbsc 3.4.1, Git revision 6542faa, from the upstream libbsc repository. Its libcubwt implementation provides the CUDA Burrows-Wheeler transform. Both are licensed under Apache License 2.0. The upstream libbsc distribution also contains libsais with the LLVM exception.
+The optional CUDA encoder uses libcubwt from libbsc 3.4.1, Git revision 6542faa. libcubwt provides the CUDA Burrows-Wheeler transform and is licensed under Apache License 2.0. Builds can compile libcubwt directly or link a CUDA-enabled libbsc. The upstream libbsc distribution also contains libsais with the LLVM exception.
 
 - libbsc, copyright 2009–2026 Ilya Grebnov.
 - libcubwt, copyright 2022–2025 Ilya Grebnov.

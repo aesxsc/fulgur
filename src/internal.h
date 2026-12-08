@@ -1,6 +1,8 @@
 #pragma once
 #include "fulgur.h"
 
+struct GpuEncoder;
+
 namespace fg {
 using byte = uint8_t;
 constexpr unsigned min_tile = 8192;
@@ -66,11 +68,12 @@ struct recent_distances {
 #undef FG_HOST_DEVICE
 
 #ifdef FG_CUDA
-bool gpu_is_fbw(const fg_encoder *encoder);
-fg_status gpu_create(fg_encoder **encoder, fg_preset preset, int device);
-fg_status gpu_create_peer(fg_encoder **peer, const fg_encoder &encoder);
-void gpu_destroy(fg_encoder *encoder);
-fg_status gpu_compress(fg_encoder *encoder, const byte *src, unsigned size,
+fg_status gpu_create(GpuEncoder **encoder, fg_preset preset, int device);
+fg_status gpu_create_peer(GpuEncoder **peer, const GpuEncoder &encoder);
+byte *gpu_allocate_upload_slab(const GpuEncoder &encoder, size_t bytes);
+void gpu_free_upload_slab(byte *buffer);
+void gpu_destroy(GpuEncoder *encoder);
+fg_status gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
                        byte *dst, size_t capacity, unsigned *written);
 #ifdef FG_BWT
 // Optional FBW v53 max-ratio driver, defined in fbw.cu. Builds without it
@@ -91,6 +94,7 @@ struct gpu_metrics {
     double prep_ms = 0, price_ms = 0, emit_ms = 0;
     size_t device_bytes = 0, pinned_bytes = 0;
 };
+fg_status gpu_measure_context(GpuEncoder *encoder, gpu_metrics *metrics);
 fg_status gpu_measure(fg_encoder *encoder, gpu_metrics *metrics);
 struct literal_observer {
     void *user;

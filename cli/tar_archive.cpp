@@ -10,12 +10,15 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <string_view>
 #include <thread>
@@ -23,7 +26,13 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
+#ifdef __linux__
+#include <linux/fs.h>
+#include <sys/syscall.h>
+#endif
 #endif
 
 namespace fg_archive {
@@ -31,6 +40,7 @@ namespace fs = std::filesystem;
 namespace {
 constexpr unsigned char signature[] = {'F', 'G', 'A', 'R', 1, 0, 0, 0};
 constexpr size_t block_size = 128u << 10;
+constexpr la_int64_t tar_end_size = 2 * 512;
 
 class Pipe {
     std::array<unsigned char, block_size> data;
@@ -56,7 +66,7 @@ public:
         std::unique_lock<std::mutex> lock(pipe.mutex);
         while (size) {
             pipe.change.wait(lock, [&] { return pipe.begin == pipe.end || pipe.finished; });
-            if (pipe.finished) return FG_IO_ERROR;
+            if (pipe.finished) return pipe.result == FG_OK ? FG_IO_ERROR : pipe.result;
             const size_t count = std::min(size, pipe.data.size());
             std::memcpy(pipe.data.data(), src, count);
             pipe.begin = 0;
@@ -84,16 +94,68 @@ public:
     uint64_t transferred() const { return total; } // Called after the worker joins.
 };
 
+class PipeWorker {
+    Pipe &pipe;
+    std::exception_ptr failure;
+    std::thread worker;
+
+public:
+    template <typename Work>
+    PipeWorker(Pipe &p, fg_status status, Work work)
+        : pipe(p), worker([this, status, work] {
+            try {
+                work();
+            } catch (...) {
+                failure = std::current_exception();
+                pipe.finish(status);
+            }
+        }) {}
+
+    ~PipeWorker() {
+        if (worker.joinable()) {
+            pipe.finish(FG_IO_ERROR);
+            worker.join();
+        }
+    }
+
+    bool join(fg_status status, std::string &error) {
+        pipe.finish(status);
+        worker.join();
+        if (!failure) return false;
+        try {
+            std::rethrow_exception(failure);
+        } catch (const std::exception &e) {
+            error = e.what();
+        } catch (...) {
+            error = "tar worker failed";
+        }
+        return true;
+    }
+};
+
 struct Source {
     Pipe *pipe;
     std::array<unsigned char, block_size> storage;
+    uint64_t delivered = 0;
+    size_t last_count = 0;
 };
-la_ssize_t tar_read(archive *, void *opaque, const void **data) {
+la_ssize_t tar_read(archive *tar, void *opaque, const void **data) {
     auto &source = *static_cast<Source *>(opaque);
     size_t count = 0;
     *data = source.storage.data();
-    return Pipe::pull(source.pipe, source.storage.data(), source.storage.size(), &count) == FG_OK
-           ? static_cast<la_ssize_t>(count) : -1;
+    if (Pipe::pull(source.pipe, source.storage.data(), source.storage.size(), &count) != FG_OK) {
+        archive_set_error(tar, EIO, "incomplete Fulgur stream");
+        return -1;
+    }
+    if (count > uint64_t(INT64_MAX) - source.delivered) {
+        archive_set_error(tar, EOVERFLOW, "tar archive exceeds supported size");
+        return -1;
+    }
+    if (count) {
+        source.delivered += count;
+        source.last_count = count;
+    }
+    return static_cast<la_ssize_t>(count);
 }
 la_ssize_t tar_write(archive *, void *opaque, const void *data, size_t size) {
     return Pipe::push(opaque, data, size) == FG_OK ? static_cast<la_ssize_t>(size) : -1;
@@ -151,6 +213,78 @@ fs::path pathname(std::string_view name, bool directory) {
     }
 }
 
+class ArchiveSource {
+#ifdef _WIN32
+    HANDLE file = INVALID_HANDLE_VALUE;
+#else
+    int file = -1;
+#endif
+
+public:
+    ArchiveSource() = default;
+    ArchiveSource(const ArchiveSource &) = delete;
+    ArchiveSource &operator=(const ArchiveSource &) = delete;
+
+    ~ArchiveSource() {
+#ifdef _WIN32
+        if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+#else
+        if (file >= 0) ::close(file);
+#endif
+    }
+
+    uint64_t metadata(const fs::path &path, bool directory, archive_entry *entry) {
+#ifdef _WIN32
+        // Inspect the opened object so a replaced final component cannot be followed.
+        file = CreateFileW(path.c_str(), directory ? FILE_READ_ATTRIBUTES : GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                           OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        BY_HANDLE_FILE_INFORMATION data{};
+        if (file == INVALID_HANDLE_VALUE || GetFileType(file) != FILE_TYPE_DISK ||
+            !GetFileInformationByHandle(file, &data) || (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+            directory != bool(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+            throw std::runtime_error("cannot open ordinary archive source");
+        const uint64_t modified = uint64_t(data.ftLastWriteTime.dwHighDateTime) << 32 |
+                                  data.ftLastWriteTime.dwLowDateTime;
+        if (modified > uint64_t(INT64_MAX)) throw std::runtime_error("invalid source modification time");
+        constexpr int64_t ticks_per_second = 10000000;
+        constexpr int64_t unix_epoch = 116444736000000000LL;
+        const auto ticks = static_cast<int64_t>(modified) - unix_epoch;
+        const int64_t subseconds = (ticks % ticks_per_second + ticks_per_second) % ticks_per_second;
+        archive_entry_set_mtime(entry, (ticks - subseconds) / ticks_per_second, long(subseconds * 100));
+        const unsigned mode = data.dwFileAttributes & FILE_ATTRIBUTE_READONLY ? 0555 : 0777;
+        archive_entry_set_perm(entry, mode);
+        return directory ? 0 : (uint64_t(data.nFileSizeHigh) << 32 | data.nFileSizeLow);
+#else
+        file = ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+        struct stat data{};
+        if (file < 0 || ::fstat(file, &data) != 0 || data.st_size < 0 ||
+            (directory ? !S_ISDIR(data.st_mode) : !S_ISREG(data.st_mode)))
+            throw std::runtime_error("cannot open ordinary archive source");
+#ifdef __APPLE__
+        archive_entry_set_mtime(entry, data.st_mtimespec.tv_sec, data.st_mtimespec.tv_nsec);
+#else
+        archive_entry_set_mtime(entry, data.st_mtim.tv_sec, data.st_mtim.tv_nsec);
+#endif
+        archive_entry_set_perm(entry, data.st_mode & 0777);
+        return directory ? 0 : uint64_t(data.st_size);
+#endif
+    }
+
+    size_t read(char *buffer, size_t bytes) {
+#ifdef _WIN32
+        DWORD count = 0;
+        if (!ReadFile(file, buffer, static_cast<DWORD>(bytes), &count, nullptr))
+            throw std::runtime_error("cannot read archive source");
+#else
+        ssize_t count;
+        do count = ::read(file, buffer, bytes); while (count < 0 && errno == EINTR);
+        if (count < 0) throw std::runtime_error("cannot read archive source");
+#endif
+        return static_cast<size_t>(count);
+    }
+};
+
 bool archive_path(archive *tar, const fs::path &source, const fs::path &relative,
                   std::array<char, block_size> &buffer) {
     const auto status = fs::symlink_status(source);
@@ -162,42 +296,20 @@ bool archive_path(archive *tar, const fs::path &source, const fs::path &relative
     if (!item) throw std::bad_alloc();
     archive_entry_set_pathname_utf8(item.get(), name.c_str());
     archive_entry_set_filetype(item.get(), directory ? AE_IFDIR : AE_IFREG);
-    archive_entry_set_perm(item.get(), static_cast<int>(status.permissions()) & 0777);
-#ifdef _WIN32
-    WIN32_FILE_ATTRIBUTE_DATA data{};
-    if (!GetFileAttributesExW(source.c_str(), GetFileExInfoStandard, &data))
-        throw std::runtime_error("cannot read source modification time");
-    const auto modified = data.ftLastWriteTime;
-    constexpr int64_t ticks_per_second = 10000000;
-    constexpr int64_t unix_epoch = 116444736000000000LL;
-    const int64_t ticks = int64_t((uint64_t(modified.dwHighDateTime) << 32) |
-                                  modified.dwLowDateTime) - unix_epoch;
-    const int64_t subseconds = (ticks % ticks_per_second + ticks_per_second) % ticks_per_second;
-    archive_entry_set_mtime(item.get(), (ticks - subseconds) / ticks_per_second, long(subseconds * 100));
-#else
-    struct stat data{};
-    if (lstat(source.c_str(), &data) != 0) throw std::runtime_error("cannot read source modification time");
-#ifdef __APPLE__
-    archive_entry_set_mtime(item.get(), data.st_mtimespec.tv_sec, data.st_mtimespec.tv_nsec);
-#else
-    archive_entry_set_mtime(item.get(), data.st_mtim.tv_sec, data.st_mtim.tv_nsec);
-#endif
-#endif
-    const uintmax_t size = directory ? 0 : fs::file_size(source);
-    if (size > uintmax_t(INT64_MAX)) throw std::runtime_error("source file too large for tar");
+    ArchiveSource input;
+    const uint64_t size = input.metadata(source, directory, item.get());
+    if (size > uint64_t(INT64_MAX)) throw std::runtime_error("source file too large for tar");
     archive_entry_set_size(item.get(), static_cast<la_int64_t>(size));
     require(tar, archive_write_header(tar, item.get()));
 
     if (!directory) {
-        std::ifstream input(source, std::ios::binary);
-        if (!input) throw std::runtime_error("cannot open archive source");
-        for (uintmax_t left = size; left;) {
-            const auto n = static_cast<std::streamsize>(std::min<uintmax_t>(buffer.size(), left));
-            if (!input.read(buffer.data(), n) || archive_write_data(tar, buffer.data(), n) != n)
+        for (uint64_t left = size; left;) {
+            const auto n = input.read(buffer.data(), static_cast<size_t>(std::min<uint64_t>(buffer.size(), left)));
+            if (!n || archive_write_data(tar, buffer.data(), n) != static_cast<la_ssize_t>(n))
                 throw std::runtime_error("cannot read or write complete archive member");
             left -= n;
         }
-        if (input.peek() != std::char_traits<char>::eof() || input.bad())
+        if (input.read(buffer.data(), 1))
             throw std::runtime_error("archive source changed during compression");
     }
     require(tar, archive_write_finish_entry(tar));
@@ -211,9 +323,12 @@ void encode_tar(Pipe &pipe, const std::vector<fs::path> &inputs) {
     require(tar.get(), archive_write_set_bytes_per_block(tar.get(), 0));
     require(tar.get(), archive_write_open(tar.get(), &pipe, nullptr, tar_write, nullptr));
     std::array<char, block_size> buffer;
+    std::set<fs::path> names;
     for (const auto &input : inputs) {
         const fs::path source = fs::absolute(input).lexically_normal();
         const fs::path filename = source.filename().empty() ? source.parent_path().filename() : source.filename();
+        if (!names.insert(filename).second)
+            throw std::runtime_error("archive inputs must have distinct base names");
         if (archive_path(tar.get(), source, filename, buffer)) {
             for (const auto &child : fs::recursive_directory_iterator(source))
                 archive_path(tar.get(), child.path(), filename / child.path().lexically_relative(source), buffer);
@@ -290,7 +405,17 @@ void decode_tar(Pipe &pipe, Action action, const fs::path &staging) {
         if (consumed != size) throw std::runtime_error("incomplete tar member");
         if (disk) require(disk.get(), archive_write_finish_entry(disk.get()));
     }
-    if (disk) require(disk.get(), archive_write_close(disk.get()));
+    // libarchive accepts absent end markers and may read past them into this buffer.
+    const auto marker = archive_read_header_position(tar.get());
+    const auto end = archive_filter_bytes(tar.get(), 0);
+    if (marker < 0 || end < marker || end - marker != tar_end_size || uint64_t(end) > source.delivered)
+        throw std::runtime_error("missing tar end markers");
+    const auto buffered = source.delivered - uint64_t(end);
+    if (buffered > source.last_count ||
+        std::any_of(source.storage.begin() + (source.last_count - size_t(buffered)),
+                    source.storage.begin() + source.last_count,
+                    [](unsigned char c) { return c != 0; }))
+        throw std::runtime_error("trailing tar data");
     require(tar.get(), archive_read_close(tar.get()));
 
     // Do not stop the Fulgur decoder until it has verified the final record.
@@ -302,6 +427,7 @@ void decode_tar(Pipe &pipe, Action action, const fs::path &staging) {
                         [](unsigned char c) { return c != 0; }))
             throw std::runtime_error("trailing tar data");
     } while (n);
+    if (disk) require(disk.get(), archive_write_close(disk.get()));
 }
 }
 
@@ -320,6 +446,43 @@ bool safe_ancestors(const fs::path &path, std::error_code &error) {
         if (current == current.root_path()) return true;
         current = current.parent_path();
     }
+}
+
+bool create_staging(const fs::path &path, std::error_code &error) {
+#ifdef _WIN32
+    return fs::create_directory(path, error);
+#else
+    if (::mkdir(path.c_str(), 0700) != 0) {
+        error.assign(errno, std::generic_category());
+        return false;
+    }
+    error.clear();
+    return true;
+#endif
+}
+
+bool publish_staging(const fs::path &staging, const fs::path &destination, std::error_code &error) {
+#ifdef _WIN32
+    if (!MoveFileExW(staging.c_str(), destination.c_str(), 0)) {
+        error.assign(GetLastError(), std::system_category());
+        return false;
+    }
+#elif defined(__linux__) && defined(SYS_renameat2)
+    if (::syscall(SYS_renameat2, AT_FDCWD, staging.c_str(), AT_FDCWD, destination.c_str(), RENAME_NOREPLACE) != 0) {
+        error.assign(errno, std::generic_category());
+        return false;
+    }
+#elif defined(__APPLE__)
+    if (::renamex_np(staging.c_str(), destination.c_str(), RENAME_EXCL) != 0) {
+        error.assign(errno, std::generic_category());
+        return false;
+    }
+#else
+    error = std::make_error_code(std::errc::operation_not_supported);
+    return false;
+#endif
+    error.clear();
+    return true;
 }
 
 bool contains(const fs::path &root, const fs::path &path) {
@@ -343,14 +506,9 @@ fg_status create(fg_encoder *encoder, const std::vector<fs::path> &inputs,
     auto result = writer(user, signature, sizeof signature);
     if (result != FG_OK) return result;
     Pipe pipe;
-    std::thread worker([&] {
-        try {
-            encode_tar(pipe, inputs);
-            pipe.finish(FG_OK);
-        } catch (const std::exception &e) {
-            error = e.what();
-            pipe.finish(FG_IO_ERROR);
-        }
+    PipeWorker worker(pipe, FG_IO_ERROR, [&] {
+        encode_tar(pipe, inputs);
+        pipe.finish(FG_OK);
     });
     struct Context { Pipe *pipe; fg_write_fn write; void *user; } state{&pipe, writer, user};
     auto source = [](void *opaque, void *dst, size_t capacity, size_t *count) {
@@ -362,8 +520,7 @@ fg_status create(fg_encoder *encoder, const std::vector<fs::path> &inputs,
     };
     auto compress = pipelined ? fg_compress_stream_pipelined : fg_compress_stream;
     result = compress(encoder, source, target, &state);
-    pipe.finish(result);
-    worker.join();
+    if (worker.join(result, error) && result == FG_OK) result = FG_IO_ERROR;
     tar_bytes = pipe.transferred();
     return result;
 }
@@ -381,14 +538,7 @@ fg_status read(fg_read_fn reader, void *user, Action action,
     }
     if (std::memcmp(header, signature, sizeof header)) return FG_BAD_DATA;
     Pipe pipe;
-    std::thread worker([&] {
-        try {
-            decode_tar(pipe, action, staging);
-        } catch (const std::exception &e) {
-            error = e.what();
-            pipe.finish(FG_BAD_DATA);
-        }
-    });
+    PipeWorker worker(pipe, FG_BAD_DATA, [&] { decode_tar(pipe, action, staging); });
     struct Context { Pipe *pipe; fg_read_fn read; void *user; } state{&pipe, reader, user};
     auto source = [](void *opaque, void *dst, size_t cap, size_t *count) {
         auto &ctx = *static_cast<Context *>(opaque);
@@ -398,14 +548,6 @@ fg_status read(fg_read_fn reader, void *user, Action action,
         return Pipe::push(static_cast<Context *>(opaque)->pipe, data, size);
     };
     auto result = fg_decompress_stream(source, target, &state);
-    if (result == FG_OK) {
-        unsigned char tail;
-        size_t count = 0;
-        result = reader(user, &tail, 1, &count);
-        if (result == FG_OK && count) result = FG_BAD_DATA;
-    }
-    pipe.finish(result);
-    worker.join();
-    return result == FG_OK && !error.empty() ? FG_BAD_DATA : result;
+    return worker.join(result, error) && result == FG_OK ? FG_BAD_DATA : result;
 }
 }

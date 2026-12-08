@@ -1,4 +1,4 @@
-# Fulgur format, experimental versions 1–7
+# Fulgur formats
 
 ## Directory archive envelope
 
@@ -75,4 +75,4 @@ Selector `0xfffffffd` stores an Adler-32 word followed by verbatim raw bytes. Se
 
 Other selectors are a primary BWT row index. Blocks shorter than 16 bytes use selector zero and omit the inverse transform; larger blocks require an index from 1 through the raw size. Sampled inverse checkpoints follow the primary index. The checkpoint stride starts at 256 KiB and doubles until `ceil(raw / stride) <= 255`; `floor((raw - 1) / stride)` additional indexes are stored. Each tile then has a packed length, Adler-32 of its transformed bytes XORed with the primary index, and its payload. A packed length equal to the tile's raw length selects verbatim bytes; otherwise the payload uses reverse-MTF range coding. Version 51 uses learned linear weights in the exponent model. Version 53 uses fixed weights of one half for the byte-local estimate and one quarter each for the magnitude and trend estimates. All three estimates continue adapting. Mantissa coding is unchanged. All lengths, checkpoint indexes, tile outputs, nested output sizes, checksums, and final stream boundaries are validated.
 
-libfulgur does not encode FBW. FBW decoding is CPU-only and uses the same `fg_decompress` and `fg_decompress_stream` APIs as FULG.
+Both encoders write version 53 for `max-ratio`. Software members currently consume up to 1 MiB each. The optional CUDA encoder can use larger members. FBW decoding is CPU-only and uses the same `fg_decompress` and `fg_decompress_stream` APIs as FULG.

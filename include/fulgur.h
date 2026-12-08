@@ -22,12 +22,19 @@ typedef enum fg_status {
     FG_NO_MEMORY, FG_GPU_ERROR, FG_IO_ERROR
 } fg_status;
 typedef enum fg_preset { FG_FAST = 1, FG_BALANCED = 2, FG_HIGH = 3, FG_MAX_RATIO = 4 } fg_preset;
+typedef enum fg_backend {
+    FG_BACKEND_NONE = 0, FG_BACKEND_AUTO, FG_BACKEND_CPU, FG_BACKEND_CUDA
+} fg_backend;
 
-/* Contexts own their GPU allocations. Use each context from one operation at a
-   time. Device -1 selects the default device. FG_MAX_RATIO requires the opt-in
-   FULGUR_BWT build and otherwise returns FG_UNSUPPORTED. A failed create sets
-   *encoder to NULL. */
+/* Legacy CUDA-only constructor. Device -1 selects the default device. */
 FG_API fg_status fg_encoder_create(fg_encoder **encoder, fg_preset preset, int device);
+/* Use each context from one operation at a time. CPU and AUTO require device
+   -1. AUTO chooses CUDA when initialization succeeds, otherwise CPU. The
+   backend remains fixed for the context. A failed create sets *encoder to NULL. */
+FG_API fg_status fg_encoder_create_with_backend(fg_encoder **encoder, fg_preset preset,
+                                               fg_backend backend, int device);
+/* Returns FG_BACKEND_NONE for NULL. */
+FG_API fg_backend fg_encoder_backend(const fg_encoder *encoder);
 FG_API void fg_encoder_destroy(fg_encoder *encoder);
 FG_API size_t fg_compress_bound(size_t size);
 
