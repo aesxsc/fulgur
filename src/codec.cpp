@@ -3,15 +3,17 @@
 #include "cpu_encoder.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
+#include <exception>
 #include <memory>
 #include <new>
+#include <thread>
 #ifdef FG_CUDA
 #include <condition_variable>
 #include <mutex>
 #include <optional>
 #include <system_error>
-#include <thread>
 #endif
 
 struct fg_encoder {
@@ -634,6 +636,36 @@ fg_status fg_compress(fg_encoder *encoder, const void *src, size_t size,
 }
 
 template<typename Observer>
+static fg_status decompress_records(const byte *input, size_t size, byte *output, size_t capacity,
+                                    size_t *written, unsigned version, bool expect_end,
+                                    Observer observer) {
+    size_t offset = 0;
+    unsigned history = 0;
+    while (size >= record) {
+        const Record info(input, version);
+        input += record;
+        size -= record;
+        if (!info.valid(history) || info.packed > size) return FG_BAD_DATA;
+        if (info.raw == 0) {
+            if (!expect_end || size != 0) return FG_BAD_DATA;
+            *written = offset;
+            return FG_OK;
+        }
+        if (info.raw > capacity - offset) return FG_NO_SPACE;
+        if (!info.linked) history = 0;
+        const auto status = decode(input, output + offset, info, history, observer);
+        if (status != FG_OK) return status;
+        offset += info.raw;
+        history += info.raw;
+        input += info.packed;
+        size -= info.packed;
+    }
+    if (expect_end || size != 0 || offset != capacity) return FG_BAD_DATA;
+    *written = offset;
+    return FG_OK;
+}
+
+template<typename Observer>
 static fg_status decompress_buffer(const void *src, size_t size, void *dst, size_t capacity,
                                    size_t *written, Observer observer) {
     if (!written) return FG_INVALID_ARGUMENT;
@@ -644,36 +676,114 @@ static fg_status decompress_buffer(const void *src, size_t size, void *dst, size
     if (size >= 3 && std::memcmp(input, fbw_magic, 3) == 0)
         return fbw_decompress(src, size, dst, capacity, written);
     if (size < sizeof(magic)) return FG_BAD_DATA;
-    auto status = read_magic(input);
+    const auto status = read_magic(input);
     if (status != FG_OK) return status;
-    const unsigned version = input[4];
-    input += sizeof(magic);
-    size -= sizeof(magic);
-    size_t offset = 0;
+    return decompress_records(input + sizeof(magic), size - sizeof(magic), output, capacity,
+                              written, input[4], true, observer);
+}
+
+static constexpr unsigned v7_version = 7;
+static constexpr unsigned max_decode_workers = 8;
+static constexpr size_t min_decode_range = 4u << 20;
+
+struct DecodeBoundary {
+    size_t packed, raw;
+};
+
+enum class DecodeRangeEnd { next, terminal, serial };
+
+static DecodeRangeEnd find_v7_range(const byte *input, size_t size, size_t capacity,
+                                    DecodeBoundary begin, DecodeBoundary &end) {
+    // Bound lookahead even when records produce very little output. Only an
+    // unlinked record can start decoding with no access to preceding output.
+    constexpr unsigned max_headers = 2048;
+    size_t packed = begin.packed;
+    size_t raw = begin.raw;
     unsigned history = 0;
-    while (size >= record) {
-        const Record info(input, version);
-        input += record;
-        size -= record;
-        if (!info.valid(history) || info.packed > size) return FG_BAD_DATA;
+    for (unsigned seen = 0; seen < max_headers && size - packed >= record; ++seen) {
+        const Record info(input + packed, v7_version);
+        if (!info.valid(history) || info.packed > size - packed - record || info.raw > capacity - raw)
+            break;
         if (info.raw == 0) {
-            if (size != 0) return FG_BAD_DATA;
-            *written = offset;
+            if (size - packed != record) break;
+            end = {packed, raw};
+            return DecodeRangeEnd::terminal;
+        }
+        if (!info.linked && raw - begin.raw >= min_decode_range) {
+            end = {packed, raw};
+            return DecodeRangeEnd::next;
+        }
+        history = (info.linked ? history : 0) + info.raw;
+        packed += record + info.packed;
+        raw += info.raw;
+    }
+    return DecodeRangeEnd::serial;
+}
+
+static fg_status decompress_v7_parallel(const byte *input, size_t size, byte *output, size_t capacity,
+                                        size_t *written, unsigned workers) {
+    *written = 0;
+    DecodeBoundary next{sizeof(magic), 0};
+    for (;;) {
+        std::array<DecodeBoundary, max_decode_workers + 1> ranges;
+        ranges[0] = next;
+        unsigned count = 0;
+        auto range_end = DecodeRangeEnd::next;
+        while (count < workers && range_end == DecodeRangeEnd::next) {
+            DecodeBoundary end;
+            range_end = find_v7_range(input, size, capacity, ranges[count], end);
+            if (range_end != DecodeRangeEnd::serial && end.packed != ranges[count].packed)
+                ranges[++count] = end;
+        }
+
+        std::array<fg_status, max_decode_workers> statuses;
+        const auto run = [&](unsigned index) {
+            const auto begin = ranges[index];
+            const auto end = ranges[index + 1];
+            size_t decoded;
+            statuses[index] = decompress_records(input + begin.packed, end.packed - begin.packed,
+                output + begin.raw, end.raw - begin.raw, &decoded, v7_version, false, ignore_literals{});
+        };
+        if (count != 0) {
+            std::array<std::thread, max_decode_workers - 1> threads;
+            unsigned first_inline = 1;
+            try {
+                for (; first_inline < count; ++first_inline)
+                    threads[first_inline - 1] = std::thread(run, first_inline);
+            } catch (const std::exception &) {
+                // Decode any ranges whose worker could not be started in the caller.
+            }
+            run(0);
+            for (unsigned i = first_inline; i < count; ++i) run(i);
+            for (unsigned i = 1; i < first_inline; ++i) threads[i - 1].join();
+            for (unsigned i = 0; i < count; ++i)
+                if (statuses[i] != FG_OK) return statuses[i];
+        }
+
+        next = ranges[count];
+        if (range_end == DecodeRangeEnd::terminal) {
+            *written = next.raw;
             return FG_OK;
         }
-        if (info.raw > capacity - offset) return FG_NO_SPACE;
-        if (!info.linked) history = 0;
-        status = decode(input, output + offset, info, history, observer);
-        if (status != FG_OK) return status;
-        offset += info.raw;
-        history += info.raw;
-        input += info.packed;
-        size -= info.packed;
+        if (range_end == DecodeRangeEnd::serial) {
+            // The first error could be in a payload before the header that stopped lookahead.
+            size_t decoded;
+            const auto status = decompress_records(input + next.packed, size - next.packed,
+                output + next.raw, capacity - next.raw, &decoded, v7_version, true, ignore_literals{});
+            if (status == FG_OK) *written = next.raw + decoded;
+            return status;
+        }
     }
-    return FG_BAD_DATA;
 }
 
 fg_status fg_decompress(const void *src, size_t size, void *dst, size_t capacity, size_t *written) {
+    const auto *input = static_cast<const byte *>(src);
+    if (input && dst && written && size >= sizeof(magic) && capacity >= 2 * min_decode_range &&
+        std::memcmp(input, magic, 4) == 0 && get32(input + 4) == v7_version) {
+        const auto workers = std::min(max_decode_workers, std::thread::hardware_concurrency());
+        if (workers > 1)
+            return decompress_v7_parallel(input, size, static_cast<byte *>(dst), capacity, written, workers);
+    }
     return decompress_buffer(src, size, dst, capacity, written, ignore_literals{});
 }
 

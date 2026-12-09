@@ -36,6 +36,51 @@ static fg_status write_some(void *ptr, const void *src, size_t size) {
     return FG_OK;
 }
 
+static void v7_decode_ranges() {
+    constexpr size_t tile = 16 * 1024;
+    constexpr size_t group = 4 * 1024 * 1024;
+    constexpr size_t total = 3 * group;
+    Bytes packed{'F', 'U', 'L', 'G', 7, 0, 0, 0};
+    const uint8_t checksums[][4] = {
+        {0x69, 0x41, 0x57, 0xdb}, {0x69, 0x81, 0x66, 0x73}, {0x69, 0xc1, 0x75, 0x0b},
+    };
+    size_t middle_checksum = 0;
+    for (unsigned i = 0; i < 3; ++i) {
+        // An unlinked raw tile, then distance-one linked copies of the preceding byte.
+        packed.insert(packed.end(), {0, 64, 0, 0, 0, 64, 0, 0});
+        if (i == 1) middle_checksum = packed.size();
+        packed.insert(packed.end(), checksums[i], checksums[i] + 4);
+        packed.insert(packed.end(), tile, uint8_t('a' + i));
+        for (size_t n = tile; n < group; n += tile) {
+            packed.insert(packed.end(), {0, 64, 0, 0, 4, 0, 0, 0x40});
+            packed.insert(packed.end(), checksums[i], checksums[i] + 4);
+            packed.insert(packed.end(), {0, 0xfc, 0x7f, 1});
+        }
+    }
+    packed.insert(packed.end(), 12, 0);
+
+    Bytes output(total + 1, 0x7f);
+    size_t written = 0;
+    CHECK(fg_decompress(packed.data(), packed.size(), output.data(), output.size(), &written) == FG_OK);
+    CHECK(written == total && output.back() == 0x7f);
+    const auto *decoded = output.data();
+    for (unsigned i = 0; i < 3; ++i) {
+        CHECK(std::all_of(decoded, decoded + group, [i](uint8_t value) { return value == 'a' + i; }));
+        decoded += group;
+    }
+
+    const auto expect_error = [&](size_t input_size, size_t capacity, fg_status status) {
+        written = total;
+        CHECK(fg_decompress(packed.data(), input_size, output.data(), capacity, &written) == status);
+        CHECK(written == 0);
+    };
+    expect_error(packed.size(), total - 1, FG_NO_SPACE);
+    expect_error(packed.size() - 1, total, FG_BAD_DATA);
+    packed[middle_checksum] ^= 1;
+    expect_error(packed.size(), total, FG_BAD_DATA);
+    expect_error(packed.size(), total - 1, FG_BAD_DATA);
+}
+
 static void decoder() {
 #ifndef FG_TEST_BWT
     fg_encoder *unavailable = nullptr;
@@ -394,7 +439,10 @@ static void cpu() {
 }
 
 int main(int argc, char **argv) {
-    if (argc == 1) decoder();
+    if (argc == 1) {
+        decoder();
+        v7_decode_ranges();
+    }
     else if (std::string_view(argv[1]) == "--cpu") cpu();
     else if (std::string_view(argv[1]) == "--cuda") {
         fg_encoder *probe = nullptr;
