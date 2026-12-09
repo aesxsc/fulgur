@@ -2,11 +2,11 @@
 
 The development manifest is pinned before the first measurements. Use its original per-file input bytes and categories. Each category gets one vote for a broad win. The overall result is byte-weighted. Synthetic files have distinct categories so their timings and failures remain visible. The development set is for iteration and cannot establish broad validation success.
 
-## Exclusive benchmark access on Windows
+## Exclusive benchmark access
 
-Use the shared `Global\Fulgur.Benchmark` mutex across worktrees. The Python file, batch, buffer and stress harnesses acquire it automatically. Use `py -3 bench/exclusive.py --conditions out/run-conditions.json -- build-ninja/fg_bench.exe FILE ...` for a native benchmark. Use `py -3 bench/exclusive.py --resource -- COMMAND` for compilation, intensive correctness checks, or other heavy jobs. The Python corpus acquisition scripts take the same lease. A single lease runs one heavy job at a time. Windows releases the mutex when its owner exits and reaps any remaining children through a Job Object.
+The Python file, batch, buffer, stress, and corpus acquisition harnesses share a machine-wide lease across worktrees. For a standalone benchmark, use `python3 bench/exclusive.py --conditions out/run-conditions.json -- COMMAND` on Linux and `py -3 bench/exclusive.py --conditions out/run-conditions.json -- COMMAND` on Windows. Use `--resource` for compilation, profiling, intensive correctness checks, or other heavy jobs. A single lease runs one heavy job at a time. Linux uses a kernel file lock, and Windows uses the shared `Global\Fulgur.Benchmark` mutex and a Job Object to reap remaining children.
 
-The Windows monitor uses Python's `psutil`, the WDDM GPU Engine counters, and NVIDIA telemetry where available. It waits for quiet, then samples host activity outside the codec's timing boundary. Its CPU estimate subtracts benchmark-process CPU time. Its disk estimate compares physical disk and benchmark-process I/O, which can differ due to caching. Two consecutive samples above 10% external CPU use, 64 MiB/s of estimated external disk I/O, or 15 percentage points of external GPU engine use flag the run. NVIDIA thermal throttling also flags it. Conditions are written to the specified file or to `out/benchmark-conditions`. Exit status 75 identifies timings that need retesting. Retain the raw results and diagnostics when retesting.
+The monitor uses Python's `psutil` and available NVIDIA telemetry. It waits for quiet, then samples host activity outside the codec's timing boundary. The CPU and disk estimates subtract benchmark-process activity. Linux includes waited-for descendants in available counters, and physical block traffic can differ from attributed I/O due to caching and writeback. Two consecutive samples at or above 10% external CPU use or 64 MiB/s of estimated external disk I/O flag the run. On Windows, the WDDM GPU Engine counters provide an external-use flag at 15 percentage points. On Linux, 15% whole-device NVIDIA utilization delays admission while the sampled device is busy. NVIDIA thermal throttling flags runs on both platforms when telemetry supports it. Conditions are written to the specified file or to `out/benchmark-conditions`. Exit status 75 identifies timings that need retesting. Retain the raw results and diagnostics when retesting.
 
 ## Real-world corpus tiers
 
@@ -24,7 +24,11 @@ The acquisition and file benchmarks accept `--data-root` when a larger
 drive is appropriate.
 `bench/run.py --scratch-root PATH` selects the drive for compressed and
 restored outputs independently of the corpus. Use the same storage paths
-for all comparable trials. `--stop-after N` writes the existing partial
+for all comparable trials. On the dual-boot development host, the shared
+checkout uses ntfs3 and `~/fulgur-bench` provides Btrfs scratch with
+transparent compression disabled. Use the latter for native storage
+measurements and performance-sensitive scratch. Keep pipe and RAM-backed
+figures distinct from named-file measurements. `--stop-after N` writes the existing partial
 checkpoint and releases the lease after N newly verified trials. Resume
 with the same measurement settings and a separate conditions filename for
 each invocation. Retest a flagged invocation before aggregating its times.
@@ -90,7 +94,7 @@ Three fresh process runs per case, in rotated order with competitors run seriall
 - 7-Zip 26.06 official x64 standalone console release. Use `a -t7z -mx=5 -m0=LZMA2 -mmt=1|on|32 -mtm=off -mtc=off -mta=off -bb0 -y`. Single input per archive, default solid mode, stored input name, LZMA2 dictionary and independent block settings automatic. Record actual method/dictionary from `l -slt`. Default archive checksums are included. Use `x -so -bb0` to decode. Compare both automatic and explicit full-CPU variants, using the faster aggregate at its actual output size. Disabling file timestamps reduces metadata drift.
 - Fulgur uses versioned records with their integrity checks and complete framing. Invoke `-q -l fast|balanced -o output input` and `-q -d -o restored output`. Its experimental framing stores bytes and no file metadata. Comparison with 7-Zip therefore includes the difference in single-file container semantics. Size parity threshold is 0.5%, reported separately from strict victory.
 
-Record executable SHA-256, clock, driver, Windows and toolchain versions, power scheme, and ambient workloads. Working set, exact allocation sizes, temperatures and clocks are logged when available. The file suite is process-cold and cache-warm. It does not measure cold storage or separate CUDA startup.
+Record executable SHA-256, clock, driver, operating-system and toolchain versions, power policy, storage layout, and ambient workloads. Working set, exact allocation sizes, temperatures and clocks are logged when available. The file suite is process-cold and cache-warm. It does not measure cold storage or separate CUDA startup.
 
 `batch_compare.py` measures a separate CLI workload. Each timed process handles all development inputs and writes one archive per input. It checks the manifest hashes before the suite, rotates Fulgur high, Zstandard 3 `-T0` and `-T32` across three repetitions, and verifies every restored file. The reported throughput divides total input bytes by the time of each complete process. Batch results amortize initialization and are reported separately from fresh process per file results.
 

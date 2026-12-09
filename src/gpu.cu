@@ -1,8 +1,11 @@
 #include "internal.h"
 #include <cuda_runtime.h>
+#ifdef FG_ADAPTIVE_ENTROPY
+#include <cub/block/block_scan.cuh>
+#endif
 #include <cub/device/device_radix_sort.cuh>
-#include <cub/device/device_scan.cuh>
 #include <cstring>
+#include <mutex>
 #include <new>
 
 using namespace fg;
@@ -22,13 +25,19 @@ struct GpuEncoder {
     int device = 0;
     fg_preset preset = FG_FAST;
     cudaStream_t stream = nullptr;
+    byte *arena = nullptr;
+    size_t arena_bytes = 0;
     byte *input = nullptr, *scratch = nullptr, *packed = nullptr, *host = nullptr;
     byte *entropy = nullptr, *flags = nullptr, *split = nullptr;
     unsigned *lengths = nullptr, *offsets = nullptr;
     unsigned *keys[2]{}, *positions[2]{};
+#ifdef FG_DC7_REFINE
+    uint2 *prepared = nullptr;
+#else
     PreparedMatches *prepared = nullptr;
-    void *scan = nullptr, *sort = nullptr;
-    size_t scan_size = 0, sort_size = 0;
+#endif
+    void *sort = nullptr;
+    size_t sort_size = 0;
     unsigned tiles = 0;
 #ifdef FG_BWT
     fbw::Encoder *hybrid = nullptr;
@@ -39,21 +48,16 @@ struct GpuEncoder {
 #endif
 
     void release_buffers() {
-        cudaFree(input); input = nullptr;
-        cudaFree(scratch); scratch = nullptr;
-        cudaFree(packed); packed = nullptr;
-        cudaFree(entropy); entropy = nullptr;
-        cudaFree(flags); flags = nullptr;
-        cudaFree(split); split = nullptr;
-        cudaFree(lengths); lengths = nullptr;
-        cudaFree(offsets); offsets = nullptr;
-        for (auto &data : keys) { cudaFree(data); data = nullptr; }
-        for (auto &data : positions) { cudaFree(data); data = nullptr; }
-        cudaFree(prepared); prepared = nullptr;
-        cudaFree(scan); scan = nullptr;
-        cudaFree(sort); sort = nullptr;
+        if (arena) cudaFree(arena);
         if (host) cudaFreeHost(host);
-        host = nullptr;
+        arena = host = nullptr;
+        arena_bytes = 0;
+        input = scratch = packed = entropy = flags = split = nullptr;
+        lengths = offsets = nullptr;
+        keys[0] = keys[1] = positions[0] = positions[1] = nullptr;
+        prepared = nullptr;
+        sort = nullptr;
+        sort_size = 0;
         tiles = 0;
     }
 };
@@ -139,6 +143,7 @@ __device__ unsigned match(const byte *src, unsigned at, unsigned prev, unsigned 
 constexpr unsigned key_bits = 24;
 constexpr unsigned key_mask = (1u << key_bits) - 1;
 
+#ifndef FG_DC7_REFINE
 __global__ void build_keys(const byte *input, unsigned size, unsigned *keys, unsigned *positions) {
     const unsigned pos = blockIdx.x * blockDim.x + threadIdx.x;
     if (pos >= size) return;
@@ -149,6 +154,7 @@ __global__ void build_keys(const byte *input, unsigned size, unsigned *keys, uns
     keys[pos] = (digest >> (32 - key_bits)) | (digest << key_bits);
     positions[pos] = pos;
 }
+#endif
 
 struct Match {
     unsigned length = 0, distance = 0, code = 0;
@@ -173,9 +179,11 @@ __device__ Match verify_candidate(const byte *input, unsigned current, unsigned 
     return extend_key(input, current, candidate - 1, end);
 }
 
+#ifndef FG_DC7_REFINE
 __device__ unsigned pack_match(Match m) {
     return (m.length << distance_bits) | m.distance;
 }
+#endif
 
 constexpr unsigned verify_threads = 256;
 constexpr unsigned verify_ranks = 512;
@@ -465,7 +473,16 @@ __device__ void price_edge(unsigned at, unsigned length, unsigned distance, unsi
 
 __device__ __forceinline__ void copy_literals(byte *tokens, byte *flat, const byte *source,
                                               unsigned count, unsigned lane) {
-    for (unsigned i = lane; i < count; i += 32) {
+    unsigned i = lane;
+    for (; i + 32u < count; i += 64u) {
+        const byte v0 = source[i];
+        const byte v1 = source[i + 32u];
+        tokens[i] = v0;
+        flat[i] = v0;
+        tokens[i + 32u] = v1;
+        flat[i + 32u] = v1;
+    }
+    if (i < count) {
         const byte value = source[i];
         tokens[i] = value;
         flat[i] = value;
@@ -501,19 +518,19 @@ struct SplitInfo {
     unsigned literal_count, control_offset, symbol_count, side_bits;
 };
 
-__device__ __forceinline__ unsigned warp_exclusive_sum(unsigned value, unsigned &total) {
-    const unsigned lane = threadIdx.x & 31u;
-    unsigned inc = value;
-    for (unsigned delta = 1u; delta < 32u; delta <<= 1) {
-        const unsigned other = __shfl_up_sync(0xffffffffu, inc, delta);
-        if (lane >= delta) inc += other;
-    }
-    total = __shfl_sync(0xffffffffu, inc, 31);
-    const unsigned prev = __shfl_up_sync(0xffffffffu, inc, 1);
-    return lane == 0u ? 0u : prev;
-}
-
 #ifdef FG_FRONTIER_PARSER
+#ifdef FG_DC7_REFINE
+__device__ unsigned cover_warp_or(unsigned value) {
+#if __CUDA_ARCH__ >= 800
+    return __reduce_or_sync(0xffffffffu, value);
+#else
+#pragma unroll
+    for (unsigned stride = 16; stride; stride >>= 1)
+        value |= __shfl_xor_sync(0xffffffffu, value, stride);
+    return value;
+#endif
+}
+#endif
 #include "wavefront_parse.cuh"
 #else
 __global__ void encode_priced(const byte *input, unsigned size, byte *scratch, unsigned *records,
@@ -699,6 +716,17 @@ __device__ unsigned model_sum(unsigned value) {
 #endif
 }
 
+__device__ unsigned model_max(unsigned value) {
+#if __CUDA_ARCH__ >= 800
+    return __reduce_max_sync(0xffffffffu, value);
+#else
+#pragma unroll
+    for (unsigned stride = 16; stride; stride >>= 1)
+        value = max(value, __shfl_xor_sync(0xffffffffu, value, stride));
+    return value;
+#endif
+}
+
 __device__ void put16(byte *p, unsigned x) {
     p[0] = byte(x);
     p[1] = byte(x >> 8);
@@ -712,25 +740,77 @@ __device__ unsigned model_base(unsigned model) {
     return model ? 256 + (model - 1) * 64 : 0;
 }
 
-template<bool Slots>
+constexpr unsigned ans_table_entries = 256 + 3 * 64;
+
+struct AnsTile {
+    uint2 codes[ans_table_entries];
+    unsigned literals, control_offset, count, side_bits;
+};
+
+template<bool Packed>
+__device__ __forceinline__ unsigned ans_frequency(unsigned entry) {
+    return Packed ? entry & 0xffffu : entry;
+}
+
+template<bool Packed>
+__device__ __forceinline__ unsigned ans_write_header(
+    byte *dst, unsigned payload, bool split, unsigned count, unsigned literals, unsigned side_bits,
+    const unsigned *frequencies, const unsigned *lengths, unsigned *offsets) {
+    unsigned total = (split ? 8 + 56 : 2) + ans_lanes * 2;
+    const unsigned entries = split ? ans_table_entries : 256;
+    for (unsigned i = 0; i < entries; ++i) {
+        const unsigned f = ans_frequency<Packed>(frequencies[i]);
+        if (!split || f) total += varsize(f);
+    }
+    for (unsigned i = 0; i < ans_lanes; ++i) {
+        offsets[i] = total;
+        total += lengths[i];
+    }
+    if (split) total += (side_bits + 7) / 8;
+    if (total >= payload) return total;
+
+    put16(dst, count);
+    byte *fields = dst + 2;
+    if (split) {
+        put16(fields, literals);
+        put32(fields + 2, side_bits);
+        fields += 6;
+    }
+    for (unsigned model = 0; model < (split ? 4u : 1u); ++model) {
+        const unsigned alphabet = model ? 64 : 256, offset = model_base(model);
+        byte *bitmap = fields;
+        if (split)
+            for (unsigned i = 0; i < alphabet / 8; ++i) *fields++ = 0;
+        for (unsigned i = 0; i < alphabet; ++i) {
+            const unsigned f = ans_frequency<Packed>(frequencies[offset + i]);
+            if (split && f) bitmap[i / 8] |= byte(1u << (i % 8));
+            if (!split || f) putvar(fields, f);
+        }
+    }
+    for (unsigned i = 0; i < ans_lanes; ++i) put16(fields + 2 * i, lengths[i]);
+    return total;
+}
+
+template<bool Slots, bool PrepareOnly = false, bool EarlyResident = false>
 __global__ void entropy_encode(const byte *input, unsigned size, const byte *scratch,
                                unsigned *records, byte *encoded, byte *flags, byte *partitioned,
-                               byte *side_buffer, const SplitInfo *split_info) {
+                               byte *side_buffer, const SplitInfo *split_info,
+                               AnsTile *ans_tiles, const unsigned *reserved = nullptr) {
     constexpr unsigned threads = 128;
-    constexpr unsigned lane_capacity = 2 * (max_tile / ans_lanes) + 4;
     const unsigned t = threadIdx.x;
+    if (t == 0) flags[blockIdx.x] = 0;
+    if constexpr (EarlyResident) {
+        if (reserved[blockIdx.x]) return;
+    }
     const unsigned base = blockIdx.x * max_tile;
     const unsigned raw = min(max_tile, size - base);
     const unsigned payload = records[blockIdx.x] - record;
-    if (t == 0) flags[blockIdx.x] = 0;
     const bool split = Slots && raw != payload;
     if (payload <= (split ? 8 + 56 : 2 + 256) + ans_lanes * 6) return;
     const byte *src = (raw == payload ? input : scratch) + base;
-    constexpr unsigned entries = Slots ? 256 + 3 * 64 : 256;
-    __shared__ unsigned hist[4][256], start[entries], freq[entries], reciprocal[entries];
-    __shared__ byte streams[ans_lanes][lane_capacity];
-    __shared__ unsigned lengths[ans_lanes], offsets[ans_lanes];
-    __shared__ unsigned total, header, nliterals, symbol_count, control_offset, side_bits;
+    constexpr unsigned entries = Slots ? ans_table_entries : 256;
+    __shared__ unsigned hist[4][256], start[entries], freq[entries];
+    __shared__ unsigned nliterals, symbol_count, control_offset, side_bits;
     if (split) {
         auto *flat = partitioned + base;
         if (t == 0) {
@@ -785,6 +865,7 @@ __global__ void entropy_encode(const byte *input, unsigned size, const byte *scr
     __syncthreads();
     const unsigned model = t / 32;
     if (model < models) {
+        constexpr unsigned mask = 0xffffffffu;
         const unsigned alphabet = model ? 64 : 256;
         const unsigned offset = model_base(model);
         unsigned length = 0, different = 0, peak = 0;
@@ -794,18 +875,12 @@ __global__ void entropy_encode(const byte *input, unsigned size, const byte *scr
             hist[model][i] = count;
             length += count;
             different += count != 0;
-            // The first symbol wins frequency ties, as in the scalar model.
-            peak = max(peak, count * 256u + (255u - i));
+            // Prefer the first symbol when two counts tie.
+            peak = max(peak, (count << 8) | (255u - i));
         }
         length = model_sum(length);
         different = model_sum(different);
-#if __CUDA_ARCH__ >= 800
-        peak = __reduce_max_sync(0xffffffffu, peak);
-#else
-        for (unsigned delta = 16; delta; delta /= 2)
-            peak = max(peak, __shfl_xor_sync(0xffffffffu, peak, delta));
-#endif
-        const unsigned dominant = 255u - (peak & 255u);
+        const unsigned dominant = 255u - (model_max(peak) & 255u);
         unsigned subtotal = 0;
         for (unsigned i = lane; i < alphabet; i += 32) {
             const unsigned count = hist[model][i];
@@ -818,95 +893,102 @@ __global__ void entropy_encode(const byte *input, unsigned size, const byte *scr
         for (unsigned i = lane; i < alphabet; i += 32) {
             const unsigned normalized = freq[offset + i] + (i == dominant ? residual : 0);
             freq[offset + i] = normalized;
-            unsigned sum;
-            start[offset + i] = base + warp_exclusive_sum(normalized, sum);
-            base += sum;
+            unsigned inclusive = normalized;
+            for (unsigned delta = 1; delta < 32; delta *= 2) {
+                const unsigned previous = __shfl_up_sync(mask, inclusive, delta);
+                if (lane >= delta) inclusive += previous;
+            }
+            start[offset + i] = base + inclusive - normalized;
+            base += __shfl_sync(mask, inclusive, 31);
         }
     }
     __syncthreads();
     const unsigned used_entries = split ? entries : 256;
-    for (unsigned i = t; i < used_entries; i += threads)
-        reciprocal[i] = freq[i] > 1 ? unsigned((1ull << 32) / freq[i]) : 0;
-    __syncthreads();
-    if (t < ans_lanes) {
-        byte *const endp = streams[t] + lane_capacity;
-        byte *out = endp;
-        unsigned state = ans_lower;
-        const unsigned first = t * count / ans_lanes;
-        for (unsigned j = (t + 1) * count / ans_lanes; j > first;) {
-            --j;
-            const unsigned model = split ? model_at(j, count, nliterals) : 0;
-            const unsigned index = model_base(model) + src[j + (model ? control_offset : 0)];
-            const unsigned f = freq[index];
-            const unsigned limit = ((ans_lower >> ans_bits) << 8) * f;
-            while (state >= limit) {
-                *--out = byte(state);
-                state >>= 8;
+    if constexpr (PrepareOnly) {
+        auto &tile = ans_tiles[blockIdx.x];
+        if (t == 0) {
+            tile.count = count;
+            tile.literals = split ? nliterals : 0;
+            tile.control_offset = split ? control_offset : 0;
+            tile.side_bits = split ? side_bits : 0;
+        }
+        for (unsigned i = t; i < used_entries; i += threads) {
+            const unsigned reciprocal = freq[i] > 1 ? unsigned((1ull << 32) / freq[i]) : 0;
+            tile.codes[i] = make_uint2(freq[i] | (start[i] << 16), reciprocal);
+        }
+    } else {
+        constexpr unsigned lane_capacity = 2 * (max_tile / ans_lanes) + 4;
+        __shared__ unsigned reciprocal[entries], lengths[ans_lanes], offsets[ans_lanes];
+        __shared__ byte streams[ans_lanes][lane_capacity];
+        __shared__ unsigned total;
+        for (unsigned i = t; i < used_entries; i += threads)
+            reciprocal[i] = freq[i] > 1 ? unsigned((1ull << 32) / freq[i]) : 0;
+        __syncthreads();
+        if (t < ans_lanes) {
+            byte *const endp = streams[t] + lane_capacity;
+            byte *out = endp;
+            unsigned state = ans_lower;
+            const unsigned first = t * count / ans_lanes;
+            for (unsigned j = (t + 1) * count / ans_lanes; j > first;) {
+                --j;
+                const unsigned model = split ? model_at(j, count, nliterals) : 0;
+                const unsigned index = model_base(model) + src[j + (model ? control_offset : 0)];
+                const unsigned f = freq[index];
+                const unsigned limit = ((ans_lower >> ans_bits) << 8) * f;
+                while (state >= limit) {
+                    *--out = byte(state);
+                    state >>= 8;
+                }
+                // The floor reciprocal underestimates the quotient by at most one.
+                unsigned q = f == 1 ? state : __umulhi(state, reciprocal[index]);
+                unsigned remainder = state - q * f;
+                if (remainder >= f) { ++q; remainder -= f; }
+                state = (q << ans_bits) + remainder + start[index];
             }
-            // The floor reciprocal underestimates the quotient by at most one.
-            unsigned q = f == 1 ? state : __umulhi(state, reciprocal[index]);
-            unsigned remainder = state - q * f;
-            if (remainder >= f) { ++q; remainder -= f; }
-            state = (q << ans_bits) + remainder + start[index];
+            out -= 4;
+            put32(out, state);
+            lengths[t] = unsigned(endp - out);
         }
-        out -= 4;
-        put32(out, state);
-        lengths[t] = unsigned(endp - out);
-    }
-    __syncthreads();
-    byte *dst = encoded + base;
-    if (t == 0) {
-        header = (split ? 8 + 56 : 2) + ans_lanes * 2;
-        for (unsigned i = 0; i < used_entries; ++i)
-            if (!split || freq[i]) header += varsize(freq[i]);
-        total = header;
-        for (unsigned i = 0; i < ans_lanes; ++i) {
-            offsets[i] = total;
-            total += lengths[i];
+        __syncthreads();
+        byte *dst = encoded + base;
+        if (t == 0) {
+            total = ans_write_header<false>(dst, payload, split, count, split ? nliterals : 0,
+                                            split ? side_bits : 0, freq, lengths, offsets);
+            if (total < payload) {
+                records[blockIdx.x] = total + record;
+                flags[blockIdx.x] = split ? 7 : 1;
+            }
         }
-        total += extra;
+        __syncthreads();
         if (total < payload) {
-            put16(dst, count);
-            byte *fields = dst + 2;
-            if (split) {
-                put16(fields, nliterals);
-                put32(fields + 2, side_bits);
-                fields += 6;
+            const unsigned stream = t / (threads / ans_lanes);
+            const unsigned stream_bytes = lengths[stream];
+            for (unsigned i = t % (threads / ans_lanes); i < stream_bytes; i += threads / ans_lanes)
+                dst[offsets[stream] + i] = streams[stream][lane_capacity - stream_bytes + i];
+            if constexpr (Slots) {
+                for (unsigned i = t; i < extra; i += threads)
+                    dst[total - extra + i] = side_buffer[base + i];
             }
-            for (unsigned model = 0; model < models; ++model) {
-                const unsigned alphabet = model ? 64 : 256, offset = model_base(model);
-                byte *bitmap = fields;
-                if (split) {
-                    for (unsigned i = 0; i < alphabet / 8; ++i) *fields++ = 0;
-                }
-                for (unsigned i = 0; i < alphabet; ++i) {
-                    const unsigned frequency = freq[offset + i];
-                    if (split && frequency) bitmap[i / 8] |= byte(1u << (i % 8));
-                    if (!split || frequency) putvar(fields, frequency);
-                }
-            }
-            for (unsigned i = 0; i < ans_lanes; ++i) put16(fields + 2 * i, lengths[i]);
-            records[blockIdx.x] = total + record;
-            flags[blockIdx.x] = split ? 7 : 1;
-        }
-    }
-    __syncthreads();
-    if (total < payload) {
-        const unsigned stream = t / (threads / ans_lanes);
-        const unsigned stream_bytes = lengths[stream];
-        for (unsigned i = t % (threads / ans_lanes); i < stream_bytes; i += threads / ans_lanes)
-            dst[offsets[stream] + i] = streams[stream][lane_capacity - stream_bytes + i];
-        if constexpr (Slots) {
-            for (unsigned i = t; i < extra; i += threads)
-                dst[total - extra + i] = side_buffer[base + i];
         }
     }
 }
 
+
+#ifdef FG_ADAPTIVE_ENTROPY
+#include "adaptive_entropy.cuh"
+#endif
+#ifdef FG_RESIDENT_SHARED_RANS
+#include "resident_shared_rans.cuh"
+#endif
+
 __global__ void pack(const byte *input, unsigned size, unsigned tile_size,
                      const byte *scratch, const unsigned *records,
                      const unsigned *offsets, byte *packed,
-                     const byte *encoded, const byte *flags, bool long_history) {
+                     const byte *encoded, const byte *flags, bool long_history
+#ifdef FG_RESIDENT_SHARED_RANS
+                     , resident_rans::Workspace work
+#endif
+                     ) {
     const unsigned start = blockIdx.x * tile_size;
     const unsigned raw = min(tile_size, size - start);
     const unsigned payload = records[blockIdx.x] - record;
@@ -930,8 +1012,32 @@ __global__ void pack(const byte *input, unsigned size, unsigned tile_size,
         sums[threadIdx.x / 32] = a;
         weights[threadIdx.x / 32] = unsigned(wide % 65521);
     }
-    for (unsigned i = threadIdx.x; i < payload; i += blockDim.x)
-        dst[record + i] = body[i];
+#ifdef FG_RESIDENT_SHARED_RANS
+    if (mode & resident_rans::shared_mode) {
+        const auto &group = work.groups[blockIdx.x / resident_rans::grouped_tiles];
+        const unsigned metadata = (mode & resident_rans::install_mode) ? group.header_bytes : 0u;
+        for (unsigned i = threadIdx.x; i < metadata; i += blockDim.x)
+            dst[record + i] = group.header[i];
+        const unsigned stripe = threadIdx.x / 32u;
+        const unsigned lane = threadIdx.x % 32u;
+        const auto &stripes = work.tiles[blockIdx.x].stripe_bytes;
+        unsigned offset = resident_rans::stripe_header;
+        for (unsigned j = 0; j < stripe; ++j) offset += stripes[j];
+        const unsigned length = stripes[stripe];
+        byte *const data = dst + record + metadata;
+        if (stripe + 1u < resident_rans::stripes && lane == 0u) {
+            data[2u * stripe] = byte(length);
+            data[2u * stripe + 1u] = byte(length >> 8u);
+        }
+        const byte *const stream = work.streams + start * resident_rans::stripes +
+                                   raw * (stripe + 1u) - length;
+        for (unsigned i = lane; i < length; i += 32u) data[offset + i] = stream[i];
+    } else
+#endif
+    {
+        for (unsigned i = threadIdx.x; i < payload; i += blockDim.x)
+            dst[record + i] = body[i];
+    }
     __syncthreads();
     if (threadIdx.x == 0) {
         a = 1; b = raw;
@@ -941,28 +1047,131 @@ __global__ void pack(const byte *input, unsigned size, unsigned tile_size,
         }
         put32(dst, raw);
         const bool linked = long_history && blockIdx.x % group_tiles != 0;
-        put32(dst + 4, payload | (entropy ? entropy_flag : 0u) | (linked ? linked_flag : 0u) |
-                        (long_history ? repeat_flag : 0u) | ((mode & 2) ? split_flag : 0u) |
-                        ((mode & 4) ? slot_flag : 0u));
+        unsigned coding_flags = (entropy ? entropy_flag : 0u) | (long_history ? repeat_flag : 0u) |
+                                ((mode & 2) ? split_flag : 0u) | ((mode & 4) ? slot_flag : 0u);
+#ifdef FG_RESIDENT_SHARED_RANS
+        if (mode & resident_rans::shared_mode)
+            coding_flags = shared_rans_flag | ((mode & resident_rans::install_mode) ? shared_rans_install_flag : 0u);
+#endif
+        put32(dst + 4, payload | (linked ? linked_flag : 0u) | coding_flags);
         put32(dst + 8, ((b % 65521) << 16) | (a % 65521));
     }
 }
 
-cudaError_t reserve_sort(GpuEncoder &enc, unsigned input) {
-    cudaError_t err;
-    for (unsigned i = 0; i < 2; ++i) {
-        if ((err = cudaMalloc(&enc.keys[i], input * sizeof(unsigned))) != cudaSuccess ||
-            (err = cudaMalloc(&enc.positions[i], input * sizeof(unsigned))) != cudaSuccess)
-            return err;
+__global__ void scan_record_offsets(const unsigned *lengths, unsigned *offsets, unsigned count) {
+    static_assert(batch / min_tile <= 1024u);
+    const unsigned tid = threadIdx.x; // 256 threads, 4 elements per thread -> up to 1024 tiles
+    const unsigned base = tid * 4u;
+    const unsigned v0 = (base + 0u < count) ? lengths[base + 0u] : 0u;
+    const unsigned v1 = (base + 1u < count) ? lengths[base + 1u] : 0u;
+    const unsigned v2 = (base + 2u < count) ? lengths[base + 2u] : 0u;
+    const unsigned v3 = (base + 3u < count) ? lengths[base + 3u] : 0u;
+    const unsigned sum4 = v0 + v1 + v2 + v3;
+
+    unsigned w = sum4;
+    const unsigned lane = tid & 31u;
+    const unsigned warp = tid >> 5;
+    #pragma unroll
+    for (unsigned d = 1u; d < 32u; d <<= 1) {
+        const unsigned other = __shfl_up_sync(0xffffffffu, w, d);
+        if (lane >= d) w += other;
     }
-    cub::DoubleBuffer<unsigned> keys(enc.keys[0], enc.keys[1]);
-    cub::DoubleBuffer<unsigned> positions(enc.positions[0], enc.positions[1]);
-    err = cub::DeviceRadixSort::SortPairs(nullptr, enc.sort_size, keys, positions, int(input),
-                                          0, key_bits, enc.stream);
-    return err == cudaSuccess ? cudaMalloc(&enc.sort, enc.sort_size) : err;
+    __shared__ unsigned warp_totals[8];
+    if (lane == 31u) warp_totals[warp] = w;
+    __syncthreads();
+
+    if (warp == 0u) {
+        unsigned wt = (lane < 8u) ? warp_totals[lane] : 0u;
+        #pragma unroll
+        for (unsigned d = 1u; d < 8u; d <<= 1) {
+            const unsigned other = __shfl_up_sync(0xffffffffu, wt, d);
+            if (lane >= d) wt += other;
+        }
+        if (lane < 8u) warp_totals[lane] = wt;
+    }
+    __syncthreads();
+
+    const unsigned warp_base = warp ? warp_totals[warp - 1u] : 0u;
+    const unsigned thread_base = warp_base + w - sum4;
+    if (base + 0u < count) offsets[base + 0u] = thread_base;
+    if (base + 1u < count) offsets[base + 1u] = thread_base + v0;
+    if (base + 2u < count) offsets[base + 2u] = thread_base + v0 + v1;
+    if (base + 3u < count) offsets[base + 3u] = thread_base + v0 + v1 + v2;
+    if (tid == 0u) offsets[count] = warp_totals[7];
+}
+
+cudaError_t sort_workspace_size(GpuEncoder &enc, unsigned input) {
+#ifdef FG_DC7_REFINE
+    const unsigned sort_items = cover_count(input);
+#else
+    const unsigned sort_items = input;
+#endif
+    struct CacheEntry {
+        int device = -1;
+        unsigned items = 0;
+        size_t bytes = 0;
+    };
+    static std::mutex cache_mutex;
+    static CacheEntry cache;
+    {
+        std::lock_guard<std::mutex> lock(cache_mutex);
+        if (cache.device == enc.device && cache.items == sort_items && cache.bytes) {
+            enc.sort_size = cache.bytes;
+            return cudaSuccess;
+        }
+    }
+    cub::DoubleBuffer<unsigned> keys(nullptr, nullptr);
+    cub::DoubleBuffer<unsigned> positions(nullptr, nullptr);
+    size_t bytes = 0;
+    const auto err = cub::DeviceRadixSort::SortPairs(nullptr, bytes, keys, positions,
+                                                     int(sort_items), 0, key_bits, enc.stream);
+    if (err != cudaSuccess) return err;
+    enc.sort_size = bytes;
+    {
+        std::lock_guard<std::mutex> lock(cache_mutex);
+        cache = {enc.device, sort_items, bytes};
+    }
+    return cudaSuccess;
 }
 
 cudaError_t find_sorted_matches(GpuEncoder &enc, unsigned size) {
+#ifdef FG_DC7_REFINE
+    const unsigned slots = cover_count(size);
+    if (size < 4u) {
+        auto err = slots ? cudaMemsetAsync(enc.prepared, 0, size_t(slots) * sizeof(uint2), enc.stream)
+                         : cudaSuccess;
+#ifdef FG_BENCHMARK
+        if (err == cudaSuccess) err = mark(enc, sort_begin);
+        if (err == cudaSuccess) err = mark(enc, verify_begin);
+#endif
+        return err;
+    }
+    const unsigned num_keys = cover_count(size - 3u);
+    constexpr unsigned threads = 256u;
+    const unsigned blocks = (num_keys + threads - 1u) / threads;
+    build_keys_cover<<<blocks, threads, 0, enc.stream>>>(enc.input, size, num_keys,
+                                                         enc.keys[0], enc.positions[0]);
+    auto err = cudaGetLastError();
+    if (err != cudaSuccess) return err;
+#ifdef FG_BENCHMARK
+    if ((err = mark(enc, sort_begin)) != cudaSuccess) return err;
+#endif
+    cub::DoubleBuffer<unsigned> keys(enc.keys[0], enc.keys[1]);
+    cub::DoubleBuffer<unsigned> positions(enc.positions[0], enc.positions[1]);
+    size_t workspace = enc.sort_size;
+    err = cub::DeviceRadixSort::SortPairs(enc.sort, workspace, keys, positions, int(num_keys),
+                                          0, key_bits, enc.stream);
+    if (err != cudaSuccess) return err;
+#ifdef FG_BENCHMARK
+    if ((err = mark(enc, verify_begin)) != cudaSuccess) return err;
+#endif
+    err = cudaMemsetAsync(enc.prepared, 0, size_t(slots) * sizeof(uint2), enc.stream);
+    if (err != cudaSuccess) return err;
+    sorted_matches_staged_cover<<<(num_keys + verify_ranks - 1u) / verify_ranks, verify_threads,
+                                  0, enc.stream>>>(
+        enc.input, size, num_keys, keys.Current(), positions.Current(), enc.prepared);
+    return cudaGetLastError();
+#else
     constexpr unsigned threads = 256;
     const unsigned blocks = (size + threads - 1) / threads;
     build_keys<<<blocks, threads, 0, enc.stream>>>(enc.input, size, enc.keys[0], enc.positions[0]);
@@ -989,6 +1198,42 @@ cudaError_t find_sorted_matches(GpuEncoder &enc, unsigned size) {
         enc.input, size, keys.Current(), positions.Current(), enc.prepared);
 #endif
     return cudaGetLastError();
+#endif
+}
+
+size_t layout_buffers(GpuEncoder &enc, unsigned count) {
+    const unsigned input = count * tile_size(enc.preset);
+    const unsigned output = input + count * record;
+    size_t bytes = 0;
+    const auto take = [&](size_t size) -> byte * {
+        constexpr size_t alignment = 256;
+        const size_t begin = (bytes + alignment - 1) & ~(alignment - 1);
+        bytes = begin + size;
+        return enc.arena ? enc.arena + begin : nullptr;
+    };
+    enc.input = take(input);
+    enc.scratch = take(input);
+    enc.packed = take(output);
+    if (enc.preset != FG_FAST) {
+        enc.entropy = take(input);
+        enc.flags = take(count);
+    }
+    if (enc.preset == FG_HIGH) {
+        for (unsigned i = 0; i < 2; ++i) {
+            enc.keys[i] = reinterpret_cast<unsigned *>(take(size_t(input) * sizeof(unsigned)));
+            enc.positions[i] = reinterpret_cast<unsigned *>(take(size_t(input) * sizeof(unsigned)));
+        }
+#ifdef FG_DC7_REFINE
+        enc.prepared = reinterpret_cast<uint2 *>(take(size_t(cover_count(input)) * sizeof(uint2)));
+#else
+        enc.prepared = reinterpret_cast<PreparedMatches *>(take(size_t(input) * sizeof(PreparedMatches)));
+#endif
+        enc.split = take(input);
+        enc.sort = take(enc.sort_size);
+    }
+    enc.lengths = reinterpret_cast<unsigned *>(take((count + 1u) * sizeof(unsigned)));
+    enc.offsets = reinterpret_cast<unsigned *>(take((count + 1u) * sizeof(unsigned)));
+    return bytes;
 }
 
 cudaError_t reserve(GpuEncoder &enc, unsigned count) {
@@ -997,25 +1242,13 @@ cudaError_t reserve(GpuEncoder &enc, unsigned count) {
     const unsigned input = count * tile_size(enc.preset);
     const unsigned output = input + count * record;
     cudaError_t err;
-    if ((err = cudaMalloc(&enc.input, input)) != cudaSuccess ||
-        (err = cudaMalloc(&enc.scratch, input)) != cudaSuccess ||
-        (err = cudaMalloc(&enc.packed, output)) != cudaSuccess ||
-        (enc.preset != FG_FAST &&
-         ((err = cudaMalloc(&enc.entropy, input)) != cudaSuccess ||
-          (err = cudaMalloc(&enc.flags, count)) != cudaSuccess)) ||
-        (enc.preset == FG_HIGH &&
-         ((err = reserve_sort(enc, input)) != cudaSuccess ||
-          (err = cudaMalloc(&enc.prepared, input * sizeof(PreparedMatches))) != cudaSuccess ||
-          (err = cudaMalloc(&enc.split, input)) != cudaSuccess)) ||
-        (err = cudaMalloc(&enc.lengths, (count + 1) * sizeof(unsigned))) != cudaSuccess ||
-        (err = cudaMalloc(&enc.offsets, (count + 1) * sizeof(unsigned))) != cudaSuccess ||
-        (err = cub::DeviceScan::ExclusiveSum(nullptr, enc.scan_size, enc.lengths,
-                                            enc.offsets, count + 1, enc.stream)) != cudaSuccess ||
-        (err = cudaMalloc(&enc.scan, enc.scan_size)) != cudaSuccess ||
-        (err = cudaMallocHost(&enc.host, output)) != cudaSuccess) {
+    if ((enc.preset == FG_HIGH && (err = sort_workspace_size(enc, input)) != cudaSuccess) ||
+        (err = cudaMallocHost(&enc.host, output)) != cudaSuccess ||
+        (err = cudaMalloc(&enc.arena, layout_buffers(enc, count))) != cudaSuccess) {
         enc.release_buffers();
         return err;
     }
+    enc.arena_bytes = layout_buffers(enc, count);
     enc.tiles = count;
     return cudaSuccess;
 }
@@ -1130,7 +1363,8 @@ fg_status fg::gpu_measure_context(GpuEncoder *enc, gpu_metrics *metrics) {
 #endif
 
 fg_status fg::gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
-                           byte *dst, size_t capacity, unsigned *written, const byte **borrowed) {
+                           byte *dst, size_t capacity, unsigned *written,
+                           const byte **borrowed) {
     auto &enc = *encoder;
     auto err = cudaSetDevice(enc.device);
     if (err != cudaSuccess) return status(err);
@@ -1152,6 +1386,176 @@ fg_status fg::gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
 #ifdef FG_BENCHMARK
     if ((err = mark(enc, directory_begin)) != cudaSuccess) return fail(err);
 #endif
+    bool used_fast_path = false;
+    bool known_total = false;
+    unsigned total = 0u;
+#ifdef FG_ADAPTIVE_ENTROPY
+    if (enc.preset == FG_HIGH && size >= 1024u) {
+        const unsigned num_sb = (count + superblock_tiles - 1u) / superblock_tiles;
+        unsigned anchor_log = 13u;
+        const unsigned max_slots = enc.tiles * max_tile;
+        while (anchor_log < 19u && (1u << (anchor_log + 1u)) <= max_slots &&
+               (1u << (anchor_log + 1u)) <= (size >> 4))
+            ++anchor_log;
+        const unsigned anchor_slots = 1u << anchor_log;
+        const unsigned anchor_cap = (enc.tiles * max_tile) / 2u;
+        auto *const anchor_list = reinterpret_cast<uint2 *>(enc.positions[1]);
+        const auto ws = ae::make_workspace(enc.positions[0], num_sb);
+        if ((err = cudaMemsetAsync(enc.keys[0], 0xff, size_t(anchor_slots) * sizeof(unsigned),
+                                   enc.stream)) != cudaSuccess ||
+            (err = cudaMemsetAsync(enc.positions[0], 0, ws.zero_bytes, enc.stream)) != cudaSuccess)
+            return fail(err);
+        ae::probe_tiles_fast<<<count, 128, 0, enc.stream>>>(
+            enc.input, size, enc.keys[0], anchor_log, anchor_list, anchor_cap,
+            ws.stats, ws.tile_m8, ws.tile_hot, ws.batch_hist, ws.sb_coinc, ws.sb_pairs);
+        if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+        ae::decide_batch_route_early<<<1, 256, 0, enc.stream>>>(
+            size, num_sb, ws.batch_hist, ws.sb_coinc, ws.sb_pairs, ws.stats);
+        if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+        const unsigned anchor_blocks = count < 256u ? count : 256u;
+        ae::probe_long_anchors_fast<<<anchor_blocks, 256, 0, enc.stream>>>(
+            enc.input, size, enc.keys[0], anchor_list, anchor_cap, ws.tile_hot, ws.stats);
+        if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+        ae::decide_batch_route_final<<<1, 32, 0, enc.stream>>>(
+            size, ws.stats, enc.lengths);
+        if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+        if ((err = cudaMemcpyAsync(enc.host, enc.lengths, sizeof(unsigned),
+                                   cudaMemcpyDeviceToHost, enc.stream)) != cudaSuccess ||
+            (err = cudaStreamSynchronize(enc.stream)) != cudaSuccess)
+            return fail(err);
+        unsigned route_word = ae::route_ranked;
+        std::memcpy(&route_word, enc.host, sizeof(route_word));
+        const unsigned route_mode = route_word & ae::route_mode_mask;
+        const bool has_hot_tiles = (route_word & ae::route_has_hot_flag) != 0u;
+        if (route_mode == ae::route_verbatim) {
+            used_fast_path = true;
+            known_total = true;
+            total = size + num_sb * record;
+            if (total > capacity) return FG_NO_SPACE;
+#ifdef FG_BENCHMARK
+            if ((err = mark(enc, sort_begin)) != cudaSuccess ||
+                (err = mark(enc, verify_begin)) != cudaSuccess ||
+                (err = mark(enc, lz_begin)) != cudaSuccess ||
+                (err = mark(enc, price_begin)) != cudaSuccess ||
+                (err = mark(enc, emit_begin)) != cudaSuccess ||
+                (err = mark(enc, entropy_begin)) != cudaSuccess ||
+                (err = mark(enc, compact_begin)) != cudaSuccess)
+                return fail(err);
+#endif
+            ae::pack_verbatim_sb<<<num_sb, 256, 0, enc.stream>>>(enc.input, size, enc.packed);
+            if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+        } else if (route_mode == ae::route_fast) {
+            used_fast_path = true;
+#ifdef FG_BENCHMARK
+            if ((err = mark(enc, sort_begin)) != cudaSuccess ||
+                (err = mark(enc, verify_begin)) != cudaSuccess ||
+                (err = mark(enc, lz_begin)) != cudaSuccess ||
+                (err = mark(enc, price_begin)) != cudaSuccess ||
+                (err = mark(enc, emit_begin)) != cudaSuccess ||
+                (err = mark(enc, entropy_begin)) != cudaSuccess)
+                return fail(err);
+#endif
+#ifdef FG_STRUCTURED_ENTROPY
+            sppe::sppe_prep<<<num_sb, 256, 0, enc.stream>>>(
+                enc.input, size, count, ws.tile_m8, ws.tile_hot,
+                ws.sb_info, ws.sppe_info, ws.sppe_flags,
+                ws.rec_desc, enc.lengths, enc.entropy,
+                ws.sb_freq, ws.sb_start, ws.sb_recip, ws.sppe_lut);
+            if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+            sppe::sppe_encode<<<num_sb * sppe::ctas_per_sb, sppe::warps_per_cta * 32u,
+                                0, enc.stream>>>(
+                enc.input, size, ws.sb_info, ws.sppe_info, ws.sppe_lut,
+                reinterpret_cast<byte *>(enc.positions[1]),
+                ws.sppe_stream_bytes, ws.sppe_adler_a, ws.sppe_adler_b);
+            if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+            sppe::sppe_finalize<<<num_sb, 32, 0, enc.stream>>>(
+                size, count, ws.sb_info, ws.sppe_info, ws.sppe_stream_bytes,
+                ws.sppe_adler_a, ws.sppe_adler_b, ws.sppe_stream_dst_off,
+                ws.sb_adler, enc.entropy, ws.rec_desc, enc.lengths);
+            if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+            ae::direct_rans_encode_parallel<<<num_sb * ae::par_ctas_per_sb,
+                                              ae::par_warps_per_cta * 32u, 0, enc.stream>>>(
+                enc.input, size, ws.sb_info, ws.sb_freq, ws.sb_start, ws.sb_recip,
+                reinterpret_cast<byte *>(enc.keys[1]), ws.group_words, ws.group_states,
+                ws.group_adler_a, ws.group_adler_b, ws.sppe_flags);
+            if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+            ae::direct_rans_finalize<<<num_sb, 32, 0, enc.stream>>>(
+                size, count, ws.sb_info, ws.group_words, ws.group_adler_a, ws.group_adler_b,
+                ws.group_dst_off, ws.sb_adler, enc.entropy, ws.rec_desc, enc.lengths,
+                ws.sppe_flags);
+            if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+#else
+            ae::direct_rans_prep<<<num_sb, 256, 0, enc.stream>>>(
+                enc.input, size, count, ws.tile_m8, ws.tile_hot,
+                ws.sb_info, ws.rec_desc, enc.lengths, enc.entropy,
+                ws.sb_freq, ws.sb_start, ws.sb_recip);
+            if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+#ifdef FG_PARALLEL_DIRECT_RANS
+            ae::direct_rans_encode_parallel<<<num_sb * ae::par_ctas_per_sb,
+                                              ae::par_warps_per_cta * 32u, 0, enc.stream>>>(
+                enc.input, size, ws.sb_info, ws.sb_freq, ws.sb_start, ws.sb_recip,
+                reinterpret_cast<byte *>(enc.keys[1]), ws.group_words, ws.group_states,
+                ws.group_adler_a, ws.group_adler_b);
+            if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+            ae::direct_rans_finalize<<<num_sb, 32, 0, enc.stream>>>(
+                size, count, ws.sb_info, ws.group_words, ws.group_adler_a, ws.group_adler_b,
+                ws.group_dst_off, ws.sb_adler, enc.entropy, ws.rec_desc, enc.lengths);
+            if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+#else
+            ae::direct_rans_encode<<<num_sb, 32, 0, enc.stream>>>(
+                enc.input, size, count, ws.sb_info, ws.sb_freq, ws.sb_start, ws.sb_recip,
+                reinterpret_cast<byte *>(enc.keys[1]), enc.entropy, ws.rec_desc, enc.lengths);
+            if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+#endif
+#endif
+            if (has_hot_tiles) {
+                // The ranked predecessor arena is idle on this route and has
+                // at least one halfword per input byte in all ranked layouts.
+                constexpr unsigned hot_match_threads = 128;
+                ae::encode_hot_local<<<count, hot_match_threads, 0, enc.stream>>>(
+                    enc.input, size, enc.scratch, enc.lengths, ws.rec_desc,
+                    reinterpret_cast<uint16_t *>(enc.prepared));
+                if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+
+                // The smallest prepared layout is DC7, with three uint2s per full seven bytes.
+                static_assert(tile_size(FG_HIGH) == max_tile);
+                static_assert(3u * (max_tile / 7u) * sizeof(uint2) >= ae::hot_local_stream_bytes);
+                // This route skips ranked matches. Reuse their arena after the local matcher.
+                ae::entropy_hot_local<<<count, 128, 0, enc.stream>>>(
+                    enc.scratch, enc.lengths, enc.entropy, ws.rec_desc,
+                    reinterpret_cast<byte *>(enc.prepared));
+                if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+            }
+#ifdef FG_BENCHMARK
+            if ((err = mark(enc, compact_begin)) != cudaSuccess) return fail(err);
+#endif
+            scan_record_offsets<<<1, 256, 0, enc.stream>>>(enc.lengths, enc.offsets, count);
+            if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+#ifdef FG_PARALLEL_DIRECT_RANS
+            ae::pack_fast_parallel<<<count, 128, 0, enc.stream>>>(
+                enc.input, size, count, enc.scratch, enc.entropy,
+                reinterpret_cast<const byte *>(enc.keys[1]), ws.sb_info,
+                ws.group_words, ws.group_dst_off, ws.group_states, ws.sb_adler,
+                enc.lengths, enc.offsets, ws.rec_desc, enc.packed
+#ifdef FG_STRUCTURED_ENTROPY
+                , reinterpret_cast<const byte *>(enc.positions[1]), ws.sppe_info,
+                ws.sppe_stream_bytes, ws.sppe_stream_dst_off
+#endif
+                );
+#else
+            ae::pack_fast<<<count, 128, 0, enc.stream>>>(
+                enc.input, enc.scratch, enc.entropy, enc.lengths, enc.offsets, ws.rec_desc, enc.packed);
+#endif
+            if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+        }
+    }
+#endif
+    if (!used_fast_path) {
+#ifdef FG_RESIDENT_SHARED_RANS
+    resident_rans::Workspace shared{};
+    if (enc.preset == FG_HIGH)
+        shared = resident_rans::Workspace::from(enc.positions[0], enc.keys[0], enc.keys[1], count);
+#endif
     if (enc.preset == FG_HIGH) {
         if ((err = find_sorted_matches(enc, size)) != cudaSuccess) return fail(err);
     }
@@ -1159,30 +1563,51 @@ fg_status fg::gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
     if ((err = mark(enc, lz_begin)) != cudaSuccess) return fail(err);
 #endif
     if (enc.preset == FG_HIGH) {
-#ifdef FG_FRONTIER_PARSER
-        unsigned *const literal_prices = enc.keys[0];
-        unsigned *const tile_seg_mask = literal_prices + count * 256u;
-        unsigned *const tile_greedy = tile_seg_mask + count;
-        unsigned *const choice_masks = tile_greedy + count;
+#ifdef FG_DC7_REFINE
+        const auto wf = WavefrontScratch::from(enc.keys[0], count);
+        auto *const split_info = reinterpret_cast<SplitInfo *>(enc.positions[0]);
+        auto *const local_near = reinterpret_cast<uint16_t *>(split_info + count);
+        auto *const side_buffer = reinterpret_cast<byte *>(enc.positions[1]);
+        prep_tiles_cover<<<count, 256, 0, enc.stream>>>(
+            enc.input, size, enc.lengths, enc.prepared,
+            wf.literal_prices, wf.tile_seg_mask, wf.tile_greedy, split_info, local_near);
+        if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+#ifdef FG_BENCHMARK
+        if ((err = mark(enc, price_begin)) != cudaSuccess) return fail(err);
+#endif
+        price_segments_cover<<<count * 8u, 128, 0, enc.stream>>>(
+            enc.input, size, enc.prepared, local_near, enc.keys[0], enc.keys[1]);
+        if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+#ifdef FG_BENCHMARK
+        if ((err = mark(enc, emit_begin)) != cudaSuccess) return fail(err);
+#endif
+        emit_tiles<<<count, 128, 0, enc.stream>>>(
+            enc.input, size, enc.scratch, enc.lengths,
+            enc.keys[1], enc.keys[0], enc.split, side_buffer, split_info
+#ifdef FG_RESIDENT_SHARED_RANS
+            , shared.symbols
+#endif
+            );
+#elif defined(FG_FRONTIER_PARSER)
+        const auto wf = WavefrontScratch::from(enc.keys[0], count);
         auto *const split_info = reinterpret_cast<SplitInfo *>(enc.positions[0]);
         auto *const side_buffer = reinterpret_cast<byte *>(enc.positions[1]);
         prep_tiles<<<count, 256, 0, enc.stream>>>(
             enc.input, size, enc.lengths, enc.prepared,
-            literal_prices, tile_seg_mask, tile_greedy, split_info);
+            wf.literal_prices, wf.tile_seg_mask, wf.tile_greedy, split_info);
         if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
 #ifdef FG_BENCHMARK
         if ((err = mark(enc, price_begin)) != cudaSuccess) return fail(err);
 #endif
         price_segments<<<count * 8u, 128, 0, enc.stream>>>(
-            enc.input, size, enc.prepared, literal_prices,
-            tile_seg_mask, tile_greedy, enc.keys[1], choice_masks);
+            enc.input, size, enc.prepared, enc.keys[0], enc.keys[1]);
         if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
 #ifdef FG_BENCHMARK
         if ((err = mark(enc, emit_begin)) != cudaSuccess) return fail(err);
 #endif
-        emit_tiles<<<count, 32, 0, enc.stream>>>(
+        emit_tiles<<<count, 128, 0, enc.stream>>>(
             enc.input, size, enc.scratch, enc.lengths, enc.prepared,
-            enc.keys[1], tile_seg_mask, tile_greedy, choice_masks, enc.split, side_buffer, split_info);
+            enc.keys[1], enc.keys[0], enc.split, side_buffer, split_info);
 #else
         encode_priced<<<count, 32, 0, enc.stream>>>(
             enc.input, size, enc.scratch, enc.lengths, enc.prepared,
@@ -1202,40 +1627,73 @@ fg_status fg::gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
     if ((err = mark(enc, entropy_begin)) != cudaSuccess) return fail(err);
 #endif
     if (enc.preset == FG_HIGH) {
-        entropy_encode<true><<<count, 128, 0, enc.stream>>>(enc.input, size, enc.scratch, enc.lengths,
-                                                            enc.entropy, enc.flags, enc.split,
-                                                            reinterpret_cast<byte *>(enc.positions[1]),
-                                                            reinterpret_cast<const SplitInfo *>(enc.positions[0]));
+        auto *const side_buffer = reinterpret_cast<byte *>(enc.positions[1]);
+        auto *const split_info = reinterpret_cast<const SplitInfo *>(enc.positions[0]);
+#ifdef FG_RESIDENT_SHARED_RANS
+        const unsigned shared_groups = (count + resident_rans::grouped_tiles - 1) / resident_rans::grouped_tiles;
+        resident_rans::histogram_partials<<<shared_groups * resident_rans::histogram_parts, 256, 0, enc.stream>>>(
+            size, count, enc.lengths, shared);
         if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+        resident_rans::normalize<<<shared_groups, 32 * shared_rans_models, 0, enc.stream>>>(shared);
+        if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+        constexpr unsigned lanes = 32, records_per_block = lanes / resident_rans::stripes;
+        resident_rans::encode<<<(count + records_per_block - 1) / records_per_block, lanes, 0, enc.stream>>>(
+            size, count, enc.lengths, shared);
+        if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+        // Record offsets are still dead until scan_record_offsets.
+        resident_rans::reserve<<<shared_groups, 32, 0, enc.stream>>>(count, shared, enc.lengths, enc.offsets);
+        if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+#endif
+#if   defined(FG_RESIDENT_SHARED_RANS)
+        entropy_encode<true, false, true><<<count, 128, 0, enc.stream>>>(
+            enc.input, size, enc.scratch, enc.lengths, enc.entropy, enc.flags, enc.split,
+            side_buffer, split_info, nullptr, enc.offsets);
+#else
+        entropy_encode<true><<<count, 128, 0, enc.stream>>>(
+            enc.input, size, enc.scratch, enc.lengths, enc.entropy, enc.flags, enc.split,
+            side_buffer, split_info, nullptr);
+#endif
+        if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+#ifdef FG_RESIDENT_SHARED_RANS
+        resident_rans::select<<<shared_groups, 32, 0, enc.stream>>>(count, shared, enc.lengths, enc.flags);
+        if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+#endif
     } else if (enc.preset == FG_BALANCED) {
         entropy_encode<false><<<count, 128, 0, enc.stream>>>(enc.input, size, enc.scratch, enc.lengths,
-                                                             enc.entropy, enc.flags, nullptr, nullptr, nullptr);
+                                                             enc.entropy, enc.flags, nullptr, nullptr,
+                                                             nullptr, nullptr);
         if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
     }
 #ifdef FG_BENCHMARK
     if ((err = mark(enc, compact_begin)) != cudaSuccess) return fail(err);
 #endif
-    if ((err = cudaMemsetAsync(enc.lengths + count, 0, sizeof(unsigned), enc.stream)) != cudaSuccess ||
-        (err = cub::DeviceScan::ExclusiveSum(enc.scan, enc.scan_size, enc.lengths,
-                                            enc.offsets, count + 1, enc.stream)) != cudaSuccess)
-        return fail(err);
+    scan_record_offsets<<<1, 256, 0, enc.stream>>>(enc.lengths, enc.offsets, count);
+    if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
     pack<<<count, 128, 0, enc.stream>>>(enc.input, size, tile, enc.scratch,
                                        enc.lengths, enc.offsets, enc.packed, enc.entropy, enc.flags,
-                                       enc.preset == FG_HIGH);
+                                       enc.preset == FG_HIGH
+#ifdef FG_RESIDENT_SHARED_RANS
+                                       , shared
+#endif
+                                       );
     if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+    }
 #ifdef FG_BENCHMARK
     if ((err = mark(enc, size_begin)) != cudaSuccess) return fail(err);
 #endif
-    if ((err = cudaMemcpyAsync(enc.host, enc.offsets + count, sizeof(unsigned),
-                               cudaMemcpyDeviceToHost, enc.stream)) != cudaSuccess)
-        return fail(err);
+    if (!known_total) {
+        if ((err = cudaMemcpyAsync(enc.host, enc.offsets + count, sizeof(unsigned),
+                                   cudaMemcpyDeviceToHost, enc.stream)) != cudaSuccess)
+            return fail(err);
+    }
 #ifdef FG_BENCHMARK
     if ((err = mark(enc, size_end)) != cudaSuccess) return fail(err);
 #endif
-    if ((err = cudaStreamSynchronize(enc.stream)) != cudaSuccess) return fail(err);
-    unsigned total;
-    std::memcpy(&total, enc.host, sizeof(total));
-    if (total > capacity) return FG_NO_SPACE;
+    if (!known_total) {
+        if ((err = cudaStreamSynchronize(enc.stream)) != cudaSuccess) return fail(err);
+        std::memcpy(&total, enc.host, sizeof(total));
+        if (total > capacity) return FG_NO_SPACE;
+    }
 #ifdef FG_BENCHMARK
     if ((err = mark(enc, download_begin)) != cudaSuccess) return fail(err);
 #endif
@@ -1272,17 +1730,15 @@ fg_status fg::gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
 #endif
         const size_t records = enc.tiles * record;
         const size_t input = enc.tiles * tile;
-        enc.metrics->pinned_bytes = input + records;
-        enc.metrics->device_bytes = 3 * input + records + 8 * (enc.tiles + 1) + enc.scan_size;
-        if (enc.entropy) enc.metrics->device_bytes += input + enc.tiles;
-        if (enc.sort) enc.metrics->device_bytes += input * 4 * sizeof(unsigned) + enc.sort_size;
-        if (enc.prepared) enc.metrics->device_bytes += input * sizeof(PreparedMatches);
-        if (enc.split) enc.metrics->device_bytes += input;
+        enc.metrics->pinned_bytes = enc.host ? (input + records) : 0;
+        enc.metrics->device_bytes = enc.arena_bytes;
     }
 #endif
-    // A stream writer can consume this staging buffer before the next encode.
-    if (borrowed) *borrowed = enc.host;
-    else std::memcpy(dst, enc.host, total);
+    if (borrowed) {
+        *borrowed = enc.host;
+    } else {
+        std::memcpy(dst, enc.host, total);
+    }
     *written = total;
     return FG_OK;
 }

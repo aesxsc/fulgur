@@ -1,4 +1,4 @@
-"""Sample Windows benchmark conditions outside the timed codec code."""
+"""Sample benchmark host conditions outside the timed codec code."""
 
 import ctypes as ct
 from ctypes import wintypes as wt
@@ -72,15 +72,49 @@ class GpuEngines:
             self.query = wt.HANDLE()
 
 
+def linux_process_accounting():
+    """Sum benchmark CPU time and storage bytes, including waited-for children."""
+    owner = psutil.Process()
+    cpu_seconds = storage_bytes = 0
+    for process in (owner, *owner.children(recursive=True)):
+        try:
+            cpu = process.cpu_times()
+            io = process.io_counters()
+        except psutil.NoSuchProcess:
+            # A child reaped during this snapshot is accounted for by its parent.
+            continue
+        cpu_seconds += cpu.user + cpu.system + cpu.children_user + cpu.children_system
+        storage_bytes += io.read_bytes + io.write_bytes
+    return cpu_seconds, storage_bytes
+
+
+def linux_cpu_policy():
+    cpufreq = Path("/sys/devices/system/cpu/cpufreq")
+    policy = {}
+    for setting in ("scaling_driver", "scaling_governor", "energy_performance_preference"):
+        values = set()
+        for path in cpufreq.glob(f"policy*/{setting}"):
+            try:
+                values.add(path.read_text().strip())
+            except OSError:
+                continue
+        if values:
+            policy[setting] = sorted(values)
+    return policy
+
+
 def gpu_sensors():
     if not shutil.which("nvidia-smi"):
         return None
     fields = ("temperature.gpu", "clocks.current.graphics", "utilization.gpu",
               "clocks_event_reasons.sw_thermal_slowdown", "clocks_event_reasons.hw_thermal_slowdown")
+    options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+    if sys.platform == "linux":
+        fields += ("index", "name", "driver_version")
     try:
         result = subprocess.run(["nvidia-smi", "--query-gpu=" + ",".join(fields),
                                  "--format=csv,noheader,nounits"], capture_output=True, text=True,
-                                check=True, timeout=1, creationflags=subprocess.CREATE_NO_WINDOW)
+                                check=True, timeout=1, **options)
     except (OSError, subprocess.SubprocessError):
         return None
     readings = []
@@ -101,7 +135,13 @@ class Conditions:
         self.start = now.isoformat()
         self.owner = psutil.Process()
         self.job_accounting = job_accounting
-        self.gpu = GpuEngines()
+        self.linux = sys.platform == "linux"
+        self.gpu = None if self.linux else GpuEngines()
+        if self.linux:
+            self.disks = sorted(path.name for path in Path("/sys/block").glob("*")
+                                if (path / "device").exists())
+            self.cpu_policy = linux_cpu_policy()
+            self.admission_rows = []
         self.stop = threading.Event()
         self.thread = threading.Thread(target=self.monitor, daemon=True)
         self.rows = []
@@ -112,44 +152,77 @@ class Conditions:
         self.contaminated = False
         self.waited_for_quiet = False
 
-    def sample(self):
+    def sample(self, *, admitting=False):
         now = time.monotonic()
         cpu = psutil.cpu_times()
-        io = psutil.disk_io_counters()
-        processes = [self.owner, *self.owner.children(recursive=True)]
-        gpu_busy = self.gpu.busy({p.pid for p in processes})
-        sensors = gpu_sensors()
         total_cpu = cpu.user + cpu.system
-        disk = io.read_bytes + io.write_bytes if io else None
-        disk_writes = io.write_bytes if io else None
-        owned_cpu, owned_disk = self.job_accounting()
+        gpu_busy = gpu_total = None
+        if self.linux:
+            total_cpu += cpu.nice + cpu.irq + cpu.softirq
+            devices = psutil.disk_io_counters(perdisk=True) or {}
+            io = [devices[name] for name in self.disks if name in devices]
+            disk_writes = sum(device.write_bytes for device in io) if io else None
+            disk = sum(device.read_bytes + device.write_bytes for device in io) if io else None
+            owned_cpu, owned_disk = self.job_accounting()
+        else:
+            io = psutil.disk_io_counters()
+            disk = io.read_bytes + io.write_bytes if io else None
+            disk_writes = io.write_bytes if io else None
+            processes = [self.owner, *self.owner.children(recursive=True)]
+            gpu_busy = self.gpu.busy({p.pid for p in processes})
+        sensors = gpu_sensors()
+        if self.linux:
+            utilization = [float(sensor["utilization.gpu"]) for sensor in sensors or []
+                           if sensor["utilization.gpu"].isdigit()]
+            gpu_total = max(utilization, default=None)
+        else:
+            owned_cpu, owned_disk = self.job_accounting()
         snapshot = (now, total_cpu, disk, owned_cpu, owned_disk, disk_writes)
         if self.previous:
             before, original_cpu, original_disk, original_owned_cpu, original_owned_disk, prior_writes = self.previous
             elapsed = now - before
-            cpu_percent = max(0, total_cpu - original_cpu - (owned_cpu - original_owned_cpu)) / elapsed
+            owned_cpu_delta = owned_cpu - original_owned_cpu
+            owned_disk_delta = owned_disk - original_owned_disk
+            if self.linux:
+                # A process can exit between reading its parent's counters and its own.
+                owned_cpu_delta = max(0, owned_cpu_delta)
+                owned_disk_delta = max(0, owned_disk_delta)
+            cpu_percent = max(0, total_cpu - original_cpu - owned_cpu_delta) / elapsed
             cpu_percent *= 100 / (psutil.cpu_count() or 1)
             disk_mib = ((disk - original_disk) / elapsed / (1 << 20)
                         if disk is not None and original_disk is not None else None)
-            outside_disk = (max(0, disk_mib - (owned_disk - original_owned_disk) / elapsed / (1 << 20))
+            outside_disk = (max(0, disk_mib - owned_disk_delta / elapsed / (1 << 20))
                             if disk_mib is not None else None)
-            thermal = any(sensor[field].lower() == "active" for sensor in (sensors or [])
-                          for field in sensor if field.endswith("thermal_slowdown"))
+            thermal_status = [sensor[field].lower() for sensor in (sensors or [])
+                              for field in sensor if field.endswith("thermal_slowdown")]
+            thermal = "active" in thermal_status
             written = (disk_writes - prior_writes
                        if disk_writes is not None and prior_writes is not None and disk_writes >= prior_writes
                        else None)
-            self.rows.append(dict(utc=datetime.now(timezone.utc).isoformat(),
-                                  background_cpu_percent=round(cpu_percent, 2),
-                                  disk_mib_s=round(disk_mib, 2) if disk_mib is not None else None,
-                                  host_disk_write_bytes=written,
-                                  available_ram_bytes=psutil.virtual_memory().available,
-                                  pagefile_used_bytes=psutil.swap_memory().used,
-                                  estimated_background_disk_mib_s=round(outside_disk, 2)
-                                  if outside_disk is not None else None,
-                                  background_gpu_engine_percent=gpu_busy, nvidia=sensors))
+            row = dict(utc=datetime.now(timezone.utc).isoformat(),
+                       background_cpu_percent=round(cpu_percent, 2),
+                       disk_mib_s=round(disk_mib, 2) if disk_mib is not None else None,
+                       host_disk_write_bytes=written,
+                       available_ram_bytes=psutil.virtual_memory().available,
+                       pagefile_used_bytes=psutil.swap_memory().used,
+                       estimated_background_disk_mib_s=round(outside_disk, 2)
+                       if outside_disk is not None else None,
+                       background_gpu_engine_percent=gpu_busy, nvidia=sensors)
+            if self.linux:
+                temperatures = {name: [sensor._asdict() for sensor in group]
+                                for name, group in psutil.sensors_temperatures().items()}
+                thermal_known = thermal_status and all(status == "not active" for status in thermal_status)
+                row.update(interval_seconds=round(elapsed, 4), nvidia_max_gpu_percent=gpu_total,
+                           nvidia_thermal_throttling=thermal if thermal or thermal_known else None,
+                           benchmark_cpu_seconds=round(owned_cpu_delta, 4),
+                           benchmark_storage_bytes=owned_disk_delta,
+                           temperatures_c=temperatures)
+            self.rows.append(row)
+            # Linux device utilization cannot distinguish the benchmark from other users.
+            quiet_gpu = gpu_total if self.linux and admitting else gpu_busy
             checks = {"background CPU": cpu_percent >= 10,
                       "background disk": outside_disk is not None and outside_disk >= 64,
-                      "background GPU": gpu_busy is not None and gpu_busy >= 15}
+                      "background GPU": quiet_gpu is not None and quiet_gpu >= 15}
             for reason, exceeds in checks.items():
                 self.consecutive[reason] = self.consecutive.get(reason, 0) + 1 if exceeds else 0
                 if self.consecutive[reason] >= 2:
@@ -171,12 +244,15 @@ class Conditions:
 
     def admit(self):
         """Test two consecutive quiet intervals without holding the lease indefinitely."""
-        self.sample()
+        self.sample(admitting=True)
         for _ in range(2):
             time.sleep(1)
-            if not self.sample():
-                self.gpu.close()
+            if not self.sample(admitting=True):
+                if self.gpu:
+                    self.gpu.close()
                 return False
+        if self.linux:
+            self.admission_rows = self.rows.copy()
         self.rows.clear()
         self.flags.clear()
         self.consecutive.clear()
@@ -193,7 +269,8 @@ class Conditions:
             self.sample()
         except (OSError, psutil.Error) as error:
             self.monitor_error = str(error)
-        self.gpu.close()
+        if self.gpu:
+            self.gpu.close()
         if self.monitor_error:
             self.flags.add("host monitoring failed")
         self.contaminated = bool(self.flags)
@@ -201,6 +278,15 @@ class Conditions:
         info = dict(start_utc=self.start, command=self.label, contaminated=self.contaminated,
                     flags=sorted(self.flags), waited_for_quiet=self.waited_for_quiet,
                     monitor_error=self.monitor_error, samples=self.rows)
+        if self.linux:
+            info.update(platform="linux", kernel_release=os.uname().release,
+                        logical_cpu_count=psutil.cpu_count(), cpu_frequency_policy=self.cpu_policy,
+                        physical_block_devices=self.disks,
+                        cpu_attribution="Linux process tree including waited-for descendants",
+                        disk_attribution="physical block counters minus process storage bytes; "
+                                         "writeback and storage layers can differ",
+                        gpu_attribution="unavailable; NVIDIA device utilization checks admission only",
+                        admission_samples=self.admission_rows)
         self.output.write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
         detail = f"retest required ({', '.join(info['flags'])})" if self.contaminated else "recorded"
         print(f"Benchmark conditions {detail}. {self.output}", file=sys.stderr)

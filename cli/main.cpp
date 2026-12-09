@@ -7,6 +7,7 @@
 #include <chrono>
 #include <csignal>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -441,6 +442,11 @@ int run(const std::vector<std::string> &args) {
 #endif
     fg_encoder *raw = nullptr;
     if (!opt.decode) {
+#if defined(__linux__) && defined(FG_CUDA)
+        // Two CUDA work queues reduce startup and encoding time for High.
+        if (opt.preset == FG_HIGH && opt.backend != FG_BACKEND_CPU)
+            setenv("CUDA_DEVICE_MAX_CONNECTIONS", "2", 0);
+#endif
         const auto status = fg_encoder_create_with_backend(&raw, opt.preset, opt.backend, opt.device);
         if (status != FG_OK) {
             std::fprintf(stderr, "fulgur: %s\n", fg_status_string(status));

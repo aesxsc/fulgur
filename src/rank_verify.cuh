@@ -1,9 +1,11 @@
 // Included by gpu.cu after the common ranked-match helpers.
+#ifndef FG_DC7_REFINE
 struct RankVerifyTile {
     unsigned keys[staged_ranks], positions[staged_ranks];
     unsigned bytes[3][staged_ranks];
     byte first_pred[verify_ranks];
 };
+#endif
 
 __device__ __forceinline__ unsigned probe_gap(unsigned idx) {
     if (idx < 8) return idx + 1;
@@ -83,6 +85,7 @@ __device__ __forceinline__ void load16_fast(const byte *input, unsigned start, u
     v3 = load4_aligned(input, start + 12, size);
 }
 
+#ifndef FG_DC7_REFINE
 __device__ __forceinline__ unsigned prefix_cached(unsigned cur0, unsigned cur1, unsigned cur2,
                                                   unsigned previous,
                                                   const RankVerifyTile &tile,
@@ -95,6 +98,7 @@ __device__ __forceinline__ unsigned prefix_cached(unsigned cur0, unsigned cur1, 
     if (diff) return min(limit_len, 12u + unsigned((__ffs(diff) - 1) / 8));
     return min(limit_len, 16u);
 }
+#endif
 
 __device__ __forceinline__ bool sentinel_matches(const byte *input, unsigned prev_at,
                                                  unsigned cur_off, unsigned size,
@@ -135,6 +139,9 @@ __device__ __forceinline__ unsigned match_ext_cached(const byte *input, unsigned
     return matched;
 }
 
+#ifdef FG_DC7_REFINE
+#include "cover_verify.cuh"
+#else
 __device__ Match long_predecessor_exact(const byte *input, unsigned size, unsigned pos,
                                         unsigned end, unsigned slot, unsigned first_valid,
                                         unsigned first_d, unsigned cur0, unsigned cur1,
@@ -238,8 +245,7 @@ __device__ void verify_rank_staged(const byte *input, unsigned size, unsigned sl
     }
 }
 
-__global__ __launch_bounds__(verify_threads, 5)
-void sorted_matches_staged(const byte *input, unsigned size, const unsigned *keys,
+__global__ void sorted_matches_staged(const byte *input, unsigned size, const unsigned *keys,
                                          const unsigned *positions, PreparedMatches *prepared) {
     __shared__ RankVerifyTile tile;
     const unsigned base = blockIdx.x * verify_ranks;
@@ -300,3 +306,4 @@ void sorted_matches_staged(const byte *input, unsigned size, const unsigned *key
     for (unsigned i = threadIdx.x; i < verify_ranks && base + i < size; i += verify_threads)
         verify_rank_staged(input, size, i + rank_halo, first_valid, tile, prepared);
 }
+#endif

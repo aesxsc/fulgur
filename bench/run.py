@@ -14,6 +14,7 @@ import time
 from scratch import archive_in_memory, CHUNK_BYTES, verify_stdout
 
 ROOT = Path(__file__).resolve().parents[1]
+CLI_NAME = "fulgur.exe" if os.name == "nt" else "fulgur"
 
 
 def same_bytes(left, right, expected_sha256=None):
@@ -50,7 +51,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
     parser.add_argument("--suite", choices=["cpu", "fulgur", "secondary", "block-sort", "bwt-hybrid"], required=True)
-    parser.add_argument("--fulgur", type=Path, default=ROOT / "build/Release/fulgur.exe")
+    parser.add_argument("--fulgur", type=Path,
+                        default=ROOT / "build" / ("Release/" + CLI_NAME if os.name == "nt" else CLI_NAME))
+    parser.add_argument("--zstd", type=Path, help="Zstandard CLI (defaults to the native release or PATH)")
+    parser.add_argument("--seven-zip", type=Path, help="7-Zip CLI (defaults to the native release or PATH)")
     parser.add_argument("--fulgur-decoder", type=Path,
                         help="verify the Fulgur suite with a separate CPU-only CLI")
     parser.add_argument("--fulgur-arg", action="append", default=[],
@@ -107,8 +111,14 @@ def main():
     if args.stream_verify:
         if args.suite in ("block-sort", "bwt-hybrid"):
             parser.error("--stream-verify requires a suite whose decoders support stdout")
-    zstd = ROOT / "tools/zstd/zstd-v1.6.0-win64/zstd.exe"
-    zip7 = ROOT / "tools/7zip/x64/7za.exe"
+    if os.name == "nt":
+        default_zstd = ROOT / "tools/zstd/zstd-v1.6.0-win64/zstd.exe"
+        default_zip7 = ROOT / "tools/7zip/x64/7za.exe"
+    else:
+        default_zstd = Path(shutil.which("zstd") or "zstd")
+        default_zip7 = Path(shutil.which("7z") or shutil.which("7zz") or "7z")
+    zstd = (args.zstd or default_zstd).resolve()
+    zip7 = (args.seven_zip or default_zip7).resolve()
     lz4 = None
     libdeflate = None
     configurations = {}
@@ -169,13 +179,19 @@ def main():
             configurations[f"lz4-{level}-auto"] = (lz4, ["-q", "-z", f"-{level}", "-T0", "--content-size"])
         configurations["deflate-7zip-on"] = (zip7, ["a", "-tzip", "-mx=5", "-mm=Deflate",
             "-mmt=on", "-mtm=off", "-mtc=off", "-mta=off", "-bb0", "-y"])
-        libdeflate = next((ROOT / "tools/libdeflate").rglob("gzip.exe"), None)
+        if os.name == "nt":
+            libdeflate = next((ROOT / "tools/libdeflate").rglob("gzip.exe"), None)
+        elif gzip := shutil.which("libdeflate-gzip"):
+            libdeflate = Path(gzip).resolve()
         if libdeflate:
             configurations["deflate-libdeflate-6"] = (libdeflate, ["-6", "-c"])
     if args.memory_output and (
             args.suite not in ("cpu", "fulgur")
             or (args.suite == "cpu" and any(tool != zstd for tool, _ in configurations.values()))):
         parser.error("--memory-output requires a pipe-capable Fulgur build or explicit Zstandard configurations")
+    for tool, _ in configurations.values():
+        if not tool.is_file():
+            parser.error(f"codec executable not found: {tool}")
     manifest = (ROOT / f"bench/{args.corpus}-manifest.json").read_bytes()
     rows = json.loads(manifest)
     corpus = args.data_root.resolve() / args.corpus

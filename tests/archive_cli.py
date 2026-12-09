@@ -59,6 +59,10 @@ def main(root):
     packed = root / "pack.tar.fg"
 
     call("-a", "-o", packed, tree, extra)
+    expected_version = os.environ.get("FG_TEST_ARCHIVE_VERSION")
+    if expected_version:
+        with packed.open("rb") as archive:
+            assert archive.read(16) == b"FGAR\x01\x00\x00\x00FULG" + struct.pack("<I", int(expected_version))
     listing = call("--list", packed, exe=DECODER)
     assert "café.txt" in listing.decode("utf-8") and b"extra.txt" in listing
     call("-t", packed, exe=DECODER)

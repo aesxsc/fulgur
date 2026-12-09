@@ -29,13 +29,21 @@ library, call `find_package(Fulgur CONFIG REQUIRED)` and link
 `Fulgur::fulgur`. Pass the installation prefix in `CMAKE_PREFIX_PATH`.
 Static CUDA consumers also need a compatible CUDA Toolkit at link time.
 
+Set `-DFULGUR_CPU_V10=ON` to enable the experimental software High writer
+for inputs up to 8 MiB. It works without CUDA and covers the buffer and
+streaming C APIs, regular files, pipes, and the compressed tar/PAX
+stream inside directory archives. Longer software High inputs use v7 for
+the whole stream. Both decoders accept v10 with either build setting.
+Default software builds write v7 for Fast, Balanced and High.
+
 ## CUDA build
 
-The release configuration targets CUDA Toolkit 13.3 and compute capability 7.5
-or higher. It includes native targets for 7.5, 8.0, 8.9, 9.0 and 12.0, and
-compute-7.5 PTX for driver JIT compilation on newer targets. Windows validation
-used an RTX 4070 Ti SUPER (8.9). Other targets are compiled coverage. Consult
-NVIDIA's driver compatibility tables for driver requirements. GPU workloads
+The CUDA build supports compute capability 7.5 or higher. It includes native
+targets for 7.5, 8.0, 8.9, 9.0 and 12.0, and compute-7.5 PTX for driver JIT
+compilation on newer targets. Hardware validation used an RTX 4070 Ti SUPER
+(8.9) with CUDA Toolkit 13.3 on Windows and 13.5 on Arch Linux. Other targets
+are compiled coverage. Consult NVIDIA's driver compatibility tables for driver
+requirements. GPU workloads
 and available VRAM vary by preset. The CLI can choose software if CUDA encoder
 initialization fails. A failure during encoding is returned to the caller.
 
@@ -48,9 +56,15 @@ presets, also set `-DFULGUR_BWT=ON` and point
 
 Use `CMAKE_CUDA_ARCHITECTURES` to override the targets for a development build.
 Install the CUDA Toolkit to build and a compatible NVIDIA driver to run. Linux
-links the CUDA runtime statically by default. Windows runtime packages include
-the matching redistributable CUDA runtime DLL. CPU-only builds and their SDKs
-work without NVIDIA hardware or CUDA.
+links the CUDA runtime statically by default. For a self-contained Windows
+package, select `CMAKE_CUDA_RUNTIME_LIBRARY=Static`. A shared-runtime build can
+instead bundle the matching redistributable via `FULGUR_CUDA_RUNTIME_DLL`.
+Both runtime packages support software compression and decompression on systems
+without NVIDIA hardware or a CUDA Toolkit.
+
+Set `-DFULGUR_CUDA_V12=ON` in a CUDA build to enable the experimental v12
+encoder for the High preset. The CPU decoder reads v12 archives without a GPU
+or CUDA runtime. Standard release builds use v7 for CUDA High.
 
 ## Windows packages
 
@@ -60,6 +74,10 @@ or third-party compression libraries. The package only uses libarchive for
 tar/PAX. Libarchive 3.8.11 source archive SHA-256 is
 `900fe9fc7237c2b04f090f3c3648de8fe597525771f5035016537ce2d667d12b`.
 [Libarchive source](https://github.com/libarchive/libarchive/releases/tag/v3.8.11)
+
+The native CI workflow prepares this pinned dependency on both platforms
+with `cmake -D "WORK_DIR=/absolute/dependency/build/path" -P release/libarchive.cmake`.
+Use the resulting `fulgur-libarchive.cmake` as a CMake initial cache with `-C`.
 
 ```powershell
 $archive = (Resolve-Path tools/libarchive-3.8.11).Path
@@ -84,8 +102,8 @@ For the unified CUDA package, use the same `$common` flags and make sure
 ```powershell
 $cubwt = (Resolve-Path tools/libbsc/libbsc/bwt/libcubwt).Path
 cmake -S . -B build/cuda -G Ninja @common -DFULGUR_CUDA=ON -DFULGUR_BWT=ON `
+    -DCMAKE_CUDA_RUNTIME_LIBRARY=Static `
     "-DFULGUR_LIBCUBWT_SOURCE_DIR=$cubwt" "-DCMAKE_CUDA_COMPILER=$env:CUDA_PATH/bin/nvcc.exe" `
-    "-DFULGUR_CUDA_RUNTIME_DLL=$env:CUDA_PATH/bin/x64/cudart64_13.dll" `
     "-DFULGUR_CUDA_NOTICE=$env:CUDA_PATH/LICENSE"
 cmake --build build/cuda
 ctest --test-dir build/cuda --output-on-failure
@@ -95,8 +113,21 @@ ctest --test-dir build/cuda --output-on-failure
 The script emits a runtime-only ZIP and SHA-256 checksum. `-Installer` also
 emits an x64 NSIS installer and requires `makensis` (NSIS 3.13 was used for
 the beta build). The packages include the relevant third-party notices.
-Use `cmake --install` for headers and library artifacts. WinGet manifests
-use the signed installer and its SHA-256.
+
+For a relocatable Windows software SDK, configure a separate MSVC Release
+build with `-DBUILD_SHARED_LIBS=ON` and the same software build options.
+Build it and run `cpack --config build/sdk/CPackConfig.cmake -G ZIP`.
+Pass the extracted directory as `CMAKE_PREFIX_PATH` and link to
+`Fulgur::fulgur` from `find_package(Fulgur CONFIG REQUIRED)`. Place the
+packaged `bin/fulgur.dll` alongside the consuming executable for deployment.
+
+WinGet manifests use the signed x64 software installer and its SHA-256. After checking the
+installer's Authenticode signature, generate the three manifests with
+`python release/winget.py INSTALLER.exe RELEASE_URL OUTPUT_DIR` using Python
+3.11 or newer. Use `--package-id` to set the registered identifier. The
+printed directory is the input to `winget validate --manifest`. Validate
+installation, command discovery and uninstallation on a clean Windows
+system using the final release bytes.
 
 ## Linux packages
 

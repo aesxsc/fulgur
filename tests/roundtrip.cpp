@@ -6,6 +6,7 @@
 #include <limits>
 #include <random>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #define CHECK(condition) do { if (!(condition)) { \
@@ -34,6 +35,171 @@ static fg_status write_some(void *ptr, const void *src, size_t size) {
     const auto *begin = static_cast<const uint8_t *>(src);
     io.output.insert(io.output.end(), begin, begin + size);
     return FG_OK;
+}
+
+static void v10_context_group() {
+    Bytes packed{'F', 'U', 'L', 'G', 10, 0, 0, 0};
+    packed.insert(packed.end(), {1, 0, 0, 0, 1, 0, 0, 0, 0x62, 0, 0x62, 0, 'a'});
+    const size_t group = packed.size();
+    packed.insert(packed.end(), {4, 0, 0, 0, 118, 0, 0x20, 0, 0x85, 1, 0xce, 3});
+
+    // A single member copies four bytes from distance one. The first byte
+    // comes from the preceding verbatim record through implicit v10 history.
+    const size_t payload = packed.size();
+    packed.insert(packed.end(), {1, 4, 0});
+    for (unsigned slot : {0, 0, 3}) {
+        packed.push_back(uint8_t(1u << slot));
+        packed.insert(packed.end(), 7, 0);
+        packed.insert(packed.end(), {0x80, 0x08});
+    }
+    packed.insert(packed.end(), 64, 0);
+    packed.push_back(0);
+    const size_t first_lane = packed.size();
+    for (unsigned i = 0; i < 4; ++i) packed.insert(packed.end(), {4, 0, 0, 128, 0});
+    CHECK(packed.size() == payload + 118);
+    packed.insert(packed.end(), 12, 0);
+
+    const Bytes expected(5, 'a');
+    Bytes decoded(expected.size());
+    size_t written = 0;
+    CHECK(fg_decompress(packed.data(), packed.size(), decoded.data(), decoded.size(), &written) == FG_OK);
+    CHECK(written == expected.size() && decoded == expected);
+    IO io{packed, {}};
+    CHECK(fg_decompress_stream(read_some, write_some, &io) == FG_OK && io.output == expected);
+
+    const auto reject = [&](Bytes malformed) {
+        written = expected.size();
+        CHECK(fg_decompress(malformed.data(), malformed.size(), decoded.data(), decoded.size(),
+                            &written) == FG_BAD_DATA);
+        CHECK(written == 0);
+        IO input{std::move(malformed), {}};
+        CHECK(fg_decompress_stream(read_some, write_some, &input) == FG_BAD_DATA);
+    };
+    Bytes malformed = packed;
+    malformed.erase(malformed.begin() + 8, malformed.begin() + group);
+    reject(malformed);
+    for (const auto &change : {
+            std::pair<size_t, unsigned>{4, 12}, // Bit 21 selects a different v12 record.
+            {group + 2, 3},                    // Raw bytes exceed the group bound.
+            {group + 6, 0x23},                 // Stored bytes exceed the group bound.
+            {group + 7, 0x40},                 // Linked flag is implicit in v10 groups.
+            {group + 8, 0},                    // Wrong checksum.
+            {payload, 0}, {payload, 9},         // No members or too many members.
+            {payload + 1, 5},                  // Member lengths must sum to raw size.
+            {first_lane, 3},                   // Lane too short for its state.
+            {first_lane + 3, 0},               // Invalid initial state.
+        }) {
+        malformed = packed;
+        malformed[change.first] = uint8_t(change.second);
+        reject(malformed);
+    }
+    malformed = packed;
+    malformed.push_back(0);
+    reject(malformed);
+}
+
+static size_t append_v12_shared_group(Bytes &packed) {
+    // Two 64-byte records share four one-symbol models. Each record emits one
+    // literal and a distance-one match, leaving all four rANS states unchanged.
+    const Bytes stripes{4, 0, 4, 0, 4, 0,
+                        0, 0, 128, 0, 0, 0, 128, 0, 0, 0, 128, 0, 0, 0, 128, 0};
+    packed.insert(packed.end(), {64, 0, 0, 0, 41, 0, 48, 0, 0x41, 0x18, 0x8d, 0x14});
+    packed.insert(packed.end(), {2, 0x71, 0});
+    for (uint8_t symbol : {'a', '\x01', '\x3b', '\x03'})
+        packed.insert(packed.end(), {0, symbol, 0x80, 0x20});
+    packed.insert(packed.end(), stripes.begin(), stripes.end());
+    const size_t second = packed.size();
+    packed.insert(packed.end(), {64, 0, 0, 0, 22, 0, 32, 64, 0x41, 0x18, 0x8d, 0x14});
+    packed.insert(packed.end(), stripes.begin(), stripes.end());
+    return second;
+}
+
+static void v12_shared_group() {
+    Bytes packed{'F', 'U', 'L', 'G', 12, 0, 0, 0};
+    const size_t span = packed.size() + 12;
+    const size_t second = append_v12_shared_group(packed);
+    packed.insert(packed.end(), 12, 0);
+
+    const Bytes expected(128, 'a');
+    Bytes decoded(expected.size());
+    size_t written = 0;
+    CHECK(fg_decompress(packed.data(), packed.size(), decoded.data(), decoded.size(), &written) == FG_OK);
+    CHECK(written == expected.size() && decoded == expected);
+    IO io{packed, {}};
+    CHECK(fg_decompress_stream(read_some, write_some, &io) == FG_OK);
+    CHECK(io.output == expected);
+
+    const auto reject = [&](Bytes malformed) {
+        written = expected.size();
+        CHECK(fg_decompress(malformed.data(), malformed.size(), decoded.data(), decoded.size(),
+                            &written) == FG_BAD_DATA);
+        CHECK(written == 0);
+        IO input{std::move(malformed), {}};
+        CHECK(fg_decompress_stream(read_some, write_some, &input) == FG_BAD_DATA);
+    };
+    Bytes malformed(packed.begin(), packed.begin() + second);
+    malformed.insert(malformed.end(), 12, 0);
+    reject(malformed);
+    malformed = packed;
+    malformed[span] = 1; // The second record has no group to reuse.
+    reject(malformed);
+    malformed = packed;
+    malformed[span + 5] = 0x81; // The first table's frequency exceeds 4096.
+    reject(malformed);
+}
+
+static void v12_decode_ranges() {
+    constexpr unsigned range = 4u << 20;
+    constexpr unsigned max_verbatim = 256u << 10;
+    constexpr unsigned shared_bytes = 128;
+    constexpr size_t total = 2 * range + shared_bytes;
+    Bytes packed{'F', 'U', 'L', 'G', 12, 0, 0, 0}, expected;
+    const auto word = [&](unsigned value) {
+        for (unsigned shift = 0; shift < 32; shift += 8)
+            packed.push_back(uint8_t(value >> shift));
+    };
+    size_t first_span = 0;
+    for (uint8_t value : {'b', 'c'}) {
+        for (unsigned remaining = range - shared_bytes; remaining != 0;) {
+            const unsigned length = std::min(remaining, max_verbatim);
+            const unsigned a = (1u + length * value) % 65521u;
+            const unsigned b = unsigned((length + uint64_t(length) * (length + 1u) / 2 * value) % 65521u);
+            word(length);
+            word(length);
+            word(b << 16 | a);
+            packed.insert(packed.end(), length, value);
+            expected.insert(expected.end(), length, value);
+            remaining -= length;
+        }
+        if (first_span == 0) first_span = packed.size() + 12;
+        append_v12_shared_group(packed);
+        expected.insert(expected.end(), shared_bytes, 'a');
+    }
+    const size_t last_span = packed.size() + 12;
+    append_v12_shared_group(packed);
+    expected.insert(expected.end(), shared_bytes, 'a');
+    packed.insert(packed.end(), 12, 0);
+
+    Bytes output(total + 1, 0x7f);
+    size_t written = 0;
+    CHECK(fg_decompress(packed.data(), packed.size(), output.data(), output.size(), &written) == FG_OK);
+    CHECK(written == total && std::equal(expected.begin(), expected.end(), output.begin()));
+    CHECK(output.back() == 0x7f);
+
+    const auto expect_error = [&](size_t input_size, size_t capacity, fg_status status) {
+        written = total;
+        output[capacity] = 0x7f;
+        CHECK(fg_decompress(packed.data(), input_size, output.data(), capacity, &written) == status);
+        CHECK(written == 0 && output[capacity] == 0x7f);
+    };
+    expect_error(packed.size(), total - 1, FG_NO_SPACE);
+    expect_error(packed.size() - 1, total, FG_BAD_DATA);
+    packed[first_span] = 3; // The next range starts before this group ends.
+    expect_error(packed.size(), total, FG_BAD_DATA);
+    expect_error(packed.size(), total - 1, FG_BAD_DATA);
+    packed[first_span] = 2;
+    packed[last_span] = 3; // The terminal follows an incomplete group.
+    expect_error(packed.size(), total, FG_BAD_DATA);
 }
 
 static void v7_decode_ranges() {
@@ -295,15 +461,22 @@ static void gpu() {
             for (auto &b : low_alphabet) b = uint8_t(random() % 8);
             size_t count, written;
             CHECK(fg_compress(encoder, low_alphabet.data(), tile, encoded.data(), encoded.size(), &count) == FG_OK);
-            CHECK((encoded[15] & 24) == 24);
             CHECK(fg_decompress(encoded.data(), count, decoded.data(), tile, &written) == FG_OK);
             CHECK(written == tile && decoded == low_alphabet);
+#ifdef FG_TEST_CUDA_V12
+            CHECK(encoded[4] == 12 && (encoded[14] & 224) != 0);
+            CHECK(count < tile / 2);
+            encoded[4] = 7;
+            CHECK(fg_decompress(encoded.data(), count, decoded.data(), tile, &written) == FG_BAD_DATA);
+#else
+            CHECK(encoded[4] == 7 && (encoded[15] & 24) == 24);
             encoded[27] ^= 128;
             CHECK(fg_decompress(encoded.data(), count, decoded.data(), tile, &written) == FG_BAD_DATA);
             encoded[27] ^= 128;
             encoded[22] = 0xff;
             encoded[23] = 0xff;
             CHECK(fg_decompress(encoded.data(), count, decoded.data(), tile, &written) == FG_BAD_DATA);
+#endif
 
             Bytes input(4 * tile);
             for (auto &b : input) b = uint8_t(random());
@@ -402,6 +575,42 @@ static void gpu() {
 #endif
 }
 
+#ifdef FG_TEST_CPU_V10
+static void v10_cpu_boundary() {
+    constexpr size_t batch = 8u << 20;
+    fg_encoder *encoder = nullptr;
+    CHECK(fg_encoder_create_with_backend(&encoder, FG_HIGH, FG_BACKEND_CPU, -1) == FG_OK);
+    Bytes input(batch + 1);
+    for (size_t i = 0; i < input.size(); ++i) input[i] = uint8_t(i % 29 + i / batch);
+    for (size_t length : {batch - 1, batch, batch + 1}) {
+        Bytes archive(fg_compress_bound(length));
+        size_t stored;
+        CHECK(fg_compress(encoder, input.data(), length, archive.data(), archive.size(), &stored) == FG_OK);
+        archive.resize(stored);
+        CHECK(archive[4] == (length > batch ? 7 : 10));
+        Bytes tight(stored);
+        CHECK(fg_compress(encoder, input.data(), length, tight.data(), tight.size(), &stored) == FG_OK);
+        CHECK(stored == archive.size() && tight == archive);
+
+        const Bytes expected(input.begin(), input.begin() + length);
+        for (auto compress : {fg_compress_stream, fg_compress_stream_pipelined}) {
+            IO stream{expected, {}};
+            CHECK(compress(encoder, read_some, write_some, &stream) == FG_OK);
+            CHECK(stream.output == archive && stream.first_payload_after == length);
+        }
+        IO restored{archive, {}};
+        CHECK(fg_decompress_stream(read_some, write_some, &restored) == FG_OK);
+        CHECK(restored.output == expected);
+    }
+    input.pop_back();
+    IO broken{std::move(input), {}};
+    broken.fail_on_read = batch;
+    CHECK(fg_compress_stream(encoder, read_some, write_some, &broken) == FG_IO_ERROR);
+    CHECK(broken.output.empty());
+    fg_encoder_destroy(encoder);
+}
+#endif
+
 static void cpu() {
     CHECK(fg_encoder_backend(nullptr) == FG_BACKEND_NONE);
     fg_encoder *invalid = nullptr;
@@ -419,7 +628,11 @@ static void cpu() {
             size_t size = 0;
             CHECK(fg_compress(encoder, input.data(), input.size(), compressed.data(), compressed.size(), &size) == FG_OK);
             compressed.resize(size);
-            CHECK(preset == FG_MAX_RATIO ? compressed[3] == 53 : compressed[4] == 7);
+            unsigned version = 7;
+#ifdef FG_TEST_CPU_V10
+            if (preset == FG_HIGH) version = 10;
+#endif
+            CHECK(preset == FG_MAX_RATIO ? compressed[3] == 53 : compressed[4] == version);
             if (length == 262147) CHECK(size < input.size());
             Bytes restored(length);
             size_t decoded = 0;
@@ -441,9 +654,17 @@ static void cpu() {
 int main(int argc, char **argv) {
     if (argc == 1) {
         decoder();
+        v10_context_group();
+        v12_shared_group();
+        v12_decode_ranges();
         v7_decode_ranges();
     }
-    else if (std::string_view(argv[1]) == "--cpu") cpu();
+    else if (std::string_view(argv[1]) == "--cpu") {
+        cpu();
+#ifdef FG_TEST_CPU_V10
+        v10_cpu_boundary();
+#endif
+    }
     else if (std::string_view(argv[1]) == "--cuda") {
         fg_encoder *probe = nullptr;
         if (fg_encoder_create(&probe, FG_FAST, -1) != FG_OK) return 77;

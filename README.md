@@ -6,11 +6,29 @@ archive formats. Decoding runs on the CPU.
 
 ## Install
 
-On Windows x64, run the installer or extract the portable ZIP and use
-`bin/fulgur.exe`. The CUDA package automatically uses a supported NVIDIA GPU
-when available and includes the runtime it needs. The CPU package runs without
-a graphics driver. See [building and packaging](docs/build.md) for source builds,
-GPU requirements, and Linux status.
+- Linux x86-64. Extract the runtime archive and run `bin/fulgur` from the
+  extracted directory.
+- Windows x64. Run the installer or extract the portable ZIP and run
+  `bin\fulgur.exe`.
+
+Choose the CUDA package to use a supported NVIDIA GPU with a compatible
+driver. The CPU package works without a GPU or graphics driver. Both can
+decode archives produced on either platform.
+[Build and package Fulgur](docs/build.md)
+
+## Performance
+
+On the 12-file development corpus, Fulgur High with CUDA used 0.98% fewer
+bytes than Zstandard 1.6.0 level 3 on both systems. Zstandard encoded and
+decoded faster overall. Throughput includes process startup.
+
+| System | Fulgur encode | Zstandard encode | Fulgur decode | Zstandard decode |
+| --- | ---: | ---: | ---: | ---: |
+| Arch Linux | 16.8 MB/s | 298.2 MB/s | 438.9 MB/s | 623.5 MB/s |
+| Windows 11 | 20.3 MB/s | 210.1 MB/s | 183.5 MB/s | 300.1 MB/s |
+
+Both runs used a Ryzen 9 5900XT and GeForce RTX 4070 Ti SUPER. Every trial
+reconstructed the original bytes. [Corpus, raw trials and reproduction](docs/performance.md#reproduce-the-beta-comparison)
 
 ## Use
 
@@ -44,7 +62,6 @@ execution. `fulgur --help` lists the available options.
 | `max-ratio` | Block sorting or LZ selected per member, with higher memory use |
 
 Identical inputs can produce different compressed sizes on different backends.
-See [performance and limits](docs/performance.md) for the tested workloads.
 
 ## Library and contributions
 

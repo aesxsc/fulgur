@@ -51,18 +51,23 @@ full, and every decoded byte is checked before a run counts. Output
 contains each trial and category. The aggregate divides total input bytes
 by the sum of per-file median times.
 
-On Windows 11 with a Ryzen 9 5900XT and GeForce RTX 4070 Ti SUPER, all 72
-reconstructions matched the source bytes across three runs of each codec.
+On Arch Linux and Windows 11 with a Ryzen 9 5900XT and GeForce RTX 4070 Ti
+SUPER, all 72 reconstructions per system matched the source bytes across
+three runs of each codec.
 
-| Encoder | Complete output bytes | Encode MB/s | Decode MB/s |
-| --- | ---: | ---: | ---: |
-| Fulgur beta, CUDA high | 19,537,749 | 20.31 | 183.50 |
-| Zstandard 1.6.0, level 3, automatic threading | 19,730,208 | 210.09 | 300.13 |
+| System | Encoder | Complete output bytes | Encode MB/s | Decode MB/s |
+| --- | --- | ---: | ---: | ---: |
+| Arch Linux | Fulgur beta, CUDA high | 19,537,749 | 16.77 | 438.86 |
+| Arch Linux | Zstandard 1.6.0, level 3, automatic threading | 19,730,208 | 298.22 | 623.49 |
+| Windows 11 | Fulgur beta, CUDA high | 19,537,749 | 20.31 | 183.50 |
+| Windows 11 | Zstandard 1.6.0, level 3, automatic threading | 19,730,208 | 210.09 | 300.13 |
 
 Fulgur used 0.98% fewer bytes in aggregate. Zstandard encoded faster in
 all nine categories and produced a smaller archive for the Apache log,
-where Fulgur used 3.16% more bytes. The [raw trials](../bench/public/windows.json)
-include category totals, versions, commands and measurement conditions.
+where Fulgur used 3.16% more bytes. Raw trials include category totals,
+versions and commands. The Linux run used cache-warm inputs on Btrfs with
+filesystem compression disabled. [Linux trials](../bench/public/linux.json) ·
+[Windows trials](../bench/public/windows.json)
 
 ## Run a comparable test
 

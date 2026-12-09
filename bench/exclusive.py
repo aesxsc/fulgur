@@ -1,4 +1,4 @@
-"""Serialize resource-heavy Fulgur commands across Windows worktrees."""
+"""Serialize resource-heavy Fulgur commands across native worktrees."""
 
 import argparse
 from contextlib import contextmanager
@@ -13,6 +13,7 @@ import uuid
 
 
 MUTEX = r"Global\Fulgur.Benchmark"
+LINUX_LOCK = "/tmp/fulgur-benchmark.lock"
 LEASE = "FULGUR_BENCHMARK_LEASE"
 TIMED = "FULGUR_BENCHMARK_TIMED"
 _job = None
@@ -89,11 +90,54 @@ def own_process_tree(api):
 
 
 @contextmanager
+def linux_exclusive():
+    import fcntl
+    import stat
+
+    inherited = os.environ.get(LEASE)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        fd = os.open(LINUX_LOCK, flags)
+    except FileNotFoundError:
+        try:
+            fd = os.open(LINUX_LOCK, flags | os.O_CREAT | os.O_EXCL, 0o644)
+        except FileExistsError:
+            fd = os.open(LINUX_LOCK, flags)
+    try:
+        identity = os.fstat(fd)
+        if not stat.S_ISREG(identity.st_mode):
+            raise RuntimeError(f"Benchmark lock is not a regular file: {LINUX_LOCK}")
+        if inherited and inherited.isdecimal():
+            try:
+                parent_lock = os.fstat(int(inherited))
+            except OSError:
+                pass
+            else:
+                if os.path.samestat(identity, parent_lock):
+                    yield False
+                    return
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        os.environ[LEASE] = str(fd)
+        try:
+            yield True
+        finally:
+            if inherited is None:
+                os.environ.pop(LEASE, None)
+            else:
+                os.environ[LEASE] = inherited
+    finally:
+        # A directly launched command can keep the lease if the launcher exits.
+        os.close(fd)
+
+
+@contextmanager
 def exclusive():
-    if os.name != "nt":
-        # Windows is the supported benchmark host. Keep reports usable elsewhere.
-        yield True
+    if sys.platform == "linux":
+        with linux_exclusive() as first:
+            yield first
         return
+    if os.name != "nt":
+        raise RuntimeError("Benchmark leasing supports Linux and Windows")
     api = kernel()
     inherited = os.environ.get(LEASE, "")
     if inherited.startswith(MUTEX + "."):
@@ -135,13 +179,18 @@ def exclusive():
 
 
 def guarded(action, *, timed=True, conditions=None, label=None):
-    if not timed or os.name != "nt":
+    if not timed:
         with exclusive():
             return action()
 
     from benchmark_conditions import Conditions
 
-    api = kernel()
+    if os.name == "nt":
+        api = kernel()
+        account = lambda: job_accounting(api)
+    else:
+        from benchmark_conditions import linux_process_accounting
+        account = linux_process_accounting
     waiting = False
     while True:
         with exclusive() as first:
@@ -149,7 +198,7 @@ def guarded(action, *, timed=True, conditions=None, label=None):
                 if os.environ.get(TIMED) != os.environ[LEASE]:
                     raise RuntimeError("Run timed benchmarks under a timed lease instead of --resource")
                 return action()
-            monitor = Conditions(conditions, label, lambda: job_accounting(api))
+            monitor = Conditions(conditions, label, account)
             monitor.waited_for_quiet = waiting
             if monitor.admit():
                 os.environ[TIMED] = os.environ[LEASE]
@@ -173,10 +222,10 @@ def entrypoint(action, *, timed=True):
     raise SystemExit(guarded(action, timed=timed, label=Path(sys.argv[0]).stem))
 
 
-def discard_child_stdout(command):
+def discard_child_stdout(command, **kwargs):
     # Windows CRT classifies NUL as a character device. Use a pipe so native
     # codecs still see redirected binary stdout.
-    with subprocess.Popen(command, stdout=subprocess.PIPE) as child:
+    with subprocess.Popen(command, stdout=subprocess.PIPE, **kwargs) as child:
         buffer = bytearray(1 << 20)
         while child.stdout.readinto(buffer):
             pass
@@ -195,8 +244,14 @@ def main():
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command or (args.resource and args.conditions):
         parser.error("provide a command after -- and use --conditions only for timed runs")
-    run = discard_child_stdout if args.discard_stdout else subprocess.call
-    return guarded(lambda: run(command), timed=not args.resource,
+    def run():
+        options = {"pass_fds": (int(os.environ[LEASE]),)} if sys.platform == "linux" else {}
+        if args.discard_stdout and os.name == "nt":
+            return discard_child_stdout(command, **options)
+        return subprocess.call(command, stdout=subprocess.DEVNULL if args.discard_stdout else None,
+                               **options)
+
+    return guarded(run, timed=not args.resource,
                    conditions=args.conditions, label=Path(command[0]).stem)
 
 

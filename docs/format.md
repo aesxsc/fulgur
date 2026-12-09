@@ -17,7 +17,7 @@ with tar metadata. Ownership and privilege-changing permissions are omitted.
 
 ## FULG stream
 
-All fixed-width fields are unsigned and little-endian. The stream starts with four magic bytes `46 55 4c 47` followed by a 32-bit version number. The current encoder writes version 7. The decoder also accepts versions 1–6.
+All fixed-width fields are unsigned and little-endian. The stream starts with four magic bytes `46 55 4c 47` followed by a 32-bit version number. The default encoder writes version 7. The decoder also accepts versions 1–6.
 
 Every following record starts with three 32-bit fields in order: uncompressed byte count, payload byte count, Adler-32 of the reconstructed bytes. An all-zero record ends the stream. EOF must immediately follow that record. Any other zero-sized record is invalid. An empty stream is 20 bytes.
 
@@ -62,6 +62,73 @@ Bit 27 enables control slots and requires both entropy and split markers. The pa
 Four sparse tables follow for literals, literal counts, match lengths minus four, and distance codes. The literal table has a 32-byte bitmap. Each control table has an eight-byte bitmap and permits symbols 0 through 63. Frequencies and the sixteen rANS streams follow the version 4 rules. The slot model at decoded symbol position `p` in the control region is `1 + (total_symbols - 1 - p) % 3`, where model zero describes literals. Consume control slots in reverse symbol order.
 
 Slots 0 through 15 directly represent their own value. A larger slot represents a value whose highest set bit is at zero-based position `m = 4 + (slot - 16) / 2`. Its leading two bits represent `2 + (slot % 2)`, followed by `m - 1` side-stream bits. The side stream follows the rANS streams and is read in field order, lowest bit first within each byte. Its final unused bits are zero. The decoder consumes exactly the declared number of side-stream bits and applies all original field and history bounds.
+
+## Version 10 contextual entropy groups
+
+Both decoder APIs read v10. The optional software High writer emits it
+for an input of at most 8 MiB. Version 10 shares the ordinary v7 records
+and the independent direct rANS, structured entropy and large verbatim
+records described below for v12.
+
+Bit 21 of the stored length marks a contextual group record in v10.
+All other record flags must be clear. Its payload covers one to eight
+members of 1 to 16,384 bytes each. The stored payload is at most 131,168
+bytes. The outer raw length is the sum of the members' lengths and the
+Adler-32 covers their concatenated output. Group records implicitly
+continue the current history. A non-group unlinked record resets it.
+The available history including the current record cannot exceed 8 MiB.
+
+The payload starts with a base-128 member count and a 16-bit raw length
+for each member. Three control tables follow for literal count, match
+length minus four and recent-distance code. Each uses an eight-byte
+symbol bitmap. Next come 16 pairs of high- and low-nibble literal tables
+with two-byte bitmaps, ordered by context. Nonzero frequencies follow
+each bitmap in ascending symbol order. A populated control table totals
+1,024 and a populated literal table totals 256. An unused table has a
+zero bitmap.
+
+Each member begins with its side-bit count. Four rANS lanes follow in
+order, each prefixed by its byte length. The first two alternate control
+symbols in field order. The next two alternate literal bytes, reading a
+high nibble and then its low nibble from the same lane. The high model
+uses the high nibble of the previous reconstructed byte within the
+member, or zero at the start. The low model uses the current high nibble.
+The side stream follows the four lanes and uses the v7 slot representation
+and field ordering. Recent distances reset at each member. All declared
+bits and bytes must be consumed, unused padding bits must be zero and all
+lanes must end at `2^23`. Counts, frequencies and lane lengths are unsigned
+base-128 integers of up to four bytes.
+
+## Version 12 decoder compatibility
+
+Both decoder APIs accept version 12 streams with striped shared rANS
+records, direct rANS, structured entropy and legacy records. The optional
+CUDA High writer can emit v12.
+
+Bit 21 marks a striped shared rANS record, and bit 20 marks a table
+installation on such a record. A three-byte installation header gives the
+group span (1–32 records), the set of seven present models and the subset
+encoded as 32-byte symbol bitmaps. Other present tables store a symbol
+count minus one followed by ascending symbols and their frequencies.
+Frequencies are canonical base-128 integers and sum to 4,096 per model.
+The four literal models use the preceding literal or matched byte within
+the record, shifted right by six bits. At output offset zero, use model zero.
+The remaining three models describe literal counts, match lengths minus
+four and recent-distance codes.
+
+Three unsigned 16-bit lengths precede the four rANS byte streams, each
+of which starts with its state. Symbols use stripes in
+round-robin order, including each byte of a base-128 field. Each stripe
+uses a 12-bit frequency index, starts in the interval `[2^23, 2^31)` and
+ends at `2^23` with no bytes left. A group begins with a table installation
+and includes exactly the declared number of records. Subsequent records
+in the group are linked. The decoder rejects a new table installation or
+stream terminator before the group ends.
+
+Bits 23 and 22 mark direct rANS and structured entropy respectively.
+Both record types are independent and can represent up to 256 KiB.
+Verbatim independent records can also represent up to 256 KiB. All
+records retain the ordinary Adler-32 check and the stream terminator.
 
 ## Adaptive FULG records in versions 35, 36, 49, and 50
 
