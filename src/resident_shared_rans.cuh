@@ -34,6 +34,11 @@ struct Workspace {
     Group *groups;
     byte *streams;
 
+    static size_t metadata_bytes(unsigned count) {
+        const unsigned group_count = (count + grouped_tiles - 1u) / grouped_tiles;
+        return size_t(count) * sizeof(Tile) + size_t(group_count) * sizeof(Group);
+    }
+
     static Workspace from(unsigned *positions, unsigned *keys0, unsigned *keys1, unsigned count) {
         constexpr unsigned tile_bytes = max_tile * sizeof(unsigned);
         static_assert(tile_bytes >= sizeof(Tile) + sizeof(Group));
@@ -44,7 +49,9 @@ struct Workspace {
         // After pricing, only the leading split descriptors are still live in
         // positions. After emission, keys0 holds metadata and keys1 holds the
         // four disjoint byte streams for each tile.
-        auto *const symbols = reinterpret_cast<uint16_t *>(positions) + count * max_tile;
+        // The local predecessor array also starts after the descriptors. Pricing
+        // consumes it before the emitter writes the symbols.
+        auto *const symbols = reinterpret_cast<uint16_t *>(reinterpret_cast<SplitInfo *>(positions) + count);
         auto *const tiles = reinterpret_cast<Tile *>(keys0);
         return {symbols, tiles, reinterpret_cast<Group *>(tiles + count), reinterpret_cast<byte *>(keys1)};
     }

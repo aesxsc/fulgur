@@ -1,0 +1,42 @@
+#ifndef FULGUR_CUDA_H
+#define FULGUR_CUDA_H
+
+#include "fulgur.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Experimental device-buffer SDK, available with FULGUR_CUDA_DEVICE_API. */
+typedef struct fg_cuda_encoder fg_cuda_encoder;
+struct CUstream_st;
+
+/* Select one to three reusable work queues and the Fast, Balanced or High
+   preset. Device -1 selects device 0. A failed create sets *encoder to NULL. */
+FG_API fg_status fg_cuda_encoder_create(fg_cuda_encoder **encoder, fg_preset preset,
+                                       int device, unsigned queues);
+
+/* Destroy after any operation using the encoder has completed. */
+FG_API void fg_cuda_encoder_destroy(fg_cuda_encoder *encoder);
+
+/* Compress into a complete FULG archive. Input, output and length must be
+   disjoint allocations on the encoder's CUDA device, which must be current.
+   Input needs 16-byte alignment, output 4-byte alignment, and the length
+   natural size_t alignment. Input can be NULL when size is zero. Capacity
+   must cover fg_compress_bound(size).
+
+   With a stream, input follows its preceding work and output is available
+   to its subsequent work after successful submission. Keep the encoder and
+   buffers alive and exclusive until completion. Check the stream for CUDA
+   execution errors. Submission can wait for workspace allocation or High
+   routing metadata. With a NULL stream, input must already be ready and
+   compression completes before the call returns. A failure may modify the
+   output buffers. */
+FG_API fg_status fg_cuda_compress(fg_cuda_encoder *encoder, const void *src, size_t size,
+                                  void *dst, size_t capacity, size_t *written,
+                                  struct CUstream_st *stream);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

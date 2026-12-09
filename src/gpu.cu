@@ -1,9 +1,13 @@
 #include "internal.h"
 #include <cuda_runtime.h>
+#ifdef FG_CUDA_DEVICE_API
+#include "fulgur_cuda.h"
+#endif
 #ifdef FG_ADAPTIVE_ENTROPY
 #include <cub/block/block_scan.cuh>
 #endif
 #include <cub/device/device_radix_sort.cuh>
+#include <algorithm>
 #include <cstring>
 #include <mutex>
 #include <new>
@@ -25,6 +29,8 @@ struct GpuEncoder {
     int device = 0;
     fg_preset preset = FG_FAST;
     cudaStream_t stream = nullptr;
+    cudaEvent_t archive_ready = nullptr;
+    bool device_only = false;
     byte *arena = nullptr;
     size_t arena_bytes = 0;
     byte *input = nullptr, *scratch = nullptr, *packed = nullptr, *host = nullptr;
@@ -981,9 +987,11 @@ __global__ void entropy_encode(const byte *input, unsigned size, const byte *scr
 #include "resident_shared_rans.cuh"
 #endif
 
+template<bool device_output>
 __global__ void pack(const byte *input, unsigned size, unsigned tile_size,
                      const byte *scratch, const unsigned *records,
                      const unsigned *offsets, byte *packed,
+                     const size_t *archive_cursor,
                      const byte *encoded, const byte *flags, bool long_history
 #ifdef FG_RESIDENT_SHARED_RANS
                      , resident_rans::Workspace work
@@ -993,6 +1001,9 @@ __global__ void pack(const byte *input, unsigned size, unsigned tile_size,
     const unsigned raw = min(tile_size, size - start);
     const unsigned payload = records[blockIdx.x] - record;
     const byte *src = input + start;
+    if constexpr (device_output) {
+        if (archive_cursor) packed += *archive_cursor;
+    }
     byte *dst = packed + offsets[blockIdx.x];
     const unsigned mode = flags ? flags[blockIdx.x] : 0;
     const bool entropy = mode & 1;
@@ -1134,7 +1145,7 @@ cudaError_t sort_workspace_size(GpuEncoder &enc, unsigned input) {
     return cudaSuccess;
 }
 
-cudaError_t find_sorted_matches(GpuEncoder &enc, unsigned size) {
+cudaError_t find_sorted_matches(GpuEncoder &enc, const byte *input, unsigned size) {
 #ifdef FG_DC7_REFINE
     const unsigned slots = cover_count(size);
     if (size < 4u) {
@@ -1149,7 +1160,7 @@ cudaError_t find_sorted_matches(GpuEncoder &enc, unsigned size) {
     const unsigned num_keys = cover_count(size - 3u);
     constexpr unsigned threads = 256u;
     const unsigned blocks = (num_keys + threads - 1u) / threads;
-    build_keys_cover<<<blocks, threads, 0, enc.stream>>>(enc.input, size, num_keys,
+    build_keys_cover<<<blocks, threads, 0, enc.stream>>>(input, size, num_keys,
                                                          enc.keys[0], enc.positions[0]);
     auto err = cudaGetLastError();
     if (err != cudaSuccess) return err;
@@ -1169,12 +1180,12 @@ cudaError_t find_sorted_matches(GpuEncoder &enc, unsigned size) {
     if (err != cudaSuccess) return err;
     sorted_matches_staged_cover<<<(num_keys + verify_ranks - 1u) / verify_ranks, verify_threads,
                                   0, enc.stream>>>(
-        enc.input, size, num_keys, keys.Current(), positions.Current(), enc.prepared);
+        input, size, num_keys, keys.Current(), positions.Current(), enc.prepared);
     return cudaGetLastError();
 #else
     constexpr unsigned threads = 256;
     const unsigned blocks = (size + threads - 1) / threads;
-    build_keys<<<blocks, threads, 0, enc.stream>>>(enc.input, size, enc.keys[0], enc.positions[0]);
+    build_keys<<<blocks, threads, 0, enc.stream>>>(input, size, enc.keys[0], enc.positions[0]);
     auto err = cudaGetLastError();
     if (err != cudaSuccess) return err;
 #ifdef FG_BENCHMARK
@@ -1192,10 +1203,10 @@ cudaError_t find_sorted_matches(GpuEncoder &enc, unsigned size) {
     err = cudaMemsetAsync(enc.prepared, 0, size_t(size) * sizeof(PreparedMatches), enc.stream);
     if (err != cudaSuccess) return err;
     sorted_matches_staged<<<(size + verify_ranks - 1) / verify_ranks, verify_threads, 0, enc.stream>>>(
-        enc.input, size, keys.Current(), positions.Current(), enc.prepared);
+        input, size, keys.Current(), positions.Current(), enc.prepared);
 #else
     sorted_matches<<<(size + verify_ranks - 1) / verify_ranks, verify_threads, 0, enc.stream>>>(
-        enc.input, size, keys.Current(), positions.Current(), enc.prepared);
+        input, size, keys.Current(), positions.Current(), enc.prepared);
 #endif
     return cudaGetLastError();
 #endif
@@ -1211,14 +1222,35 @@ size_t layout_buffers(GpuEncoder &enc, unsigned count) {
         bytes = begin + size;
         return enc.arena ? enc.arena + begin : nullptr;
     };
-    enc.input = take(input);
+    if (!enc.device_only) enc.input = take(input);
     enc.scratch = take(input);
-    enc.packed = take(output);
+    if (!enc.device_only) enc.packed = take(output);
     if (enc.preset != FG_FAST) {
         enc.entropy = take(input);
         enc.flags = take(count);
     }
     if (enc.preset == FG_HIGH) {
+#if defined(FG_RESIDENT_SHARED_RANS) && defined(FG_DC7_REFINE)
+        const size_t full = size_t(input) * sizeof(unsigned);
+        const size_t sorted = size_t(cover_count(input)) * sizeof(unsigned);
+        const size_t prices = size_t(count) * WavefrontScratch::words_per_tile * sizeof(unsigned);
+        const size_t route_keys = size_t(std::clamp(input >> 4, 1u << 13, 1u << 19)) * sizeof(unsigned);
+        const unsigned num_sb = (count + superblock_tiles - 1u) / superblock_tiles;
+        const size_t route_stats = ae::make_workspace(nullptr, num_sb).bytes;
+        const size_t ranked_symbols = size_t(count) * sizeof(SplitInfo) + size_t(input) * sizeof(uint16_t);
+        enc.keys[0] = reinterpret_cast<unsigned *>(take(std::max({sorted, prices, route_keys,
+                                                                  resident_rans::Workspace::metadata_bytes(count)})));
+        enc.positions[0] = reinterpret_cast<unsigned *>(take(std::max({sorted, route_stats, ranked_symbols})));
+        // Pricing writes one decision per byte. The route probe can also fill
+        // one uint2 anchor for every two bytes in the batch.
+        enc.keys[1] = reinterpret_cast<unsigned *>(take(full));
+        enc.positions[1] = reinterpret_cast<unsigned *>(take(full));
+        // The verifier initializes its output after radix sorting finishes.
+        const size_t matches = size_t(cover_count(input)) * sizeof(uint2);
+        enc.prepared = reinterpret_cast<uint2 *>(take(std::max(matches, enc.sort_size)));
+        enc.sort = enc.prepared;
+        enc.split = take(input);
+#else
         for (unsigned i = 0; i < 2; ++i) {
             enc.keys[i] = reinterpret_cast<unsigned *>(take(size_t(input) * sizeof(unsigned)));
             enc.positions[i] = reinterpret_cast<unsigned *>(take(size_t(input) * sizeof(unsigned)));
@@ -1230,6 +1262,7 @@ size_t layout_buffers(GpuEncoder &enc, unsigned count) {
 #endif
         enc.split = take(input);
         enc.sort = take(enc.sort_size);
+#endif
     }
     enc.lengths = reinterpret_cast<unsigned *>(take((count + 1u) * sizeof(unsigned)));
     enc.offsets = reinterpret_cast<unsigned *>(take((count + 1u) * sizeof(unsigned)));
@@ -1240,10 +1273,14 @@ cudaError_t reserve(GpuEncoder &enc, unsigned count) {
     if (count <= enc.tiles) return cudaSuccess;
     enc.release_buffers();
     const unsigned input = count * tile_size(enc.preset);
-    const unsigned output = input + count * record;
+    unsigned pinned = 0;
+    if (!enc.device_only) pinned = input + count * record;
+#ifdef FG_ADAPTIVE_ENTROPY
+    else if (enc.preset == FG_HIGH) pinned = sizeof(unsigned);
+#endif
     cudaError_t err;
     if ((enc.preset == FG_HIGH && (err = sort_workspace_size(enc, input)) != cudaSuccess) ||
-        (err = cudaMallocHost(&enc.host, output)) != cudaSuccess ||
+        (pinned && (err = cudaMallocHost(&enc.host, pinned)) != cudaSuccess) ||
         (err = cudaMalloc(&enc.arena, layout_buffers(enc, count))) != cudaSuccess) {
         enc.release_buffers();
         return err;
@@ -1270,7 +1307,7 @@ fg_status fg::gpu_create(GpuEncoder **encoder, fg_preset preset, int device) {
     result = cudaSetDevice(device);
     if (result != cudaSuccess) return status(result);
     cudaFuncAttributes attributes{};
-    result = cudaFuncGetAttributes(&attributes, pack);
+    result = cudaFuncGetAttributes(&attributes, pack<false>);
     if (result != cudaSuccess) return status(result);
     auto *ctx = new (std::nothrow) GpuEncoder;
     if (!ctx) return FG_NO_MEMORY;
@@ -1306,6 +1343,7 @@ void fg::gpu_destroy(GpuEncoder *encoder) {
         for (auto event : encoder->marks)
             if (event) cudaEventDestroy(event);
 #endif
+        if (encoder->archive_ready) cudaEventDestroy(encoder->archive_ready);
         cudaStreamDestroy(encoder->stream);
         cudaSetDevice(previous);
     }
@@ -1323,6 +1361,19 @@ fg_status fg::gpu_create_peer(GpuEncoder **peer, const GpuEncoder &encoder) {
     }
     return status(err);
 }
+
+#ifdef FG_RESIDENT_SHARED_RANS
+GpuEncoder *fg::gpu_create_buffer_peer(GpuEncoder &encoder) {
+    GpuEncoder *peer = nullptr;
+    // Make the buffer required by the serial encoder available before the peer.
+    if (cudaSetDevice(encoder.device) != cudaSuccess || reserve(encoder, batch / max_tile) != cudaSuccess ||
+        gpu_create_peer(&peer, encoder) != FG_OK) {
+        cudaGetLastError();
+        return nullptr;
+    }
+    return peer;
+}
+#endif
 
 byte *fg::gpu_allocate_upload_slab(const GpuEncoder &encoder, size_t bytes) {
     if (encoder.preset != FG_HIGH) return nullptr;
@@ -1362,18 +1413,70 @@ fg_status fg::gpu_measure_context(GpuEncoder *enc, gpu_metrics *metrics) {
 }
 #endif
 
-fg_status fg::gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
-                           byte *dst, size_t capacity, unsigned *written,
-                           const byte **borrowed) {
+namespace {
+constexpr unsigned encoding_version(fg_preset preset) {
+#ifdef FG_RESIDENT_SHARED_RANS
+    if (preset == FG_HIGH) return striped_rans_version;
+#else
+    (void)preset;
+#endif
+    return magic[4];
+}
+
+template<bool device_output>
+__global__ void advance_device_archive(byte *archive, size_t *written, const unsigned *offset,
+                                       unsigned total, unsigned version, bool first, bool last) {
+    static_assert(device_output);
+    if (offset) total = *offset;
+    const size_t end = (first ? sizeof(magic) : *written) + total;
+    if (first) {
+        put32(archive, unsigned('F') | (unsigned('U') << 8) | (unsigned('L') << 16) |
+                       (unsigned('G') << 24));
+        put32(archive + 4, version);
+    }
+    if (last) {
+        for (unsigned i = 0; i < record; i += 4) put32(archive + end + i, 0);
+    }
+    *written = end + (last ? record : 0);
+}
+
+struct DeviceArchiveBatch {
+    size_t *written;
+    cudaEvent_t previous;
+    bool first;
+    bool last;
+};
+
+template<bool device_output>
+static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned size,
+                                byte *dst, size_t capacity, unsigned *written,
+                                const byte **borrowed, const DeviceArchiveBatch *device = nullptr) {
     auto &enc = *encoder;
     auto err = cudaSetDevice(enc.device);
     if (err != cudaSuccess) return status(err);
 #ifdef FG_BWT
     if (enc.hybrid) return fbw::encode_member(enc.hybrid, src, size, dst, capacity, written);
 #endif
+    if constexpr (device_output) {
+        if (!size) {
+            advance_device_archive<device_output><<<1, 1, 0, enc.stream>>>(
+                dst, device->written, nullptr, 0, encoding_version(enc.preset),
+                device->first, device->last);
+            return status(cudaGetLastError());
+        }
+    }
     const unsigned tile = tile_size(enc.preset), count = (size + tile - 1) / tile;
     err = reserve(enc, count);
     if (err != cudaSuccess) return status(err);
+    const byte *const input = device_output ? src : enc.input;
+    byte *const packed = device_output ? dst + (device->first ? sizeof(magic) : 0) : enc.packed;
+    const size_t *const archive_cursor = device_output && !device->first ? device->written : nullptr;
+    const auto wait_for_archive = [&enc, device] {
+        if constexpr (device_output) {
+            if (device->previous) return cudaStreamWaitEvent(enc.stream, device->previous, 0);
+        }
+        return cudaSuccess;
+    };
     const auto fail = [&enc](cudaError_t error) {
         cudaStreamSynchronize(enc.stream);
         return status(error);
@@ -1381,8 +1484,10 @@ fg_status fg::gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
 #ifdef FG_BENCHMARK
     if ((err = mark(enc, upload_begin)) != cudaSuccess) return fail(err);
 #endif
-    err = cudaMemcpyAsync(enc.input, src, size, cudaMemcpyHostToDevice, enc.stream);
-    if (err != cudaSuccess) return fail(err);
+    if constexpr (!device_output) {
+        err = cudaMemcpyAsync(enc.input, src, size, cudaMemcpyHostToDevice, enc.stream);
+        if (err != cudaSuccess) return fail(err);
+    }
 #ifdef FG_BENCHMARK
     if ((err = mark(enc, directory_begin)) != cudaSuccess) return fail(err);
 #endif
@@ -1406,7 +1511,7 @@ fg_status fg::gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
             (err = cudaMemsetAsync(enc.positions[0], 0, ws.zero_bytes, enc.stream)) != cudaSuccess)
             return fail(err);
         ae::probe_tiles_fast<<<count, 128, 0, enc.stream>>>(
-            enc.input, size, enc.keys[0], anchor_log, anchor_list, anchor_cap,
+            input, size, enc.keys[0], anchor_log, anchor_list, anchor_cap,
             ws.stats, ws.tile_m8, ws.tile_hot, ws.batch_hist, ws.sb_coinc, ws.sb_pairs);
         if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
         ae::decide_batch_route_early<<<1, 256, 0, enc.stream>>>(
@@ -1414,7 +1519,7 @@ fg_status fg::gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
         if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
         const unsigned anchor_blocks = count < 256u ? count : 256u;
         ae::probe_long_anchors_fast<<<anchor_blocks, 256, 0, enc.stream>>>(
-            enc.input, size, enc.keys[0], anchor_list, anchor_cap, ws.tile_hot, ws.stats);
+            input, size, enc.keys[0], anchor_list, anchor_cap, ws.tile_hot, ws.stats);
         if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
         ae::decide_batch_route_final<<<1, 32, 0, enc.stream>>>(
             size, ws.stats, enc.lengths);
@@ -1442,7 +1547,9 @@ fg_status fg::gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
                 (err = mark(enc, compact_begin)) != cudaSuccess)
                 return fail(err);
 #endif
-            ae::pack_verbatim_sb<<<num_sb, 256, 0, enc.stream>>>(enc.input, size, enc.packed);
+            if ((err = wait_for_archive()) != cudaSuccess) return fail(err);
+            ae::pack_verbatim_sb<device_output><<<num_sb, 256, 0, enc.stream>>>(
+                input, size, packed, archive_cursor);
             if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
         } else if (route_mode == ae::route_fast) {
             used_fast_path = true;
@@ -1457,14 +1564,14 @@ fg_status fg::gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
 #endif
 #ifdef FG_STRUCTURED_ENTROPY
             sppe::sppe_prep<<<num_sb, 256, 0, enc.stream>>>(
-                enc.input, size, count, ws.tile_m8, ws.tile_hot,
+                input, size, count, ws.tile_m8, ws.tile_hot,
                 ws.sb_info, ws.sppe_info, ws.sppe_flags,
                 ws.rec_desc, enc.lengths, enc.entropy,
                 ws.sb_freq, ws.sb_start, ws.sb_recip, ws.sppe_lut);
             if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
             sppe::sppe_encode<<<num_sb * sppe::ctas_per_sb, sppe::warps_per_cta * 32u,
                                 0, enc.stream>>>(
-                enc.input, size, ws.sb_info, ws.sppe_info, ws.sppe_lut,
+                input, size, ws.sb_info, ws.sppe_info, ws.sppe_lut,
                 reinterpret_cast<byte *>(enc.positions[1]),
                 ws.sppe_stream_bytes, ws.sppe_adler_a, ws.sppe_adler_b);
             if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
@@ -1475,7 +1582,7 @@ fg_status fg::gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
             if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
             ae::direct_rans_encode_parallel<<<num_sb * ae::par_ctas_per_sb,
                                               ae::par_warps_per_cta * 32u, 0, enc.stream>>>(
-                enc.input, size, ws.sb_info, ws.sb_freq, ws.sb_start, ws.sb_recip,
+                input, size, ws.sb_info, ws.sb_freq, ws.sb_start, ws.sb_recip,
                 reinterpret_cast<byte *>(enc.keys[1]), ws.group_words, ws.group_states,
                 ws.group_adler_a, ws.group_adler_b, ws.sppe_flags);
             if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
@@ -1486,14 +1593,14 @@ fg_status fg::gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
             if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
 #else
             ae::direct_rans_prep<<<num_sb, 256, 0, enc.stream>>>(
-                enc.input, size, count, ws.tile_m8, ws.tile_hot,
+                input, size, count, ws.tile_m8, ws.tile_hot,
                 ws.sb_info, ws.rec_desc, enc.lengths, enc.entropy,
                 ws.sb_freq, ws.sb_start, ws.sb_recip);
             if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
 #ifdef FG_PARALLEL_DIRECT_RANS
             ae::direct_rans_encode_parallel<<<num_sb * ae::par_ctas_per_sb,
                                               ae::par_warps_per_cta * 32u, 0, enc.stream>>>(
-                enc.input, size, ws.sb_info, ws.sb_freq, ws.sb_start, ws.sb_recip,
+                input, size, ws.sb_info, ws.sb_freq, ws.sb_start, ws.sb_recip,
                 reinterpret_cast<byte *>(enc.keys[1]), ws.group_words, ws.group_states,
                 ws.group_adler_a, ws.group_adler_b);
             if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
@@ -1503,7 +1610,7 @@ fg_status fg::gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
             if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
 #else
             ae::direct_rans_encode<<<num_sb, 32, 0, enc.stream>>>(
-                enc.input, size, count, ws.sb_info, ws.sb_freq, ws.sb_start, ws.sb_recip,
+                input, size, count, ws.sb_info, ws.sb_freq, ws.sb_start, ws.sb_recip,
                 reinterpret_cast<byte *>(enc.keys[1]), enc.entropy, ws.rec_desc, enc.lengths);
             if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
 #endif
@@ -1513,7 +1620,7 @@ fg_status fg::gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
                 // at least one halfword per input byte in all ranked layouts.
                 constexpr unsigned hot_match_threads = 128;
                 ae::encode_hot_local<<<count, hot_match_threads, 0, enc.stream>>>(
-                    enc.input, size, enc.scratch, enc.lengths, ws.rec_desc,
+                    input, size, enc.scratch, enc.lengths, ws.rec_desc,
                     reinterpret_cast<uint16_t *>(enc.prepared));
                 if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
 
@@ -1531,20 +1638,22 @@ fg_status fg::gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
 #endif
             scan_record_offsets<<<1, 256, 0, enc.stream>>>(enc.lengths, enc.offsets, count);
             if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+            if ((err = wait_for_archive()) != cudaSuccess) return fail(err);
 #ifdef FG_PARALLEL_DIRECT_RANS
-            ae::pack_fast_parallel<<<count, 128, 0, enc.stream>>>(
-                enc.input, size, count, enc.scratch, enc.entropy,
+            ae::pack_fast_parallel<device_output><<<count, 128, 0, enc.stream>>>(
+                input, size, count, enc.scratch, enc.entropy,
                 reinterpret_cast<const byte *>(enc.keys[1]), ws.sb_info,
                 ws.group_words, ws.group_dst_off, ws.group_states, ws.sb_adler,
-                enc.lengths, enc.offsets, ws.rec_desc, enc.packed
+                enc.lengths, enc.offsets, ws.rec_desc, packed, archive_cursor
 #ifdef FG_STRUCTURED_ENTROPY
                 , reinterpret_cast<const byte *>(enc.positions[1]), ws.sppe_info,
                 ws.sppe_stream_bytes, ws.sppe_stream_dst_off
 #endif
                 );
 #else
-            ae::pack_fast<<<count, 128, 0, enc.stream>>>(
-                enc.input, enc.scratch, enc.entropy, enc.lengths, enc.offsets, ws.rec_desc, enc.packed);
+            ae::pack_fast<device_output><<<count, 128, 0, enc.stream>>>(
+                input, enc.scratch, enc.entropy, enc.lengths, enc.offsets, ws.rec_desc, packed,
+                archive_cursor);
 #endif
             if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
         }
@@ -1557,7 +1666,7 @@ fg_status fg::gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
         shared = resident_rans::Workspace::from(enc.positions[0], enc.keys[0], enc.keys[1], count);
 #endif
     if (enc.preset == FG_HIGH) {
-        if ((err = find_sorted_matches(enc, size)) != cudaSuccess) return fail(err);
+        if ((err = find_sorted_matches(enc, input, size)) != cudaSuccess) return fail(err);
     }
 #ifdef FG_BENCHMARK
     if ((err = mark(enc, lz_begin)) != cudaSuccess) return fail(err);
@@ -1569,20 +1678,20 @@ fg_status fg::gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
         auto *const local_near = reinterpret_cast<uint16_t *>(split_info + count);
         auto *const side_buffer = reinterpret_cast<byte *>(enc.positions[1]);
         prep_tiles_cover<<<count, 256, 0, enc.stream>>>(
-            enc.input, size, enc.lengths, enc.prepared,
+            input, size, enc.lengths, enc.prepared,
             wf.literal_prices, wf.tile_seg_mask, wf.tile_greedy, split_info, local_near);
         if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
 #ifdef FG_BENCHMARK
         if ((err = mark(enc, price_begin)) != cudaSuccess) return fail(err);
 #endif
         price_segments_cover<<<count * 8u, 128, 0, enc.stream>>>(
-            enc.input, size, enc.prepared, local_near, enc.keys[0], enc.keys[1]);
+            input, size, enc.prepared, local_near, enc.keys[0], enc.keys[1]);
         if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
 #ifdef FG_BENCHMARK
         if ((err = mark(enc, emit_begin)) != cudaSuccess) return fail(err);
 #endif
         emit_tiles<<<count, 128, 0, enc.stream>>>(
-            enc.input, size, enc.scratch, enc.lengths,
+            input, size, enc.scratch, enc.lengths,
             enc.keys[1], enc.keys[0], enc.split, side_buffer, split_info
 #ifdef FG_RESIDENT_SHARED_RANS
             , shared.symbols
@@ -1593,34 +1702,34 @@ fg_status fg::gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
         auto *const split_info = reinterpret_cast<SplitInfo *>(enc.positions[0]);
         auto *const side_buffer = reinterpret_cast<byte *>(enc.positions[1]);
         prep_tiles<<<count, 256, 0, enc.stream>>>(
-            enc.input, size, enc.lengths, enc.prepared,
+            input, size, enc.lengths, enc.prepared,
             wf.literal_prices, wf.tile_seg_mask, wf.tile_greedy, split_info);
         if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
 #ifdef FG_BENCHMARK
         if ((err = mark(enc, price_begin)) != cudaSuccess) return fail(err);
 #endif
         price_segments<<<count * 8u, 128, 0, enc.stream>>>(
-            enc.input, size, enc.prepared, enc.keys[0], enc.keys[1]);
+            input, size, enc.prepared, enc.keys[0], enc.keys[1]);
         if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
 #ifdef FG_BENCHMARK
         if ((err = mark(enc, emit_begin)) != cudaSuccess) return fail(err);
 #endif
         emit_tiles<<<count, 128, 0, enc.stream>>>(
-            enc.input, size, enc.scratch, enc.lengths, enc.prepared,
+            input, size, enc.scratch, enc.lengths, enc.prepared,
             enc.keys[1], enc.keys[0], enc.split, side_buffer, split_info);
 #else
         encode_priced<<<count, 32, 0, enc.stream>>>(
-            enc.input, size, enc.scratch, enc.lengths, enc.prepared,
+            input, size, enc.scratch, enc.lengths, enc.prepared,
             enc.keys[0], enc.keys[1], enc.split,
             reinterpret_cast<byte *>(enc.positions[1]),
             reinterpret_cast<SplitInfo *>(enc.positions[0]));
 #endif
     } else if (enc.preset == FG_FAST) {
         encode<10, min_tile><<<count, 128, 0, enc.stream>>>(
-            enc.input, size, enc.scratch, enc.lengths);
+            input, size, enc.scratch, enc.lengths);
     } else {
         encode<12, max_tile><<<count, 128, 0, enc.stream>>>(
-            enc.input, size, enc.scratch, enc.lengths);
+            input, size, enc.scratch, enc.lengths);
     }
     if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
 #ifdef FG_BENCHMARK
@@ -1646,11 +1755,11 @@ fg_status fg::gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
 #endif
 #if   defined(FG_RESIDENT_SHARED_RANS)
         entropy_encode<true, false, true><<<count, 128, 0, enc.stream>>>(
-            enc.input, size, enc.scratch, enc.lengths, enc.entropy, enc.flags, enc.split,
+            input, size, enc.scratch, enc.lengths, enc.entropy, enc.flags, enc.split,
             side_buffer, split_info, nullptr, enc.offsets);
 #else
         entropy_encode<true><<<count, 128, 0, enc.stream>>>(
-            enc.input, size, enc.scratch, enc.lengths, enc.entropy, enc.flags, enc.split,
+            input, size, enc.scratch, enc.lengths, enc.entropy, enc.flags, enc.split,
             side_buffer, split_info, nullptr);
 #endif
         if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
@@ -1659,7 +1768,7 @@ fg_status fg::gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
         if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
 #endif
     } else if (enc.preset == FG_BALANCED) {
-        entropy_encode<false><<<count, 128, 0, enc.stream>>>(enc.input, size, enc.scratch, enc.lengths,
+        entropy_encode<false><<<count, 128, 0, enc.stream>>>(input, size, enc.scratch, enc.lengths,
                                                              enc.entropy, enc.flags, nullptr, nullptr,
                                                              nullptr, nullptr);
         if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
@@ -1669,14 +1778,23 @@ fg_status fg::gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
 #endif
     scan_record_offsets<<<1, 256, 0, enc.stream>>>(enc.lengths, enc.offsets, count);
     if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
-    pack<<<count, 128, 0, enc.stream>>>(enc.input, size, tile, enc.scratch,
-                                       enc.lengths, enc.offsets, enc.packed, enc.entropy, enc.flags,
+    if ((err = wait_for_archive()) != cudaSuccess) return fail(err);
+    pack<device_output><<<count, 128, 0, enc.stream>>>(input, size, tile, enc.scratch,
+                                       enc.lengths, enc.offsets, packed, archive_cursor,
+                                       enc.entropy, enc.flags,
                                        enc.preset == FG_HIGH
 #ifdef FG_RESIDENT_SHARED_RANS
                                        , shared
 #endif
                                        );
     if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+    }
+    if constexpr (device_output) {
+        advance_device_archive<device_output><<<1, 1, 0, enc.stream>>>(dst, device->written,
+            known_total ? nullptr : enc.offsets + count, total, encoding_version(enc.preset),
+            device->first, device->last);
+        err = cudaGetLastError();
+        return err == cudaSuccess ? FG_OK : fail(err);
     }
 #ifdef FG_BENCHMARK
     if ((err = mark(enc, size_begin)) != cudaSuccess) return fail(err);
@@ -1742,3 +1860,156 @@ fg_status fg::gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
     *written = total;
     return FG_OK;
 }
+} // namespace
+
+fg_status fg::gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
+                           byte *dst, size_t capacity, unsigned *written,
+                           const byte **borrowed) {
+    if (encoder->device_only) return FG_INVALID_ARGUMENT;
+    return compress_batch<false>(encoder, src, size, dst, capacity, written, borrowed);
+}
+
+#if defined(FG_BENCHMARK) || defined(FG_CUDA_DEVICE_API)
+fg_status fg::gpu_create_device_encoder(GpuEncoder **encoder, fg_preset preset, int device) {
+    if (!encoder) return FG_INVALID_ARGUMENT;
+    *encoder = nullptr;
+    if (preset == FG_MAX_RATIO) return FG_UNSUPPORTED;
+    if (preset != FG_FAST && preset != FG_BALANCED && preset != FG_HIGH) return FG_INVALID_ARGUMENT;
+    auto result = gpu_create(encoder, preset, device);
+    if (result != FG_OK) return result;
+    auto &enc = **encoder;
+    enc.device_only = true;
+    const auto error = cudaEventCreateWithFlags(&enc.archive_ready, cudaEventDisableTiming);
+    if (error != cudaSuccess) {
+        gpu_destroy(*encoder);
+        *encoder = nullptr;
+    }
+    return status(error);
+}
+
+fg_status fg::gpu_compress_device(GpuEncoder *const *queues, unsigned count,
+                                  const byte *input, size_t size,
+                                  byte *archive, size_t capacity, size_t *written,
+                                  cudaStream_t caller_stream) {
+    if (!queues || !count || !queues[0] || (!input && size) ||
+        !archive || !written || (reinterpret_cast<uintptr_t>(input) & 15u) ||
+        (reinterpret_cast<uintptr_t>(archive) & 3u) ||
+        (reinterpret_cast<uintptr_t>(written) % alignof(size_t)))
+        return FG_INVALID_ARGUMENT;
+    const size_t bound = fg_compress_bound(size);
+    if (!bound || capacity < bound) return FG_NO_SPACE;
+    for (unsigned i = 0; i < count; ++i) {
+        const auto *const enc = queues[i];
+        if (!enc || !enc->device_only || enc->device != queues[0]->device ||
+            enc->preset != queues[0]->preset ||
+            std::find(queues, queues + i, enc) != queues + i)
+            return FG_INVALID_ARGUMENT;
+    }
+    const auto used = std::min<size_t>(count, size ? (size - 1) / batch + 1 : 1);
+    const auto fail = [queues, used](fg_status error) {
+        for (unsigned i = 0; i < used; ++i) gpu_synchronize(queues[i]);
+        return error;
+    };
+    if (caller_stream) {
+        auto error = cudaSetDevice(queues[0]->device);
+        if (error != cudaSuccess) return status(error);
+        // Queue all input waits before the archive records reuse this event.
+        const auto ready = queues[0]->archive_ready;
+        error = cudaEventRecord(ready, caller_stream);
+        if (error != cudaSuccess) return status(error);
+        for (unsigned i = 0; i < used; ++i) {
+            error = cudaStreamWaitEvent(queues[i]->stream, ready, 0);
+            if (error != cudaSuccess) return fail(status(error));
+        }
+    }
+    size_t offset = 0;
+    unsigned index = 0;
+    cudaEvent_t previous = nullptr;
+    do {
+        const size_t remaining = size - offset;
+        const unsigned bytes = remaining < batch ? static_cast<unsigned>(remaining) : batch;
+        const DeviceArchiveBatch device{written, previous, offset == 0, remaining <= batch};
+        auto &enc = *queues[index];
+        const auto result = compress_batch<true>(&enc, input ? input + offset : nullptr, bytes,
+            archive, capacity, nullptr, nullptr, &device);
+        if (result != FG_OK) return fail(result);
+        if (device.last && caller_stream) {
+            auto error = cudaEventRecord(enc.archive_ready, enc.stream);
+            if (error == cudaSuccess)
+                error = cudaStreamWaitEvent(caller_stream, enc.archive_ready, 0);
+            if (error != cudaSuccess) return fail(status(error));
+        } else if (used > 1 && !device.last) {
+            // The next queue waits only before packing. Its earlier kernels
+            // can overlap this batch, and the wait captures this generation.
+            const auto error = cudaEventRecord(enc.archive_ready, enc.stream);
+            if (error != cudaSuccess) return fail(status(error));
+            previous = enc.archive_ready;
+        }
+        offset += bytes;
+        index = (index + 1 == used) ? 0 : index + 1;
+    } while (offset < size);
+    return FG_OK;
+}
+
+fg_status fg::gpu_synchronize(GpuEncoder *encoder) {
+    if (!encoder) return FG_INVALID_ARGUMENT;
+    const auto err = cudaSetDevice(encoder->device);
+    return status(err == cudaSuccess ? cudaStreamSynchronize(encoder->stream) : err);
+}
+#endif
+
+#ifdef FG_CUDA_DEVICE_API
+struct fg_cuda_encoder {
+    static constexpr unsigned max_queues = 3;
+    GpuEncoder *queues[max_queues]{};
+    unsigned count = 0;
+};
+
+fg_status fg_cuda_encoder_create(fg_cuda_encoder **encoder, fg_preset preset,
+                                 int device, unsigned queues) {
+    if (!encoder) return FG_INVALID_ARGUMENT;
+    *encoder = nullptr;
+    if (!queues || queues > fg_cuda_encoder::max_queues || device < -1) return FG_INVALID_ARGUMENT;
+    int previous = 0;
+    auto err = cudaGetDevice(&previous);
+    if (err != cudaSuccess) return status(err);
+    auto *const ctx = new (std::nothrow) fg_cuda_encoder;
+    if (!ctx) return FG_NO_MEMORY;
+    fg_status result = FG_OK;
+    for (; ctx->count < queues; ++ctx->count) {
+        result = gpu_create_device_encoder(&ctx->queues[ctx->count], preset, device);
+        if (result != FG_OK) break;
+    }
+    err = cudaSetDevice(previous);
+    if (result != FG_OK || err != cudaSuccess) {
+        fg_cuda_encoder_destroy(ctx);
+        return result != FG_OK ? result : status(err);
+    }
+    *encoder = ctx;
+    return FG_OK;
+}
+
+void fg_cuda_encoder_destroy(fg_cuda_encoder *encoder) {
+    if (!encoder) return;
+    for (unsigned i = 0; i < encoder->count; ++i) gpu_destroy(encoder->queues[i]);
+    delete encoder;
+}
+
+fg_status fg_cuda_compress(fg_cuda_encoder *encoder, const void *src, size_t size,
+                            void *dst, size_t capacity, size_t *written, cudaStream_t stream) {
+    if (!encoder) return FG_INVALID_ARGUMENT;
+    int device = 0;
+    const auto err = cudaGetDevice(&device);
+    if (err != cudaSuccess) return status(err);
+    if (device != encoder->queues[0]->device) return FG_INVALID_ARGUMENT;
+    auto result = gpu_compress_device(encoder->queues, encoder->count, static_cast<const byte *>(src),
+                                      size, static_cast<byte *>(dst), capacity, written, stream);
+    if (result != FG_OK || stream) return result;
+    const auto used = std::min<size_t>(encoder->count, size ? (size - 1) / batch + 1 : 1);
+    for (unsigned i = 0; i < used; ++i) {
+        const auto synced = gpu_synchronize(encoder->queues[i]);
+        if (result == FG_OK) result = synced;
+    }
+    return result;
+}
+#endif

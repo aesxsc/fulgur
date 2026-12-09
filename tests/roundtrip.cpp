@@ -6,6 +6,7 @@
 #include <limits>
 #include <random>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -18,10 +19,12 @@ struct IO {
     Bytes input, output;
     size_t offset = 0, writes = 0, fail_on_write = 0;
     size_t fail_on_read = 0, first_payload_after = 0;
+    std::thread::id caller = std::this_thread::get_id();
 };
 
 static fg_status read_some(void *ptr, void *dst, size_t capacity, size_t *count) {
     auto &io = *static_cast<IO *>(ptr);
+    CHECK(std::this_thread::get_id() == io.caller);
     if (io.fail_on_read && io.offset >= io.fail_on_read) return FG_IO_ERROR;
     *count = std::min({capacity, size_t(3001), io.input.size() - io.offset});
     if (*count) std::memcpy(dst, io.input.data() + io.offset, *count);
@@ -30,6 +33,7 @@ static fg_status read_some(void *ptr, void *dst, size_t capacity, size_t *count)
 }
 static fg_status write_some(void *ptr, const void *src, size_t size) {
     auto &io = *static_cast<IO *>(ptr);
+    CHECK(std::this_thread::get_id() == io.caller);
     if (++io.writes == io.fail_on_write) return FG_IO_ERROR;
     if (io.writes == 2) io.first_payload_after = io.offset;
     const auto *begin = static_cast<const uint8_t *>(src);
@@ -417,8 +421,10 @@ static void gpu() {
                     CHECK(fg_decompress_stream(read_some, write_some, &result) == FG_OK);
                     CHECK(result.output == input);
                 }
-                if (bytes > 20)
+                if (bytes > 20) {
                     CHECK(fg_compress(encoder, input.data(), n, packed.data(), bytes - 1, &restored) == FG_NO_SPACE);
+                    CHECK(restored == 0);
+                }
             }
         }
         if (preset == FG_BALANCED) {
@@ -442,6 +448,18 @@ static void gpu() {
             IO pipelined{Bytes(3 * stream_batch + 333), {}};
             for (size_t i = 0; i < pipelined.input.size(); ++i)
                 pipelined.input[i] = uint8_t(i % 29 + i / stream_batch);
+#ifdef FG_TEST_CUDA_V12
+            // Reuse the encoder with a partial fourth batch and compare ordered output.
+            Bytes queued(fg_compress_bound(pipelined.input.size()));
+            size_t queued_bytes = 0;
+            CHECK(fg_compress(encoder, pipelined.input.data(), pipelined.input.size(),
+                              queued.data(), queued.size(), &queued_bytes) == FG_OK);
+            Bytes repeated(queued_bytes);
+            size_t repeated_bytes = 0;
+            CHECK(fg_compress(encoder, pipelined.input.data(), pipelined.input.size(),
+                              repeated.data(), repeated.size(), &repeated_bytes) == FG_OK);
+            CHECK(queued_bytes == repeated_bytes && std::equal(repeated.begin(), repeated.end(), queued.begin()));
+#endif
             pipelined.fail_on_read = 3 * stream_batch;
             CHECK(fg_compress_stream_pipelined(encoder, read_some, write_some, &pipelined) == FG_IO_ERROR);
             pipelined.fail_on_read = pipelined.offset = pipelined.writes = 0;
@@ -585,6 +603,7 @@ static void v10_cpu_boundary() {
     std::mt19937 random(972112);
     for (size_t i = 0; i < input.size(); ++i) input[i] = uint8_t(i % 29 + i / batch);
     for (size_t i = batch; i < input.size(); ++i) input[i] = uint8_t((random() % 6 + i / 251) % 13);
+    Bytes reference;
     for (size_t length : {batch - 1, batch, batch + 1, multi_batch}) {
         Bytes archive(fg_compress_bound(length));
         size_t stored;
@@ -602,11 +621,16 @@ static void v10_cpu_boundary() {
         for (auto compress : {fg_compress_stream, fg_compress_stream_pipelined}) {
             IO stream{expected, {}};
             CHECK(compress(encoder, read_some, write_some, &stream) == FG_OK);
-            CHECK(stream.output == archive && stream.first_payload_after == std::min(length, batch));
+            CHECK(stream.output == archive);
+            const size_t ordinary = std::min(length, batch);
+            const size_t ahead = std::min(length, 2 * batch);
+            CHECK(stream.first_payload_after == ordinary ||
+                  (compress == fg_compress_stream_pipelined && stream.first_payload_after == ahead));
         }
         IO restored{archive, {}};
         CHECK(fg_decompress_stream(read_some, write_some, &restored) == FG_OK);
         CHECK(restored.output == expected);
+        if (length == multi_batch) reference = std::move(archive);
     }
     IO broken{std::move(input), {}};
     broken.fail_on_read = batch;
@@ -614,6 +638,20 @@ static void v10_cpu_boundary() {
     CHECK(broken.writes == 2 && broken.output.size() > 8 && broken.output[4] == 10);
     IO truncated{std::move(broken.output), {}};
     CHECK(fg_decompress_stream(read_some, write_some, &truncated) == FG_BAD_DATA);
+
+    IO failed_read{std::move(broken.input), {}};
+    failed_read.fail_on_read = batch;
+    CHECK(fg_compress_stream_pipelined(encoder, read_some, write_some, &failed_read) == FG_IO_ERROR);
+    CHECK(failed_read.writes == 1 && failed_read.output.size() == 8);
+
+    IO failed_write{std::move(failed_read.input), {}};
+    failed_write.fail_on_write = 2;
+    CHECK(fg_compress_stream_pipelined(encoder, read_some, write_some, &failed_write) == FG_IO_ERROR);
+    CHECK(failed_write.writes == 2 && failed_write.offset == 2 * batch);
+
+    IO retry{std::move(failed_write.input), {}};
+    CHECK(fg_compress_stream_pipelined(encoder, read_some, write_some, &retry) == FG_OK);
+    CHECK(retry.output == reference);
     fg_encoder_destroy(encoder);
 }
 

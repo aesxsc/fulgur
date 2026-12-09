@@ -1,6 +1,9 @@
 #pragma once
 #include "internal.h"
 #include <algorithm>
+#if defined(__x86_64__) || defined(_M_X64)
+#include <emmintrin.h>
+#endif
 
 namespace fg {
 inline unsigned adler32(const byte *src, size_t size) {
@@ -8,6 +11,33 @@ inline unsigned adler32(const byte *src, size_t size) {
     while (size) {
         unsigned count = unsigned(std::min<size_t>(size, 5552));
         size -= count;
+#if defined(__x86_64__) || defined(_M_X64)
+        if (count >= 64) {
+            const auto zero = _mm_setzero_si128();
+            const auto low_weights = _mm_setr_epi16(16, 15, 14, 13, 12, 11, 10, 9);
+            const auto high_weights = _mm_setr_epi16(8, 7, 6, 5, 4, 3, 2, 1);
+            auto sums = zero, prefixes = zero, weighted = zero;
+            const unsigned vector_bytes = count & ~15u;
+            for (unsigned offset = 0; offset < vector_bytes; offset += 16) {
+                const auto bytes = _mm_loadu_si128(reinterpret_cast<const __m128i *>(src + offset));
+                prefixes = _mm_add_epi32(prefixes, sums);
+                sums = _mm_add_epi32(sums, _mm_sad_epu8(bytes, zero));
+                const auto low = _mm_madd_epi16(_mm_unpacklo_epi8(bytes, zero), low_weights);
+                const auto high = _mm_madd_epi16(_mm_unpackhi_epi8(bytes, zero), high_weights);
+                weighted = _mm_add_epi32(weighted, _mm_add_epi32(low, high));
+            }
+            const auto sum_lanes = [](__m128i values) {
+                values = _mm_add_epi32(values, _mm_srli_si128(values, 8));
+                return unsigned(_mm_cvtsi128_si32(_mm_add_epi32(values, _mm_srli_si128(values, 4))));
+            };
+            // Each prior block sum contributes once for all sixteen bytes
+            // in the next block. Add the weighted positions within blocks.
+            b += vector_bytes * a + 16u * sum_lanes(prefixes) + sum_lanes(weighted);
+            a += sum_lanes(sums);
+            src += vector_bytes;
+            count -= vector_bytes;
+        }
+#endif
         for (; count >= 4; count -= 4, src += 4) {
             b += 4 * a + 4 * src[0] + 3 * src[1] + 2 * src[2] + src[3];
             a += src[0] + src[1] + src[2] + src[3];

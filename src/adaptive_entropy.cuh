@@ -90,7 +90,6 @@ struct SppeSBInfo {
 };
 #endif
 
-// Workspace carved out of enc.positions[0] (size >= 4 * enc.tiles * max_tile >= 64 KiB).
 struct FastWorkspace {
     BatchProbeStats *stats;
     unsigned *tile_m8;
@@ -123,14 +122,15 @@ struct FastWorkspace {
     unsigned *sppe_adler_b;          // [num_sb * 8]
 #endif
     size_t zero_bytes;
+    size_t bytes;
 };
 
 static inline FastWorkspace make_workspace(unsigned *base, unsigned num_sb) {
     auto *bytes = reinterpret_cast<byte *>(base);
+    size_t used = 0;
     auto alloc = [&](size_t sz) -> void * {
-        sz = (sz + 15u) & ~size_t(15u);
-        void *p = bytes;
-        bytes += sz;
+        void *p = bytes ? bytes + used : nullptr;
+        used += (sz + 15u) & ~size_t(15u);
         return p;
     };
     FastWorkspace ws{};
@@ -143,7 +143,7 @@ static inline FastWorkspace make_workspace(unsigned *base, unsigned num_sb) {
 #ifdef FG_STRUCTURED_ENTROPY
     ws.sppe_flags = static_cast<unsigned *>(alloc(2u * sizeof(unsigned)));
 #endif
-    ws.zero_bytes = size_t(bytes - reinterpret_cast<byte *>(base));
+    ws.zero_bytes = used;
     ws.sb_info = static_cast<FastSBInfo *>(alloc(max_sbs * sizeof(FastSBInfo)));
     ws.rec_desc = static_cast<FastRecordDesc *>(alloc(max_tiles_per_batch * sizeof(FastRecordDesc)));
     ws.sb_freq = static_cast<uint16_t *>(alloc(size_t(num_sb) * 4u * 256u * sizeof(uint16_t)));
@@ -165,6 +165,7 @@ static inline FastWorkspace make_workspace(unsigned *base, unsigned num_sb) {
     ws.sppe_adler_a = static_cast<unsigned *>(alloc(size_t(num_sb) * sppe_max_streams * sizeof(unsigned)));
     ws.sppe_adler_b = static_cast<unsigned *>(alloc(size_t(num_sb) * sppe_max_streams * sizeof(unsigned)));
 #endif
+    ws.bytes = used;
     return ws;
 }
 
@@ -767,7 +768,12 @@ __global__ void decide_batch_route_final(unsigned size, BatchProbeStats *stats,
 }
 
 // Single-kernel verbatim superblock packer for route_verbatim (fused coalesced copy + Adler-32).
-__global__ void pack_verbatim_sb(const byte *input, unsigned size, byte *packed) {
+template<bool device_output>
+__global__ void pack_verbatim_sb(const byte *input, unsigned size, byte *packed,
+                                const size_t *archive_cursor) {
+    if constexpr (device_output) {
+        if (archive_cursor) packed += *archive_cursor;
+    }
     const unsigned sb = blockIdx.x;
     const unsigned sb_start_off = sb * superblock_size;
     if (sb_start_off >= size) return;
@@ -780,11 +786,13 @@ __global__ void pack_verbatim_sb(const byte *input, unsigned size, byte *packed)
     const unsigned words = sb_raw >> 2;
     const auto *const src32 = reinterpret_cast<const unsigned *>(src);
     auto *const dst32 = reinterpret_cast<unsigned *>(body_dst);
+    const bool aligned = !device_output || (reinterpret_cast<uintptr_t>(body_dst) & 3u) == 0u;
     unsigned my_a = 0u;
     unsigned long long my_b = 0ull;
     for (unsigned w = tid; w < words; w += 256u) {
         const unsigned val = src32[w];
-        dst32[w] = val;
+        if (aligned) dst32[w] = val;
+        else put32(body_dst + (w << 2), val);
         const unsigned b0 = val & 255u;
         const unsigned b1 = (val >> 8) & 255u;
         const unsigned b2 = (val >> 16) & 255u;
@@ -2219,19 +2227,24 @@ __global__ void entropy_hot_local(const byte *scratch, unsigned *records,
 
 #ifdef FG_PARALLEL_DIRECT_RANS
 
+template<bool device_output>
 __global__ void pack_fast_parallel(const byte *input, unsigned size, unsigned num_tiles,
                                    const byte *scratch, const byte *entropy,
                                    const byte *stage_base, const FastSBInfo *sb_info,
                                    const unsigned *group_words, const unsigned *group_dst_off,
                                    const unsigned *group_states, const unsigned *sb_adler,
                                    const unsigned *records, const unsigned *offsets,
-                                   const FastRecordDesc *rec_desc, byte *packed
+                                   const FastRecordDesc *rec_desc, byte *packed,
+                                   const size_t *archive_cursor
 #ifdef FG_STRUCTURED_ENTROPY
                                    , const byte *sppe_stage, const SppeSBInfo *sppe_info,
                                    const unsigned *sppe_stream_bytes,
                                    const unsigned *sppe_stream_dst_off
 #endif
                                    ) {
+    if constexpr (device_output) {
+        if (archive_cursor) packed += *archive_cursor;
+    }
     const unsigned tile = blockIdx.x;
     if (tile >= num_tiles) return;
     const unsigned sb = tile / superblock_tiles;
@@ -2402,9 +2415,14 @@ __global__ void pack_fast_parallel(const byte *input, unsigned size, unsigned nu
 
 #else
 
+template<bool device_output>
 __global__ void pack_fast(const byte *input, const byte *scratch, const byte *entropy,
                           const unsigned *records, const unsigned *offsets,
-                          const FastRecordDesc *rec_desc, byte *packed) {
+                          const FastRecordDesc *rec_desc, byte *packed,
+                          const size_t *archive_cursor) {
+    if constexpr (device_output) {
+        if (archive_cursor) packed += *archive_cursor;
+    }
     const unsigned idx = blockIdx.x;
     const FastRecordDesc desc = rec_desc[idx];
     if (desc.raw_len == 0u) return;

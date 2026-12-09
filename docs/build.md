@@ -66,6 +66,14 @@ Set `-DFULGUR_CUDA_V12=ON` in a CUDA build to enable the experimental v12
 encoder for the High preset. The CPU decoder reads v12 archives without a GPU
 or CUDA runtime. Standard release builds use v7 for CUDA High.
 
+Set `-DFULGUR_CUDA_DEVICE_API=ON` in a CUDA build to enable the experimental
+device-buffer SDK. Install the development files and include `fulgur_cuda.h`
+from a C or C++ CUDA application linked to `Fulgur::fulgur`. The SDK accepts
+device input, writes complete FULG archives into a caller-provided device
+buffer, and can order work on the caller's CUDA stream. The header describes
+buffer alignment, ownership and completion. The ordinary `fulgur.h` API
+remains available in both software and CUDA builds.
+
 ## Windows packages
 
 Use x64 Visual Studio 2022 Developer PowerShell, PowerShell 7, CMake and Ninja.
@@ -168,13 +176,16 @@ library, system libarchive and CMake SDK installation.
 ## Decoder checks
 
 ```sh
-cmake -S . -B build/fuzz -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DFULGUR_ARCHIVE=OFF -DFULGUR_FUZZ=ON
-cmake --build build/fuzz --target fg_decode_fuzz
+cmake -S . -B build/fuzz -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+  -DFULGUR_ARCHIVE=OFF -DFULGUR_CPU_V10=ON -DFULGUR_FUZZ=ON
+cmake --build build/fuzz --target fulgur fg_decode_fuzz
+python3 tests/fuzz_corpus.py build/fuzz/fulgur corpus
+export UBSAN_OPTIONS=halt_on_error=1
 build/fuzz/fg_decode_fuzz corpus -max_total_time=120
 ```
 
-Seed the fuzzer with small valid archives from each supported preset and with
-truncated variants. The target exercises both buffer and stream decoding with
-AddressSanitizer and UndefinedBehaviorSanitizer. Use a CPU-only encoder to
-seed FULG and an FBW-enabled CUDA build to seed FBW. Both formats decode on the
-CPU.
+The seed generator verifies a v7 Fast archive and a v10 High archive
+before writing them to `corpus`. The target exercises both buffer and
+stream decoding with AddressSanitizer and UndefinedBehaviorSanitizer.
+Add small archives from a CUDA v12 or FBW-enabled build to cover those
+formats on the CPU.

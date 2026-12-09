@@ -42,6 +42,14 @@ $name = "Fulgur-$packageVersion-windows-x64-$flavor"
 $generators = @('ZIP')
 if ($Installer) { $generators += 'NSIS64' }
 foreach ($generator in $generators) {
-    cpack --config $config -G $generator -B $outputDir `
-        -D "CPACK_INSTALL_CMAKE_PROJECTS=$buildDir;Fulgur;Runtime;/" -D "CPACK_PACKAGE_FILE_NAME=$name"
+    try {
+        cpack --config $config -C Release -G $generator -B $outputDir `
+            -D "CPACK_INSTALL_CMAKE_PROJECTS=$buildDir;Fulgur;Runtime;/" -D "CPACK_PACKAGE_FILE_NAME=$name"
+    } catch {
+        if ($generator -eq 'NSIS64') {
+            $logPattern = Join-Path $outputDir '_CPack_Packages/*/NSIS64/NSISOutput.log'
+            Get-Content -Path $logPattern -Tail 80 -ErrorAction SilentlyContinue | Write-Host
+        }
+        throw
+    }
 }

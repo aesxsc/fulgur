@@ -7,7 +7,7 @@ from pathlib import Path
 import shutil
 import tempfile
 
-from run import ROOT, run, same_bytes
+from run import ROOT, resolve_zstd, run, same_bytes
 from scratch import verify_stdout
 from stream_compare import sha256
 
@@ -18,19 +18,28 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--corpus", choices=["dev", "real-dev", "real-extended", "real-specialized"],
                         default="dev")
+    parser.add_argument("--data-root", type=Path, default=ROOT / "data",
+                        help="read the corpus from a subdirectory of this directory")
+    parser.add_argument("--scratch-root", type=Path,
+                        help="stage working inputs and outputs here (defaults to the data root)")
+    parser.add_argument("--zstd", type=Path, help="Zstandard CLI (Windows release or Linux PATH by default)")
     parser.add_argument("--decoder", type=Path, help="verify Fulgur with this CPU-only executable")
     parser.add_argument("--restore-file", action="store_true",
                         help="measure a batch file-to-file decode and compare the restored files")
     args = parser.parse_args()
+    data_root = args.data_root.resolve()
+    scratch = args.scratch_root.resolve() if args.scratch_root else data_root
+    zstd = resolve_zstd(args.zstd)
+    if not zstd.is_file():
+        parser.error(f"Zstandard CLI not found at {zstd}. Supply --zstd PATH.")
     manifest = ROOT / "bench" / f"{args.corpus}-manifest.json"
     rows = json.loads(manifest.read_bytes())
-    sources = [ROOT / "data" / args.corpus / row["name"] for row in rows]
+    sources = [data_root / args.corpus / row["name"] for row in rows]
     for path, row in zip(sources, rows):
         if sha256(path) != row["sha256"]:
             raise RuntimeError(f"Corpus hash mismatch: {path.name}")
 
     fulgur = args.fulgur.resolve()
-    zstd = ROOT / "tools/zstd/zstd-v1.6.0-win64/zstd.exe"
     settings = {
         "high": (fulgur, ["-q", "-l", "high"], ".fg"),
         "zstd3-auto": (zstd, ["-q", "-3", "--check", "-T0"], ".zst"),
@@ -42,17 +51,20 @@ def main():
                   encode_boundary="batch-file-to-file",
                   decode_boundary="batch-file-to-file" if args.restore_file
                   else "independent-file-to-pipe-with-verification")
+    if args.scratch_root or args.data_root != ROOT / "data":
+        report["scratch_root"] = str(scratch)
     decoder = args.decoder.resolve() if args.decoder else fulgur
     report["configurations"]["high"]["decoder_sha256"] = sha256(decoder)
+    scratch.mkdir(parents=True, exist_ok=True)
     names = tuple(settings)
     for repeat in range(3):
         for name in names[repeat:] + names[:repeat]:
             binary, flags, suffix = settings[name]
-            with tempfile.TemporaryDirectory(dir=ROOT / "data") as temporary:
+            with tempfile.TemporaryDirectory(dir=scratch) as temporary:
                 work = [Path(temporary) / p.name for p in sources]
                 for source, path in zip(sources, work):
                     try:
-                        os.link(source, path)
+                        os.link(source.resolve(), path)
                     except OSError:
                         shutil.copyfile(source, path)
                 encode, _ = run([binary, *flags, "--", *work])

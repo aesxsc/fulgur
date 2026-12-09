@@ -98,6 +98,14 @@ Record executable SHA-256, clock, driver, operating-system and toolchain version
 
 `batch_compare.py` measures a separate CLI workload. Each timed process handles all development inputs and writes one archive per input. It checks the manifest hashes before the suite, rotates Fulgur high, Zstandard 3 `-T0` and `-T32` across three repetitions, and verifies every restored file. The reported throughput divides total input bytes by the time of each complete process. Batch results amortize initialization and are reported separately from fresh process per file results.
 
+The batch harness uses the unpacked Zstandard release on Windows and
+`zstd` on PATH on Linux. Use `--zstd PATH` to pin a comparison binary.
+Pass `--data-root` for the directory containing the corpus and
+`--scratch-root` for the working inputs and outputs. Scratch defaults to
+the data root. The harness hardlinks inputs into scratch when possible
+and copies them before timing if linking fails. Record the scratch
+medium and use the same location for every codec and repeat.
+
 The `bwt-hybrid` suite rotates the experimental GPU hybrid with the two full-CPU LZMA2 configurations. Supply the GPU file encoder and the separately built CPU decoder using `--bwt-encoder` and `--bwt-decoder`. The suite records both executable hashes and verifies each decoded file. The same cache-warm, process-cold boundary and complete archive sizes apply. Run `report.py` with the combined result file to see category and per-file outcomes.
 
 ## Warm and device measurement

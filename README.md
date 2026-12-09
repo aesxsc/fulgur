@@ -8,8 +8,8 @@ archive formats. Decoding runs on the CPU.
 
 - Linux x86-64. Extract the runtime archive and run `bin/fulgur` from the
   extracted directory.
-- Windows x64. Run the installer or extract the portable ZIP and run
-  `bin\fulgur.exe`.
+- Windows x64. Run the installer, then open a new terminal and run `fulgur`.
+  For a portable installation, extract the ZIP and run `bin\fulgur.exe`.
 
 Choose the CUDA package to use a supported NVIDIA GPU with a compatible
 driver. The CPU package works without a GPU or graphics driver. Both can

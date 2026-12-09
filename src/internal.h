@@ -2,6 +2,9 @@
 #include "fulgur.h"
 
 struct GpuEncoder;
+#if defined(FG_BENCHMARK) || defined(FG_CUDA_DEVICE_API)
+struct CUstream_st;
+#endif
 
 namespace fg {
 using byte = uint8_t;
@@ -109,6 +112,9 @@ struct recent_distances {
 #ifdef FG_CUDA
 fg_status gpu_create(GpuEncoder **encoder, fg_preset preset, int device);
 fg_status gpu_create_peer(GpuEncoder **peer, const GpuEncoder &encoder);
+#ifdef FG_RESIDENT_SHARED_RANS
+GpuEncoder *gpu_create_buffer_peer(GpuEncoder &encoder);
+#endif
 byte *gpu_allocate_upload_slab(const GpuEncoder &encoder, size_t bytes);
 void gpu_free_upload_slab(byte *buffer);
 void gpu_destroy(GpuEncoder *encoder);
@@ -135,6 +141,24 @@ struct gpu_metrics {
 };
 fg_status gpu_measure_context(GpuEncoder *encoder, gpu_metrics *metrics);
 fg_status gpu_measure(fg_encoder *encoder, gpu_metrics *metrics);
+#endif
+#if defined(FG_BENCHMARK) || defined(FG_CUDA_DEVICE_API)
+fg_status gpu_create_device_encoder(GpuEncoder **encoder, fg_preset preset, int device);
+// Enqueue one complete archive across matching device contexts. Input (16-byte aligned),
+// archive (4-byte aligned) and written (size_t aligned) are disjoint device allocations.
+// With a caller stream on the same device, input is ready after its preceding work
+// and the archive and size are available to subsequent work on that stream.
+// Without a caller stream, input must be ready before calling and the caller must
+// synchronize all queues for completion. Use the queues exclusively until completion.
+// High may read route metadata back during submission. Capacity must cover
+// fg_compress_bound(size).
+fg_status gpu_compress_device(GpuEncoder *const *queues, unsigned count,
+                              const byte *input, size_t size,
+                              byte *archive, size_t capacity, size_t *written,
+                              CUstream_st *caller_stream = nullptr);
+fg_status gpu_synchronize(GpuEncoder *encoder);
+#endif
+#ifdef FG_BENCHMARK
 struct literal_observer {
     void *user;
     void (*observe)(void *, const byte *, unsigned, unsigned, unsigned);

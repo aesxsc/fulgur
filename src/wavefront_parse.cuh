@@ -37,9 +37,9 @@ __device__ __forceinline__ recent_distances compose_recent(recent_distances a, r
     return a;
 }
 
-// Shared sub-allocations inside enc.keys[0] (size >= count * 16384 uint32s).
-// Layout uses 9090 uint32s per tile (55.5% of keys[0]), zero extra VRAM.
 struct WavefrontScratch {
+    static constexpr unsigned trace_words_offset = 898u;
+    static constexpr unsigned words_per_tile = trace_words_offset + 32u * 128u * 2u;
     unsigned *literal_prices;
     unsigned *tile_seg_mask;
     unsigned *tile_greedy;
@@ -61,7 +61,7 @@ struct WavefrontScratch {
         s.seg_r2         = base + count * 834u;
         s.seg_r3         = base + count * 866u;
         // 898 is even, so base + count * 898 is 8-byte aligned for uint2.
-        s.seg_trace      = reinterpret_cast<uint2 *>(base + count * 898u);
+        s.seg_trace      = reinterpret_cast<uint2 *>(base + count * trace_words_offset);
         return s;
     }
 };

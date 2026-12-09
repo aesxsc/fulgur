@@ -47,13 +47,21 @@ def lzma2_flags(threads):
             "-mtm=off", "-mtc=off", "-mta=off", "-bb0", "-y"]
 
 
+def resolve_zstd(override):
+    if override is not None:
+        return override.resolve()
+    if os.name == "nt":
+        return (ROOT / "tools/zstd/zstd-v1.6.0-win64/zstd.exe").resolve()
+    return Path(shutil.which("zstd") or "zstd").resolve()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
     parser.add_argument("--suite", choices=["cpu", "fulgur", "secondary", "block-sort", "bwt-hybrid"], required=True)
     parser.add_argument("--fulgur", type=Path,
                         default=ROOT / "build" / ("Release/" + CLI_NAME if os.name == "nt" else CLI_NAME))
-    parser.add_argument("--zstd", type=Path, help="Zstandard CLI (defaults to the native release or PATH)")
+    parser.add_argument("--zstd", type=Path, help="Zstandard CLI (Windows release or Linux PATH by default)")
     parser.add_argument("--seven-zip", type=Path, help="7-Zip CLI (defaults to the native release or PATH)")
     parser.add_argument("--fulgur-decoder", type=Path,
                         help="verify the Fulgur suite with a separate CPU-only CLI")
@@ -112,12 +120,10 @@ def main():
         if args.suite in ("block-sort", "bwt-hybrid"):
             parser.error("--stream-verify requires a suite whose decoders support stdout")
     if os.name == "nt":
-        default_zstd = ROOT / "tools/zstd/zstd-v1.6.0-win64/zstd.exe"
         default_zip7 = ROOT / "tools/7zip/x64/7za.exe"
     else:
-        default_zstd = Path(shutil.which("zstd") or "zstd")
         default_zip7 = Path(shutil.which("7z") or shutil.which("7zz") or "7z")
-    zstd = (args.zstd or default_zstd).resolve()
+    zstd = resolve_zstd(args.zstd)
     zip7 = (args.seven_zip or default_zip7).resolve()
     lz4 = None
     libdeflate = None
