@@ -68,18 +68,15 @@ public:
     bool pop(const Model &model, unsigned &symbol) {
         if (state_ < ans_lower || state_ >= 256u * ans_lower) return false;
         const unsigned slot = state_ & ((1u << Bits) - 1u);
-        for (unsigned i = 0; i < model.size(); ++i) {
-            const auto range = model[i];
-            if (slot < range.start || slot - range.start >= range.frequency) continue;
-            state_ = range.frequency * (state_ >> Bits) + slot - range.start;
-            while (state_ < ans_lower) {
-                if (next_ == end_) return false;
-                state_ = (state_ << 8u) | *next_++;
-            }
-            symbol = i;
-            return true;
+        symbol = model.symbols[slot];
+        if (symbol >= model.ranges.size()) return false;
+        const auto range = model.ranges[symbol];
+        state_ = range.frequency * (state_ >> Bits) + slot - range.start;
+        while (state_ < ans_lower) {
+            if (next_ == end_) return false;
+            state_ = (state_ << 8u) | *next_++;
         }
-        return false;
+        return true;
     }
 
     bool finished() const { return state_ == ans_lower && next_ == end_; }
@@ -140,21 +137,34 @@ struct Model : std::array<Range, Size> {
             sum += freq[i];
         }
     }
+};
+
+template<unsigned Bits, size_t Size>
+struct DecodeModel {
+    static constexpr unsigned scale = 1u << Bits;
+    std::array<Range, Size> ranges;
+    std::array<byte, scale> symbols;
 
     bool read(Cursor &cursor) {
         const byte *bitmap = cursor.take(Size / 8u);
         if (!bitmap) return false;
-        constexpr unsigned scale = 1u << Bits;
         unsigned sum = 0;
         for (size_t i = 0; i < Size; ++i) {
             if (!(bitmap[i / 8u] & (1u << (i % 8u)))) continue;
             unsigned freq;
             if (!cursor.read(freq) || !freq || freq > scale - sum) return false;
-            (*this)[i] = {sum, freq};
+            ranges[i] = {sum, freq};
+            std::fill_n(symbols.data() + sum, freq, byte(i));
             sum += freq;
         }
+        if (!sum) symbols.fill(byte(Size));
         return !sum || sum == scale;
     }
+};
+
+struct DecodeGroup {
+    DecodeModel<ans_bits, 64> control[3];
+    DecodeModel<8, 16> high[16], low[16];
 };
 
 // Encoder view of one record. The caller owns the bytes; the group model is
@@ -208,7 +218,7 @@ inline bool read_lane(Reader<Bits> &lane, Cursor &cursor) {
     return true;
 }
 
-inline bool decode_tile(const Group &models, Reader<ans_bits> controls[2],
+inline bool decode_tile(const DecodeGroup &models, Reader<ans_bits> controls[2],
                         Reader<8> literals[2], const byte *side, unsigned side_bits,
                         byte *dst, unsigned history, unsigned start, unsigned raw) {
     unsigned field = 0, side_pos = 0;
@@ -283,7 +293,7 @@ inline bool decode(const byte *src, unsigned packed, byte *dst, unsigned raw,
     }
     if (total != raw) return false;
 
-    Group models;
+    DecodeGroup models;
     for (auto &model : models.control)
         if (!model.read(cursor)) return false;
     for (unsigned i = 0; i < 16; ++i)

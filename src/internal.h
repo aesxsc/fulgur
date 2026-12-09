@@ -51,6 +51,15 @@ constexpr unsigned sppe_max_period = 256;
 constexpr unsigned sppe_max_models = 7;
 constexpr unsigned sppe_max_code_bits = 11;
 constexpr unsigned sppe_lut_size = 1u << sppe_max_code_bits;
+
+inline unsigned reverse_code_bits(unsigned code, unsigned length) {
+    unsigned reversed = 0;
+    for (unsigned i = 0; i < length; ++i) {
+        reversed = (reversed << 1) | (code & 1u);
+        code >>= 1;
+    }
+    return reversed;
+}
 constexpr unsigned sppe_max_streams = 8;
 constexpr unsigned ans12_bits = 12;
 constexpr unsigned ans12_scale = 1u << ans12_bits;

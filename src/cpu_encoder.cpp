@@ -401,11 +401,12 @@ void cpu_destroy(CpuEncoder *encoder) {
 }
 
 fg_status cpu_compress(CpuEncoder *encoder, const byte *src, unsigned size, byte *dst,
-                       size_t capacity, unsigned *written, bool use_v10) {
+                       size_t capacity, unsigned *written, bool use_v10, bool reset_history) {
 #ifdef FG_CPU_V10
-    if (use_v10) return cpu_compress_v10(src, size, dst, capacity, written);
+    if (use_v10) return cpu_compress_v10(src, size, dst, capacity, written, reset_history);
 #else
     (void)use_v10;
+    (void)reset_history;
 #endif
     *written = 0;
     if (!size) return FG_OK;

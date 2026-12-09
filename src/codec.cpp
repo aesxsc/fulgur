@@ -829,15 +829,6 @@ struct SppeBitReader {
     }
 };
 
-static unsigned bitrev_n(unsigned code, unsigned len) {
-    unsigned r = 0u;
-    for (unsigned i = 0u; i < len; ++i) {
-        r = (r << 1) | (code & 1u);
-        code >>= 1;
-    }
-    return r;
-}
-
 static bool decode_structured_entropy(const byte *src, unsigned packed, byte *dst, unsigned raw) {
     if (packed < 2u) return false;
     const byte mode = src[0];
@@ -975,7 +966,7 @@ static bool decode_structured_entropy(const byte *src, unsigned packed, byte *ds
         for (unsigned s = 0u; s < 256u; ++s) {
             const unsigned l = lens[s];
             if (!l) continue;
-            const unsigned rev = bitrev_n(next_code[l]++, l);
+            const unsigned rev = reverse_code_bits(next_code[l]++, l);
             const uint16_t entry = uint16_t((l << 8) | s);
             const unsigned step = 1u << l;
             for (unsigned slot = rev; slot < sppe_lut_size; slot += step)
@@ -1497,7 +1488,7 @@ fg_status fg_compress(fg_encoder *encoder, const void *src, size_t size,
     const bool fbw = encoder->preset == FG_MAX_RATIO;
     const auto *header = fbw ? fbw_magic :
         fulg_encoding_magic(encoder->preset, fg_encoder_backend(encoder) == FG_BACKEND_CUDA);
-    const bool use_v10 = cpu_v10_enabled(encoder) && size <= batch;
+    const bool use_v10 = cpu_v10_enabled(encoder);
     if (use_v10) header = magic_v10;
     const size_t header_size = fbw ? sizeof(fbw_magic) : sizeof(magic);
     const size_t end_size = fbw ? 4 : record;
@@ -1513,7 +1504,8 @@ fg_status fg_compress(fg_encoder *encoder, const void *src, size_t size,
         const size_t available = capacity - end_size - offset;
         auto status = FG_UNSUPPORTED;
         if (encoder->cpu)
-            status = cpu_compress(encoder->cpu, input, chunk, output + offset, available, &count, use_v10);
+            status = cpu_compress(encoder->cpu, input, chunk, output + offset, available, &count,
+                                  use_v10, offset != header_size);
 #ifdef FG_CUDA
         else
             status = gpu_compress(encoder->gpu, input, chunk, output + offset, available, &count);
@@ -1809,42 +1801,24 @@ static fg_status compress_stream(fg_encoder *encoder, fg_read_fn reader,
     const size_t capacity = fg_compress_bound(batch);
     std::unique_ptr<byte[]> output(new (std::nothrow) byte[capacity]);
     if (!input || !output) return FG_NO_MEMORY;
-    const byte *header = fbw ? fbw_magic : magic;
-    fg_status status;
-    size_t size = 0, prefetched = 0;
-    byte after_batch = 0;
-    bool use_v10 = false;
-    if (cpu_v10_enabled(encoder)) {
-        // Select a single stream version before writing the header. Only an
-        // exact full first batch needs an extra byte to distinguish EOF.
-        status = fill(reader, user, input.get(), batch, size);
-        if (status != FG_OK) return status;
-        if (size == batch) {
-            status = fill(reader, user, &after_batch, 1, prefetched);
-            if (status != FG_OK) return status;
-        }
-        use_v10 = prefetched == 0;
-        if (use_v10) header = magic_v10;
-    }
-    status = writer(user, header, fbw ? sizeof(fbw_magic) : sizeof(magic));
+    const bool use_v10 = cpu_v10_enabled(encoder);
+    const byte *header = fbw ? fbw_magic : (use_v10 ? magic_v10 : magic);
+    auto status = writer(user, header, fbw ? sizeof(fbw_magic) : sizeof(magic));
     if (status != FG_OK) return status;
-    if (!size && !use_v10) {
+    bool reset_history = false;
+    for (;;) {
+        size_t size = 0;
         status = fill(reader, user, input.get(), batch, size);
         if (status != FG_OK) return status;
-    }
-    while (size) {
+        if (!size) break;
         unsigned packed = 0;
         status = cpu_compress(encoder->cpu, input.get(), unsigned(size), output.get(), capacity,
-                              &packed, use_v10);
+                              &packed, use_v10, reset_history);
         if (status != FG_OK) return status;
         status = writer(user, output.get(), packed);
         if (status != FG_OK) return status;
-        if (size < batch || use_v10) break;
-        if (prefetched) input[0] = after_batch;
-        status = fill(reader, user, input.get() + prefetched, batch - prefetched, size);
-        if (status != FG_OK) return status;
-        size += prefetched;
-        prefetched = 0;
+        if (size < batch) break;
+        reset_history = true;
     }
     return writer(user, end, fbw ? 4 : record);
 }

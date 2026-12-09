@@ -29,11 +29,11 @@ library, call `find_package(Fulgur CONFIG REQUIRED)` and link
 `Fulgur::fulgur`. Pass the installation prefix in `CMAKE_PREFIX_PATH`.
 Static CUDA consumers also need a compatible CUDA Toolkit at link time.
 
-Set `-DFULGUR_CPU_V10=ON` to enable the experimental software High writer
-for inputs up to 8 MiB. It works without CUDA and covers the buffer and
-streaming C APIs, regular files, pipes, and the compressed tar/PAX
-stream inside directory archives. Longer software High inputs use v7 for
-the whole stream. Both decoders accept v10 with either build setting.
+Set `-DFULGUR_CPU_V10=ON` to enable the experimental software High writer.
+It works without CUDA and encodes in batches of up to 8 MiB. It covers
+the buffer and streaming C APIs, regular files, pipes, and the compressed
+tar/PAX stream inside directory archives. Both decoders accept v10 with
+either build setting.
 Default software builds write v7 for Fast, Balanced and High.
 
 ## CUDA build

@@ -580,33 +580,79 @@ static void v10_cpu_boundary() {
     constexpr size_t batch = 8u << 20;
     fg_encoder *encoder = nullptr;
     CHECK(fg_encoder_create_with_backend(&encoder, FG_HIGH, FG_BACKEND_CPU, -1) == FG_OK);
-    Bytes input(batch + 1);
+    const size_t multi_batch = 2 * batch + 32768;
+    Bytes input(multi_batch);
+    std::mt19937 random(972112);
     for (size_t i = 0; i < input.size(); ++i) input[i] = uint8_t(i % 29 + i / batch);
-    for (size_t length : {batch - 1, batch, batch + 1}) {
+    for (size_t i = batch; i < input.size(); ++i) input[i] = uint8_t((random() % 6 + i / 251) % 13);
+    for (size_t length : {batch - 1, batch, batch + 1, multi_batch}) {
         Bytes archive(fg_compress_bound(length));
         size_t stored;
         CHECK(fg_compress(encoder, input.data(), length, archive.data(), archive.size(), &stored) == FG_OK);
         archive.resize(stored);
-        CHECK(archive[4] == (length > batch ? 7 : 10));
+        CHECK(archive[4] == 10);
         Bytes tight(stored);
         CHECK(fg_compress(encoder, input.data(), length, tight.data(), tight.size(), &stored) == FG_OK);
         CHECK(stored == archive.size() && tight == archive);
 
         const Bytes expected(input.begin(), input.begin() + length);
+        Bytes decoded(length);
+        CHECK(fg_decompress(archive.data(), archive.size(), decoded.data(), length, &stored) == FG_OK);
+        CHECK(stored == length && decoded == expected);
         for (auto compress : {fg_compress_stream, fg_compress_stream_pipelined}) {
             IO stream{expected, {}};
             CHECK(compress(encoder, read_some, write_some, &stream) == FG_OK);
-            CHECK(stream.output == archive && stream.first_payload_after == length);
+            CHECK(stream.output == archive && stream.first_payload_after == std::min(length, batch));
         }
         IO restored{archive, {}};
         CHECK(fg_decompress_stream(read_some, write_some, &restored) == FG_OK);
         CHECK(restored.output == expected);
     }
-    input.pop_back();
     IO broken{std::move(input), {}};
     broken.fail_on_read = batch;
     CHECK(fg_compress_stream(encoder, read_some, write_some, &broken) == FG_IO_ERROR);
-    CHECK(broken.output.empty());
+    CHECK(broken.writes == 2 && broken.output.size() > 8 && broken.output[4] == 10);
+    IO truncated{std::move(broken.output), {}};
+    CHECK(fg_decompress_stream(read_some, write_some, &truncated) == FG_BAD_DATA);
+    fg_encoder_destroy(encoder);
+}
+
+static void v10_cpu_columns() {
+    constexpr size_t batch = 8u << 20;
+    constexpr size_t block = 256u << 10;
+    // Give the first record four constant columns, followed by coded columns.
+    // Keep a partial second batch to exercise the switch back to LZ history.
+    Bytes input(batch + 16387);
+    std::mt19937 random(47645);
+    for (size_t i = 0; i < block; ++i) input[i] = uint8_t(i % 4);
+    for (size_t i = block; i < batch; i += 4) {
+        const auto word = random();
+        input[i] = uint8_t(word);
+        input[i + 1] = uint8_t(word >> 8);
+        input[i + 2] = uint8_t(64u + ((word >> 16) & 7u));
+        input[i + 3] = uint8_t(192u + ((word >> 24) & 3u));
+    }
+    for (size_t i = batch; i < input.size(); ++i) input[i] = uint8_t(i % 29);
+
+    fg_encoder *encoder = nullptr;
+    CHECK(fg_encoder_create_with_backend(&encoder, FG_HIGH, FG_BACKEND_CPU, -1) == FG_OK);
+    Bytes archive(fg_compress_bound(input.size()));
+    size_t written;
+    CHECK(fg_compress(encoder, input.data(), input.size(), archive.data(), archive.size(), &written) == FG_OK);
+    archive.resize(written);
+    CHECK(archive.size() > 44 && archive[4] == 10);
+    CHECK(archive[12] == 12 && archive[14] == 0x40 && archive[20] == 0x0c);
+    CHECK((archive[38] & 0x40) != 0 && archive[44] == 0x4c);
+
+    Bytes restored(input.size());
+    CHECK(fg_decompress(archive.data(), archive.size(), restored.data(), restored.size(), &written) == FG_OK);
+    CHECK(written == input.size() && restored == input);
+    IO streaming{input, {}};
+    CHECK(fg_compress_stream_pipelined(encoder, read_some, write_some, &streaming) == FG_OK);
+    CHECK(streaming.output == archive);
+    IO decoded{archive, {}};
+    CHECK(fg_decompress_stream(read_some, write_some, &decoded) == FG_OK);
+    CHECK(decoded.output == input);
     fg_encoder_destroy(encoder);
 }
 #endif
@@ -663,6 +709,7 @@ int main(int argc, char **argv) {
         cpu();
 #ifdef FG_TEST_CPU_V10
         v10_cpu_boundary();
+        v10_cpu_columns();
 #endif
     }
     else if (std::string_view(argv[1]) == "--cuda") {
