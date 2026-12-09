@@ -3,18 +3,6 @@ __device__ __forceinline__ unsigned side_bits_for(unsigned value) {
     return value < 16u ? 0u : 30u - unsigned(__clz(value));
 }
 
-__device__ __forceinline__ unsigned warp_exclusive_sum(unsigned value, unsigned &total) {
-    const unsigned lane = threadIdx.x & 31u;
-    unsigned inc = value;
-    for (unsigned delta = 1u; delta < 32u; delta <<= 1) {
-        const unsigned other = __shfl_up_sync(0xffffffffu, inc, delta);
-        if (lane >= delta) inc += other;
-    }
-    total = __shfl_sync(0xffffffffu, inc, 31);
-    const unsigned prev = __shfl_up_sync(0xffffffffu, inc, 1);
-    return lane == 0u ? 0u : prev;
-}
-
 __device__ __forceinline__ recent_distances compose_recent(recent_distances a, recent_distances b) {
     if (b.third) a.use(b.third);
     if (b.second) a.use(b.second);

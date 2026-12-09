@@ -74,7 +74,7 @@ byte *gpu_allocate_upload_slab(const GpuEncoder &encoder, size_t bytes);
 void gpu_free_upload_slab(byte *buffer);
 void gpu_destroy(GpuEncoder *encoder);
 fg_status gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
-                       byte *dst, size_t capacity, unsigned *written);
+                       byte *dst, size_t capacity, unsigned *written, const byte **borrowed = nullptr);
 #ifdef FG_BWT
 // Optional FBW v53 max-ratio driver, defined in fbw.cu. Builds without it
 // reject FG_MAX_RATIO in gpu_create.

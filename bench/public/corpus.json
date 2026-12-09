@@ -1,0 +1,113 @@
+[
+  {
+    "name": "baudelaire-fleurs-du-mal.txt",
+    "category": "text",
+    "url": "https://www.gutenberg.org/cache/epub/6099/pg6099.txt",
+    "license": "Project Gutenberg public-domain edition (US); Project Gutenberg license included in file",
+    "info": "https://www.gutenberg.org/ebooks/6099",
+    "bytes": 183738,
+    "sha256": "67f9ede9e23455bc8b951fb0cb8af361389b899edc3977a50d41976655050e2c"
+  },
+  {
+    "name": "cervantes-quijote.txt",
+    "category": "text",
+    "url": "https://www.gutenberg.org/cache/epub/2000/pg2000.txt",
+    "license": "Project Gutenberg public-domain edition (US); Project Gutenberg license included in file",
+    "info": "https://www.gutenberg.org/ebooks/2000",
+    "bytes": 2225777,
+    "sha256": "8a3738c61aa507f2319fad526a886c2de74c17c7ba1d64726c53d3591fa62321"
+  },
+  {
+    "name": "kafka-verwandlung.txt",
+    "category": "text",
+    "url": "https://www.gutenberg.org/cache/epub/5200/pg5200.txt",
+    "license": "Project Gutenberg public-domain edition (US); Project Gutenberg license included in file",
+    "info": "https://www.gutenberg.org/ebooks/5200",
+    "bytes": 141933,
+    "sha256": "0933283a19a4daaef0d412e8f69c74fae126b0a946cb74b8f3c783a8e869830d"
+  },
+  {
+    "name": "725030-14732-2023.isd",
+    "category": "sensor",
+    "url": "https://www.ncei.noaa.gov/pub/data/noaa/2023/725030-14732-2023.gz",
+    "license": "NOAA/NCEI government observations",
+    "info": "https://www.ncei.noaa.gov/products/land-based-station/integrated-surface-database",
+    "transform": "gunzip",
+    "bytes": 5340736,
+    "sha256": "3587d60c2171288209714d7aa33f95f656f993153926549f94bb0ad29df5f428"
+  },
+  {
+    "name": "chinook.sqlite",
+    "category": "database",
+    "url": "https://raw.githubusercontent.com/lerocha/chinook-database/v1.4.5/ChinookDatabase/DataSources/Chinook_Sqlite.sqlite",
+    "license": "MIT",
+    "info": "https://github.com/lerocha/chinook-database/tree/v1.4.5",
+    "bytes": 1067008,
+    "sha256": "bdf635be69850bd3be09c9a2dbeef7ddfb80036bd3ef3381383cd03b61e4a61a"
+  },
+  {
+    "name": "chinook-migration.sql",
+    "category": "structured",
+    "url": "https://raw.githubusercontent.com/lerocha/chinook-database/v1.4.5/ChinookDatabase/DataSources/Chinook_PostgreSql.sql",
+    "license": "MIT",
+    "info": "https://github.com/lerocha/chinook-database/tree/v1.4.5",
+    "bytes": 600200,
+    "sha256": "e3fde5c1a5b51a2a91429a702c9ca6e69ba56e6c7f5e112724d70c3d03db695e"
+  },
+  {
+    "name": "jq-linux-amd64",
+    "category": "executables",
+    "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.1/jq-linux-amd64",
+    "license": "MIT",
+    "info": "https://github.com/jqlang/jq/releases/tag/jq-1.8.1",
+    "bytes": 2255816,
+    "sha256": "020468de7539ce70ef1bceaf7cde2e8c4f2ca6c3afb84642aabc5c97d9fc2a0d"
+  },
+  {
+    "name": "jq-win64.exe",
+    "category": "executables",
+    "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.1/jq-windows-amd64.exe",
+    "license": "MIT",
+    "info": "https://github.com/jqlang/jq/releases/tag/jq-1.8.1",
+    "bytes": 1026560,
+    "sha256": "23cb60a1354eed6bcc8d9b9735e8c7b388cd1fdcb75726b93bc299ef22dd9334"
+  },
+  {
+    "name": "sqlite-3.49.1-src.zip",
+    "category": "already_compressed",
+    "url": "https://www.sqlite.org/2025/sqlite-src-3490100.zip",
+    "license": "SQLite public domain",
+    "info": "https://www.sqlite.org/src/timeline?r=version-3.49.1",
+    "bytes": 14372402,
+    "sha256": "4404d93cbce818b1b98ca7259d0ba9b45db76f2fdd9373e56f2d29b519f4d43b"
+  },
+  {
+    "name": "zlib-1.3.1.tar",
+    "category": "source",
+    "url": "https://zlib.net/fossils/zlib-1.3.1.tar.gz",
+    "license": "zlib",
+    "info": "https://zlib.net/",
+    "transform": "gunzip",
+    "bytes": 4608000,
+    "sha256": "044f6f2ec86d043650075aa0fbbeefb76b718b58e7a43dba1b1549dcfb42392d"
+  },
+  {
+    "name": "apache.log",
+    "category": "logs",
+    "url": "https://zenodo.org/records/3227177/files/Apache.tar.gz",
+    "license": "CC-BY-4.0",
+    "info": "https://zenodo.org/records/3227177",
+    "member": "Apache.log",
+    "bytes": 5135876,
+    "sha256": "23e616a1ed529bab9b20b9bc345d37035061eee971d246102bcc4937e51a039b"
+  },
+  {
+    "name": "DamagedHelmet.bin",
+    "category": "mesh",
+    "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/4995a638c96dbc94376d3d6164e70fee3ac7f7a2/Models/DamagedHelmet/glTF/DamagedHelmet.bin",
+    "license": "CC-BY-4.0, theblueturtle_",
+    "info": "https://github.com/KhronosGroup/glTF-Sample-Assets/tree/4995a638c96dbc94376d3d6164e70fee3ac7f7a2/Models/DamagedHelmet",
+    "bytes": 558504,
+    "sha256": "61b33ead6aa3de23f39f02aaf0965bc3988575716a768f45b15d5ea3fb783fdf"
+  }
+]

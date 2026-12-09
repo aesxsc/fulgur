@@ -27,6 +27,7 @@
 #include <windows.h>
 #else
 #include <fcntl.h>
+#include <locale.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #ifdef __linux__
@@ -41,6 +42,33 @@ namespace {
 constexpr unsigned char signature[] = {'F', 'G', 'A', 'R', 1, 0, 0, 0};
 constexpr size_t block_size = 128u << 10;
 constexpr la_int64_t tar_end_size = 2 * 512;
+
+std::string archive_name(const fs::path &path) {
+    const auto utf8 = path.generic_u8string();
+    return std::string(reinterpret_cast<const char *>(utf8.data()), utf8.size());
+}
+
+#ifdef __linux__
+// libarchive converts between PAX UTF-8 names and the current C locale.
+class ArchiveLocale {
+    locale_t utf8 = newlocale(LC_CTYPE_MASK, "C.UTF-8", nullptr);
+    locale_t previous = utf8 ? uselocale(utf8) : nullptr;
+
+public:
+    ArchiveLocale() {
+        if (!previous) {
+            if (utf8) freelocale(utf8);
+            throw std::runtime_error("cannot initialize UTF-8 archive locale");
+        }
+    }
+    ~ArchiveLocale() {
+        uselocale(previous);
+        freelocale(utf8);
+    }
+    ArchiveLocale(const ArchiveLocale &) = delete;
+    ArchiveLocale &operator=(const ArchiveLocale &) = delete;
+};
+#endif
 
 class Pipe {
     std::array<unsigned char, block_size> data;
@@ -204,7 +232,11 @@ fs::path pathname(std::string_view name, bool directory) {
         const size_t slash = name.find('/');
         const auto part = name.substr(0, slash);
         if (!portable_component(part)) throw std::runtime_error("unsafe archive pathname");
+#ifdef _WIN32
         const auto component = fs::u8path(part.begin(), part.end());
+#else
+        const fs::path component(part);
+#endif
         if (component.has_root_path() || component.has_parent_path())
             throw std::runtime_error("unsafe archive pathname");
         result /= component;
@@ -290,7 +322,7 @@ bool archive_path(archive *tar, const fs::path &source, const fs::path &relative
     const auto status = fs::symlink_status(source);
     if (!ordinary(source, status)) throw std::runtime_error("source contains a link or special file");
     const bool directory = fs::is_directory(status);
-    const auto name = relative.generic_u8string();
+    const auto name = archive_name(relative);
     pathname(name, directory);
     const std::unique_ptr<archive_entry, decltype(&archive_entry_free)> item(archive_entry_new(), archive_entry_free);
     if (!item) throw std::bad_alloc();
@@ -317,6 +349,9 @@ bool archive_path(archive *tar, const fs::path &source, const fs::path &relative
 }
 
 void encode_tar(Pipe &pipe, const std::vector<fs::path> &inputs) {
+#ifdef __linux__
+    const ArchiveLocale locale;
+#endif
     const std::unique_ptr<archive, decltype(&archive_write_free)> tar(archive_write_new(), archive_write_free);
     if (!tar) throw std::bad_alloc();
     require(tar.get(), archive_write_set_format_pax_restricted(tar.get()));
@@ -338,6 +373,9 @@ void encode_tar(Pipe &pipe, const std::vector<fs::path> &inputs) {
 }
 
 void decode_tar(Pipe &pipe, Action action, const fs::path &staging) {
+#ifdef __linux__
+    const ArchiveLocale locale;
+#endif
     Source source{&pipe, {}};
     const std::unique_ptr<archive, decltype(&archive_read_free)> tar(archive_read_new(), archive_read_free);
     if (!tar) throw std::bad_alloc();
@@ -368,7 +406,7 @@ void decode_tar(Pipe &pipe, Action action, const fs::path &staging) {
         const auto relative = pathname(name, directory);
         if (action == Action::list) {
             if (std::printf("%12lld %s%s\n", static_cast<long long>(size),
-                            relative.generic_u8string().c_str(), directory ? "/" : "") < 0)
+                            archive_name(relative).c_str(), directory ? "/" : "") < 0)
                 throw std::runtime_error("cannot write archive listing");
         }
         if (disk) {

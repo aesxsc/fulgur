@@ -501,6 +501,18 @@ struct SplitInfo {
     unsigned literal_count, control_offset, symbol_count, side_bits;
 };
 
+__device__ __forceinline__ unsigned warp_exclusive_sum(unsigned value, unsigned &total) {
+    const unsigned lane = threadIdx.x & 31u;
+    unsigned inc = value;
+    for (unsigned delta = 1u; delta < 32u; delta <<= 1) {
+        const unsigned other = __shfl_up_sync(0xffffffffu, inc, delta);
+        if (lane >= delta) inc += other;
+    }
+    total = __shfl_sync(0xffffffffu, inc, 31);
+    const unsigned prev = __shfl_up_sync(0xffffffffu, inc, 1);
+    return lane == 0u ? 0u : prev;
+}
+
 #ifdef FG_FRONTIER_PARSER
 #include "wavefront_parse.cuh"
 #else
@@ -679,6 +691,14 @@ __device__ T warp_sum(T value) {
     return value;
 }
 
+__device__ unsigned model_sum(unsigned value) {
+#if __CUDA_ARCH__ >= 800
+    return __reduce_add_sync(0xffffffffu, value);
+#else
+    return __shfl_sync(0xffffffffu, warp_sum(value), 0);
+#endif
+}
+
 __device__ void put16(byte *p, unsigned x) {
     p[0] = byte(x);
     p[1] = byte(x >> 8);
@@ -763,31 +783,44 @@ __global__ void entropy_encode(const byte *input, unsigned size, const byte *scr
         }
     }
     __syncthreads();
-    if (t == 0) {
-        for (unsigned model = 0; model < models; ++model) {
-            const unsigned alphabet = model ? 64 : 256, offset = model_base(model);
-            unsigned length = 0;
-            unsigned different = 0, dominant = 0, peak = 0;
-            for (unsigned i = 0; i < alphabet; ++i) {
-                unsigned frequency = hist[model][i];
-                if (!split) frequency += hist[1][i] + hist[2][i] + hist[3][i];
-                hist[model][i] = frequency;
-                length += frequency;
-                different += frequency != 0;
-                if (frequency > peak) { peak = frequency; dominant = i; }
-            }
-            unsigned sum = 0;
-            for (unsigned i = 0; i < alphabet; ++i) {
-                const unsigned frequency = hist[model][i];
-                freq[offset + i] = frequency ? 1 + frequency * (ans_scale - different) / length : 0;
-                sum += freq[offset + i];
-            }
-            if (length) freq[offset + dominant] += ans_scale - sum;
-            sum = 0;
-            for (unsigned i = 0; i < alphabet; ++i) {
-                start[offset + i] = sum;
-                sum += freq[offset + i];
-            }
+    const unsigned model = t / 32;
+    if (model < models) {
+        const unsigned alphabet = model ? 64 : 256;
+        const unsigned offset = model_base(model);
+        unsigned length = 0, different = 0, peak = 0;
+        for (unsigned i = lane; i < alphabet; i += 32) {
+            unsigned count = hist[model][i];
+            if (!split) count += hist[1][i] + hist[2][i] + hist[3][i];
+            hist[model][i] = count;
+            length += count;
+            different += count != 0;
+            // The first symbol wins frequency ties, as in the scalar model.
+            peak = max(peak, count * 256u + (255u - i));
+        }
+        length = model_sum(length);
+        different = model_sum(different);
+#if __CUDA_ARCH__ >= 800
+        peak = __reduce_max_sync(0xffffffffu, peak);
+#else
+        for (unsigned delta = 16; delta; delta /= 2)
+            peak = max(peak, __shfl_xor_sync(0xffffffffu, peak, delta));
+#endif
+        const unsigned dominant = 255u - (peak & 255u);
+        unsigned subtotal = 0;
+        for (unsigned i = lane; i < alphabet; i += 32) {
+            const unsigned count = hist[model][i];
+            const unsigned normalized = count ? 1 + count * (ans_scale - different) / length : 0;
+            freq[offset + i] = normalized;
+            subtotal += normalized;
+        }
+        const unsigned residual = length ? ans_scale - model_sum(subtotal) : 0;
+        unsigned base = 0;
+        for (unsigned i = lane; i < alphabet; i += 32) {
+            const unsigned normalized = freq[offset + i] + (i == dominant ? residual : 0);
+            freq[offset + i] = normalized;
+            unsigned sum;
+            start[offset + i] = base + warp_exclusive_sum(normalized, sum);
+            base += sum;
         }
     }
     __syncthreads();
@@ -1097,7 +1130,7 @@ fg_status fg::gpu_measure_context(GpuEncoder *enc, gpu_metrics *metrics) {
 #endif
 
 fg_status fg::gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
-                           byte *dst, size_t capacity, unsigned *written) {
+                           byte *dst, size_t capacity, unsigned *written, const byte **borrowed) {
     auto &enc = *encoder;
     auto err = cudaSetDevice(enc.device);
     if (err != cudaSuccess) return status(err);
@@ -1247,7 +1280,9 @@ fg_status fg::gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
         if (enc.split) enc.metrics->device_bytes += input;
     }
 #endif
-    std::memcpy(dst, enc.host, total);
+    // A stream writer can consume this staging buffer before the next encode.
+    if (borrowed) *borrowed = enc.host;
+    else std::memcpy(dst, enc.host, total);
     *written = total;
     return FG_OK;
 }

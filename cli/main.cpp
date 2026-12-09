@@ -87,6 +87,14 @@ fg_status write_file(void *user, const void *src, size_t size) {
     return count == size ? FG_OK : FG_IO_ERROR;
 }
 
+fs::path argument_path(const std::string &name) {
+#ifdef _WIN32
+    return fs::u8path(name);
+#else
+    return fs::path(name);
+#endif
+}
+
 FILE *open_file(const fs::path &path, bool write) {
 #ifdef _WIN32
     return _wfopen(path.c_str(), write ? L"wbx" : L"rb");
@@ -138,14 +146,14 @@ int usage_error(const char *msg) {
 #ifdef FG_ARCHIVE
 bool read_archive(const Options &opt, const std::string &name) {
     const bool from_stdin = name == "-";
-    const auto source = fs::u8path(name);
+    const auto source = argument_path(name);
     const auto start = std::chrono::steady_clock::now();
     const auto action = opt.list ? fg_archive::Action::list :
                         opt.test ? fg_archive::Action::test : fg_archive::Action::extract;
     std::error_code ec;
     fs::path destination, staging;
     if (action == fg_archive::Action::extract) {
-        if (!opt.output.empty()) destination = fs::u8path(opt.output);
+        if (!opt.output.empty()) destination = argument_path(opt.output);
         else if (!from_stdin && source.extension() == ".fg" && source.stem().extension() == ".tar") {
             destination = source;
             destination.replace_extension().replace_extension();
@@ -215,7 +223,7 @@ bool process(const Options &opt, const std::string &name, fg_encoder *encoder) {
     const bool from_stdin = name == "-";
     const bool to_stdout = opt.stdout_output || opt.output == "-";
     const auto start = std::chrono::steady_clock::now();
-    auto source = fs::u8path(name);
+    auto source = argument_path(name);
     fs::path target;
     std::error_code error;
 #ifdef FG_ARCHIVE
@@ -228,7 +236,7 @@ bool process(const Options &opt, const std::string &name, fg_encoder *encoder) {
         source = fs::absolute(source, error).lexically_normal();
         if (source.filename().empty()) source = source.parent_path();
         if (opt.archive) {
-            for (const auto &input : opt.inputs) archive_inputs.push_back(fs::u8path(input));
+            for (const auto &input : opt.inputs) archive_inputs.push_back(argument_path(input));
         } else archive_inputs.push_back(source);
         for (auto &input : archive_inputs) {
             input = fs::absolute(input, error).lexically_normal();
@@ -250,7 +258,7 @@ bool process(const Options &opt, const std::string &name, fg_encoder *encoder) {
     constexpr bool is_archive = false;
 #endif
     if (!to_stdout) {
-        if (!opt.output.empty()) target = fs::u8path(opt.output);
+        if (!opt.output.empty()) target = argument_path(opt.output);
         else if (!opt.decode) { target = source; target += is_archive ? ".tar.fg" : ".fg"; }
         else if (source.extension() == ".fg") { target = source; target.replace_extension(); }
         else {

@@ -55,6 +55,8 @@ def main():
                         help="verify the Fulgur suite with a separate CPU-only CLI")
     parser.add_argument("--fulgur-arg", action="append", default=[],
                         help="append an encoder option to the Fulgur command, e.g. --fulgur-arg=--quiet")
+    parser.add_argument("--fulgur-backend", choices=["cpu", "cuda"],
+                        help="select the encoding backend (default: CUDA)")
     parser.add_argument("--bsc", type=Path)
     parser.add_argument("--bsc-configuration", action="append", metavar="NAME",
                         help="select a block-sort configuration, repeat to rotate several")
@@ -92,8 +94,10 @@ def main():
         parser.error("--windows-peak-ram requires Windows")
     if args.fulgur_decoder and args.suite != "fulgur":
         parser.error("--fulgur-decoder requires the Fulgur suite")
-    if args.fulgur_arg and args.suite != "fulgur":
-        parser.error("--fulgur-arg requires the Fulgur suite")
+    if (args.fulgur_arg or args.fulgur_backend) and args.suite != "fulgur":
+        parser.error("--fulgur-arg and --fulgur-backend require the Fulgur suite")
+    if any(flag.split('=', 1)[0] == '--backend' for flag in args.fulgur_arg):
+        parser.error("select the encoder with --fulgur-backend")
     if args.bsc_configuration and args.suite != "block-sort":
         parser.error("--bsc-configuration requires the block-sort suite")
     if args.memory_limit_mib < 1:
@@ -121,8 +125,17 @@ def main():
                 configurations[f"lzma2-chunk{chunk}m"] = (zip7, flags)
             configurations = {name: configurations[name] for name in args.cpu_configuration}
     elif args.suite == "fulgur":
+        encoder = args.fulgur.resolve()
+        help_text = subprocess.check_output([encoder, "--help"], stderr=subprocess.STDOUT)
+        backend = args.fulgur_backend or "cuda"
+        if b"--backend" in help_text:
+            flags = ["--backend", backend]
+        elif backend == "cuda":
+            flags = []  # Historical Fulgur builds encoded only with CUDA.
+        else:
+            parser.error("this Fulgur build has no selectable CPU encoder")
         for preset in args.preset or ["fast", "balanced"]:
-            configurations[preset] = (args.fulgur.resolve(), ["-q", "-l", preset, *args.fulgur_arg])
+            configurations[preset] = (encoder, ["-q", "-l", preset, *flags, *args.fulgur_arg])
     elif args.suite == "bwt-hybrid":
         if not args.bwt_encoder or not args.bwt_decoder:
             parser.error("the bwt-hybrid suite requires --bwt-encoder and --bwt-decoder")

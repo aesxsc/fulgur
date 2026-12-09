@@ -1,8 +1,8 @@
 # Building Fulgur
 
 Fulgur uses CMake 3.26+, a C++17 compiler and threads. The archive CLI needs
-libarchive 3.8 or later. Python is optional and enables the archive integration
-test. Ordinary use of the installed Windows package requires none of these tools.
+libarchive 3.8 or later. Python enables the archive integration test. Runtime
+packages need neither a compiler nor a CUDA Toolkit.
 
 ## Software build
 
@@ -10,6 +10,11 @@ Use an x64 Developer PowerShell on Windows or a native terminal on Linux. Instal
 libarchive with headers and make it visible to CMake, for example through a
 toolchain file or `CMAKE_PREFIX_PATH`. Ninja uses the same commands on both
 platforms.
+
+On Arch Linux, install `base-devel`, `cmake`, `ninja`, `libarchive`, and
+`python`. Choose separate build directories for each operating system when
+sharing a source checkout. Keep the Linux build directory on a native Linux
+filesystem when the source is on a Windows volume.
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -42,8 +47,10 @@ presets, also set `-DFULGUR_BWT=ON` and point
 [Upstream source revision](https://github.com/IlyaGrebnov/libbsc/tree/6542faafd0c235975e77e219c77f8227f770fe91)
 
 Use `CMAKE_CUDA_ARCHITECTURES` to override the targets for a development build.
-The CUDA Toolkit is required to build. The Windows CUDA package includes the
-matching redistributable runtime, and the GPU requires a compatible driver.
+Install the CUDA Toolkit to build and a compatible NVIDIA driver to run. Linux
+links the CUDA runtime statically by default. Windows runtime packages include
+the matching redistributable CUDA runtime DLL. CPU-only builds and their SDKs
+work without NVIDIA hardware or CUDA.
 
 ## Windows packages
 
@@ -88,9 +95,44 @@ ctest --test-dir build/cuda --output-on-failure
 The script emits a runtime-only ZIP and SHA-256 checksum. `-Installer` also
 emits an x64 NSIS installer and requires `makensis` (NSIS 3.13 was used for
 the beta build). The packages include the relevant third-party notices.
-Use `cmake --install` for headers and library artifacts. Package-manager
-submission can use the final signed installer and its SHA-256 for WinGet
-and the same CMake software build and system libarchive for AUR.
+Use `cmake --install` for headers and library artifacts. WinGet manifests
+use the signed installer and its SHA-256.
+
+## Linux packages
+
+For a standalone x86-64 runtime archive, use the same verified libarchive
+source as above. Build with the oldest glibc you intend to support and
+test the extracted package there.
+
+```bash
+native=${XDG_CACHE_HOME:-$HOME/.cache}/fulgur
+archive=$PWD/tools/libarchive-3.8.11
+archive_build=$native/build/libarchive-static
+disabled=(WERROR TEST TAR CPIO CAT UNZIP INSTALL OPENSSL LIBB2 LZ4 LZO LZMA
+          ZSTD ZLIB BZip2 LIBXML2 BSDXML EXPAT PCREPOSIX PCRE2POSIX XATTR ACL ICONV MD)
+flags=()
+for option in "${disabled[@]}"; do flags+=("-DENABLE_$option=OFF"); done
+cmake -S "$archive" -B "$archive_build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DBUILD_SHARED_LIBS=OFF "${flags[@]}"
+cmake --build "$archive_build" --target archive_static
+common=(-DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
+        '-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc'
+        "-DFULGUR_LIBARCHIVE_SOURCE=$archive"
+        "-DFULGUR_LIBARCHIVE_LIBRARY=$archive_build/libarchive/libarchive.a")
+cmake -S . -B "$native/build/release-cpu" -G Ninja "${common[@]}"
+cmake --build "$native/build/release-cpu"
+ctest --test-dir "$native/build/release-cpu" --output-on-failure
+release/linux.sh "$native/build/release-cpu" "$native/packages"
+```
+
+For the CUDA archive, select a separate build directory and add
+`-DFULGUR_CUDA=ON`, `-DFULGUR_BWT=ON`,
+`-DFULGUR_LIBCUBWT_SOURCE_DIR="$PWD/tools/libbsc/libbsc/bwt/libcubwt"`,
+and `-DFULGUR_CUDA_NOTICE` pointing to the selected toolkit license.
+Use the default CUDA architecture list for release builds. The script
+checks the executable's dynamic dependencies and emits a runtime-only
+`tar.gz` with a SHA-256 checksum. Distribution packages can use the shared
+library, system libarchive and CMake SDK installation.
 
 ## Decoder checks
 
@@ -102,5 +144,6 @@ build/fuzz/fg_decode_fuzz corpus -max_total_time=120
 
 Seed the fuzzer with small valid archives from each supported preset and with
 truncated variants. The target exercises both buffer and stream decoding with
-AddressSanitizer and UndefinedBehaviorSanitizer. Native Linux validation is
-pending.
+AddressSanitizer and UndefinedBehaviorSanitizer. Use a CPU-only encoder to
+seed FULG and an FBW-enabled CUDA build to seed FBW. Both formats decode on the
+CPU.

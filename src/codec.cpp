@@ -427,21 +427,28 @@ static fg_status fill(fg_read_fn reader, void *user, byte *buf, size_t size, siz
 
 #ifdef FG_CUDA
 struct StreamBuffer {
-    explicit StreamBuffer(unsigned chunk, byte *pinned = nullptr)
+    explicit StreamBuffer(unsigned chunk, bool borrow, byte *pinned = nullptr)
         : capacity(chunk + (chunk / min_tile) * record),
           owned_input(pinned ? nullptr : new (std::nothrow) byte[chunk]),
           input(pinned ? pinned : owned_input.get()),
-          output(new (std::nothrow) byte[capacity]) {}
+          owned_output(borrow ? nullptr : new (std::nothrow) byte[capacity]),
+          output(owned_output.get()) {}
 
     const unsigned capacity;
     std::unique_ptr<byte[]> owned_input;
     byte *input;
-    std::unique_ptr<byte[]> output;
+    std::unique_ptr<byte[]> owned_output;
+    const byte *output;
     size_t size = 0;
     unsigned packed = 0;
     fg_status status = FG_OK;
 
-    bool ready() const { return input && output; }
+    bool ready(bool borrow) const { return input && (borrow || owned_output); }
+
+    void encode(GpuEncoder *encoder) {
+        status = gpu_compress(encoder, input, unsigned(size), owned_output.get(), capacity,
+                              &packed, owned_output ? nullptr : &output);
+    }
 };
 
 class StreamWorker {
@@ -459,8 +466,7 @@ class StreamWorker {
             auto *job = pending;
             if (!job) return;
             lock.unlock();
-            job->status = gpu_compress(encoder, job->input, unsigned(job->size),
-                                       job->output.get(), job->capacity, &job->packed);
+            job->encode(encoder);
             lock.lock();
             pending = nullptr;
             changed.notify_one();
@@ -508,7 +514,7 @@ static fg_status compress_three_streams(StreamBuffer &first, StreamBuffer &secon
         auto &owner = *workers[slot];
         owner.wait();
         if (buffer.status != FG_OK) return buffer.status;
-        status = writer(user, buffer.output.get(), buffer.packed);
+        status = writer(user, buffer.output, buffer.packed);
         if (status != FG_OK) return status;
         if (reached_end) {
             buffer.size = 0;
@@ -679,23 +685,27 @@ fg_status fg::decompress_observed(const void *src, size_t size, void *dst, size_
 #endif
 
 #ifdef FG_CUDA
-static fg_status compress_gpu_stream(GpuEncoder *encoder, bool fbw, fg_read_fn reader,
+static fg_status compress_gpu_stream(GpuEncoder *encoder, fg_preset preset, fg_read_fn reader,
                                      fg_write_fn writer, void *user, bool extra_read_ahead) {
+    const bool fbw = preset == FG_MAX_RATIO;
+    // High can use independent encoders. Other presets keep separate output
+    // slots so a single encoder can run while the writer drains its last batch.
+    const bool borrow = preset == FG_HIGH;
     const auto *header = fbw ? fbw_magic : magic;
     const size_t header_size = fbw ? sizeof(fbw_magic) : sizeof(magic);
     const size_t end_size = fbw ? 4 : record;
     const unsigned chunk_size = fbw ? fbw_block_size : batch;
-    StreamBuffer first(chunk_size);
-    if (!first.ready()) return FG_NO_MEMORY;
+    StreamBuffer first(chunk_size, borrow);
+    if (!first.ready(borrow)) return FG_NO_MEMORY;
     auto status = writer(user, header, header_size);
     if (status != FG_OK) return status;
     status = fill(reader, user, first.input, chunk_size, first.size);
     if (status != FG_OK) return status;
     if (first.size < chunk_size) {
         if (first.size) {
-            status = gpu_compress(encoder, first.input, unsigned(first.size),
-                                  first.output.get(), first.capacity, &first.packed);
-            if (status == FG_OK) status = writer(user, first.output.get(), first.packed);
+            first.encode(encoder);
+            status = first.status;
+            if (status == FG_OK) status = writer(user, first.output, first.packed);
         }
         return status == FG_OK ? writer(user, end, end_size) : status;
     }
@@ -710,8 +720,8 @@ static fg_status compress_gpu_stream(GpuEncoder *encoder, bool fbw, fg_read_fn r
         first.input = pinned.get();
         first.owned_input.reset();
     }
-    StreamBuffer second(chunk_size, pinned ? pinned.get() + batch : nullptr);
-    if (!second.ready()) return FG_NO_MEMORY;
+    StreamBuffer second(chunk_size, borrow, pinned ? pinned.get() + batch : nullptr);
+    if (!second.ready(borrow)) return FG_NO_MEMORY;
     auto *current = &first, *ahead = &second;
     try {
         StreamWorker worker(encoder);
@@ -736,8 +746,8 @@ static fg_status compress_gpu_stream(GpuEncoder *encoder, bool fbw, fg_read_fn r
                     GpuEncoder *third_context = nullptr;
                     if (extra_read_ahead && gpu_create_peer(&third_context, *encoder) == FG_OK) {
                         const std::unique_ptr<GpuEncoder, decltype(&gpu_destroy)> third_peer(third_context, gpu_destroy);
-                        StreamBuffer third(chunk_size, pinned ? pinned.get() + 2 * batch : nullptr);
-                        if (third.ready()) {
+                        StreamBuffer third(chunk_size, borrow, pinned ? pinned.get() + 2 * batch : nullptr);
+                        if (third.ready(borrow)) {
                             std::optional<StreamWorker> third_worker;
                             try {
                                 third_worker.emplace(third_context);
@@ -754,10 +764,12 @@ static fg_status compress_gpu_stream(GpuEncoder *encoder, bool fbw, fg_read_fn r
             if (ahead->size && ahead_worker != current_worker) ahead_worker->submit(*ahead);
             current_worker->wait();
             if (current->status != FG_OK) return current->status;
-            if (ahead->size && ahead_worker == current_worker) ahead_worker->submit(*ahead);
-            status = writer(user, current->output.get(), current->packed);
+            const bool same_worker = ahead->size && ahead_worker == current_worker;
+            if (same_worker && !borrow) ahead_worker->submit(*ahead);
+            status = writer(user, current->output, current->packed);
             if (status != FG_OK) return status;
             if (!ahead->size) return writer(user, end, end_size);
+            if (same_worker && borrow) ahead_worker->submit(*ahead);
             std::swap(current, ahead);
             std::swap(current_worker, ahead_worker);
         }
@@ -772,7 +784,7 @@ static fg_status compress_stream(fg_encoder *encoder, fg_read_fn reader,
     if (!encoder || !reader || !writer) return FG_INVALID_ARGUMENT;
     const bool fbw = encoder->preset == FG_MAX_RATIO;
 #ifdef FG_CUDA
-    if (encoder->gpu) return compress_gpu_stream(encoder->gpu, fbw, reader, writer, user, extra_read_ahead);
+    if (encoder->gpu) return compress_gpu_stream(encoder->gpu, encoder->preset, reader, writer, user, extra_read_ahead);
 #else
     (void)extra_read_ahead;
 #endif

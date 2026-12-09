@@ -9,7 +9,7 @@ CHUNK_BYTES = 1 << 20
 MEMORY_RESERVE = 4 << 30
 
 
-def archive_in_memory(command, limit, *, env=None, memory=None):
+def archive_in_memory(command, limit, *, env=None, memory=None, stdin=None, stderr=None):
     """Capture an encoded archive without an on-disk output or an unbounded pipe read."""
     import psutil
 
@@ -18,7 +18,8 @@ def archive_in_memory(command, limit, *, env=None, memory=None):
     chunks = []
     size = 0
     start = time.perf_counter()
-    with subprocess.Popen(command, stdout=subprocess.PIPE, env=env) as child:
+    with subprocess.Popen(command, stdin=stdin, stdout=subprocess.PIPE,
+                          stderr=stderr, env=env) as child:
         try:
             while chunk := child.stdout.read(CHUNK_BYTES):
                 size += len(chunk)

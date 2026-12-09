@@ -1,4 +1,4 @@
-"""Compare fixed CLI binaries on a repeated concatenation of development inputs."""
+"""Compare fixed CLI binaries on whole files or concatenated development inputs."""
 
 import argparse
 import hashlib
@@ -55,6 +55,7 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--corpus", choices=["dev", "real-dev", "real-extended", "real-specialized"],
                         default="dev")
+    parser.add_argument("--case", metavar="MEMBER", help="compare one manifest member directly")
     parser.add_argument("--corpus-repetitions", type=int,
                         help="repeat the legacy development corpus for diagnostic comparisons")
     parser.add_argument("--allow-different-archives", action="store_true",
@@ -67,6 +68,8 @@ def main():
                         help="use a separate CPU BWT decoder for the candidate tile configuration")
     parser.add_argument("--candidate-preset",
                         help="use the Fulgur CLI and this preset for the candidate")
+    parser.add_argument("--candidate-arg", action="append", default=[],
+                        help="append an argument to the candidate compressor")
     parser.add_argument("--zstd-baseline", choices=["-T0", "-T32"],
                         help="use Zstandard level 3 with checksum and this thread setting for baseline")
     parser.add_argument("--candidate-first", action="store_true",
@@ -81,11 +84,14 @@ def main():
     parser.add_argument("--memory-limit-mib", type=int, default=1024,
                         help="in-memory archive cap (default: 1024 MiB)")
     args = parser.parse_args()
-    repetitions = args.corpus_repetitions if args.corpus_repetitions is not None else (4 if args.corpus == "dev" else 1)
+    default_repetitions = 4 if args.corpus == "dev" and not args.case else 1
+    repetitions = args.corpus_repetitions if args.corpus_repetitions is not None else default_repetitions
     if repetitions < 1:
         parser.error("--corpus-repetitions must be positive")
     if args.corpus != "dev" and repetitions != 1:
         parser.error("real-world stream comparisons use exactly one copy of each manifest member")
+    if args.case and repetitions != 1:
+        parser.error("a single member comparison requires exactly one copy")
     if args.candidate_bwt_decoder and (not args.bwt_decoder or not args.allow_different_archives):
         parser.error("a separate BWT decoder requires --bwt-decoder and --allow-different-archives")
     if args.zstd_baseline and (args.bwt_decoder or not args.allow_different_archives):
@@ -97,10 +103,22 @@ def main():
     root = Path.cwd()
     manifest = root / "bench" / f"{args.corpus}-manifest.json"
     rows = json.loads(manifest.read_bytes())
-    sources = [root / "data" / args.corpus / row["name"] for row in rows]
+    corpus_root = root / "data" / args.corpus
     scratch_root = (args.scratch_root or root / "data").resolve()
-    input_path, input_size, input_digest, input_written = concatenated_input(
-        sources, rows, repetitions, scratch_root / ".stream-cache")
+    if args.case:
+        member = next((row for row in rows if row["name"] == args.case), None)
+        if member is None:
+            parser.error(f"unknown member of {args.corpus}: {args.case}")
+        input_path = corpus_root / member["name"]
+        input_size = input_path.stat().st_size
+        input_digest = sha256(input_path)
+        if input_digest != member["sha256"]:
+            raise RuntimeError(f"Corpus hash mismatch: {input_path.name}")
+        input_written = 0
+    else:
+        sources = [corpus_root / row["name"] for row in rows]
+        input_path, input_size, input_digest, input_written = concatenated_input(
+            sources, rows, repetitions, scratch_root / ".stream-cache")
     restore_file = args.restore_file or args.bwt_decoder is not None
     binaries = {"baseline": args.baseline.resolve(), "candidate": args.candidate.resolve()}
     decoder = args.bwt_decoder or args.decoder
@@ -114,8 +132,12 @@ def main():
                       "pipe-to-pipe-with-verification" if args.memory_output
                       else "file-to-pipe-with-verification"),
                   scratch_root=str(scratch_root), scratch_file_bytes_written=input_written)
+    if args.case:
+        report["case"] = args.case
     if args.candidate_preset:
         report["candidate_flags"] = ["-q", "-l", args.candidate_preset]
+    if args.candidate_arg:
+        report["candidate_flags"] = report.get("candidate_flags", report["flags"]) + args.candidate_arg
     if decoder:
         report["binaries"]["decoder"] = sha256(decoder)
     candidate_decoder = args.candidate_bwt_decoder
