@@ -3,9 +3,10 @@
 #include <cstdlib>
 #include <cstring>
 
-// Link only into the test CLI, with its two stream calls renamed to these wrappers.
+// Link only into the test CLI, with its stream calls renamed to these wrappers.
 namespace {
-fg_status run(decltype(&fg_compress_stream) compress, fg_encoder *encoder,
+template <class Compress>
+fg_status run(Compress compress, fg_encoder *encoder,
               fg_read_fn read, fg_write_fn write, void *user) {
     const char *fault = std::getenv("FULGUR_TEST_CUDA_FAILURE");
     if (!fault) return compress(encoder, read, write, user);
@@ -35,4 +36,13 @@ extern "C" fg_status injected_stream(fg_encoder *encoder, fg_read_fn read,
 extern "C" fg_status injected_pipelined(fg_encoder *encoder, fg_read_fn read,
                                           fg_write_fn write, void *user) {
     return run(fg_compress_stream_pipelined, encoder, read, write, user);
+}
+
+extern "C" fg_status injected_checked(fg_encoder *encoder, fg_read_fn read,
+                                        fg_write_fn write, void *user, int pipelined) {
+    const auto compress = [pipelined](fg_encoder *context, fg_read_fn reader,
+                                       fg_write_fn writer, void *opaque) {
+        return fg_compress_stream_checked(context, reader, writer, opaque, pipelined);
+    };
+    return run(compress, encoder, read, write, user);
 }

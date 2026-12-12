@@ -21,14 +21,40 @@ to its own `.fg` file in one process. Use `-a` with `-o` to bundle multiple path
 in one archive. Directory extraction requires a new destination and keeps the
 archived names. In the example, the original files appear under
 `restored/project`. Replacing an existing output file requires `--force`.
+Files named as inputs in the same batch are protected even with `--force`.
+Compress stable files or use a filesystem snapshot. Fulgur aborts if it
+detects a named source file changing during compression.
+
+Directory archives accept regular files and directories. Symbolic links and
+special files cause compression to fail.
+Hard-linked files are archived as independent copies, and sparse files are
+read as ordinary byte streams.
+Archives omit ownership, ACLs and extended attributes. Restore preserves
+modification times to the precision available in the archive and destination
+filesystem. On POSIX filesystems, it restores regular-file permission bits
+and gives the extracting user full access to restored directories. Filesystems
+such as FAT can apply their own permission and timestamp rules.
 
 `--test` decodes the stream, checks record checksums and verifies the stream
 ending without writing an output file. Builds with archive support also check
-the directory archive structure and member paths. Removing or reordering intact
-records can still leave a valid stream. For byte-for-byte archive verification,
-save a SHA-256 checksum when you create the archive and compare it after storage
-or transfer. On Linux, use `sha256sum report.bin.fg > report.bin.fg.sha256` to
-save the checksum and `sha256sum -c report.bin.fg.sha256` to check it.
+tar structure and whether each member has a safe relative path. Extraction
+additionally checks for conflicts between member paths on the destination
+filesystem and requires enough free space and permission to write there.
+
+Use `fulgur --stream-checksum report.bin` to include a checksum of the full
+compressed stream. Testing and restoring automatically verify it, including
+the order and presence of records. The option works with file, directory and
+pipe input. Checked archives require a version that reads the checked-stream format.
+When decoding to standard output, check the exit status before keeping the
+restored bytes. With a named destination, verification finishes before the
+destination is created or replaced.
+Named output is checked for write errors before publication. Publication uses
+the operating system's normal writeback policy. A successful exit can occur
+before the filesystem has committed the output to persistent storage.
+
+If you need an independent checksum to compare after storage or transfer, use
+`sha256sum report.bin.fg > report.bin.fg.sha256` to save one and
+`sha256sum -c report.bin.fg.sha256` to check it.
 
 ## Streams and scripts
 
@@ -41,13 +67,17 @@ fulgur -d -c report.bin.fg > report.restored
 Use `-` as the input path to read from standard input. Use `-c` or `-o -` for
 binary output on standard output. Diagnostics go to standard error. Check the
 exit status before using output from an operation. A failed stream can leave
-partial data in a pipe or shell redirection. A failed or interrupted archive
-listing can also leave partial output. For a staged file output, give
+partial data in a pipe or shell redirection. If a downstream reader closes
+early, Fulgur reports an output error and exits with status 1. A failed or
+interrupted archive listing can also leave partial output. For a staged file output, give
 Fulgur the destination path using `-o`. Choose a separate output path when
 reading from a file, including when the shell redirects that file to standard
 input.
 
-Use `-x` to extract a directory archive from standard input or a named pipe.
+Use `-x -o DIRECTORY -` to extract a directory archive from standard input.
+For a named pipe, give its path in place of `-`. With a named `.tar.fg` file,
+omitting `-o` derives the directory name by removing both suffixes.
+`--list` writes member names to standard output directly.
 When restoring with `-d` to a named destination, Fulgur detects directory
 archives automatically from regular input files.
 

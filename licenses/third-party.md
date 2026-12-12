@@ -1,4 +1,15 @@
-# Optional CUDA BWT dependency
+# Third-party licenses
+
+## Stream checksum
+
+The library includes the unmodified xxHash v0.8.4 header, copyright
+2012–2023 Yann Collet, under the BSD 2-Clause license. The pinned revision is
+`c87183a77d67f7d37e3d2d1b7eaac5e7c695e4f0` and the header's SHA-256 is
+`3dc8d161e867a62d3417f7885b55fdaded8b7b497e2f165d05c94f4fe24f2ca4`. Runtime and SDK packages include the
+[license notice](xxhash-BSD-2-Clause.txt).
+[Upstream source](https://raw.githubusercontent.com/Cyan4973/xxHash/c87183a77d67f7d37e3d2d1b7eaac5e7c695e4f0/xxhash.h)
+
+## Optional CUDA BWT dependency
 
 The optional CUDA encoder uses libcubwt from libbsc 3.4.1, Git revision 6542faa. libcubwt provides the CUDA Burrows-Wheeler transform and is licensed under Apache License 2.0. Builds can compile libcubwt directly or link a CUDA-enabled libbsc. The upstream libbsc distribution also contains libsais with the LLVM exception.
 

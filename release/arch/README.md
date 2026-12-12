@@ -14,7 +14,7 @@ set `source_repo` to the reviewed source repository and run these commands
 from the scratch directory.
 
 ```sh
-source_revision=9f04238a103dc99d6b7cad6bc194971e6eb8e589
+source_revision=01ba8f714fd3638d04f6abd37cdf9662a521cd5b
 git -C "$source_repo" archive --format=tar \
   --prefix=fulgur-0.1.0-beta.1/ "$source_revision" |
   gzip -n > fulgur-0.1.0-beta.1.tar.gz
@@ -22,14 +22,16 @@ export SOURCE_DATE_EPOCH=$(git -C "$source_repo" show -s --format=%ct "$source_r
 ```
 
 With Arch's `base-devel` installed, build as a regular user. `makepkg` checks
-the archive's SHA-256, runs the CTest suite and writes a pacman package.
-Install the resulting file with pacman. Use the same command to upgrade an
-earlier package.
+the archive's SHA-256 and runs the CTest suite. The package list starts
+with the runtime package and may also include a separate debug package.
+Install the runtime package with pacman. Use the same command to upgrade
+an earlier package.
 
 ```sh
 makepkg --syncdeps --cleanbuild --check
-pacman -Qip fulgur-0.1.0beta.1-2-x86_64.pkg.tar.zst
-sudo pacman -U fulgur-0.1.0beta.1-2-x86_64.pkg.tar.zst
+package=$(makepkg --packagelist | sed -n '1p')
+pacman -Qip "$package"
+sudo pacman -U "$package"
 fulgur --version
 fulgur --help
 ```

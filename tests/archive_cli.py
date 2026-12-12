@@ -25,11 +25,11 @@ def call(*args, exe=None, ok=True, data=None):
     return p.stdout
 
 
-def wrap_tar_bytes(root, data):
+def wrap_tar_bytes(root, data, *options):
     payload = root / "untrusted.tar"
     payload.write_bytes(data)
     packed = root / "untrusted.tar.fg"
-    call("-f", "-o", packed, payload)
+    call(*options, "-f", "-o", packed, payload)
     packed.write_bytes(b"FGAR\x01\0\0\0" + packed.read_bytes())
     return packed
 
@@ -165,6 +165,48 @@ def check_interrupts(root, packed, listing_archive):
                             proc.kill()
 
 
+def check_source_change(root, archive):
+    import array
+    import fcntl
+    import termios
+
+    tree = root / "changing-tree"
+    tree.mkdir(exist_ok=True)
+    source = tree / "changing.bin"
+    with source.open("wb") as stream:
+        for _ in range(32):
+            stream.write(os.urandom(1 << 20))
+    original = source.stat()
+    inputs = ["-a", tree] if archive else [source]
+    with subprocess.Popen([EXE, "--backend", "cpu", "-q", "-c", *inputs],
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        try:
+            capacity = fcntl.fcntl(proc.stdout, fcntl.F_GETPIPE_SZ)
+            available = array.array("i", [0])
+            deadline = time.monotonic() + 10
+            while available[0] < capacity:
+                assert proc.poll() is None and time.monotonic() < deadline
+                fcntl.ioctl(proc.stdout, termios.FIONREAD, available)
+                time.sleep(0.01)
+            # Compression has read the first part and is blocked on stdout.
+            descriptors = Path(f"/proc/{proc.pid}/fd")
+            resolved_source = source.resolve()
+            assert any(fd.resolve() == resolved_source for fd in descriptors.iterdir())
+            with source.open("r+b") as stream:
+                stream.seek(-1, os.SEEK_END)
+                last_byte = stream.read(1)[0]
+                stream.seek(-1, os.SEEK_END)
+                stream.write(bytes([last_byte ^ 1]))
+            os.utime(source, ns=(original.st_atime_ns, original.st_mtime_ns))
+            assert source.stat().st_ctime_ns != original.st_ctime_ns
+            _, stderr = proc.communicate(timeout=30)
+            assert proc.returncode == 1 and b"changed during compression" in stderr, (proc.returncode, stderr)
+            assert b"changing.bin" in stderr, stderr
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
 def main(root):
     tree = root / "données 漢字"
     nested = tree / "空 dir" / "nested"
@@ -180,6 +222,39 @@ def main(root):
     extra = root / "extra.txt"
     extra.write_text("second source\n")
     packed = root / "pack.tar.fg"
+    if os.name == "posix":
+        source.chmod(0o444)
+        nested.chmod(0o555)
+        link = tree / "symbolic-link"
+        link.symlink_to(source.name)
+        try:
+            failure = subprocess.run([EXE, *ENCODER_ARGS, "-a", "-o", packed, tree], capture_output=True)
+            assert failure.returncode == 1 and b"symbolic-link" in failure.stderr, failure.stderr
+            assert not packed.exists() and not list(root.glob(".fulgur-*.tmp"))
+        finally:
+            link.unlink()
+
+    for args, diagnostic in (
+        (("--archive", "--decompress", packed), b"--archive requires compression"),
+        (("--archive", tree, extra), b"requires -o PATH or -c"),
+        (("--archive", "-c", "-"), b"--archive requires file or directory paths"),
+        (("--list", "-o", packed, packed), b"Omit -c and -o"),
+        (("--extract", "-c", packed), b"Use -o DIRECTORY"),
+        (("--extract", "-o", "-", packed), b"Use -o DIRECTORY"),
+        (("--extract", "-"), b"extracting from standard input requires -o DIRECTORY"),
+    ):
+        failure = subprocess.run([DECODER, *args], input=b"", capture_output=True)
+        assert failure.returncode == 2 and failure.stdout == b"", (args, failure)
+        assert diagnostic in failure.stderr, (args, failure.stderr)
+    assert not packed.exists() and extra.read_text() == "second source\n"
+
+    compressed_file = call("-c", extra)
+    call("--test", "-", exe=DECODER, data=compressed_file)
+    for args in (("--list", "-"), ("--extract", "-o", root / "not-a-directory-archive", "-")):
+        failure = subprocess.run([DECODER, *args], input=compressed_file, capture_output=True)
+        assert failure.returncode == 1 and failure.stdout == b"", (args, failure)
+        assert b"expected a Fulgur directory archive" in failure.stderr, failure.stderr
+    assert not (root / "not-a-directory-archive").exists()
 
     call("-a", "-o", packed, tree, extra)
     expected_version = os.environ.get("FG_TEST_ARCHIVE_VERSION")
@@ -190,6 +265,9 @@ def main(root):
     assert "café.txt" in listing.decode("utf-8") and b"extra.txt" in listing
     call("-t", packed, exe=DECODER)
     call("-t", "-", exe=DECODER, data=packed.read_bytes())
+    piped = root / "piped"
+    call("-x", "-o", piped, "-", exe=DECODER, data=packed.read_bytes())
+    assert (piped / tree.name / source.name).read_bytes() == body
     restored = root / "restored"
     call("-x", "-o", restored, packed, exe=DECODER)
     assert (restored / tree.name / "空 dir" / "nested").is_dir()
@@ -198,6 +276,9 @@ def main(root):
     copied = restored / tree.name / source.name
     assert copied.read_bytes() == source.read_bytes() == body
     assert abs(copied.stat().st_mtime - timestamp) < 2
+    if os.name == "posix":
+        assert copied.stat().st_mode & 0o777 == 0o444
+        assert (restored / tree.name / nested.relative_to(tree)).stat().st_mode & 0o777 == 0o755
     assert (restored / extra.name).read_bytes() == extra.read_bytes()
     call("-x", "-o", restored, packed, exe=DECODER, ok=False)
     assert copied.read_bytes() == body
@@ -228,6 +309,35 @@ def main(root):
     # Use an external tar creator plus the existing stream-compression path
     # to exercise an untrusted archive even when our tar writer rejects it.
     bad_dest = root / "bad"
+    duplicate = io.BytesIO()
+    with tarfile.open(fileobj=duplicate, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        entry = tarfile.TarInfo("report.txt")
+        entry.size = 3
+        for data in (b"one", b"two"):
+            tar.addfile(entry, io.BytesIO(data))
+    arc = wrap_tar_bytes(root, duplicate.getvalue(), "--stream-checksum")
+    assert call("--test", arc, exe=DECODER) == b""
+    failure = subprocess.run([DECODER, "-x", "-o", bad_dest, arc], capture_output=True)
+    assert failure.returncode == 1 and b"previous path: report.txt" in failure.stderr, failure.stderr
+    assert not bad_dest.exists() and not list(root.glob(".fulgur-*.tmp"))
+
+    # Tar members can precede their directory headers or omit them altogether.
+    implicit_tar = io.BytesIO()
+    with tarfile.open(fileobj=implicit_tar, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        leaf = tarfile.TarInfo("late/deep/file.txt")
+        leaf_data = b"implicit parent"
+        leaf.size = len(leaf_data)
+        tar.addfile(leaf, io.BytesIO(leaf_data))
+        directory = tarfile.TarInfo("late")
+        directory.type = tarfile.DIRTYPE
+        directory.mtime = timestamp
+        tar.addfile(directory)
+    arc = wrap_tar_bytes(root, implicit_tar.getvalue())
+    reordered = root / "implicit-parents"
+    call("-x", "-o", reordered, arc, exe=DECODER)
+    assert (reordered / "late/deep/file.txt").read_bytes() == leaf_data
+    assert int((reordered / "late").stat().st_mtime) == timestamp
+
     for name in ("../escaped", "/escaped", "C:/escaped", "dir/../../escaped",
                  "ok:stream", "CON.txt", "LPT¹.txt", "bad\\path", "foo."):
         arc = wrap_tar(root, tarfile.TarInfo(name))
@@ -312,6 +422,13 @@ def main(root):
                                      stderr=subprocess.PIPE, timeout=10)
         assert failure.returncode == 1 and b"cannot write archive listing:" in failure.stderr, failure.stderr
     if sys.platform.startswith("linux"):
+        reader, writer = os.pipe()
+        os.close(reader)
+        with os.fdopen(writer, "wb") as closed_pipe:
+            failure = subprocess.run([DECODER, "--list", listing_archive], stdout=closed_pipe,
+                                     stderr=subprocess.PIPE, timeout=10)
+        assert failure.returncode == 1 and b"cannot write archive listing:" in failure.stderr, failure.stderr
+
         import resource
 
         def limit_output_file():
@@ -320,10 +437,31 @@ def main(root):
 
         limited = root / "limited"
         failure = subprocess.run([DECODER, "-x", "-o", limited, packed], capture_output=True,
+                                 env={**os.environ, "LC_ALL": "C"},
                                  preexec_fn=limit_output_file, timeout=10)
-        assert failure.returncode == 1 and b"limited:" in failure.stderr, failure.stderr
+        assert failure.returncode == 1 and failure.stdout == b"", failure
+        assert b"limited:" in failure.stderr and b"File too large" in failure.stderr, failure.stderr
         assert not limited.exists() and not list(root.glob(".fulgur-*.tmp"))
+
+        close_fault = os.environ.get("FG_TEST_EXTRACT_CLOSE_FAULT")
+        if close_fault and Path("/proc/self/fd").is_dir():
+            failed_close = root / "failed-close"
+            env = os.environ.copy()
+            # An ASan shared runtime can follow the shim in the link map.
+            env["ASAN_OPTIONS"] = env.get("ASAN_OPTIONS", "") + ":verify_asan_link_order=0"
+            # The dynamic linker splits LD_PRELOAD on spaces and colons in paths.
+            with open(close_fault, "rb") as shim:
+                fd = shim.fileno()
+                env["LD_PRELOAD"] = f"{env.get('LD_PRELOAD', '')} /proc/self/fd/{fd}".strip()
+                failure = subprocess.run([DECODER, "-x", "-o", failed_close, packed],
+                                         capture_output=True, env=env, pass_fds=(fd,), timeout=10)
+            assert failure.returncode == 1 and failure.stdout == b"", failure
+            assert b"cannot close archive member extra.txt: Input/output error" in failure.stderr, failure.stderr
+            assert not failed_close.exists() and not list(root.glob(".fulgur-*.tmp"))
     check_interrupts(root, packed, listing_archive)
+    if sys.platform.startswith("linux") and Path("/proc/self/fd").is_dir():
+        check_source_change(root, archive=True)
+        check_source_change(root, archive=False)
 
 
 if ENCODER_ARGS[:1] == ["--interrupt-only"]:

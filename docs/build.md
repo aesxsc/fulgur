@@ -23,10 +23,33 @@ ctest --test-dir build --output-on-failure
 cmake --install build --prefix out/install
 ```
 
+If your distribution ships an older libarchive, use the pinned build. This
+applies to [Ubuntu 22.04](https://packages.ubuntu.com/source/jammy/libarchive).
+Run these commands from the source directory in Bash with CMake 3.26+, Ninja
+and a C/C++ compiler installed.
+
+```bash
+native=${XDG_CACHE_HOME:-$HOME/.cache}/fulgur
+deps=$native/build/deps
+cmake -D "WORK_DIR=$deps" -P release/libarchive.cmake
+cmake -S . -B "$native/build/source-cpu" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -C "$deps/fulgur-libarchive.cmake"
+cmake --build "$native/build/source-cpu"
+ctest --test-dir "$native/build/source-cpu" --output-on-failure
+cmake --install "$native/build/source-cpu" --prefix out/install
+```
+
+The dependency script verifies the upstream tarball's SHA-256. For an offline
+build, place `libarchive-3.8.11.tar.gz` in `$deps` before running it. On Windows,
+see [Windows packages](#windows-packages) for the native bootstrap commands.
+
 Set `FULGUR_ARCHIVE=OFF` for a library and stream CLI without libarchive.
 Set `BUILD_SHARED_LIBS=ON` for a shared library. To consume the installed
 library, call `find_package(Fulgur CONFIG REQUIRED)` and link
 `Fulgur::fulgur`. Pass the installation prefix in `CMAKE_PREFIX_PATH`.
+The static SDK links the standard library selected when Fulgur was built,
+typically libstdc++ on Linux. Make that runtime available to the consumer's
+linker. A C-only CMake project can use the SDK directly.
 Static CUDA consumers also need a compatible CUDA Toolkit at link time.
 
 Set `-DFULGUR_CPU_V10=ON` to enable the experimental software High writer.
@@ -43,6 +66,10 @@ directory containing `include/fulgur.h` as the SDK prefix. The SDK ships
 the static library, CMake package files, CLI, documentation and license
 notices. Use the CPU SDK if your application does not need GPU compression.
 The static CUDA SDK needs a compatible toolkit at link time.
+
+The Linux shared library exports the functions declared in `fulgur.h`.
+Builds with the experimental device-buffer SDK also export the functions
+declared in `fulgur_cuda.h`.
 
 You can also build Fulgur and install it with
 `cmake --install build --prefix out/install`. On Windows, see
@@ -118,8 +145,8 @@ roundtrip.
 
 The example knows the original size and supplies that capacity to the
 decoder. For large inputs or an unknown restored size, use the streaming
-callbacks documented in [fulgur.h](../include/fulgur.h). Set a suitable
-output limit in the write callback before accepting untrusted data.
+callbacks documented in `include/fulgur.h` under your SDK prefix. Set a
+suitable output limit in the write callback before accepting untrusted data.
 
 `fg_compress_bound` returns zero if the required capacity cannot fit in
 `size_t`. With valid input, buffer operations report `FG_NO_SPACE` when the
@@ -131,6 +158,9 @@ abort. A failed operation can leave a partial stream in your output sink.
 After a callback aborts compression, reset the input and output to retry with
 the same encoder. Publish decoded output only after the decoder returns
 `FG_OK`, which includes verification of the stream ending.
+Use `fg_compress_stream_checked` to add a whole-stream checksum. Pass zero
+for ordinary streaming or one to enable read-ahead. Both decoder APIs
+verify checked streams automatically.
 
 ## CUDA build
 
@@ -239,13 +269,21 @@ ctest --test-dir build/cuda --output-on-failure
 ./release/windows.ps1 -Build build/cuda -Output out/packages -Installer
 ```
 
-The script emits a runtime-only ZIP and SHA-256 checksum. `-Installer` also
-emits an x64 NSIS installer and requires `makensis` (NSIS 3.13 was used for
-the beta build). The packages include the relevant third-party notices.
+The script emits a runtime-only ZIP and verifies its SHA-256 checksum.
+`-Installer` also emits an x64 NSIS installer and verifies its checksum.
+It requires `makensis` (NSIS 3.13 was used for the beta build). The packages
+include the relevant third-party notices.
 
 For a relocatable Windows software SDK, configure a separate MSVC Release
 build with `-DBUILD_SHARED_LIBS=ON` and the same software build options.
-Build it and run `cpack --config build/sdk/CPackConfig.cmake -G ZIP`.
+Build and verify the package before extraction.
+
+```powershell
+cpack --config build/sdk/CPackConfig.cmake -G ZIP -B out/packages `
+    -D CPACK_PACKAGE_FILE_NAME=Fulgur-windows-x64-sdk
+./release/check-windows-package.ps1 -Package out/packages/Fulgur-windows-x64-sdk.zip
+```
+
 Pass the extracted directory as `CMAKE_PREFIX_PATH` and link to
 `Fulgur::fulgur` from `find_package(Fulgur CONFIG REQUIRED)`. Place the
 packaged `bin/fulgur.dll` alongside the consuming executable for deployment.
@@ -300,6 +338,17 @@ The local package check creates both archives twice with different umasks,
 compares artifact bytes, verifies the checksums and tests the extracted
 runtime executable. It also relocates the extracted SDK and builds and
 runs a separate C application against it. Run it for each release build.
+
+To verify the exact files selected for distribution, run the install
+check from the source revision used to build them. Give it the runtime
+archive path and keep the matching SDK archive and both checksum files
+alongside it. Run the check on the oldest supported distribution. Use
+`--max-glibc 2.34` for Fulgur's portable x86-64 release packages.
+
+```bash
+bash tests/linux_package_install.sh \
+    "$native/packages/Fulgur-0.1.0-beta.1-linux-x86_64-cpu.tar.gz" --max-glibc 2.34
+```
 
 ## Decoder checks
 

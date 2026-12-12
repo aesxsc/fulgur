@@ -25,12 +25,30 @@ Use
 before filenames that begin with a dash.
 .PP
 Named outputs are staged and published after a successful operation.
+Publication uses the operating system's normal writeback policy.
+A successful exit can occur before the output reaches persistent storage.
 Existing files are protected unless
 .B \-\-force
 is given.
+Compress stable files or use a filesystem snapshot.
+Fulgur aborts if it detects a named source file changing during compression.
 Extraction always requires a new directory under an existing,
 link-free parent.
-Archive members may be ordinary files or directories.
+Directory archives accept regular files and directories.
+Symbolic links and special files cause compression to fail.
+Hard-linked files are archived as independent copies, and sparse files
+are read as ordinary byte streams.
+Archives omit ownership, ACLs and extended attributes.
+Restore preserves modification times to the available precision.
+On POSIX filesystems, it restores regular-file permission bits and gives
+the extracting user full access to restored directories.
+.PP
+Diagnostics go to standard error.
+Check the exit status before using data written to a pipe or redirected
+to a file.
+Specify an output path with
+.B \-o
+to let Fulgur stage the output before publishing it.
 .SH OPTIONS
 .TP
 .BR \-d ", " \-\-decompress
@@ -54,20 +72,30 @@ Use this option for archive input from standard input or a named pipe.
 Use
 .B \-o
 to choose the extraction directory.
+For standard input, specify the directory with
+.BR \-o .
 For a named
 .B .tar.fg
 archive the default removes both suffixes.
 .TP
 .BR \-t ", " \-\-test
-Check record checksums and stream framing without writing output.
-With directory archive support, also check archive structure and member paths.
-Use a saved SHA-256 checksum to verify the complete archive byte for byte.
+Check record checksums, stream framing, and the stream checksum when present.
+With directory archive support, also check tar structure and the safety of
+each member path.
+Extraction additionally checks for conflicts between member paths on the
+destination filesystem.
+No decoded output is written.
 Pass
 .B \-
 to verify a stream from standard input.
 .TP
+.B \-\-stream-checksum
+Add a checksum covering the entire compressed stream.
+Testing and restoration verify it automatically.
+Checked archives require a version that reads the checked-stream format.
+.TP
 .B \-\-list
-List archive members and verify the archive.
+List the members of a directory archive on standard output and verify it.
 A failed or interrupted listing can leave partial output.
 .TP
 .BR \-c ", " \-\-stdout
@@ -88,6 +116,13 @@ Choose
 Choose
 .BR auto " (the default), " cpu ", or " cuda
 for compression.
+With
+.B auto
+small jobs can use software to avoid CUDA startup.
+Eligible regular-file operations can retry on the CPU after a GPU failure.
+Use
+.B cuda
+to require GPU compression.
 Decoding uses the CPU.
 .TP
 .BI \-\-device " index"
@@ -97,12 +132,13 @@ Require compression on the specified CUDA device.
 Replace an existing output file on success.
 Use a separate destination when reading from a file, including redirected
 standard input.
+Files named as inputs in the same batch are protected.
 .TP
 .BR \-q ", " \-\-quiet
-Suppress progress and verbose reporting.
+Suppress verbose reporting.
 .TP
 .BR \-v ", " \-\-verbose
-Show byte counts and throughput.
+Show byte counts, ratio, throughput, and elapsed time.
 .TP
 .B \-\-help
 Show the available options.
@@ -127,10 +163,11 @@ Interrupted by SIGINT.
 Terminated by SIGTERM.
 .SH EXAMPLES
 .nf
-fulgur report.bin
+fulgur \-\-stream-checksum report.bin
 fulgur \-\-test report.bin.fg
 fulgur \-d \-o report.restored report.bin.fg
 fulgur \-a \-o project.tar.fg project/
+fulgur \-\-list project.tar.fg
 fulgur \-\-test project.tar.fg
 fulgur \-x \-o restored project.tar.fg
 fulgur \-d \-c \- < report.bin.fg > report.streamed

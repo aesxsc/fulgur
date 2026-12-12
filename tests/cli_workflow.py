@@ -1,6 +1,8 @@
 """Exercise ordinary CPU CLI workflows through the installed-style executable."""
 import errno
+import hashlib
 import os
+import signal
 import struct
 import subprocess
 import sys
@@ -21,6 +23,63 @@ def run(*args, input_data=None, stdin=None, expected=0):
     return result
 
 
+def check_historical_streams(root):
+    # Frozen output from the original CUDA CLI writers on Ada.
+    phrase = b"Fulgur historical archive compatibility.\x00\xff\n"
+    symbols = hashlib.shake_128(b"Fulgur legacy fixture").digest(768)
+    cases = (
+        # cf3db6e5440812c9c0afc84c84b4ce1145ab661a, Balanced, LZ record.
+        ("v1", phrase * 64, bytes.fromhex(
+            "46554c4701000000c00a00002f000000bd26cee92b46756c6775722068697374"
+            "6f726963616c206172636869766520636f6d7061746962696c6974792e00ff0a"
+            "91152b000000000000000000000000"
+        )),
+        # da96992d4773ac5654101db3fd29ae2861b2a29c, Balanced, rANS record.
+        ("v2", bytes(symbol & 15 for symbol in symbols), bytes.fromhex(
+            "46554c470200000000030000d9020080b41675220003403c393e38455539434f"
+            "3934384545410000000000000000000000000000000000000000000000000000"
+            "0000000000000000000000000000000000000000000000000000000000000000"
+            "0000000000000000000000000000000000000000000000000000000000000000"
+            "0000000000000000000000000000000000000000000000000000000000000000"
+            "0000000000000000000000000000000000000000000000000000000000000000"
+            "0000000000000000000000000000000000000000000000000000000000000000"
+            "0000000000000000000000000000000000000000000000000000000000000000"
+            "000000000000000000000000000000000000000000001b001b001b001c001b00"
+            "1b001c001c001b001b001c001c001b001b001c001c000036a73ae64fdd3365bc"
+            "f7e5b5db6b6fe9ad2e66329037a34b84c41294c30a354f7118e42470c668519e"
+            "bc340c53188a002e42f8a66adf313127c643ed65808b81beee59119edbf8df02"
+            "f699de72b4079587348c00e2ca998be66a7ec92c3b7855d6bac5a7772fb158b3"
+            "4be42df8cd9a2fe673634f02e77d10657a29c37b4bc6e092bc19b79627dec0ca"
+            "8629b674609514700224161fef9f3be90db67723d934222d1db47f5b01d45be5"
+            "6a84e13ebc0586d15548f7d6536ad9cbe1e3fc30ecbbdf88004b2e4ad5c22d3a"
+            "a7bd3b74f735afeff5907359be2054ac469956d92ad3ae2976eabf8da1976d31"
+            "a116b89cbb3365907c62a0e2b045de39873ed43c5cd8e9d84fb8c092182e2f06"
+            "7ba940ea8cdda9114ee200b46f057b9b4b24e192842ae4d90dc63428a4b57c01"
+            "aa42e51928090132ba06a19bec05c74ccb70e6b080ce25830982f96804e9f854"
+            "005d4865d19e7dcdf9f897e3989d9ec1de9f70fa5f22ee628cf8d4ab055297b3"
+            "8883845dabd03a8f251aeb3b592521229bf96578de50e28a00265a70603e8f2d"
+            "4b229f6df8d8b4f486e3ed4ff5ff9d023756437a01faa68769c20125d4af2d45"
+            "f52ab8da0ab929c16e087300bd000000000000000000000000"
+        )),
+        # a281a0b71db9a442fb7a9586f1fb5d45fbc2ad4c, High, linked second record.
+        ("v3", (phrase * 384)[:16416], bytes.fromhex(
+            "46554c47030000000040000085000000e1b6ecd4800146756c67757220686973"
+            "746f726963616c206172636869766520636f6d7061746962696c6974792e00ff"
+            "0a46756c67757220686973746f726963616c206172636869766520636f6d7061"
+            "746962696c6974792e00ff0a46756c67757220686973746f726963616c206172"
+            "636869766520636f6d7061746962696c6974792e00fffc7e2b20000000030000"
+            "40910c95d0001c2b000000000000000000000000"
+        )),
+    )
+    for name, original, compressed in cases:
+        archive = root / f"historical-{name}.fg"
+        archive.write_bytes(compressed)
+        assert run("--test", archive).stdout == b""
+        run("-q", "-d", archive)
+        assert archive.with_suffix("").read_bytes() == original, name
+        assert run("-q", "-d", "-c", "-", input_data=compressed).stdout == original, name
+
+
 with tempfile.TemporaryDirectory() as temporary:
     root = Path(temporary)
     help_output = run("--help").stdout.decode()
@@ -30,10 +89,19 @@ with tempfile.TemporaryDirectory() as temporary:
     version_output = run("--version").stdout.decode().strip()
     assert version_output.startswith("fulgur ")
     invalid = run("--definitely-invalid", expected=2)
-    assert b"See --help" in invalid.stderr
+    assert invalid.stdout == b""
+    assert b"unknown option: --definitely-invalid" in invalid.stderr and b"See --help" in invalid.stderr
+
+    check_historical_streams(root)
 
     empty = root / "empty"
     empty.write_bytes(b"")
+    if sys.argv[2:] == ["0"]:
+        for options in (("--backend", "cuda"), ("--device", "0")):
+            failure = run(*options, "-c", empty, expected=1)
+            assert not failure.stdout
+            assert b"this build has no CUDA encoder" in failure.stderr, failure.stderr
+            assert b"use --backend cpu without --device" in failure.stderr, failure.stderr
     run("-q", "--backend", "cpu", "-o", root / "empty.fg", empty)
     assert run("--test", root / "empty.fg").stdout == b""
     run("-q", "-d", "-o", root / "empty.restored", root / "empty.fg")
@@ -95,6 +163,15 @@ with tempfile.TemporaryDirectory() as temporary:
     fbw = b"FBW\x33\x12\x1a" + stored + payload + bytes(4)
     assert run("--test", "-", input_data=fbw).stdout == b""
     run("--test", "-", input_data=fbw[:-1], expected=1)
+    fbw_path = root / "stored.fg"
+    fbw_path.write_bytes(fbw)
+    run("-q", "-d", fbw_path)
+    assert fbw_path.with_suffix("").read_bytes() == payload
+    for partial in (b"", b"FG", b"FGA", b"FGAR"):
+        fbw_path.write_bytes(partial)
+        wanted = root / "incomplete"
+        run("-q", "-d", "-o", wanted, fbw_path, expected=1)
+        assert not wanted.exists() and not list(root.glob(".fulgur-*.tmp"))
     run("--test", "-c", output, expected=2)
     run("--test", "-o", restored_path, output, expected=2)
     assert not restored_path.exists()
@@ -126,6 +203,24 @@ with tempfile.TemporaryDirectory() as temporary:
     assert output.read_bytes() == original_archive
     run("-q", "--backend", "cpu", "-f", "-o", output, "-", input_data=payload)
     assert output.read_bytes() == original_archive
+
+    first = root / "batch"
+    second = root / "batch.fg"
+    first.write_bytes(payload)
+    second.write_bytes(b"independent input")
+    batch_alias = root / "batch-alias"
+    os.link(second, batch_alias)
+    for other in (second, batch_alias):
+        failure = run("-q", "--backend", "cpu", "--force", first, other, expected=1)
+        assert b"batch.fg: destination is another input in this batch" in failure.stderr
+        assert first.read_bytes() == payload and second.read_bytes() == b"independent input"
+        compressed = other.with_name(other.name + ".fg")
+        assert run("-d", "-c", compressed).stdout == b"independent input"
+
+    second.write_bytes(original_archive)
+    failure = run("-d", "--force", second.with_name("batch.fg.fg"), second, expected=1)
+    assert b"batch.fg: destination is another input in this batch" in failure.stderr
+    assert second.read_bytes() == original_archive and first.read_bytes() == payload
 
     directory = root / "directory"
     directory.mkdir()
@@ -176,6 +271,28 @@ with tempfile.TemporaryDirectory() as temporary:
             proc.communicate()
 
     if sys.platform.startswith("linux"):
+        import resource
+
+        def disallow_file_writes():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+
+        large_archive = root / "large.fg"
+        run("-q", "--backend", "cpu", "--stream-checksum", "-o", large_archive, "-",
+            input_data=bytes(128 * 1024))
+        for archive, diagnostic in ((output, b"cannot flush output"),
+                                    (large_archive, b"cannot write output")):
+            for destination in (restored_path, absent):
+                failure = subprocess.run(
+                    [EXE, "-q", "-d", "-f", "-o", destination, archive],
+                    capture_output=True, preexec_fn=disallow_file_writes, timeout=10,
+                )
+                assert failure.returncode == 1, failure.stderr
+                assert f"{destination.name}: ".encode() + diagnostic in failure.stderr
+                assert restored_path.read_bytes() == payload
+                assert not absent.exists()
+                assert not list(root.glob(".fulgur-*.tmp"))
+
         fifo = root / "input.fg.fifo"
         fifo_restored = root / "fifo-restored"
         os.mkfifo(fifo)
@@ -218,6 +335,17 @@ with tempfile.TemporaryDirectory() as temporary:
         assert not absent.exists()
         assert dangling.read_bytes() == original_archive
 
+        for args, diagnostic in (
+            (("--backend", "cpu", "-c", source), b"cannot flush output:"),
+            (("-d", "-o", "-", large_archive), b"cannot write output:"),
+        ):
+            reader, writer = os.pipe()
+            os.close(reader)
+            with os.fdopen(writer, "wb") as closed_pipe:
+                failure = subprocess.run([EXE, *args], stdout=closed_pipe,
+                                         stderr=subprocess.PIPE, timeout=10)
+            assert failure.returncode == 1 and diagnostic in failure.stderr, failure.stderr
+
         if Path("/dev/full").exists():
             with open("/dev/full", "wb") as full:
                 failure = subprocess.run(
@@ -228,8 +356,6 @@ with tempfile.TemporaryDirectory() as temporary:
             assert failure.returncode == 1, failure.stderr
             assert b"cannot flush output:" in failure.stderr
 
-            large_archive = root / "large.fg"
-            run("-q", "--backend", "cpu", "-o", large_archive, "-", input_data=bytes(128 * 1024))
             with open("/dev/full", "wb") as full:
                 failure = subprocess.run(
                     [EXE, "-q", "-d", "-c", large_archive], stdout=full, stderr=subprocess.PIPE

@@ -41,7 +41,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     size_t output;
     const auto buffered = fg_decompress(data, size, buffer.data(), buffer.size(), &output);
     if (output > buffer.size() || (buffered != FG_OK && output != 0)) std::abort();
-    if (size >= 6 && (std::memcmp(data, "FULG", 4) == 0 || std::memcmp(data, "FBW", 3) == 0)) {
+    if (size >= 4 && (std::memcmp(data, "FULG", 4) == 0 ||
+                      std::memcmp(data, "FBW", 3) == 0 ||
+                      std::memcmp(data, "FGIC", 4) == 0)) {
         Stream stream{data, size, 1u + ((size >> 3) & 1023u),
                       buffered == FG_OK ? buffer.data() : nullptr, output};
         const auto streamed = fg_decompress_stream(read, write, &stream);

@@ -41,6 +41,17 @@ with tempfile.TemporaryDirectory() as directory:
         assert run("-d", "-c", output).stdout == original
         assert not list(root.glob(".fulgur-*.tmp"))
 
+    checked = (*args, "--stream-checksum")
+    checked_cpu = run(*checked, "--backend", "cpu", "-c", source).stdout
+    assert checked_cpu.startswith(b"FGIC") and len(checked_cpu) < 256 << 10
+    for fault in ("memory", "gpu"):
+        result = run(*checked, "-f", "-o", output, source, fault=fault)
+        assert not result.stdout and retry in result.stderr and b" [cpu]:" in result.stderr
+        assert output.read_bytes() == checked_cpu
+        run("--test", output)
+        assert run("-d", "-c", output).stdout == original
+        assert not list(root.glob(".fulgur-*.tmp"))
+
     quiet = run("-l", "high", "-q", "-f", "-o", output, source, fault="memory")
     assert not quiet.stderr and output.read_bytes() == expected
     output.write_bytes(b"preserve the previous archive")

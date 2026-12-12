@@ -62,6 +62,7 @@ jobs:
             ctest --test-dir sdk-build --output-on-failure --no-tests=error
             cpack --config sdk-build/CPackConfig.cmake -G ZIP -B packages `
               -D CPACK_PACKAGE_FILE_NAME=Fulgur-windows-x64-sdk
+            ./release/check-windows-package.ps1 -Package packages/Fulgur-windows-x64-sdk.zip
             Expand-Archive -LiteralPath packages/Fulgur-windows-x64-sdk.zip -DestinationPath relocated
             $prefix = (Get-ChildItem relocated -Directory).FullName
             New-Item -ItemType Directory sdk-consumer | Out-Null
@@ -126,6 +127,10 @@ jobs:
         run: |
           $installer = Get-ChildItem packages/Fulgur-*-windows-x64-cpu.exe
           ./release/test-windows-installer.ps1 -Installer $installer.FullName -InputFile README.md -PathRegression
+      - name: Verify the portable Linux release packages
+        if: matrix.runner == 'ubuntu-22.04'
+        shell: bash
+        run: bash tests/linux_package_install.sh packages/Fulgur-*-linux-x86_64-cpu.tar.gz --max-glibc 2.34
       - name: Retain the private Windows runtime package
         if: github.event_name == 'workflow_dispatch' && github.event.repository.private && runner.os == 'Windows'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -146,15 +151,6 @@ jobs:
           retention-days: 7
           compression-level: 0
           if-no-files-found: error
-      - name: Check the portable Linux ABI
-        if: matrix.runner == 'ubuntu-22.04'
-        shell: bash
-        run: |
-          requirements=$(readelf --version-info build/fulgur)
-          latest=$(grep -oE 'Name: GLIBC_[0-9]+(\.[0-9]+)+' <<< "$requirements" |
-            sed 's/Name: GLIBC_//' | sort -Vu | tail -1)
-          printf 'Highest required glibc symbol version: %s\n' "$latest"
-          test "$(printf '%s\n' "$latest" 2.34 | sort -V | tail -1)" = 2.34
       - name: Check the decoder with sanitizers
         if: matrix.runner == 'ubuntu-24.04'
         env:

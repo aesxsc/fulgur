@@ -1,7 +1,15 @@
 #include "fulgur.h"
 
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+#ifdef _MSC_VER
+__declspec(thread) static int calling_thread;
+#else
+static _Thread_local int calling_thread;
+#endif
 
 static fg_status unused_read(void *user, void *dst, size_t capacity, size_t *count) {
     (void)user;
@@ -96,7 +104,88 @@ static int checked_stream(fg_encoder *encoder, const void *input, size_t size) {
            restored.written == 0 && restored.output[0] == 0x5a;
 }
 
-int main(void) {
+struct large_stream {
+    const unsigned char *input;
+    size_t input_size, read;
+    unsigned char *output;
+    size_t capacity, written, writes;
+    size_t reject_write;
+};
+
+static fg_status read_large(void *user, void *dst, size_t capacity, size_t *count) {
+    struct large_stream *io = user;
+    if (!calling_thread) return FG_INVALID_ARGUMENT;
+    *count = io->input_size - io->read;
+    if (*count > capacity) *count = capacity;
+    if (*count) memcpy(dst, io->input + io->read, *count);
+    io->read += *count;
+    return FG_OK;
+}
+
+static fg_status write_large(void *user, const void *src, size_t size) {
+    struct large_stream *io = user;
+    if (!calling_thread) return FG_INVALID_ARGUMENT;
+    if (++io->writes == io->reject_write || size > io->capacity - io->written) return FG_NO_SPACE;
+    if (size) memcpy(io->output + io->written, src, size);
+    io->written += size;
+    return FG_OK;
+}
+
+static int retry_large_checked_stream(fg_backend backend) {
+    const size_t batch = 8u << 20;
+    const size_t size = 4 * batch + 333;
+    const size_t capacity = fg_compress_bound(size) + 24;
+    fg_encoder *encoder = NULL;
+    const fg_status created = fg_encoder_create_with_backend(&encoder, FG_HIGH, backend, -1);
+    if (created != FG_OK) {
+        fprintf(stderr, "Cannot create a High encoder: %s\n", fg_status_string(created));
+        return 13;
+    }
+
+    unsigned char *input = malloc(size), *archive = malloc(capacity), *restored = malloc(size);
+    int result = 13;
+    if (!input || !archive || !restored) goto cleanup;
+    for (size_t offset = 0; offset < size; offset += 4096) {
+        const size_t length = size - offset < 4096 ? size - offset : 4096;
+        memset(input + offset, (int)((offset / 4096) % 251), length);
+    }
+
+    // Accept the checked header, inner header, and one encoded batch.
+    struct large_stream io = {input, size, 0, archive, capacity, 0, 0, 4};
+    calling_thread = 1;
+    if (fg_compress_stream_checked(encoder, read_large, write_large, &io, 1) != FG_NO_SPACE ||
+        io.writes != 4 || io.written <= 16 || io.read < 2 * batch) goto cleanup;
+
+    // Discard the partial stream and retry immediately with the same context.
+    io.read = io.written = io.writes = io.reject_write = 0;
+    if (fg_compress_stream_checked(encoder, read_large, write_large, &io, 1) != FG_OK ||
+        io.read != size) goto cleanup;
+    struct large_stream decode = {archive, io.written, 0, restored, size, 0, 0, 2};
+    if (fg_decompress_stream(read_large, write_large, &decode) != FG_NO_SPACE ||
+        decode.writes != 2 || decode.written == 0) goto cleanup;
+    decode.read = decode.written = decode.writes = decode.reject_write = 0;
+    if (fg_decompress_stream(read_large, write_large, &decode) != FG_OK ||
+        decode.written != size || memcmp(restored, input, size) != 0) goto cleanup;
+    result = 0;
+
+cleanup:
+    calling_thread = 0;
+    fg_encoder_destroy(encoder);
+    free(restored);
+    free(archive);
+    free(input);
+    if (result) fputs("Checked stream callback recovery failed\n", stderr);
+    return result;
+}
+
+int main(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "--cuda") == 0) {
+        fg_encoder *probe = NULL;
+        if (fg_encoder_create(&probe, FG_FAST, -1) != FG_OK) return 77;
+        fg_encoder_destroy(probe);
+        return retry_large_checked_stream(FG_BACKEND_CUDA);
+    }
+    if (argc != 1) return 2;
     static const char input[] = "C API compatibility regression";
     unsigned char compressed[256];
     unsigned char restored[sizeof(input)];
@@ -161,5 +250,6 @@ int main(void) {
     if (fg_decompress(compressed, compressed_size, restored, sizeof(restored), &restored_size) != FG_OK) {
         return 3;
     }
-    return restored_size == sizeof(input) && memcmp(input, restored, sizeof(input)) == 0 ? 0 : 4;
+    if (restored_size != sizeof(input) || memcmp(input, restored, sizeof(input)) != 0) return 4;
+    return retry_large_checked_stream(FG_BACKEND_CPU);
 }

@@ -18,7 +18,8 @@ struct Compression {
     bool stream_checksum;
 };
 
-bool has_signature(const std::filesystem::path &source);
+constexpr size_t magic_size = 4;
+bool has_magic(const unsigned char *header, size_t size);
 fg_status create(const std::vector<std::filesystem::path> &inputs, const Compression &compression,
                  fg_write_fn writer, void *user, uint64_t &tar_bytes, std::string &error);
 fg_status read(fg_read_fn reader, void *user, Action action,

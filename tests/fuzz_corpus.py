@@ -45,6 +45,14 @@ def main():
         if version == 7:
             nested = archive
 
+    checked = subprocess.run(
+        [writer, "-q", "--backend", "cpu", "--stream-checksum", "-c", "-"],
+        input=source, stdout=subprocess.PIPE, check=True,
+    ).stdout
+    if not checked.startswith(b"FGIC"):
+        raise RuntimeError("The checked seed requires a stream checksum writer")
+    verify_seed(writer, args.directory / "checked-fulg.fg", checked, source)
+
     # Each independently encoded 4 MiB segment starts with an unlinked record.
     segments = [line * (1 << 19) for line in (b"weather\n", b"station\n", b"reading\n")]
     members = [encode_seed(writer, "fast", 7, segment) for segment in segments]

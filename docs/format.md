@@ -3,20 +3,39 @@
 ## Directory archive envelope
 
 `FGAR` version 1 starts with eight bytes `46 47 41 52 01 00 00 00`. The
-remaining bytes are exactly one FULG or FBW stream whose uncompressed contents
-are a standard tar/PAX archive. The archive-capable CLI validates both layers.
-The library's ordinary stream decoder begins at byte eight. A tar reader can
-consume the decoded bytes directly.
+remaining bytes are exactly one FULG or FBW stream, optionally wrapped in
+FGIC. The decoded contents are a standard tar/PAX archive. The archive-capable
+CLI validates both layers. The library stream decoder begins at byte eight.
+A tar reader can consume the decoded bytes directly.
 
 The writer emits only regular files and directories with relative UTF-8
 paths. Extraction stages entries in a new sibling directory and publishes
 that directory after both streams verify. It rejects absolute or traversing
 paths, link and special-file entries, sparse members, and existing output
-directories. File modification times and portable permission bits travel
-with tar metadata. Ownership and privilege-changing permissions are omitted.
+directories. Modification times and portable permission bits travel with
+tar metadata. Restricted PAX headers can round modification times to whole
+seconds, and the destination filesystem can have coarser precision. The
+writer omits ownership, ACLs, extended attributes and special mode bits.
+The extractor grants the owner full directory access for staging and cleanup.
 
-The tar layer checks member headers and structure. Intact compression records
-can be removed or reordered if the resulting tar remains valid.
+The tar layer checks member headers and structure. A legacy unwrapped
+stream can remain valid after removal or reordering of intact records.
+
+## Checked stream envelope
+
+FGIC begins with eight bytes `46 47 49 43 03 00 00 00`. These are followed
+by exactly one ordinary FULG or FBW stream, including its terminator. The
+last 16 bytes are the canonical XXH3-128 checksum, using the default seed
+and secret, over the eight-byte FGIC header and all bytes of the inner
+stream. The footer stores the high 64 bits followed by the low 64 bits,
+both big-endian. EOF must follow the footer. Nested envelopes and
+unrecognized header versions are invalid.
+
+The CLI writes this envelope when asked to use `--stream-checksum`. The
+library's `fg_compress_stream_checked` produces the same bytes when using
+the same encoder and streaming mode. Both buffer and streaming decoders
+recognize the envelope automatically. Streamed output is verified when
+the decoder returns success.
 
 ## FULG stream
 

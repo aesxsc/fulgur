@@ -1,17 +1,17 @@
 pkgname=fulgur
 # The adjacent beta suffix sorts before the final 0.1.0 release in pacman.
 pkgver=0.1.0beta.1
-pkgrel=2
+pkgrel=6
 pkgdesc='Lossless compression CLI and C library with a software encoder and decoder'
 arch=('x86_64')
-license=('BSD-3-Clause')
+license=('BSD-3-Clause' 'BSD-2-Clause')
 depends=('glibc' 'libarchive>=3.8' 'libgcc' 'libstdc++')
 makedepends=('cmake>=3.26' 'ninja')
 checkdepends=('python')
 provides=('libfulgur.so')
 _source_dir="${pkgname}-0.1.0-beta.1"
 source=("${_source_dir}.tar.gz")
-sha256sums=('379bdaf1946c3d3ce95a01cd3257dc4cdf3e9eb9af294f36382c690eb7a2f849')
+sha256sums=('5694f914188a9e1e493eedda497cb4f357aef65f5d3e99156c7e6743ea2c2ae6')
 
 build() {
     cmake -S "$srcdir/$_source_dir" -B "$srcdir/build" -G Ninja \
@@ -33,4 +33,6 @@ check() {
 package() {
     DESTDIR="$pkgdir" cmake --install "$srcdir/build"
     install -Dm644 "$srcdir/$_source_dir/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 "$srcdir/$_source_dir/licenses/xxhash-BSD-2-Clause.txt" \
+        "$pkgdir/usr/share/licenses/$pkgname/xxhash-BSD-2-Clause.txt"
 }

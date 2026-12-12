@@ -4,6 +4,7 @@
 #endif
 
 #include "tar_archive.h"
+#include "source_file.h"
 
 #include <archive.h>
 #include <archive_entry.h>
@@ -15,7 +16,6 @@
 #include <cstdio>
 #include <cstring>
 #include <exception>
-#include <fstream>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -39,6 +39,10 @@ namespace {
 constexpr unsigned char signature[] = {'F', 'G', 'A', 'R', 1, 0, 0, 0};
 constexpr size_t block_size = 128u << 10;
 constexpr la_int64_t tar_end_size = 2 * 512;
+#ifdef _WIN32
+constexpr int64_t ticks_per_second = 10000000;
+constexpr int64_t unix_epoch = 116444736000000000LL;
+#endif
 
 std::string archive_name(const fs::path &path) {
     const auto utf8 = path.generic_u8string();
@@ -215,7 +219,13 @@ void require(archive *file, int status) {
 void require_disk(archive *disk, int status) {
     if (status == ARCHIVE_OK) return;
     const char *description = archive_error_string(disk);
-    throw ArchiveWriteError(description ? description : "cannot write archive member");
+    std::string message = description ? description : "cannot write archive member";
+    const int error = archive_errno(disk);
+    if (error > 0) {
+        message += ": ";
+        message += std::error_code(error, std::generic_category()).message();
+    }
+    throw ArchiveWriteError(message);
 }
 
 bool ordinary(const fs::path &path, const fs::file_status status) {
@@ -274,6 +284,7 @@ class ArchiveSource {
 #else
     int file = -1;
 #endif
+    fg_cli::SourceFileInfo initial;
 
 public:
     ArchiveSource() = default;
@@ -294,47 +305,44 @@ public:
         file = CreateFileW(path.c_str(), directory ? FILE_READ_ATTRIBUTES : GENERIC_READ,
                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                            OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-        BY_HANDLE_FILE_INFORMATION data{};
         if (file == INVALID_HANDLE_VALUE || GetFileType(file) != FILE_TYPE_DISK ||
-            !GetFileInformationByHandle(file, &data) || (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
-            directory != bool(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+            initial.query(file) || (initial.basic.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+            directory == initial.regular())
             throw std::runtime_error("cannot open ordinary archive source");
-        const uint64_t modified = uint64_t(data.ftLastWriteTime.dwHighDateTime) << 32 |
-                                  data.ftLastWriteTime.dwLowDateTime;
-        if (modified > uint64_t(INT64_MAX)) throw std::runtime_error("invalid source modification time");
-        constexpr int64_t ticks_per_second = 10000000;
-        constexpr int64_t unix_epoch = 116444736000000000LL;
-        const auto ticks = static_cast<int64_t>(modified) - unix_epoch;
+        const int64_t modified = initial.basic.LastWriteTime.QuadPart;
+        if (modified < 0) throw std::runtime_error("invalid source modification time");
+        const auto ticks = modified - unix_epoch;
         const int64_t subseconds = (ticks % ticks_per_second + ticks_per_second) % ticks_per_second;
         archive_entry_set_mtime(entry, (ticks - subseconds) / ticks_per_second, long(subseconds * 100));
-        const unsigned mode = data.dwFileAttributes & FILE_ATTRIBUTE_READONLY ? 0555 : 0777;
+        const unsigned mode = initial.basic.FileAttributes & FILE_ATTRIBUTE_READONLY ? 0555 : 0777;
         archive_entry_set_perm(entry, mode);
-        return directory ? 0 : (uint64_t(data.nFileSizeHigh) << 32 | data.nFileSizeLow);
 #else
         file = ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
-        struct stat data{};
-        if (file < 0 || ::fstat(file, &data) != 0 || data.st_size < 0 ||
-            (directory ? !S_ISDIR(data.st_mode) : !S_ISREG(data.st_mode)))
+        if (file < 0 || initial.query(file) || initial.basic.st_size < 0 ||
+            (directory ? !S_ISDIR(initial.basic.st_mode) : !initial.regular()))
             throw std::runtime_error("cannot open ordinary archive source");
-#ifdef __APPLE__
-        archive_entry_set_mtime(entry, data.st_mtimespec.tv_sec, data.st_mtimespec.tv_nsec);
-#else
-        archive_entry_set_mtime(entry, data.st_mtim.tv_sec, data.st_mtim.tv_nsec);
+        archive_entry_set_mtime(entry, initial.mtime().tv_sec, initial.mtime().tv_nsec);
+        archive_entry_set_perm(entry, initial.basic.st_mode & 0777);
 #endif
-        archive_entry_set_perm(entry, data.st_mode & 0777);
-        return directory ? 0 : uint64_t(data.st_size);
-#endif
+        return directory ? 0 : initial.size();
     }
 
-    size_t read(char *buffer, size_t bytes) {
+    bool unchanged(const std::string &name) const {
+        fg_cli::SourceFileInfo current;
+        if (current.query(file))
+            throw std::runtime_error("cannot recheck archive source: " + name);
+        return current.matches(initial);
+    }
+
+    size_t read(char *buffer, size_t bytes, const std::string &name) {
 #ifdef _WIN32
         DWORD count = 0;
         if (!ReadFile(file, buffer, static_cast<DWORD>(bytes), &count, nullptr))
-            throw std::runtime_error("cannot read archive source");
+            throw std::runtime_error("cannot read archive source: " + name);
 #else
         ssize_t count;
         do count = ::read(file, buffer, bytes); while (count < 0 && errno == EINTR);
-        if (count < 0) throw std::runtime_error("cannot read archive source");
+        if (count < 0) throw std::runtime_error("cannot read archive source: " + name);
 #endif
         return static_cast<size_t>(count);
     }
@@ -343,9 +351,10 @@ public:
 bool archive_path(archive *tar, const fs::path &source, const fs::path &relative,
                   std::array<char, block_size> &buffer) {
     const auto status = fs::symlink_status(source);
-    if (!ordinary(source, status)) throw std::runtime_error("source contains a link or special file");
     const bool directory = fs::is_directory(status);
     const auto name = archive_name(relative);
+    if (!ordinary(source, status))
+        throw std::runtime_error("archive member is a symbolic link or special file: " + name);
     pathname(name, directory);
     const std::unique_ptr<archive_entry, decltype(&archive_entry_free)> item(archive_entry_new(), archive_entry_free);
     if (!item) throw std::bad_alloc();
@@ -359,13 +368,15 @@ bool archive_path(archive *tar, const fs::path &source, const fs::path &relative
 
     if (!directory) {
         for (uint64_t left = size; left;) {
-            const auto n = input.read(buffer.data(), static_cast<size_t>(std::min<uint64_t>(buffer.size(), left)));
-            if (!n || archive_write_data(tar, buffer.data(), n) != static_cast<la_ssize_t>(n))
-                throw std::runtime_error("cannot read or write complete archive member");
+            const auto count = static_cast<size_t>(std::min<uint64_t>(buffer.size(), left));
+            const auto n = input.read(buffer.data(), count, name);
+            if (!n) throw std::runtime_error("archive source changed during compression: " + name);
+            if (archive_write_data(tar, buffer.data(), n) != static_cast<la_ssize_t>(n))
+                throw std::runtime_error("cannot write complete archive member: " + name);
             left -= n;
         }
-        if (input.read(buffer.data(), 1))
-            throw std::runtime_error("archive source changed during compression");
+        if (input.read(buffer.data(), 1, name) || !input.unchanged(name))
+            throw std::runtime_error("archive source changed during compression: " + name);
     }
     require(tar, archive_write_finish_entry(tar));
     return directory;
@@ -395,6 +406,113 @@ void encode_tar(Pipe &pipe, const std::vector<fs::path> &inputs) {
     require(tar.get(), archive_write_close(tar.get()));
 }
 
+// Keep the regular member handle so an error on close prevents publication.
+class RestoredFile {
+#ifdef _WIN32
+    HANDLE file = INVALID_HANDLE_VALUE;
+
+    FILETIME time_value(int64_t seconds, long nanos) const {
+        constexpr auto epoch_seconds = unix_epoch / ticks_per_second;
+        if (seconds < -epoch_seconds ||
+            seconds > (INT64_MAX - unix_epoch - nanos / 100) / ticks_per_second)
+            throw ArchiveWriteError("timestamp is outside the Windows file time range for archive member " + name);
+        const uint64_t ticks = uint64_t(seconds * ticks_per_second + unix_epoch + nanos / 100);
+        return {DWORD(ticks), DWORD(ticks >> 32)};
+    }
+#else
+    int file = -1;
+#endif
+    const std::string &name;
+
+    [[noreturn]] void fail(const char *operation) const {
+#ifdef _WIN32
+        const std::error_code error(int(GetLastError()), std::system_category());
+#else
+        const std::error_code error(errno, std::generic_category());
+#endif
+        throw ArchiveWriteError(std::string(operation) + " archive member " + name + ": " + error.message());
+    }
+
+public:
+    explicit RestoredFile(const std::string &name) : name(name) {}
+    RestoredFile(const RestoredFile &) = delete;
+    RestoredFile &operator=(const RestoredFile &) = delete;
+    ~RestoredFile() {
+#ifdef _WIN32
+        if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+#else
+        if (file >= 0) ::close(file);
+#endif
+    }
+
+    void open(const fs::path &target) {
+        std::error_code error;
+        const auto parent = target.parent_path();
+        auto existing = parent;
+        while (existing != existing.root_path() &&
+               fs::symlink_status(existing, error).type() == fs::file_type::not_found)
+            existing = existing.parent_path();
+        const bool safe_parent = !error && safe_ancestors(existing, error);
+        if (safe_parent && existing != parent) fs::create_directories(parent, error);
+        if (!safe_parent || error)
+            throw ArchiveWriteError("cannot prepare parent of archive member " + name +
+                                    (error ? ": " + error.message() : ""));
+#ifdef _WIN32
+        file = CreateFileW(target.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (file == INVALID_HANDLE_VALUE) fail("cannot create");
+#else
+        file = ::open(target.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (file < 0) fail("cannot create");
+#endif
+    }
+
+    void write(const void *data, size_t size) const {
+        auto *bytes = static_cast<const unsigned char *>(data);
+        while (size) {
+#ifdef _WIN32
+            DWORD count = 0;
+            if (!WriteFile(file, bytes, static_cast<DWORD>(std::min<size_t>(size, MAXDWORD)), &count, nullptr))
+                fail("cannot write");
+#else
+            ssize_t count;
+            do count = ::write(file, bytes, size); while (count < 0 && errno == EINTR);
+            if (count < 0) fail("cannot write");
+#endif
+            if (!count) throw ArchiveWriteError("incomplete write of archive member " + name);
+            bytes += count;
+            size -= count;
+        }
+    }
+
+    void finish(archive_entry *entry) {
+        const bool atime = archive_entry_atime_is_set(entry);
+        const bool mtime = archive_entry_mtime_is_set(entry);
+#ifdef _WIN32
+        const bool birthtime = archive_entry_birthtime_is_set(entry);
+        const auto accessed = atime ? time_value(archive_entry_atime(entry), archive_entry_atime_nsec(entry)) : FILETIME{};
+        const auto modified = mtime ? time_value(archive_entry_mtime(entry), archive_entry_mtime_nsec(entry)) : FILETIME{};
+        const auto created = birthtime ? time_value(archive_entry_birthtime(entry), archive_entry_birthtime_nsec(entry)) : FILETIME{};
+        if ((atime || mtime || birthtime) &&
+            !SetFileTime(file, birthtime ? &created : nullptr, atime ? &accessed : nullptr, mtime ? &modified : nullptr))
+            fail("cannot restore timestamps of");
+        const auto handle = file;
+        file = INVALID_HANDLE_VALUE;
+        if (!CloseHandle(handle)) fail("cannot close");
+#else
+        if (fchmod(file, archive_entry_perm(entry) & 0777) != 0) fail("cannot set permissions on");
+        const timespec times[] = {
+            {archive_entry_atime(entry), atime ? archive_entry_atime_nsec(entry) : UTIME_OMIT},
+            {archive_entry_mtime(entry), mtime ? archive_entry_mtime_nsec(entry) : UTIME_OMIT},
+        };
+        if ((atime || mtime) && futimens(file, times) != 0) fail("cannot restore timestamps of");
+        const int fd = file;
+        file = -1;
+        if (::close(fd) != 0) fail("cannot close");
+#endif
+    }
+};
+
 void decode_tar(Pipe &pipe, Action action, const fs::path &staging,
                 fg_write_fn list_writer, void *list_output) {
 #ifdef __linux__
@@ -408,11 +526,8 @@ void decode_tar(Pipe &pipe, Action action, const fs::path &staging,
     const std::unique_ptr<archive, decltype(&archive_write_free)> disk(
         action == Action::extract ? archive_write_disk_new() : nullptr, archive_write_free);
     if (action == Action::extract && !disk) throw std::bad_alloc();
-    if (disk) {
-        require_disk(disk.get(), archive_write_disk_set_options(
-            disk.get(), ARCHIVE_EXTRACT_TIME | ARCHIVE_EXTRACT_PERM | ARCHIVE_EXTRACT_NO_OVERWRITE |
-                        ARCHIVE_EXTRACT_SECURE_NODOTDOT | ARCHIVE_EXTRACT_SECURE_SYMLINKS));
-    }
+    constexpr int directory_options = ARCHIVE_EXTRACT_TIME | ARCHIVE_EXTRACT_PERM |
+                                      ARCHIVE_EXTRACT_SECURE_NODOTDOT | ARCHIVE_EXTRACT_SECURE_SYMLINKS;
     for (;;) {
         archive_entry *entry = nullptr;
         const int next = archive_read_next_header(tar.get(), &entry);
@@ -428,10 +543,12 @@ void decode_tar(Pipe &pipe, Action action, const fs::path &staging,
         const char *name = archive_entry_pathname_utf8(entry);
         if (!name) throw std::runtime_error("invalid UTF-8 tar pathname");
         const auto relative = pathname(name, directory);
+        const auto member = archive_name(relative);
+        RestoredFile output(member);
         if (action == Action::list) {
             char field[32];
             std::snprintf(field, sizeof field, "%12lld ", static_cast<long long>(size));
-            auto line = field + archive_name(relative);
+            auto line = field + member;
             line += directory ? "/\n" : "\n";
             if (list_writer(list_output, line.data(), line.size()) != FG_OK)
                 throw ArchiveWriteError("cannot write archive listing");
@@ -441,18 +558,26 @@ void decode_tar(Pipe &pipe, Action action, const fs::path &staging,
             std::error_code error;
             const auto existing = fs::symlink_status(target, error);
             if (error && error != std::errc::no_such_file_or_directory)
-                throw ArchiveWriteError("cannot inspect archive member " + archive_name(relative) + ": " + error.message());
-            if (fs::exists(existing) && !(directory && fs::is_directory(existing) && ordinary(target, existing)))
-                throw std::runtime_error("archive member conflicts with a previous path");
-            auto safe_mode = archive_entry_perm(entry) & 0777;
-            safe_mode |= directory ? 0700 : 0600; // Keep staging accessible until publication.
-            archive_entry_set_perm(entry, safe_mode);
+                throw ArchiveWriteError("cannot inspect archive member " + member + ": " + error.message());
+            const bool existing_directory = directory && fs::is_directory(existing) && ordinary(target, existing);
+            if (fs::exists(existing) && !existing_directory)
+                throw std::runtime_error("archive member conflicts with a previous path: " + member);
+            if (!directory) output.open(target);
+            else {
+                // Earlier members may have created this directory implicitly.
+                // The disk writer skips metadata on existing paths with NO_OVERWRITE.
+                const int options = directory_options | (existing_directory ? ARCHIVE_EXTRACT_NO_AUTODIR
+                                                                            : ARCHIVE_EXTRACT_NO_OVERWRITE);
+                require_disk(disk.get(), archive_write_disk_set_options(disk.get(), options));
+                // Keep staged directories traversable and removable even if publication fails.
+                archive_entry_set_perm(entry, (archive_entry_perm(entry) & 0777) | 0700);
 #ifdef _WIN32
-            archive_entry_copy_pathname_w(entry, target.c_str());
+                archive_entry_copy_pathname_w(entry, target.c_str());
 #else
-            archive_entry_copy_pathname(entry, target.c_str());
+                archive_entry_copy_pathname(entry, target.c_str());
 #endif
-            require_disk(disk.get(), archive_write_header(disk.get(), entry));
+                require_disk(disk.get(), archive_write_header(disk.get(), entry));
+            }
         }
         la_int64_t consumed = 0;
         for (;;) {
@@ -464,12 +589,14 @@ void decode_tar(Pipe &pipe, Action action, const fs::path &staging,
             require(tar.get(), status);
             if (offset != consumed || offset > size || length > uintmax_t(size - offset))
                 throw std::runtime_error("tar member data exceeds its size");
-            if (disk && archive_write_data_block(disk.get(), chunk, length, offset) < 0)
-                require_disk(disk.get(), ARCHIVE_FATAL);
+            if (disk && !directory) output.write(chunk, length);
             consumed += static_cast<la_int64_t>(length);
         }
         if (consumed != size) throw std::runtime_error("incomplete tar member");
-        if (disk) require_disk(disk.get(), archive_write_finish_entry(disk.get()));
+        if (disk) {
+            if (directory) require_disk(disk.get(), archive_write_finish_entry(disk.get()));
+            else output.finish(entry);
+        }
     }
     // libarchive accepts absent end markers and may read past them into this buffer.
     const auto marker = archive_read_header_position(tar.get());
@@ -497,14 +624,8 @@ void decode_tar(Pipe &pipe, Action action, const fs::path &staging,
 }
 }
 
-bool has_signature(const fs::path &source) {
-    // The caller opens the input again. Probing a pipe or device would
-    // consume bytes that cannot be read back from the next open.
-    std::error_code error;
-    if (!fs::is_regular_file(source, error)) return false;
-    std::ifstream file(source, std::ios::binary);
-    char first[4];
-    return bool(file.read(first, sizeof first)) && std::memcmp(first, signature, sizeof first) == 0;
+bool has_magic(const unsigned char *header, size_t size) {
+    return size == magic_size && std::memcmp(header, signature, magic_size) == 0;
 }
 
 bool safe_ancestors(const fs::path &path, std::error_code &error) {
@@ -619,7 +740,11 @@ fg_status read(fg_read_fn reader, void *user, Action action,
         received += got;
     }
     if (std::memcmp(header, signature, sizeof header)) {
-        if (action != Action::test) return FG_BAD_DATA;
+        if (action != Action::test) {
+            if (std::memcmp(header, signature, magic_size))
+                error = "expected a Fulgur directory archive (use --test or --decompress for compressed files)";
+            return FG_BAD_DATA;
+        }
         // Replay the probe through the same open input, including pipes.
         struct Prefix {
             const unsigned char *next;

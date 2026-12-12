@@ -22,7 +22,6 @@ set(FULGUR_CUDA_NOTICE "" CACHE FILEPATH "CUDA Toolkit license or redistribution
 set(FULGUR_CUDA_RUNTIME_DLL "" CACHE FILEPATH "Optional matching Windows CUDA Runtime DLL to install")
 set(FULGUR_LIBARCHIVE_SOURCE "" CACHE PATH "Optional libarchive source tree for a pinned release build")
 set(FULGUR_LIBARCHIVE_LIBRARY "" CACHE FILEPATH "Optional prebuilt static libarchive")
-set(FULGUR_XXHASH_INCLUDE_DIR "" CACHE PATH "Directory containing the experimental xxHash header")
 set(FULGUR_LIBCUBWT_INCLUDE_DIR "" CACHE PATH "Directory containing libcubwt.cuh")
 set(FULGUR_LIBCUBWT_SOURCE_DIR "" CACHE PATH "Directory containing the upstream libcubwt.cu and header")
 set(FULGUR_LIBBSC_LIBRARY "" CACHE FILEPATH "CUDA-enabled prebuilt libbsc library")
@@ -42,7 +41,7 @@ if(FULGUR_CUDA)
 endif()
 find_package(Threads REQUIRED)
 add_library(libfulgur src/codec.cpp src/bwt.cpp src/cpu_encoder.cpp)
-target_include_directories(libfulgur PRIVATE "${FULGUR_XXHASH_INCLUDE_DIR}")
+target_include_directories(libfulgur PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/xxhash")
 add_library(Fulgur::fulgur ALIAS libfulgur)
 if(FULGUR_CPU_V10)
     target_sources(libfulgur PRIVATE src/cpu_encoder_v10.cpp)
@@ -50,17 +49,21 @@ if(FULGUR_CPU_V10)
 endif()
 # A static C ABI library still carries the C++ runtime used by its
 # implementation.  Propagate the platform runtime to downstream consumers so
-# a plain C application can link Fulgur without knowing its implementation
-# language.  Shared builds keep the runtime dependency on the library itself.
+# a plain C application can link Fulgur without enabling C++. Compiler ID
+# alone does not distinguish Clang's supported standard libraries. Shared
+# builds keep the runtime dependency on the library itself.
 if(BUILD_SHARED_LIBS)
     target_link_libraries(libfulgur PRIVATE Threads::Threads)
 else()
     target_link_libraries(libfulgur PUBLIC Threads::Threads)
-    if(APPLE AND CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")
-        target_link_libraries(libfulgur PUBLIC "$<$<LINK_LANGUAGE:C>:c++>")
-    elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-        target_link_libraries(libfulgur PUBLIC "$<$<LINK_LANGUAGE:C>:stdc++>")
-    endif()
+    foreach(runtime IN LISTS CMAKE_CXX_IMPLICIT_LINK_LIBRARIES)
+        get_filename_component(runtime_name "${runtime}" NAME_WE)
+        # Static-runtime builds can report an absolute archive path. Export
+        # the library name so the installed SDK remains relocatable.
+        if(runtime_name MATCHES "^(lib)?(stdc[+][+]|c[+][+])$")
+            target_link_libraries(libfulgur PUBLIC "$<$<LINK_LANGUAGE:C>:${CMAKE_MATCH_2}>")
+        endif()
+    endforeach()
 endif()
 set_target_properties(libfulgur PROPERTIES OUTPUT_NAME fulgur EXPORT_NAME fulgur
                       VERSION ${PROJECT_VERSION} SOVERSION 0)
@@ -70,6 +73,11 @@ target_include_directories(libfulgur PUBLIC
 target_compile_features(libfulgur PRIVATE cxx_std_17)
 if(BUILD_SHARED_LIBS)
     target_compile_definitions(libfulgur PUBLIC FG_SHARED PRIVATE FG_BUILDING)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set(fulgur_export_map "${CMAKE_CURRENT_SOURCE_DIR}/cmake/fulgur.map")
+        target_link_options(libfulgur PRIVATE "LINKER:--version-script,${fulgur_export_map}")
+        set_property(TARGET libfulgur APPEND PROPERTY LINK_DEPENDS "${fulgur_export_map}")
+    endif()
 endif()
 if(FULGUR_CUDA)
     set_target_properties(libfulgur PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED YES)
@@ -98,7 +106,7 @@ if(FULGUR_BWT)
     if(NOT FULGUR_CUDA)
         message(FATAL_ERROR "FULGUR_BWT requires FULGUR_CUDA=ON")
     endif()
-    install(FILES licenses/third-party.md licenses/Apache-2.0.txt
+    install(FILES licenses/Apache-2.0.txt
                   licenses/libsais-Apache-2.0-LLVM.txt
             DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/Fulgur COMPONENT Runtime)
     target_sources(libfulgur PRIVATE src/fbw.cu src/fbw_lz.cu)
@@ -177,7 +185,13 @@ if(FULGUR_ARCHIVE)
         install(FILES "${FULGUR_LIBARCHIVE_SOURCE}/COPYING"
                 DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/Fulgur RENAME libarchive-COPYING COMPONENT Runtime)
     else()
-        find_package(LibArchive 3.8 REQUIRED)
+        find_package(LibArchive 3.8 QUIET)
+        if(NOT LibArchive_FOUND)
+            message(FATAL_ERROR
+                "Directory archive support requires libarchive 3.8 or newer with development headers.\n"
+                "See docs/build.md for the pinned libarchive build, or configure with "
+                "-DFULGUR_ARCHIVE=OFF for the library and file/stream CLI.")
+        endif()
         target_link_libraries(fulgur PRIVATE LibArchive::LibArchive)
     endif()
     target_sources(fulgur PRIVATE cli/tar_archive.cpp)
@@ -201,7 +215,10 @@ install(FILES include/fulgur.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} COMPONENT
 if(FULGUR_CUDA_DEVICE_API)
     install(FILES include/fulgur_cuda.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} COMPONENT Development)
 endif()
-install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/Fulgur COMPONENT Runtime)
+foreach(component IN ITEMS Runtime Development)
+    install(FILES LICENSE licenses/third-party.md licenses/xxhash-BSD-2-Clause.txt
+            DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/Fulgur COMPONENT ${component})
+endforeach()
 install(FILES CHANGELOG.md docs/build.md docs/format.md docs/usage.md
         DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/Fulgur COMPONENT Runtime)
 if(UNIX)
@@ -231,16 +248,27 @@ if(BUILD_TESTING)
     add_test(NAME decoder COMMAND fg_test)
     add_test(NAME cpu_roundtrip COMMAND fg_test --cpu)
     add_executable(fg_c_api_test tests/c_api.c)
+    target_compile_features(fg_c_api_test PRIVATE c_std_11)
     target_link_libraries(fg_c_api_test PRIVATE libfulgur)
     add_test(NAME c_api COMMAND fg_c_api_test)
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
         add_test(NAME cli_workflow COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_workflow.py
-                 $<TARGET_FILE:fulgur>)
+                 $<TARGET_FILE:fulgur> "$<BOOL:${FULGUR_CUDA}>")
+        if(BUILD_SHARED_LIBS AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_NM)
+            set(fulgur_api_headers "${CMAKE_CURRENT_SOURCE_DIR}/include/fulgur.h")
+            if(FULGUR_CUDA_DEVICE_API)
+                list(APPEND fulgur_api_headers "${CMAKE_CURRENT_SOURCE_DIR}/include/fulgur_cuda.h")
+            endif()
+            add_test(NAME shared_exports COMMAND ${Python3_EXECUTABLE}
+                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/shared_exports.py
+                     "${CMAKE_NM}" $<TARGET_FILE:libfulgur> ${fulgur_api_headers})
+        endif()
     endif()
     if(FULGUR_CUDA)
         add_test(NAME cuda_roundtrip COMMAND fg_test --cuda)
-        set_tests_properties(cuda_roundtrip PROPERTIES SKIP_RETURN_CODE 77)
+        add_test(NAME cuda_c_api COMMAND fg_c_api_test --cuda)
+        set_tests_properties(cuda_roundtrip cuda_c_api PROPERTIES SKIP_RETURN_CODE 77)
         find_package(Python3 COMPONENTS Interpreter QUIET)
         if(Python3_Interpreter_FOUND)
             add_test(NAME cli_backend COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_backend.py
@@ -269,6 +297,10 @@ if(BUILD_TESTING)
                      $<TARGET_FILE:fulgur> $<TARGET_FILE:fulgur> ${archive_test_options})
             if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 set_tests_properties(archive_cli PROPERTIES ENVIRONMENT "LC_ALL=C;PYTHONUTF8=1")
+                add_library(fg_extract_close_fault MODULE tests/extract_close_fault.c)
+                target_link_libraries(fg_extract_close_fault PRIVATE ${CMAKE_DL_LIBS})
+                set_property(TEST archive_cli APPEND PROPERTY ENVIRONMENT
+                             "FG_TEST_EXTRACT_CLOSE_FAULT=$<TARGET_FILE:fg_extract_close_fault>")
             endif()
             if(FULGUR_CPU_V10)
                 set_property(TEST archive_cli APPEND PROPERTY ENVIRONMENT "FG_TEST_ARCHIVE_VERSION=10")

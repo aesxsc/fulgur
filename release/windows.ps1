@@ -52,4 +52,6 @@ foreach ($generator in $generators) {
         }
         throw
     }
+    $extension = if ($generator -eq 'ZIP') { 'zip' } else { 'exe' }
+    & "$PSScriptRoot/check-windows-package.ps1" -Package (Join-Path $outputDir "$name.$extension")
 }

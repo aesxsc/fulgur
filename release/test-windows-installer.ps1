@@ -3,18 +3,37 @@ param(
     [Parameter(Mandatory)][string]$InputFile,
     [switch]$PathRegression
 )
+if (!$IsWindows) {
+    throw 'Run this regression in PowerShell 7 on a disposable Windows VM.'
+}
 $PSNativeCommandUseErrorActionPreference = $true
 $ErrorActionPreference = 'Stop'
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+try {
+    $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+    if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        throw 'Open an elevated PowerShell 7 terminal on the disposable Windows VM.'
+    }
+} finally {
+    $identity.Dispose()
+}
 $installerPath = (Resolve-Path -LiteralPath $Installer).Path
 $inputPath = (Resolve-Path -LiteralPath $InputFile).Path
-$destination = Join-Path $env:RUNNER_TEMP 'Fulgur'
-$bin = Join-Path $destination 'bin'
-$cli = Join-Path $bin 'fulgur.exe'
-$env:PATH = "$env:SystemRoot/System32;$env:SystemRoot"
-Remove-Item Env:CUDA_PATH -ErrorAction SilentlyContinue
-$machineEnvironment = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey(
-    'SYSTEM\CurrentControlSet\Control\Session Manager\Environment', [bool]$PathRegression)
-$userEnvironment = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', [bool]$PathRegression)
+$uninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\Fulgur'
+foreach ($hive in 'LocalMachine', 'CurrentUser') {
+    foreach ($view in 'Registry64', 'Registry32') {
+        $registry = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hive, $view)
+        try {
+            $existing = $registry.OpenSubKey($uninstallKey)
+            if ($existing) {
+                $existing.Dispose()
+                throw 'Fulgur is already registered. Use a clean Windows VM for this test.'
+            }
+        } finally {
+            $registry.Dispose()
+        }
+    }
+}
 
 function Read-PathState($key) {
     $value = $key.GetValue('Path', $null, 'DoNotExpandEnvironmentNames')
@@ -47,18 +66,38 @@ function Install-Fulgur {
 
 function Uninstall-Fulgur {
     Write-Host 'Uninstalling Fulgur silently'
-    $process = Start-Process (Join-Path $destination 'Uninstall.exe') -ArgumentList '/S' -Wait -PassThru
+    $process = Start-Process $uninstaller -ArgumentList '/S' -Wait -PassThru
     if ($process.ExitCode -ne 0 -or (Test-Path -LiteralPath $cli)) {
         throw 'The installer did not remove the CLI.'
     }
 }
 
-$savedMachine = Read-PathState $machineEnvironment
-if (!$userEnvironment -and $PathRegression) {
-    $userEnvironment = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
-}
-$savedUser = if ($userEnvironment) { Read-PathState $userEnvironment }
+$machineEnvironment = $null
+$userEnvironment = $null
+$savedMachine = $null
+$savedUser = $null
+$oldPath = $env:PATH
+$oldCudaPath = $env:CUDA_PATH
+$scratch = Join-Path ([IO.Path]::GetTempPath()) "fulgur-installer-$([guid]::NewGuid())"
+New-Item -ItemType Directory -Path $scratch | Out-Null
+$destination = Join-Path $scratch 'Fulgur'
+$bin = Join-Path $destination 'bin'
+$cli = Join-Path $bin 'fulgur.exe'
+$uninstaller = Join-Path $destination 'Uninstall.exe'
+$packed = Join-Path $scratch 'packed.fg'
+$restored = Join-Path $scratch 'restored'
+$completed = $false
 try {
+    Write-Host "Installer test workspace: $scratch"
+    $machineEnvironment = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey(
+        'SYSTEM\CurrentControlSet\Control\Session Manager\Environment', [bool]$PathRegression)
+    $savedMachine = Read-PathState $machineEnvironment
+    if ($PathRegression) {
+        $userEnvironment = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+        $savedUser = Read-PathState $userEnvironment
+    }
+    $env:PATH = "$env:SystemRoot/System32;$env:SystemRoot"
+    Remove-Item Env:CUDA_PATH -ErrorAction SilentlyContinue
     if ($PathRegression) {
         $fixture = '%SystemRoot%\Fulgur probe;;' + (('C:\Fulgur probe\' + ('x' * 64) + ';') * 30)
         $machineEnvironment.SetValue('Path', $fixture, 'ExpandString')
@@ -80,10 +119,9 @@ try {
     if ((Get-Command fulgur.exe -CommandType Application).Source -ne $cli) {
         throw 'The installed CLI could not be resolved through PATH.'
     }
-    fulgur.exe -q --backend auto -l high -o packed.fg $inputPath
-    fulgur.exe -q -d -o restored.md packed.fg
-    fc.exe /b $inputPath restored.md
-    Remove-Item packed.fg, restored.md
+    fulgur.exe -q --backend auto -l high -o $packed $inputPath
+    fulgur.exe -q -d -o $restored $packed
+    fc.exe /b $inputPath $restored
 
     if ($PathRegression) {
         $unrelated = 'C:\Unrelated PATH edit'
@@ -103,11 +141,34 @@ try {
         Uninstall-Fulgur
         Assert-PathState $machineEnvironment $before.Value $before.Kind
     }
+    $completed = $true
 } finally {
-    if ($PathRegression) {
-        Restore-PathState $machineEnvironment $savedMachine
-        Restore-PathState $userEnvironment $savedUser
+    try {
+        if (!$completed -and (Test-Path -LiteralPath $uninstaller)) {
+            try {
+                Uninstall-Fulgur
+            } catch {
+                Write-Warning "Installer cleanup failed: $_"
+            }
+        }
+        if ($PathRegression -and $savedUser) {
+            Restore-PathState $userEnvironment $savedUser
+        }
+    } finally {
+        try {
+            if ($PathRegression -and $savedMachine) {
+                Restore-PathState $machineEnvironment $savedMachine
+            }
+        } finally {
+            $env:PATH = $oldPath
+            $env:CUDA_PATH = $oldCudaPath
+            if ($machineEnvironment) { $machineEnvironment.Dispose() }
+            if ($userEnvironment) { $userEnvironment.Dispose() }
+            if ($completed -or !(Test-Path -LiteralPath $destination)) {
+                Remove-Item -LiteralPath $scratch -Recurse -Force
+            } else {
+                Write-Warning "Installer test files retained at $scratch. Restore the VM snapshot before retrying."
+            }
+        }
     }
-    $machineEnvironment.Dispose()
-    if ($userEnvironment) { $userEnvironment.Dispose() }
 }
