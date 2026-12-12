@@ -1,77 +1,156 @@
 # Fulgur
 
-Fulgur is a lossless file and directory compressor with a CUDA encoder, a
-complete software backend, and a C library. Both backends create the same
-archive formats. Decoding runs on the CPU.
+Fulgur is a lossless compression tool and C library for Linux and Windows.
+It compresses files, directories and streams using a CPU or NVIDIA GPU.
+Either build can restore archives from both encoders on the CPU.
+
+Fulgur is beta software. The archive format and C API are under active
+compatibility review.
 
 ## Install
 
-- Linux x86-64. Extract the runtime archive and run `bin/fulgur` from the
-  extracted directory.
-- Windows x64. Run the installer, then open a new terminal and run `fulgur`.
-  For a portable installation, extract the ZIP and run `bin\fulgur.exe`.
+Choose the CPU package for general use. Choose the CUDA package to enable
+GPU compression with a supported NVIDIA GPU and driver. Both packages can
+compress and restore data on the CPU without a CUDA Toolkit.
 
-Choose the CUDA package to use a supported NVIDIA GPU with a compatible
-driver. The CPU package works without a GPU or graphics driver. Both can
-decode archives produced on either platform.
-[Build and package Fulgur](docs/build.md)
+**Linux x86-64.** Save the runtime archive and its `.sha256` file in the
+same directory and run the following commands there. For the CUDA package,
+use `cuda` in the archive name.
 
-## Performance
-
-On the 12-file development corpus, Fulgur High with CUDA used 0.98% fewer
-bytes than Zstandard 1.6.0 level 3 on both systems. Zstandard encoded and
-decoded faster overall. Throughput includes process startup.
-
-| System | Fulgur encode | Zstandard encode | Fulgur decode | Zstandard decode |
-| --- | ---: | ---: | ---: | ---: |
-| Arch Linux | 16.8 MB/s | 298.2 MB/s | 438.9 MB/s | 623.5 MB/s |
-| Windows 11 | 20.3 MB/s | 210.1 MB/s | 183.5 MB/s | 300.1 MB/s |
-
-Both runs used a Ryzen 9 5900XT and GeForce RTX 4070 Ti SUPER. Every trial
-reconstructed the original bytes. [Corpus, raw trials and reproduction](docs/performance.md#reproduce-the-beta-comparison)
-
-## Use
-
-```text
-fulgur results.bin
-fulgur -d -o restored.bin results.bin.fg
-fulgur -l max-ratio --backend cpu results.bin
-fulgur -a -o backup.tar.fg "Project assets" notes.txt
-fulgur --list backup.tar.fg
-fulgur --test backup.tar.fg
-fulgur -x -o restored backup.tar.fg
+```sh
+archive=Fulgur-0.1.0-beta.1-linux-x86_64-cpu.tar.gz
+sha256sum -c "$archive.sha256" &&
+    tar -xzf "$archive" &&
+    "./${archive%.tar.gz}/bin/fulgur" --version
 ```
 
-Compressing a directory produces a `.tar.fg` file. Single-file output leaves
-the source in place, and replacing a file requires `-f`. Extraction creates
-a new directory and rejects existing destinations. It preserves relative paths,
-empty directories, modification times, and ordinary permissions where supported.
-Symbolic links, junctions, and special filesystem objects are rejected.
-[Format and archive behavior](docs/format.md)
+**Windows x64.** Run the installer, open a new terminal, and run
+`fulgur --version`. For the portable ZIP, extract it and run
+`.\bin\fulgur.exe --version` from the extracted directory.
 
-Use `-c` for binary output and `-` for standard input. Use `-v` to see
-the encoder selected for a job. `--backend cuda` requires CUDA and reports
-an error if acceleration is unavailable. `--backend cpu` forces software
-execution. `fulgur --help` lists the available options.
+The examples below use `fulgur` on PATH. With an extracted package, use
+the full path to the executable or add its `bin` directory to PATH.
 
-| Preset | Intended use |
+Build from source, package Fulgur, or install the CMake SDK with
+[the build guide](docs/build.md).
+
+## Quick start
+
+Compress an existing file such as `report.bin`, check its record checksums, and restore it to a new name.
+
+```sh
+fulgur report.bin
+fulgur --test report.bin.fg
+fulgur -d -o report.restored report.bin.fg
+```
+
+Compare the restored bytes with `cmp report.bin report.restored` on Linux
+or `fc.exe /b report.bin report.restored` on Windows.
+
+Archive an existing directory `project`, list its members, and extract them
+under `restored/project`.
+
+```sh
+fulgur -a -o project.tar.fg project/
+fulgur --list project.tar.fg
+fulgur --test project.tar.fg
+fulgur -x -o restored project.tar.fg
+```
+
+Pipe compressed data into a second Fulgur process to restore it without
+creating an intermediate archive.
+
+```sh
+fulgur -c report.bin | fulgur -d -c - > report.streamed
+```
+
+On Windows, run the pipeline in Command Prompt or PowerShell 7.4 or later.
+Check the exit status of each process when scripting a pipeline. The
+[command-line guide](docs/usage.md) covers streaming and exit codes.
+
+Fulgur does not overwrite an existing output by default. Add `--force` when
+replacement is intentional. Directory extraction requires a new destination
+directory and publishes it only after the archive has been verified. Archive
+members are restricted to ordinary files and directories. Symbolic links,
+junctions, special files, unsafe names and path traversal are rejected.
+The runtime package includes the [command-line guide](docs/usage.md).
+Linux installations also include `man fulgur`. From an extracted Linux
+package, open it with `man -l share/man/man1/fulgur.1`.
+
+## Choosing a backend
+
+`--backend auto` is the default for CUDA builds. It uses a small-job software
+route to avoid unnecessary GPU startup and selects CUDA when the input and
+available device make acceleration worthwhile. Use `--backend cpu` for
+portable, predictable execution or `--backend cuda` to require CUDA. A CUDA
+failure in an eligible named-file operation can be retried on the CPU before
+the output is published.
+
+Compression levels are:
+
+| Level | Use |
 | --- | --- |
-| `fast` | Small independent blocks and low encoding overhead |
-| `balanced` | Default for general files, with byte entropy coding |
-| `high` | Longer history and separate models for match fields |
-| `max-ratio` | Block sorting or LZ selected per member, with higher memory use |
+| `fast` | Default for low latency and small independent blocks |
+| `balanced` | General-purpose compression and entropy coding |
+| `high` | Longer history and more expensive modeling |
+| `max-ratio` | Highest-ratio CPU/GPU path with higher resource use |
 
-Identical inputs can produce different compressed sizes on different backends.
+Select a level with `-l fast`, `-l balanced`, `-l high`, or `-l max-ratio`.
+Use `-v` to report the selected backend, byte counts and elapsed throughput.
+Run `fulgur --help` for the complete option list.
 
-## Library and contributions
+## Use the library
 
-Use [fulgur.h](include/fulgur.h) and link `Fulgur::fulgur` from an installed
-CMake package. Keep an encoder context per concurrent operation, and reuse it
-for independent inputs. The buffer and callback APIs decode on the CPU and can
-run concurrently with independent inputs and outputs.
+On Linux, extract the `-sdk.tar.gz` package to get the static library,
+headers and CMake package files. You can also [build from source](docs/build.md#software-build)
+and install with `cmake --install build --prefix /path/to/fulgur-sdk`.
+Set `CMAKE_PREFIX_PATH` to the extracted or installed directory when
+configuring your application. A static CUDA SDK requires a compatible CUDA
+Toolkit at link time. The CPU SDK has no CUDA dependency.
 
-Build and run the CPU tests before submitting a change. For codec changes,
-include exact reconstruction checks and record complete output sizes and timing
-boundaries. See [building and packaging](docs/build.md). Fulgur uses the
-BSD-3-Clause [license](LICENSE). Dependencies have
-[separate notices](licenses/third-party.md).
+```cmake
+find_package(Fulgur CONFIG REQUIRED)
+target_link_libraries(my_tool PRIVATE Fulgur::fulgur)
+```
+
+The [SDK quick start](docs/build.md#sdk-quick-start) builds and runs a
+complete C application against the installed library.
+
+Include [fulgur.h](include/fulgur.h) for the public C API. It provides bounded
+buffer operations, synchronous callback streams, encoder backends and status
+codes. Create one encoder context per concurrent compression operation and
+reuse a context for independent inputs. Decoding is portable and does not
+require CUDA. The installed [format guide](docs/format.md) describes archive
+framing and compatibility behavior.
+
+## Performance and validation
+
+Fulgur's performance work compares complete workflows with startup, transfer,
+resource use and exact reconstruction included. Results vary by hardware,
+backend, input category and process reuse. The [performance notes](docs/performance.md)
+contain reproducible development measurements and their limitations.
+
+Run the local test suite before integrating a change:
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+The [build guide](docs/build.md) covers software-only builds, CUDA builds,
+package creation, SDK consumers, fuzzing and release validation.
+
+## Project files and license
+
+- `include/fulgur.h` contains the public C API.
+- `docs/build.md` explains building, installation and packaging.
+- `docs/format.md` explains the stream and archive format.
+- `docs/performance.md` records reproducible benchmark methodology.
+
+Fulgur is distributed under the [BSD-3-Clause license](LICENSE). Third-party
+components and their notices are listed in
+[licenses/third-party.md](licenses/third-party.md).
+
+See the [changelog](CHANGELOG.md) for user-visible changes and the
+[contributing guide](CONTRIBUTING.md) for local validation and bug reports.

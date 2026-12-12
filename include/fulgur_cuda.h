@@ -11,8 +11,9 @@ extern "C" {
 typedef struct fg_cuda_encoder fg_cuda_encoder;
 struct CUstream_st;
 
-/* Select one to three reusable work queues and the Fast, Balanced or High
-   preset. Device -1 selects device 0. A failed create sets *encoder to NULL. */
+/* Select one to eight reusable work queues and the Fast, Balanced or High
+   preset. Workspaces are allocated as needed, one per active queue. Device -1
+   selects device 0. A failed create sets *encoder to NULL. */
 FG_API fg_status fg_cuda_encoder_create(fg_cuda_encoder **encoder, fg_preset preset,
                                        int device, unsigned queues);
 

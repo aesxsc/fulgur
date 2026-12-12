@@ -1,0 +1,141 @@
+[
+  {
+    "name": "ubuntu-24.04-minimal-20261203-amd64.img",
+    "category": "disk_image",
+    "family": "canonical-ubuntu-cloud",
+    "version": "24.04 / 20261203",
+    "url": "https://cloud-images.ubuntu.com/minimal/releases/noble/release-20261203/ubuntu-24.04-minimal-cloudimg-amd64.img",
+    "license": "Mixed Ubuntu package licenses",
+    "info": "https://cloud-images.ubuntu.com/minimal/releases/noble/release-20261203/",
+    "workloads": [
+      "mixed-entropy"
+    ]
+  },
+  {
+    "name": "blender-4.5.3-linux-x64",
+    "category": "executables",
+    "family": "blender",
+    "version": "4.5.3",
+    "url": "https://download.blender.org/release/Blender4.5/blender-4.5.3-linux-x64.tar.xz",
+    "license": "GPL-3.0-or-later and bundled dependency notices",
+    "info": "https://download.blender.org/release/Blender4.5/",
+    "workloads": [
+      "small-block"
+    ],
+    "transform": "tar-member",
+    "member": "blender-4.5.3-linux-x64/blender"
+  },
+  {
+    "name": "supertuxkart-1.4-src.tar",
+    "category": "game_assets",
+    "family": "supertuxkart",
+    "version": "1.4",
+    "url": "https://github.com/supertuxkart/stk-code/releases/download/1.4/SuperTuxKart-1.4-src.tar.xz",
+    "license": "GPL-3.0-or-later for code; individually credited open asset licenses",
+    "info": "https://supertuxkart.github.io/stk-website/Licensing",
+    "workloads": [
+      "large-stream",
+      "mixed-entropy"
+    ],
+    "transform": "unxz"
+  },
+  {
+    "name": "powershell-7.5.0-winx64-pe.tar",
+    "category": "executables",
+    "family": "powershell",
+    "version": "7.5.0",
+    "url": "https://github.com/PowerShell/PowerShell/releases/download/v7.5.0/PowerShell-7.5.0-win-x64.zip",
+    "license": "MIT PowerShell and bundled runtime notices",
+    "info": "https://github.com/PowerShell/PowerShell/releases/tag/v7.5.0",
+    "workloads": [
+      "mixed-entropy",
+      "small-block"
+    ],
+    "transform": "zip-collection",
+    "suffixes": [
+      ".exe",
+      ".dll"
+    ],
+    "min_member_bytes": 131072,
+    "max_member_bytes": 67108864,
+    "root_members_only": true
+  },
+  {
+    "name": "stanford-dragon-recon.tar",
+    "category": "mesh",
+    "family": "stanford-dragon-scans",
+    "version": "1996-08-14",
+    "url": "https://graphics.stanford.edu/pub/3Dscanrep/dragon/dragon_recon.tar.gz",
+    "license": "Stanford 3D Scanning Repository research usage and attribution conditions",
+    "info": "https://graphics.stanford.edu/data/3Dscanrep/",
+    "workloads": [
+      "small-block"
+    ],
+    "transform": "gunzip"
+  },
+  {
+    "name": "v16-beacon-nbiot-20251231.sigmf-data",
+    "category": "sdr",
+    "family": "v16-beacon-sigmf",
+    "version": "Zenodo 18202739 / 2025-12-31",
+    "url": "https://zenodo.org/records/18202739/files/V16-beacon-NB-IoT-uplink-20251231.sigmf-data?download=1",
+    "license": "CC-BY-4.0",
+    "info": "https://zenodo.org/records/18202739",
+    "workloads": [
+      "large-stream",
+      "small-block"
+    ]
+  },
+  {
+    "name": "irs-soi-p1304-2022.pdf",
+    "category": "pdf",
+    "family": "irs-statistics-of-income",
+    "version": "Tax year 2022",
+    "url": "https://www.irs.gov/pub/irs-prior/p1304--2022.pdf",
+    "license": "US federal government work, public domain",
+    "info": "https://www.irs.gov/statistics/soi-tax-stats-individual-income-tax-returns-complete-report-publication-1304",
+    "workloads": [
+      "incompressible",
+      "small-block"
+    ]
+  },
+  {
+    "name": "world-bank-wdi-20241216.xlsx",
+    "category": "office",
+    "family": "world-bank-wdi",
+    "version": "2024-12-16",
+    "url": "https://databank.worldbank.org/data/download/Archive/WDI_excel_2024_12_16.zip",
+    "license": "CC-BY-4.0, applicable WDI third-party terms",
+    "info": "https://datatopics.worldbank.org/world-development-indicators/wdi-archives.html",
+    "workloads": [
+      "incompressible"
+    ],
+    "transform": "zip-member",
+    "member": "WDIEXCEL.xlsx"
+  },
+  {
+    "name": "powershell-7.5.0-win-support.tar",
+    "category": "small_files",
+    "family": "powershell",
+    "version": "7.5.0",
+    "url": "https://github.com/PowerShell/PowerShell/releases/download/v7.5.0/PowerShell-7.5.0-win-x64.zip",
+    "license": "MIT PowerShell and bundled runtime notices",
+    "info": "https://github.com/PowerShell/PowerShell/releases/tag/v7.5.0",
+    "workloads": [
+      "small-file"
+    ],
+    "transform": "zip-collection",
+    "suffixes": [
+      ".ps1",
+      ".psd1",
+      ".ps1xml",
+      ".json",
+      ".txt",
+      ".xml",
+      ".md",
+      ".html"
+    ],
+    "min_member_bytes": 1,
+    "max_member_bytes": 16384
+  }
+]

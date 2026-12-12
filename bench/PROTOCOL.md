@@ -8,11 +8,17 @@ The Python file, batch, buffer, stress, and corpus acquisition harnesses share a
 
 The monitor uses Python's `psutil` and available NVIDIA telemetry. It waits for quiet, then samples host activity outside the codec's timing boundary. The CPU and disk estimates subtract benchmark-process activity. Linux includes waited-for descendants in available counters, and physical block traffic can differ from attributed I/O due to caching and writeback. Two consecutive samples at or above 10% external CPU use or 64 MiB/s of estimated external disk I/O flag the run. On Windows, the WDDM GPU Engine counters provide an external-use flag at 15 percentage points. On Linux, 15% whole-device NVIDIA utilization delays admission while the sampled device is busy. NVIDIA thermal throttling flags runs on both platforms when telemetry supports it. Conditions are written to the specified file or to `out/benchmark-conditions`. Exit status 75 identifies timings that need retesting. Retain the raw results and diagnostics when retesting.
 
+Sample host CPU and benchmark CPU counters together before GPU sensor queries. Windows condition sidecars record the measurement interval and the Job Object's CPU time, including exited codec processes.
+
 ## Real-world corpus tiers
 
 The existing manifests and their historical benchmark criteria stay frozen.
-Use the `real-dev` and `real-extended` manifests for new development
-comparisons. The compact tier is suitable for routine checks. The extended
+Use `real-general-v1-dev` for new general-purpose development and keep
+`real-general-v1-holdout` for fixed-configuration validation. The edition
+adds equal-category reporting and focused workload views.
+[General-purpose edition 1](GENERAL-V1.md)
+
+Use the historical compact `real-dev` tier for compact replays. The extended
 tier combines distinct source and installation archives with genuine
 observations and model weights. `real-holdout` and `real-holdout-media` are
 independent supplements reserved for fixed-preset evaluation.
@@ -48,6 +54,14 @@ both total processed bytes divided by total time and per-category results.
 Use one copy per member for new concatenated-stream measurements.
 
 ## Low-write development runs
+
+Use `bench/gpu_device_replay.py --whole --compare-page-locked-input` under
+the lease to alternate pageable and CUDA page-locked source buffers in one
+build. Allocation, the initial file read, and the initial device upload take
+place before the timed SDK calls. The host result includes the SDK's transfers
+on every encode. The resident result starts with the same bytes on-device and
+serves as a control. Both paths compare complete archives and verify CPU
+reconstruction on every iteration. Run the opposite order with `--reverse`.
 
 Use `bench/stream_compare.py --memory-output` for routine comparisons at
 the file-to-pipe encode boundary. The harness caches the concatenated input
@@ -96,6 +110,8 @@ Three fresh process runs per case, in rotated order with competitors run seriall
 
 Record executable SHA-256, clock, driver, operating-system and toolchain versions, power policy, storage layout, and ambient workloads. Working set, exact allocation sizes, temperatures and clocks are logged when available. The file suite is process-cold and cache-warm. It does not measure cold storage or separate CUDA startup.
 
+Use the native distribution build for package startup results. Record linkage and optional features for each executable, including any nondefault reference builds. For Linux use the release linkage described in `release/linux.sh`. Report a system-libarchive build under its own label when evaluating that deployment. Keep startup inside elapsed time for every codec.
+
 `batch_compare.py` measures a separate CLI workload. Each timed process handles all development inputs and writes one archive per input. It checks the manifest hashes before the suite, rotates Fulgur high, Zstandard 3 `-T0` and `-T32` across three repetitions, and verifies every restored file. The reported throughput divides total input bytes by the time of each complete process. Batch results amortize initialization and are reported separately from fresh process per file results.
 
 The batch harness uses the unpacked Zstandard release on Windows and
@@ -121,12 +137,14 @@ and repetition. It rotates codec order and checks each source manifest hash.
 The default matrix includes Fulgur fast, balanced, high and max-ratio, plus
 nvCOMP 6.1.0 CUDA 13 LZ4, Zstd, GDeflate modes 1, 2, 4 and 5, and Snappy.
 Build `fg_bench` with `FULGUR_BENCHMARK=ON`,
-`FULGUR_NVCOMP_ROOT` pointing to the installed SDK, and the optional
-FBW build flags for max-ratio. Put the nvCOMP SDK `bin` on PATH.
+`FULGUR_NVCOMP_ROOT` pointing to the unpacked SDK, and the optional
+FBW build flags for max-ratio. On Windows, put the SDK's `bin` on PATH.
+On Linux, CMake records the SDK library location in the development build.
+Use `--data-root` when the verified corpora are stored on a separate volume.
 
-The opt-in `nvcomp-zstd-128k`, `nvcomp-zstd-256k`, `nvcomp-ans` and
-`nvcomp-bitcomp` cases use the tuning harness at `b25cfa6`. ANS and
-Bitcomp use 64 KiB chunks with byte input and native checksums. Repeat
+The opt-in `nvcomp-zstd-128k` and `nvcomp-zstd-256k` cases use larger
+internal chunks. `nvcomp-ans` and `nvcomp-bitcomp` use 64 KiB chunks with
+byte input and native checksums. Repeat
 each named `--case` with `--repeats 1` under three independent timed
 leases, rotating the selected codec list with `--order-offset`. Use a
 separate `--memory-sample` run on each suite's largest input. The
@@ -137,13 +155,34 @@ $env:CUDA_DEVICE_MAX_CONNECTIONS = '2'
 py -3 bench/exclusive.py --conditions out/gpu-extended-conditions.json -- py -3 bench/gpu_compare.py build/experiments/gpu-comparisons-v12/fg_bench.exe out/gpu-extended.json --corpus real-extended --memory-sample
 ```
 
+```sh
+CUDA_DEVICE_MAX_CONNECTIONS=2 python3 bench/exclusive.py --conditions out/gpu-extended-conditions.json -- \
+    python3 bench/gpu_compare.py "$HOME/.cache/fulgur/build/experiments/gpu-comparisons-v12/fg_bench" \
+    out/gpu-extended.json --corpus real-extended --data-root "$HOME/fulgur-bench/data" --memory-sample
+```
+
 Use iterations 1–4 for the warm comparison. Preserve first-operation
 timings separately. Both implementations accept the full uncompressed
 host buffer and return a complete checksummed host archive. Decode starts
 with the archived host bytes and returns the complete host output. nvCOMP
 uses its native frame and GPU decoder. Fulgur uses its portable CPU decoder.
 The harness compares the returned bytes outside the codec timer. Keep
-individual archive lengths for any variable-size codec. Require the
+time to first archive separate from warm calls. `first_archive_ms` starts
+with the input already in host memory, before codec setup, and ends when
+the complete archive reaches host memory. It includes buffer allocation
+and initialization. Use ordinary timing processes for this metric, since
+the separate device-memory diagnostic initializes CUDA before codec setup.
+Group summaries sum per-file median setup and first-call times and give
+the maximum process working set and tracked allocations. A null tracked
+allocation means the metric was unavailable. For queued Fulgur encodes,
+the tracked buffers and phase timings from the separate instrumented
+iteration cover the primary queue. Use a separate `--memory-sample` run
+to estimate the total device footprint, including peer queues and codec
+workspace. Samples are taken at operation boundaries and can miss
+transient allocations. Host working set includes the full input, archive,
+and reconstruction buffers in this harness.
+
+Keep individual archive lengths for any variable-size codec. Require the
 candidate's worst observed aggregate size to be no larger than the
 competitor's best, and its slowest complete encode repeat to beat the
 competitor's fastest, for a strict measured compression Pareto win.

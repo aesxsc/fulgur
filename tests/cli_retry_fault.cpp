@@ -1,0 +1,38 @@
+#include "fulgur.h"
+
+#include <cstdlib>
+#include <cstring>
+
+// Link only into the test CLI, with its two stream calls renamed to these wrappers.
+namespace {
+fg_status run(decltype(&fg_compress_stream) compress, fg_encoder *encoder,
+              fg_read_fn read, fg_write_fn write, void *user) {
+    const char *fault = std::getenv("FULGUR_TEST_CUDA_FAILURE");
+    if (!fault) return compress(encoder, read, write, user);
+    if (fg_encoder_backend(encoder) != FG_BACKEND_CUDA) {
+        if (std::strcmp(fault, "both") == 0) return FG_IO_ERROR;
+        return compress(encoder, read, write, user);
+    }
+    char input[4096];
+    size_t consumed = 0;
+    auto status = read(user, input, sizeof(input), &consumed);
+    if (status != FG_OK) return status;
+    if (consumed != sizeof(input)) return FG_IO_ERROR;
+    static const char partial[256 << 10] = "injected partial output";
+    status = write(user, partial, sizeof(partial));
+    if (status != FG_OK) return status;
+    if (std::strcmp(fault, "memory") == 0) return FG_NO_MEMORY;
+    if (std::strcmp(fault, "io") == 0) return FG_IO_ERROR;
+    return FG_GPU_ERROR;
+}
+}
+
+extern "C" fg_status injected_stream(fg_encoder *encoder, fg_read_fn read,
+                                       fg_write_fn write, void *user) {
+    return run(fg_compress_stream, encoder, read, write, user);
+}
+
+extern "C" fg_status injected_pipelined(fg_encoder *encoder, fg_read_fn read,
+                                          fg_write_fn write, void *user) {
+    return run(fg_compress_stream_pipelined, encoder, read, write, user);
+}

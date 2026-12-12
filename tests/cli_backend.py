@@ -1,0 +1,74 @@
+"""Exercise the CUDA CLI's auto routing and explicit overrides."""
+
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+EXE = Path(sys.argv[1]).resolve()
+
+
+def call(*args, data=None, check=True):
+    return subprocess.run([EXE, *args], input=data, capture_output=True, check=check)
+
+
+def check_stream(result, backend, expected):
+    assert b" [" + backend + b"]:" in result.stderr, result.stderr
+    assert call("-q", "-d", "-c", "-", data=result.stdout).stdout == expected
+
+
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    source = root / "input"
+    # An impossible device distinguishes path preflight from CUDA startup failure.
+    unavailable = ("--device", "2147483647")
+    missing = call(*unavailable, source, check=False)
+    assert missing.returncode == 1 and b"cannot open input" in missing.stderr, missing.stderr
+    source.write_bytes(b"input")
+    archive = source.with_suffix(".fg")
+    archive.write_bytes(b"existing archive")
+    occupied = call(*unavailable, source, check=False)
+    assert occupied.returncode == 1 and b"destination exists" in occupied.stderr, occupied.stderr
+    bad_target = call(*unavailable, "-o", root / "absent" / "output.fg", source, check=False)
+    assert bad_target.returncode == 1 and b"cannot open destination" in bad_target.stderr, bad_target.stderr
+    failed = call(*unavailable, "-f", source, check=False)
+    assert failed.returncode == 1 and not failed.stdout, failed.stderr
+    assert archive.read_bytes() == b"existing archive"
+    assert not list(root.glob(".fulgur-*.tmp"))
+
+    fast_limit = 64 << 20
+    balanced_limit = 32 << 20
+    for preset, limit in (("fast", fast_limit), ("balanced", balanced_limit), ("high", 64 << 10)):
+        expected = bytes(limit)
+        with source.open("wb") as stream:
+            stream.truncate(limit)
+        auto = call("-v", "-l", preset, "-c", source)
+        check_stream(auto, b"cpu", expected)
+        assert call("-q", "--backend", "cpu", "-l", preset, "-c", source).stdout == auto.stdout
+
+    expected = source.read_bytes()
+    forced = call("-v", "--backend", "cuda", "-l", "high", "-c", source, check=False)
+    if forced.returncode == 0:
+        check_stream(forced, b"cuda", expected)
+        check_stream(call("-v", "-l", "high", "-c", "-", data=expected), b"cuda", expected)
+        source.write_bytes(expected + b"b")
+        check_stream(call("-v", "-l", "high", "-c", source), b"cuda", expected + b"b")
+
+        second = root / "second"
+        second.write_bytes(b"c")
+        for data, backend in ((expected[:-1], b"cpu"), (expected, b"cuda")):
+            source.write_bytes(data)
+            result = call("-v", "-f", "-l", "high", source, second)
+            assert result.stderr.count(b" [" + backend + b"]:") == 2, result.stderr
+            for original in (source, second):
+                archive = original.with_suffix(".fg")
+                assert call("-q", "-d", "-c", archive).stdout == original.read_bytes()
+
+        # Fast's cutoff also applies when no preset is given.
+        with source.open("wb") as stream:
+            stream.truncate(fast_limit + 1)
+        check_stream(call("-v", "-c", source), b"cuda", bytes(fast_limit + 1))
+        with source.open("wb") as stream:
+            stream.truncate(balanced_limit + 1)
+        check_stream(call("-v", "-l", "balanced", "-c", source), b"cuda", bytes(balanced_limit + 1))

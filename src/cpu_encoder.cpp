@@ -29,9 +29,10 @@ struct MatchIndex {
     unsigned heads[hash_slots]{};
     unsigned links[history];
 
+    template<bool chained>
     unsigned add(unsigned hash, unsigned position) {
         const unsigned previous = heads[hash];
-        links[position & (history - 1u)] = previous;
+        if constexpr (chained) links[position & (history - 1u)] = previous;
         heads[hash] = position + 1u;
         return previous;
     }
@@ -49,6 +50,7 @@ unsigned match_length(const byte *a, const byte *b, unsigned limit) {
     return length;
 }
 
+template<bool chained>
 unsigned encode_lz(const byte *input, unsigned start, unsigned raw, unsigned size,
                    MatchIndex &index, byte *scratch, unsigned search_depth) {
     const unsigned end = start + raw;
@@ -57,7 +59,7 @@ unsigned encode_lz(const byte *input, unsigned start, unsigned raw, unsigned siz
     byte *out = scratch;
     while (cursor + 4u <= end) {
         const uint32_t word = load<uint32_t>(input + cursor);
-        unsigned previous = index.add(hash_word(word), cursor);
+        unsigned previous = index.add<chained>(hash_word(word), cursor);
         unsigned chosen_distance = 0, chosen_length = 0, gain = 0;
         const auto consider = [&](unsigned candidate) {
             if (load<uint32_t>(input + candidate) != word) return;
@@ -69,19 +71,23 @@ unsigned encode_lz(const byte *input, unsigned start, unsigned raw, unsigned siz
             chosen_distance = distance;
             chosen_length = length;
         };
-        for (unsigned depth = 0; previous && depth < search_depth && chosen_length < 64u; ++depth) {
-            const unsigned candidate = previous - 1u;
-            if (cursor - candidate >= history) break;
-            consider(candidate);
-            previous = index.links[candidate & (history - 1u)];
+        if constexpr (chained) {
+            for (unsigned depth = 0; previous && depth < search_depth && chosen_length < 64u; ++depth) {
+                const unsigned candidate = previous - 1u;
+                if (cursor - candidate >= history) break;
+                consider(candidate);
+                previous = index.links[candidate & (history - 1u)];
+            }
+            for (unsigned distance : {recent.first, recent.second, recent.third})
+                if (distance && chosen_length < 64u) consider(cursor - distance);
+        } else if (previous && cursor - (previous - 1u) < history) {
+            consider(previous - 1u);
         }
-        for (unsigned distance : {recent.first, recent.second, recent.third})
-            if (search_depth > 1 && distance && chosen_length < 64u) consider(cursor - distance);
         if (!chosen_distance) {
             ++cursor;
             continue;
         }
-        if (search_depth > 2 && chosen_length <= 16u && cursor + 5u <= end) {
+        if (chained && search_depth > 2 && chosen_length <= 16u && cursor + 5u <= end) {
             const unsigned next = cursor + 1u;
             const uint32_t next_word = load<uint32_t>(input + next);
             const unsigned head = index.heads[hash_word(next_word)];
@@ -115,7 +121,7 @@ unsigned encode_lz(const byte *input, unsigned start, unsigned raw, unsigned siz
         cursor = next;
         anchor = next;
         for (unsigned near = next - 3u; near < next && near + 4u <= size; ++near)
-            index.add(hash_word(load<uint32_t>(input + near)), near);
+            index.add<chained>(hash_word(load<uint32_t>(input + near)), near);
     }
     if (anchor != end) {
         const unsigned literals = end - anchor;
@@ -177,12 +183,14 @@ struct Workspace {
                    unsigned &written, fg_preset preset) {
         std::fill(std::begin(index.heads), std::end(index.heads), 0u);
         const unsigned tile = tile_size(preset);
-        const unsigned depth = preset == FG_FAST ? 1u : preset == FG_BALANCED ? 2u : 8u;
+        const unsigned depth = preset == FG_BALANCED ? 2u : 8u;
         written = 0;
         for (unsigned start = 0; start < size;) {
             const unsigned raw = std::min(tile, size - start);
             const byte *const body = input + start;
-            unsigned packed = encode_lz(input, start, raw, size, index, lz, depth);
+            unsigned packed = preset == FG_FAST
+                ? encode_lz<false>(input, start, raw, size, index, lz, 1u)
+                : encode_lz<true>(input, start, raw, size, index, lz, depth);
             const byte *payload = packed < raw ? lz : body;
             unsigned flags = start ? linked_flag : 0;
             if (preset != FG_FAST) {

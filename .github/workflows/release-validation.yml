@@ -1,0 +1,283 @@
+name: Native release validation
+
+on:
+  workflow_dispatch:
+    inputs:
+      major_release_authorized:
+        type: boolean
+        description: Confirm explicit authorization to validate a major release milestone
+        required: true
+        default: false
+      windows_cuda:
+        type: boolean
+        description: Run the Windows CUDA validation job
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  cpu:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      !github.event.repository.fork && inputs.major_release_authorized && !inputs.windows_cuda
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-22.04, ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Build pinned libarchive
+        run: |
+          $env:CMAKE_BUILD_PARALLEL_LEVEL = '2'
+          cmake -D "WORK_DIR=$PWD/deps" -P release/libarchive.cmake
+      - name: Build and test the software release
+        env:
+          BUILD_WINDOWS_SDK: ${{ github.event_name == 'workflow_dispatch' && github.event.repository.private }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python --version
+          $options = if ($IsWindows) {
+            $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
+            $vs = & $vswhere -latest -version '[17.0,18.0)' -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            Import-Module "$vs/Common7/Tools/Microsoft.VisualStudio.DevShell.dll"
+            Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64' | Out-Host
+            '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded'
+          } else {
+            '-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc'
+          }
+          cmake -S . -B build -G Ninja -C deps/fulgur-libarchive.cmake -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF $options
+          cmake --build build --config Release --parallel 2
+          ctest --test-dir build -C Release --output-on-failure --no-tests=error
+          if ($IsWindows -and $env:BUILD_WINDOWS_SDK -eq 'true') {
+            cmake -S . -B sdk-build -G Ninja -C deps/fulgur-libarchive.cmake -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON $options
+            cmake --build sdk-build --parallel 2
+            ctest --test-dir sdk-build --output-on-failure --no-tests=error
+            cpack --config sdk-build/CPackConfig.cmake -G ZIP -B packages `
+              -D CPACK_PACKAGE_FILE_NAME=Fulgur-windows-x64-sdk
+            Expand-Archive -LiteralPath packages/Fulgur-windows-x64-sdk.zip -DestinationPath relocated
+            $prefix = (Get-ChildItem relocated -Directory).FullName
+            New-Item -ItemType Directory sdk-consumer | Out-Null
+            @'
+          cmake_minimum_required(VERSION 3.26)
+          project(Consumer LANGUAGES C)
+          find_package(Fulgur CONFIG REQUIRED)
+          add_executable(consumer consumer.c)
+          target_link_libraries(consumer PRIVATE Fulgur::fulgur)
+          add_custom_command(TARGET consumer POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+              $<TARGET_FILE:Fulgur::fulgur> $<TARGET_FILE_DIR:consumer>)
+          '@ | Set-Content sdk-consumer/CMakeLists.txt -Encoding utf8
+            @'
+          #include <fulgur.h>
+          #include <string.h>
+          int main(void) {
+              const char input[] = "Fulgur shared library C ABI";
+              char compressed[256], output[sizeof input];
+              size_t packed = 0, restored = 0;
+              fg_encoder *encoder = 0;
+              if (fg_encoder_create_with_backend(&encoder, FG_HIGH, FG_BACKEND_CPU, -1) != FG_OK) return 1;
+              fg_status status = fg_compress(encoder, input, sizeof input, compressed, sizeof compressed, &packed);
+              fg_encoder_destroy(encoder);
+              if (status != FG_OK) return 2;
+              if (fg_decompress(compressed, packed, output, sizeof output, &restored) != FG_OK) return 3;
+              return restored != sizeof input || memcmp(input, output, sizeof input) != 0;
+          }
+          '@ | Set-Content sdk-consumer/consumer.c -Encoding utf8
+            cmake -S sdk-consumer -B consumer-build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$prefix"
+            cmake --build consumer-build --parallel 2
+            & ./consumer-build/consumer.exe
+          }
+      - name: Package the software runtime
+        env:
+          BUILD_INSTALLER: ${{ github.event_name == 'workflow_dispatch' && github.event.repository.private }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $ErrorActionPreference = 'Stop'
+          if ($IsWindows) {
+            ./release/windows.ps1 -Build build -Output packages -Installer:($env:BUILD_INSTALLER -eq 'true')
+            $package = Get-ChildItem packages/Fulgur-*-windows-x64-cpu.zip
+            Expand-Archive -LiteralPath $package.FullName -DestinationPath unpacked
+            $cli = Get-ChildItem unpacked -Recurse -File -Filter fulgur.exe
+          } else {
+            bash tests/linux_package_reproducibility.sh build
+            bash release/linux.sh build packages
+            bash release/linux.sh build packages --sdk
+            $package = Get-ChildItem packages/Fulgur-*-linux-x86_64-cpu.tar.gz
+            New-Item -ItemType Directory unpacked | Out-Null
+            tar -xzf $package.FullName -C unpacked
+            $cli = Get-ChildItem unpacked -Recurse -File -Filter fulgur
+          }
+          foreach ($preset in 'fast', 'balanced', 'high', 'max-ratio') {
+            & $cli.FullName -q --backend cpu -l $preset -o packed.fg README.md
+            & $cli.FullName -q -d -o restored.md packed.fg
+            cmake -E compare_files README.md restored.md
+            Remove-Item packed.fg, restored.md
+          }
+      - name: Verify the Windows installer
+        if: github.event_name == 'workflow_dispatch' && github.event.repository.private && runner.os == 'Windows'
+        timeout-minutes: 2
+        run: |
+          $installer = Get-ChildItem packages/Fulgur-*-windows-x64-cpu.exe
+          ./release/test-windows-installer.ps1 -Installer $installer.FullName -InputFile README.md -PathRegression
+      - name: Retain the private Windows runtime package
+        if: github.event_name == 'workflow_dispatch' && github.event.repository.private && runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x64-cpu
+          path: |
+            packages/Fulgur-*-windows-x64-cpu.*
+            packages/Fulgur-windows-x64-sdk.*
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+      - name: Retain the private Linux runtime and SDK packages
+        if: github.event.repository.private && matrix.runner == 'ubuntu-22.04'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-x86-64-cpu
+          path: packages/Fulgur-*-linux-x86_64-cpu*.tar.gz*
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+      - name: Check the portable Linux ABI
+        if: matrix.runner == 'ubuntu-22.04'
+        shell: bash
+        run: |
+          requirements=$(readelf --version-info build/fulgur)
+          latest=$(grep -oE 'Name: GLIBC_[0-9]+(\.[0-9]+)+' <<< "$requirements" |
+            sed 's/Name: GLIBC_//' | sort -Vu | tail -1)
+          printf 'Highest required glibc symbol version: %s\n' "$latest"
+          test "$(printf '%s\n' "$latest" 2.34 | sort -V | tail -1)" = 2.34
+      - name: Check the decoder with sanitizers
+        if: matrix.runner == 'ubuntu-24.04'
+        env:
+          UBSAN_OPTIONS: halt_on_error=1
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cmake -S . -B sanitized -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo -DFULGUR_ARCHIVE=OFF -DFULGUR_CPU_V10=ON -DFULGUR_FUZZ=ON
+          cmake --build sanitized --parallel 2
+          ctest --test-dir sanitized --output-on-failure --no-tests=error
+          python tests/fuzz_corpus.py ./sanitized/fulgur sanitized/fuzz-seeds
+          ./sanitized/fg_decode_fuzz -runs=10000 -max_len=65536 sanitized/fuzz-seeds
+
+  windows-cuda:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      !github.event.repository.fork && inputs.major_release_authorized && inputs.windows_cuda
+    runs-on: windows-2022
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Prepare pinned CUDA 13.3 compiler components
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $toolkit = New-Item -ItemType Directory deps/cuda
+          $base = 'https://developer.download.nvidia.com/compute/cuda/redist'
+          $components = @(
+              @{ Name = 'cuda_nvcc'; Version = '13.3.33'; SHA256 = '8fed1ab69ed4e637ad76baff572579630674df9ff02570777800782ee5bdfbc5' }
+              @{ Name = 'libnvvm'; Version = '13.3.33'; SHA256 = 'e8e48fcceb3ffeb3e421f29fc40252580c6dfd2a841bea3490782233048a5f00' }
+              @{ Name = 'cuda_crt'; Version = '13.3.33'; SHA256 = '752c528281a06a0ddf89237d760ffd6acde1b9cd59efc35803c2591127ef55f0' }
+              @{ Name = 'cuda_cudart'; Version = '13.3.29'; SHA256 = '1feb7dd266813ffe8dbc24e115183a5ac35a4795c8d34aca0df85ab616b64d9c' }
+              @{ Name = 'cccl'; Version = '13.3.3.3.1'; SHA256 = '607dcfca31da168171fbdae5b7096ade646c4c2b1e0ff2899077dde0ccbdd6fb' }
+          )
+          foreach ($part in $components) {
+              $archive = "$($part.Name)-windows-x86_64-$($part.Version)-archive.zip"
+              $zip = Join-Path $env:RUNNER_TEMP $archive
+              Invoke-WebRequest "$base/$($part.Name)/windows-x86_64/$archive" -OutFile $zip
+              if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $part.SHA256) {
+                  throw "Unexpected SHA-256 for $archive"
+              }
+              $extracted = Join-Path $env:RUNNER_TEMP $part.Name
+              Expand-Archive -LiteralPath $zip -DestinationPath $extracted
+              $component = Get-ChildItem -LiteralPath $extracted -Directory
+              Get-ChildItem -LiteralPath $component.FullName -Directory |
+                  Copy-Item -Destination $toolkit.FullName -Recurse -Force
+              if ($part.Name -eq 'cuda_cudart') {
+                  Copy-Item -LiteralPath "$($component.FullName)/LICENSE" -Destination "$($toolkit.FullName)/LICENSE"
+              }
+              Remove-Item -LiteralPath $zip, $extracted -Recurse -Force
+          }
+          "$($toolkit.FullName)/bin" >> $env:GITHUB_PATH
+          "$($toolkit.FullName)/bin/x64" >> $env:GITHUB_PATH
+          "CUDA_PATH=$($toolkit.FullName)" >> $env:GITHUB_ENV
+      - name: Prepare libarchive and libcubwt
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:CMAKE_BUILD_PARALLEL_LEVEL = '2'
+          cmake -D "WORK_DIR=$PWD/deps" -P release/libarchive.cmake
+          $revision = '6542faafd0c235975e77e219c77f8227f770fe91'
+          git init deps/libbsc
+          git -C deps/libbsc fetch --depth 1 https://github.com/IlyaGrebnov/libbsc.git $revision
+          git -C deps/libbsc checkout --detach FETCH_HEAD
+          if ((git -C deps/libbsc rev-parse HEAD) -ne $revision) { throw 'Unexpected libbsc revision' }
+      - name: Build and test native CUDA v12
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $ErrorActionPreference = 'Stop'
+          $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
+          $vs = & $vswhere -latest -version '[17.0,18.0)' -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          Import-Module "$vs/Common7/Tools/Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64' | Out-Host
+          & "$env:CUDA_PATH/bin/nvcc.exe" --version
+          $cubwt = (Resolve-Path deps/libbsc/libbsc/bwt/libcubwt).Path
+          cmake -S . -B cuda-build -G Ninja -C deps/fulgur-libarchive.cmake -DCMAKE_BUILD_TYPE=Release `
+              -DBUILD_SHARED_LIBS=OFF -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DCMAKE_CUDA_RUNTIME_LIBRARY=Static `
+              -DFULGUR_CUDA=ON -DFULGUR_CUDA_V12=ON -DFULGUR_CUDA_DEVICE_API=ON `
+              -DFULGUR_BWT=ON "-DFULGUR_LIBCUBWT_SOURCE_DIR=$cubwt" `
+              "-DFULGUR_CUDA_NOTICE=$env:CUDA_PATH/LICENSE" "-DCMAKE_CUDA_COMPILER=$env:CUDA_PATH/bin/nvcc.exe"
+          cmake --build cuda-build --parallel 2
+          ctest --test-dir cuda-build --output-on-failure --no-tests=error
+          $imports = dumpbin /dependents cuda-build/fulgur.exe
+          $imports | Out-Host
+          if ($imports -match '^\s+(cudart|msvcp|vcruntime|libarchive)[^\s]*\.dll\s*$') {
+              throw 'Unexpected dependency on a separately installed runtime.'
+          }
+      - name: Test the packaged CUDA build without a toolkit on PATH
+        env:
+          BUILD_INSTALLER: ${{ github.event.repository.private }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $ErrorActionPreference = 'Stop'
+          ./release/windows.ps1 -Build cuda-build -Output packages -Installer:($env:BUILD_INSTALLER -eq 'true')
+          $package = Get-ChildItem packages/Fulgur-*-windows-x64-cuda.zip
+          Expand-Archive -LiteralPath $package.FullName -DestinationPath unpacked
+          $cli = Get-ChildItem unpacked -Recurse -File -Filter fulgur.exe
+          $notice = Get-ChildItem unpacked -Recurse -File -Filter NVIDIA-CUDA-LICENSE
+          if ((Get-FileHash -LiteralPath $notice.FullName).Hash -ne (Get-FileHash -LiteralPath "$env:CUDA_PATH/LICENSE").Hash) {
+              throw 'The CUDA package must contain the toolkit license.'
+          }
+          $env:PATH = "$env:SystemRoot/System32;$env:SystemRoot"
+          Remove-Item Env:CUDA_PATH
+          foreach ($preset in 'fast', 'balanced', 'high', 'max-ratio') {
+              & $cli.FullName -q --backend auto -l $preset -o packed.fg README.md
+              & $cli.FullName -q -d -o restored.md packed.fg
+              fc.exe /b README.md restored.md
+              Remove-Item packed.fg, restored.md
+          }
+      - name: Verify the Windows CUDA installer
+        if: github.event.repository.private
+        timeout-minutes: 2
+        run: |
+          $installer = Get-ChildItem packages/Fulgur-*-windows-x64-cuda.exe
+          ./release/test-windows-installer.ps1 -Installer $installer.FullName -InputFile README.md -PathRegression
+      - name: Retain the private Windows CUDA runtime package
+        if: github.event.repository.private
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x64-cuda
+          path: packages/Fulgur-*-windows-x64-cuda.*
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <memory>
 #include <new>
 #include <vector>
 
@@ -83,7 +84,8 @@ struct Tile {
 
 struct Workspace {
     Buffer transformed;
-    std::vector<unsigned> links;
+    std::unique_ptr<unsigned[]> links;
+    unsigned link_capacity = 0;
     std::array<Tile, tile_count> parts;
 };
 
@@ -165,9 +167,14 @@ fg_status decode_record(const byte *&input, const byte *end, unsigned raw, unsig
         });
     if (!decoded) return FG_BAD_DATA;
     if (primary) {
-        work.links.resize(raw + 1);
+        // The forward-link builder writes every entry before traversal.
+        if (raw + 1 > work.link_capacity) {
+            work.links.reset();
+            work.links.reset(new unsigned[raw + 1]);
+            work.link_capacity = raw + 1;
+        }
         if (!bwt::inverse_bwt_sampled(work.transformed.data(), output, raw, indexes.data(), stride,
-                                      work.links.data())) return FG_BAD_DATA;
+                                      work.links.get())) return FG_BAD_DATA;
     } else {
         std::memcpy(output, work.transformed.data(), raw);
     }
@@ -334,11 +341,18 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
             if (status != FG_OK) return status;
             status = read_record(input, record, raw, primary);
             if (status != FG_OK) return status;
-            restored.resize(raw);
-            const byte *cursor = record.data(), *end = record.data() + record.size();
-            status = decode_record(cursor, end, raw, primary, restored.data(), work, header[3] == 51);
-            if (status != FG_OK || cursor != end) return status == FG_OK ? FG_BAD_DATA : status;
-            status = writer(user, restored.data(), raw);
+            const byte *output;
+            if (primary == verbatim_member) {
+                output = record.data() + 4;
+                if (adler32(output, raw) != get32(record.data())) return FG_BAD_DATA;
+            } else {
+                restored.resize(raw);
+                const byte *cursor = record.data(), *end = record.data() + record.size();
+                status = decode_record(cursor, end, raw, primary, restored.data(), work, header[3] == 51);
+                if (status != FG_OK || cursor != end) return status == FG_OK ? FG_BAD_DATA : status;
+                output = restored.data();
+            }
+            status = writer(user, output, raw);
             if (status != FG_OK) return status;
         }
     } catch (const std::bad_alloc &) {

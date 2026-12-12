@@ -20,6 +20,7 @@
 #include <mutex>
 #include <set>
 #include <stdexcept>
+#include <new>
 #include <string_view>
 #include <thread>
 
@@ -30,10 +31,6 @@
 #include <locale.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#ifdef __linux__
-#include <linux/fs.h>
-#include <sys/syscall.h>
-#endif
 #endif
 
 namespace fg_archive {
@@ -122,10 +119,21 @@ public:
     uint64_t transferred() const { return total; } // Called after the worker joins.
 };
 
+struct ArchiveWriteError : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
 class PipeWorker {
     Pipe &pipe;
     std::exception_ptr failure;
+    fg_status failed_status = FG_OK;
     std::thread worker;
+
+    void record_failure(fg_status status) {
+        failure = std::current_exception();
+        failed_status = status;
+        pipe.finish(status);
+    }
 
 public:
     template <typename Work>
@@ -133,9 +141,12 @@ public:
         : pipe(p), worker([this, status, work] {
             try {
                 work();
+            } catch (const std::bad_alloc &) {
+                record_failure(FG_NO_MEMORY);
+            } catch (const ArchiveWriteError &) {
+                record_failure(FG_IO_ERROR);
             } catch (...) {
-                failure = std::current_exception();
-                pipe.finish(status);
+                record_failure(status);
             }
         }) {}
 
@@ -146,12 +157,18 @@ public:
         }
     }
 
+    fg_status failure_status(fg_status fallback) const {
+        return failed_status == FG_OK ? fallback : failed_status;
+    }
+
     bool join(fg_status status, std::string &error) {
         pipe.finish(status);
         worker.join();
         if (!failure) return false;
         try {
             std::rethrow_exception(failure);
+        } catch (const std::bad_alloc &) {
+            error.clear();
         } catch (const std::exception &e) {
             error = e.what();
         } catch (...) {
@@ -193,6 +210,12 @@ void require(archive *file, int status) {
     if (status == ARCHIVE_OK) return;
     const char *description = archive_error_string(file);
     throw std::runtime_error(description ? description : "tar processing failed");
+}
+
+void require_disk(archive *disk, int status) {
+    if (status == ARCHIVE_OK) return;
+    const char *description = archive_error_string(disk);
+    throw ArchiveWriteError(description ? description : "cannot write archive member");
 }
 
 bool ordinary(const fs::path &path, const fs::file_status status) {
@@ -372,7 +395,8 @@ void encode_tar(Pipe &pipe, const std::vector<fs::path> &inputs) {
     require(tar.get(), archive_write_close(tar.get()));
 }
 
-void decode_tar(Pipe &pipe, Action action, const fs::path &staging) {
+void decode_tar(Pipe &pipe, Action action, const fs::path &staging,
+                fg_write_fn list_writer, void *list_output) {
 #ifdef __linux__
     const ArchiveLocale locale;
 #endif
@@ -385,7 +409,7 @@ void decode_tar(Pipe &pipe, Action action, const fs::path &staging) {
         action == Action::extract ? archive_write_disk_new() : nullptr, archive_write_free);
     if (action == Action::extract && !disk) throw std::bad_alloc();
     if (disk) {
-        require(disk.get(), archive_write_disk_set_options(
+        require_disk(disk.get(), archive_write_disk_set_options(
             disk.get(), ARCHIVE_EXTRACT_TIME | ARCHIVE_EXTRACT_PERM | ARCHIVE_EXTRACT_NO_OVERWRITE |
                         ARCHIVE_EXTRACT_SECURE_NODOTDOT | ARCHIVE_EXTRACT_SECURE_SYMLINKS));
     }
@@ -405,16 +429,20 @@ void decode_tar(Pipe &pipe, Action action, const fs::path &staging) {
         if (!name) throw std::runtime_error("invalid UTF-8 tar pathname");
         const auto relative = pathname(name, directory);
         if (action == Action::list) {
-            if (std::printf("%12lld %s%s\n", static_cast<long long>(size),
-                            archive_name(relative).c_str(), directory ? "/" : "") < 0)
-                throw std::runtime_error("cannot write archive listing");
+            char field[32];
+            std::snprintf(field, sizeof field, "%12lld ", static_cast<long long>(size));
+            auto line = field + archive_name(relative);
+            line += directory ? "/\n" : "\n";
+            if (list_writer(list_output, line.data(), line.size()) != FG_OK)
+                throw ArchiveWriteError("cannot write archive listing");
         }
         if (disk) {
             const auto target = staging / relative;
             std::error_code error;
             const auto existing = fs::symlink_status(target, error);
-            if ((error && error != std::errc::no_such_file_or_directory) ||
-                (fs::exists(existing) && !(directory && fs::is_directory(existing) && ordinary(target, existing))))
+            if (error && error != std::errc::no_such_file_or_directory)
+                throw ArchiveWriteError("cannot inspect archive member " + archive_name(relative) + ": " + error.message());
+            if (fs::exists(existing) && !(directory && fs::is_directory(existing) && ordinary(target, existing)))
                 throw std::runtime_error("archive member conflicts with a previous path");
             auto safe_mode = archive_entry_perm(entry) & 0777;
             safe_mode |= directory ? 0700 : 0600; // Keep staging accessible until publication.
@@ -424,7 +452,7 @@ void decode_tar(Pipe &pipe, Action action, const fs::path &staging) {
 #else
             archive_entry_copy_pathname(entry, target.c_str());
 #endif
-            require(disk.get(), archive_write_header(disk.get(), entry));
+            require_disk(disk.get(), archive_write_header(disk.get(), entry));
         }
         la_int64_t consumed = 0;
         for (;;) {
@@ -437,11 +465,11 @@ void decode_tar(Pipe &pipe, Action action, const fs::path &staging) {
             if (offset != consumed || offset > size || length > uintmax_t(size - offset))
                 throw std::runtime_error("tar member data exceeds its size");
             if (disk && archive_write_data_block(disk.get(), chunk, length, offset) < 0)
-                require(disk.get(), ARCHIVE_FATAL);
+                require_disk(disk.get(), ARCHIVE_FATAL);
             consumed += static_cast<la_int64_t>(length);
         }
         if (consumed != size) throw std::runtime_error("incomplete tar member");
-        if (disk) require(disk.get(), archive_write_finish_entry(disk.get()));
+        if (disk) require_disk(disk.get(), archive_write_finish_entry(disk.get()));
     }
     // libarchive accepts absent end markers and may read past them into this buffer.
     const auto marker = archive_read_header_position(tar.get());
@@ -465,11 +493,15 @@ void decode_tar(Pipe &pipe, Action action, const fs::path &staging) {
                         [](unsigned char c) { return c != 0; }))
             throw std::runtime_error("trailing tar data");
     } while (n);
-    if (disk) require(disk.get(), archive_write_close(disk.get()));
+    if (disk) require_disk(disk.get(), archive_write_close(disk.get()));
 }
 }
 
 bool has_signature(const fs::path &source) {
+    // The caller opens the input again. Probing a pipe or device would
+    // consume bytes that cannot be read back from the next open.
+    std::error_code error;
+    if (!fs::is_regular_file(source, error)) return false;
     std::ifstream file(source, std::ios::binary);
     char first[4];
     return bool(file.read(first, sizeof first)) && std::memcmp(first, signature, sizeof first) == 0;
@@ -499,30 +531,6 @@ bool create_staging(const fs::path &path, std::error_code &error) {
 #endif
 }
 
-bool publish_staging(const fs::path &staging, const fs::path &destination, std::error_code &error) {
-#ifdef _WIN32
-    if (!MoveFileExW(staging.c_str(), destination.c_str(), 0)) {
-        error.assign(GetLastError(), std::system_category());
-        return false;
-    }
-#elif defined(__linux__) && defined(SYS_renameat2)
-    if (::syscall(SYS_renameat2, AT_FDCWD, staging.c_str(), AT_FDCWD, destination.c_str(), RENAME_NOREPLACE) != 0) {
-        error.assign(errno, std::generic_category());
-        return false;
-    }
-#elif defined(__APPLE__)
-    if (::renamex_np(staging.c_str(), destination.c_str(), RENAME_EXCL) != 0) {
-        error.assign(errno, std::generic_category());
-        return false;
-    }
-#else
-    error = std::make_error_code(std::errc::operation_not_supported);
-    return false;
-#endif
-    error.clear();
-    return true;
-}
-
 bool contains(const fs::path &root, const fs::path &path) {
     auto ancestor = root.begin(), part = path.begin();
     while (ancestor != root.end()) {
@@ -539,8 +547,8 @@ bool contains(const fs::path &root, const fs::path &path) {
     return true;
 }
 
-fg_status create(fg_encoder *encoder, const std::vector<fs::path> &inputs,
-                 fg_write_fn writer, void *user, bool pipelined, uint64_t &tar_bytes, std::string &error) {
+fg_status create(const std::vector<fs::path> &inputs, const Compression &compression,
+                 fg_write_fn writer, void *user, uint64_t &tar_bytes, std::string &error) {
     auto result = writer(user, signature, sizeof signature);
     if (result != FG_OK) return result;
     Pipe pipe;
@@ -548,23 +556,59 @@ fg_status create(fg_encoder *encoder, const std::vector<fs::path> &inputs,
         encode_tar(pipe, inputs);
         pipe.finish(FG_OK);
     });
-    struct Context { Pipe *pipe; fg_write_fn write; void *user; } state{&pipe, writer, user};
+    struct Context {
+        Pipe *pipe;
+        fg_write_fn write;
+        void *user;
+        std::unique_ptr<unsigned char[]> prefix;
+        size_t first = 0, available = 0;
+    } state{&pipe, writer, user, nullptr};
+    bool small = false;
+    if (compression.software_limit) {
+        const size_t capacity = compression.software_limit + 1;
+        state.prefix.reset(new (std::nothrow) unsigned char[capacity]);
+        while (state.prefix && state.available < capacity) {
+            size_t count;
+            result = Pipe::pull(&pipe, state.prefix.get() + state.available,
+                                capacity - state.available, &count);
+            if (result != FG_OK) break;
+            if (!count) { small = true; break; }
+            state.available += count;
+        }
+    }
     auto source = [](void *opaque, void *dst, size_t capacity, size_t *count) {
-        return Pipe::pull(static_cast<Context *>(opaque)->pipe, dst, capacity, count);
+        auto &state = *static_cast<Context *>(opaque);
+        if (state.first == state.available) return Pipe::pull(state.pipe, dst, capacity, count);
+        *count = std::min(capacity, state.available - state.first);
+        std::memcpy(dst, state.prefix.get() + state.first, *count);
+        state.first += *count;
+        if (state.first == state.available) state.prefix.reset();
+        return FG_OK;
     };
     auto target = [](void *opaque, const void *data, size_t size) {
         auto &ctx = *static_cast<Context *>(opaque);
         return ctx.write(ctx.user, data, size);
     };
-    auto compress = pipelined ? fg_compress_stream_pipelined : fg_compress_stream;
-    result = compress(encoder, source, target, &state);
-    if (worker.join(result, error) && result == FG_OK) result = FG_IO_ERROR;
+    fg_encoder *encoder = nullptr;
+    if (result == FG_OK) result = compression.select(compression.user, small, encoder);
+    if (result == FG_OK) {
+        if (compression.stream_checksum) {
+            result = fg_compress_stream_checked(encoder, source, target, &state, compression.pipelined);
+        } else {
+            auto compress = compression.pipelined ? fg_compress_stream_pipelined : fg_compress_stream;
+            result = compress(encoder, source, target, &state);
+        }
+    }
+    if (worker.join(result, error) &&
+        (result == FG_OK || worker.failure_status(FG_IO_ERROR) == FG_NO_MEMORY))
+        result = worker.failure_status(FG_IO_ERROR);
     tar_bytes = pipe.transferred();
     return result;
 }
 
 fg_status read(fg_read_fn reader, void *user, Action action,
-               const fs::path &staging, std::string &error) {
+               const fs::path &staging, std::string &error,
+               fg_write_fn writer, void *output) {
     unsigned char header[sizeof signature];
     size_t received = 0;
     while (received < sizeof header) {
@@ -574,9 +618,34 @@ fg_status read(fg_read_fn reader, void *user, Action action,
         if (!got || got > sizeof header - received) return FG_BAD_DATA;
         received += got;
     }
-    if (std::memcmp(header, signature, sizeof header)) return FG_BAD_DATA;
+    if (std::memcmp(header, signature, sizeof header)) {
+        if (action != Action::test) return FG_BAD_DATA;
+        // Replay the probe through the same open input, including pipes.
+        struct Prefix {
+            const unsigned char *next;
+            size_t remaining;
+            fg_read_fn read;
+            void *input;
+            fg_write_fn write;
+            void *output;
+        } state{header, sizeof header, reader, user, writer, output};
+        auto replay = [](void *opaque, void *dst, size_t cap, size_t *count) {
+            auto &prefix = *static_cast<Prefix *>(opaque);
+            if (!prefix.remaining) return prefix.read(prefix.input, dst, cap, count);
+            *count = std::min(cap, prefix.remaining);
+            std::memcpy(dst, prefix.next, *count);
+            prefix.next += *count;
+            prefix.remaining -= *count;
+            return FG_OK;
+        };
+        auto discard = [](void *opaque, const void *data, size_t size) {
+            auto &prefix = *static_cast<Prefix *>(opaque);
+            return prefix.write(prefix.output, data, size);
+        };
+        return fg_decompress_stream(replay, discard, &state);
+    }
     Pipe pipe;
-    PipeWorker worker(pipe, FG_BAD_DATA, [&] { decode_tar(pipe, action, staging); });
+    PipeWorker worker(pipe, FG_BAD_DATA, [&] { decode_tar(pipe, action, staging, writer, output); });
     struct Context { Pipe *pipe; fg_read_fn read; void *user; } state{&pipe, reader, user};
     auto source = [](void *opaque, void *dst, size_t cap, size_t *count) {
         auto &ctx = *static_cast<Context *>(opaque);
@@ -586,6 +655,9 @@ fg_status read(fg_read_fn reader, void *user, Action action,
         return Pipe::push(static_cast<Context *>(opaque)->pipe, data, size);
     };
     auto result = fg_decompress_stream(source, target, &state);
-    return worker.join(result, error) && result == FG_OK ? FG_BAD_DATA : result;
+    const bool failed = worker.join(result, error);
+    return failed && (result == FG_OK || worker.failure_status(FG_BAD_DATA) == FG_NO_MEMORY)
+        ? worker.failure_status(FG_BAD_DATA)
+        : result;
 }
 }

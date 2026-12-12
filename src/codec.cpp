@@ -2,6 +2,7 @@
 #include "adaptive.h"
 #include "cpu_encoder.h"
 #include "cpu_group.h"
+#include "stream_checksum.h"
 
 #include <algorithm>
 #include <array>
@@ -15,14 +16,22 @@
 #include <system_error>
 #include <thread>
 
+#if defined(FG_CUDA) && defined(FG_RESIDENT_SHARED_RANS)
+static constexpr unsigned max_buffer_queues = 4;
+
+struct GpuPeerDeleter {
+    void operator()(GpuEncoder *encoder) const { fg::gpu_destroy(encoder); }
+};
+#endif
+
 struct fg_encoder {
     fg_preset preset;
     fg::CpuEncoder *cpu = nullptr;
 #ifdef FG_CUDA
     GpuEncoder *gpu = nullptr;
+    fg::byte *stream_upload = nullptr;
 #ifdef FG_RESIDENT_SHARED_RANS
-    std::unique_ptr<GpuEncoder, decltype(&fg::gpu_destroy)> buffer_peer{nullptr, fg::gpu_destroy};
-    std::unique_ptr<GpuEncoder, decltype(&fg::gpu_destroy)> buffer_third{nullptr, fg::gpu_destroy};
+    std::array<std::unique_ptr<GpuEncoder, GpuPeerDeleter>, max_buffer_queues - 1> buffer_peers;
 #endif
 #endif
 };
@@ -1337,6 +1346,18 @@ public:
     }
 };
 
+template<class Encoder, class Buffer>
+static bool start_stream_worker(std::optional<StreamWorkerFor<Encoder, Buffer>> &worker, Encoder *encoder) {
+    try {
+        worker.emplace(encoder);
+        return true;
+    } catch (const std::system_error &) {
+        return false;
+    } catch (const std::bad_alloc &) {
+        return false;
+    }
+}
+
 #ifdef FG_CUDA
 struct StreamBuffer {
     explicit StreamBuffer(unsigned chunk, bool borrow, byte *pinned = nullptr)
@@ -1381,16 +1402,18 @@ struct GpuBufferBatch {
 
 static std::optional<fg_status> compress_buffer_queued(fg_encoder &encoder, const byte *input, size_t remaining,
                                                        byte *output, size_t capacity, size_t *written) {
-    // Keep the first large call on two queues. A third arena is useful
-    // when later calls can reuse it and amortize its allocation cost.
-    const bool want_third = encoder.buffer_peer && remaining / batch >= 3u;
-    if (!encoder.buffer_peer) {
-        encoder.buffer_peer.reset(gpu_create_buffer_peer(*encoder.gpu));
-        if (!encoder.buffer_peer) return std::nullopt;
+    // Keep the first large call on two queues. Reuse additional arenas on later calls.
+    const unsigned desired = encoder.buffer_peers.front()
+        ? unsigned(std::min<size_t>(remaining / batch, max_buffer_queues))
+        : 2u;
+    unsigned available = 1u;
+    for (; available < desired; ++available) {
+        auto &peer = encoder.buffer_peers[available - 1u];
+        if (!peer) peer.reset(gpu_create_buffer_peer(*encoder.gpu));
+        if (!peer) break;
     }
-    if (want_third && !encoder.buffer_third)
-        encoder.buffer_third.reset(gpu_create_buffer_peer(*encoder.gpu));
-    std::array<GpuBufferBatch, 3> jobs;
+    if (available < 2u) return std::nullopt;
+    std::array<GpuBufferBatch, max_buffer_queues> jobs;
     using Worker = StreamWorkerFor<GpuEncoder, GpuBufferBatch>;
     const auto submit = [&](Worker &worker, GpuBufferBatch &job) {
         job.input = input;
@@ -1400,18 +1423,23 @@ static std::optional<fg_status> compress_buffer_queued(fg_encoder &encoder, cons
         worker.submit(job);
     };
     try {
-        Worker first(encoder.gpu);
-        Worker second(encoder.buffer_peer.get());
-        std::optional<Worker> third;
-        if (want_third && encoder.buffer_third) {
-            try {
-                third.emplace(encoder.buffer_third.get());
-            } catch (const std::system_error &) {
-                encoder.buffer_third.reset();
+        std::array<std::optional<Worker>, max_buffer_queues> workers;
+        if (!start_stream_worker(workers[0], encoder.gpu)) {
+            for (auto &peer : encoder.buffer_peers) peer.reset();
+            return std::nullopt;
+        }
+        unsigned active = 1u;
+        for (; active < available; ++active) {
+            auto &peer = encoder.buffer_peers[active - 1u];
+            if (!start_stream_worker(workers[active], peer.get())) {
+                for (auto remaining_peer = encoder.buffer_peers.begin() + active - 1u;
+                     remaining_peer != encoder.buffer_peers.end(); ++remaining_peer) {
+                    remaining_peer->reset();
+                }
+                break;
             }
         }
-        Worker *workers[] = {&first, &second, third ? &*third : nullptr};
-        const unsigned active = third ? 3u : 2u;
+        if (active < 2u) return std::nullopt;
         for (unsigned slot = 0; slot < active; ++slot) submit(*workers[slot], jobs[slot]);
         std::memcpy(output, magic_v12, sizeof(magic_v12));
         size_t offset = sizeof(magic_v12);
@@ -1430,8 +1458,7 @@ static std::optional<fg_status> compress_buffer_queued(fg_encoder &encoder, cons
         *written = offset + record;
         return FG_OK;
     } catch (const std::system_error &) {
-        encoder.buffer_third.reset();
-        encoder.buffer_peer.reset();
+        for (auto &peer : encoder.buffer_peers) peer.reset();
         return std::nullopt;
     }
 }
@@ -1520,6 +1547,7 @@ fg_backend fg_encoder_backend(const fg_encoder *encoder) {
 void fg_encoder_destroy(fg_encoder *encoder) {
     if (!encoder) return;
 #ifdef FG_CUDA
+    if (encoder->stream_upload) gpu_free_upload_slab(encoder->stream_upload);
     gpu_destroy(encoder->gpu);
 #endif
     cpu_destroy(encoder->cpu);
@@ -1534,7 +1562,9 @@ fg_status fg::gpu_measure(fg_encoder *encoder, gpu_metrics *metrics) {
 
 size_t fg_compress_bound(size_t size) {
     const size_t tiles = size / min_tile + (size % min_tile != 0);
-    const size_t framing = sizeof(magic) + record + tiles * record;
+    const size_t fixed_framing = sizeof(magic) + record;
+    if (tiles > (SIZE_MAX - fixed_framing) / record) return 0;
+    const size_t framing = fixed_framing + tiles * record;
     return size > SIZE_MAX - framing ? 0 : size + framing;
 }
 
@@ -1753,6 +1783,21 @@ static fg_status decompress_parallel(const byte *input, size_t size, byte *outpu
 
 fg_status fg_decompress(const void *src, size_t size, void *dst, size_t capacity, size_t *written) {
     const auto *input = static_cast<const byte *>(src);
+    if (input && written && fg_checksum::has_magic(input, size)) {
+        *written = 0;
+        if (!dst && capacity) return FG_INVALID_ARGUMENT;
+        constexpr size_t header_size = sizeof(fg_checksum::header);
+        if (size < header_size) return FG_BAD_DATA;
+        if (std::memcmp(input, fg_checksum::header, header_size)) return FG_UNSUPPORTED;
+        if (size < header_size + fg_checksum::footer_size) return FG_BAD_DATA;
+        const size_t covered = size - fg_checksum::footer_size;
+        const auto footer = fg_checksum::canonical(XXH3_128bits(input, covered));
+        if (std::memcmp(input + covered, footer.digest, fg_checksum::footer_size))
+            return FG_BAD_DATA;
+        input += header_size;
+        size = covered - header_size;
+        src = input;
+    }
     if (input && dst && written && size >= sizeof(magic) && capacity >= 2 * min_decode_range &&
         std::memcmp(input, magic, 4) == 0) {
         const auto version = get32(input + 4);
@@ -1777,8 +1822,10 @@ fg_status fg::decompress_observed(const void *src, size_t size, void *dst, size_
 #endif
 
 #ifdef FG_CUDA
-static fg_status compress_gpu_stream(GpuEncoder *encoder, fg_preset preset, fg_read_fn reader,
+static fg_status compress_gpu_stream(fg_encoder &context, fg_read_fn reader,
                                      fg_write_fn writer, void *user, bool extra_read_ahead) {
+    auto *encoder = context.gpu;
+    const auto preset = context.preset;
     const bool fbw = preset == FG_MAX_RATIO;
     // High can use independent encoders. Other presets keep separate output
     // slots so a single encoder can run while the writer drains its last batch.
@@ -1787,40 +1834,52 @@ static fg_status compress_gpu_stream(GpuEncoder *encoder, fg_preset preset, fg_r
     const size_t header_size = fbw ? sizeof(fbw_magic) : sizeof(magic);
     const size_t end_size = fbw ? 4 : record;
     const unsigned chunk_size = fbw ? fbw_block_size : batch;
-    StreamBuffer first(chunk_size, borrow);
+    const bool reusable = extra_read_ahead && borrow;
+    byte *pinned = reusable ? context.stream_upload : nullptr;
+    StreamBuffer first(chunk_size, borrow, pinned);
     if (!first.ready(borrow)) return FG_NO_MEMORY;
     auto status = writer(user, header, header_size);
     if (status != FG_OK) return status;
     status = fill(reader, user, first.input, chunk_size, first.size);
     if (status != FG_OK) return status;
-    if (first.size < chunk_size) {
-        if (first.size) {
+    const auto serial = [&]() {
+        while (first.size) {
             first.encode(encoder);
-            status = first.status;
-            if (status == FG_OK) status = writer(user, first.output, first.packed);
+            if (first.status != FG_OK) return first.status;
+            status = writer(user, first.output, first.packed);
+            if (status != FG_OK) return status;
+            if (first.size < chunk_size) break;
+            status = fill(reader, user, first.input, chunk_size, first.size);
+            if (status != FG_OK) return status;
         }
-        return status == FG_OK ? writer(user, end, end_size) : status;
-    }
+        return writer(user, end, end_size);
+    };
+    if (first.size < chunk_size) return serial();
 
-    // Pin only a stream known to have a full first batch. Share one allocation
-    // across the three input slots and retain ordinary allocations on failure.
-    const std::unique_ptr<byte, decltype(&gpu_free_upload_slab)> pinned(
-        extra_read_ahead && !fbw ? gpu_allocate_upload_slab(*encoder, 3 * batch) : nullptr,
-        gpu_free_upload_slab);
-    if (pinned) {
-        std::memcpy(pinned.get(), first.input, first.size);
-        first.input = pinned.get();
-        first.owned_input.reset();
+    // Keep the three-slot upload slab across regular-file calls. A first
+    // partial batch still avoids allocating it, and pageable input is valid.
+    if (reusable && !pinned) {
+        pinned = context.stream_upload = gpu_allocate_upload_slab(*encoder, 3 * batch);
+        if (pinned) {
+            std::memcpy(pinned, first.input, first.size);
+            first.input = pinned;
+            first.owned_input.reset();
+        }
     }
-    StreamBuffer second(chunk_size, borrow, pinned ? pinned.get() + batch : nullptr);
-    if (!second.ready(borrow)) return FG_NO_MEMORY;
-    auto *current = &first, *ahead = &second;
+    std::unique_ptr<byte, decltype(&gpu_free_upload_slab)> transient(nullptr, gpu_free_upload_slab);
+    std::optional<StreamBuffer> second(std::in_place, chunk_size, borrow,
+                                       pinned ? pinned + batch : nullptr);
+    std::optional<StreamWorker> worker;
+    if (!second->ready(borrow) || !start_stream_worker(worker, encoder)) {
+        second.reset();
+        return serial();
+    }
+    auto *current = &first, *ahead = &*second;
     try {
-        StreamWorker worker(encoder);
         std::unique_ptr<GpuEncoder, decltype(&gpu_destroy)> peer(nullptr, gpu_destroy);
         std::optional<StreamWorker> peer_worker;
-        auto *current_worker = &worker, *ahead_worker = &worker;
-        worker.submit(*current);
+        auto *current_worker = &*worker, *ahead_worker = &*worker;
+        worker->submit(*current);
         bool checked_peer = false;
         for (;;) {
             ahead->size = 0;
@@ -1830,23 +1889,24 @@ static fg_status compress_gpu_stream(GpuEncoder *encoder, fg_preset preset, fg_r
             }
             if (!fbw && !checked_peer && ahead->size == chunk_size) {
                 checked_peer = true;
+                // For ordinary High callbacks, wait for two full batches.
+                // Switch each slot after its current encode finishes.
+                if (borrow && !extra_read_ahead) {
+                    transient.reset(gpu_allocate_upload_slab(*encoder, 2 * batch));
+                    pinned = transient.get();
+                }
                 GpuEncoder *context = nullptr;
                 if (gpu_create_peer(&context, *encoder) == FG_OK) {
                     peer.reset(context);
-                    peer_worker.emplace(context);
-                    ahead_worker = &*peer_worker;
+                    if (start_stream_worker(peer_worker, context)) ahead_worker = &*peer_worker;
+                    else peer.reset();
                     GpuEncoder *third_context = nullptr;
-                    if (extra_read_ahead && gpu_create_peer(&third_context, *encoder) == FG_OK) {
+                    if (peer_worker && extra_read_ahead && gpu_create_peer(&third_context, *encoder) == FG_OK) {
                         const std::unique_ptr<GpuEncoder, decltype(&gpu_destroy)> third_peer(third_context, gpu_destroy);
-                        StreamBuffer third(chunk_size, borrow, pinned ? pinned.get() + 2 * batch : nullptr);
+                        StreamBuffer third(chunk_size, borrow, pinned ? pinned + 2 * batch : nullptr);
                         if (third.ready(borrow)) {
                             std::optional<StreamWorker> third_worker;
-                            try {
-                                third_worker.emplace(third_context);
-                            } catch (const std::system_error &) {
-                                // Keep serving the stream with the existing two slots.
-                            }
-                            if (third_worker)
+                            if (start_stream_worker(third_worker, third_context))
                                 return compress_three_streams(*current, *ahead, third, *current_worker,
                                                               *ahead_worker, *third_worker, reader, writer, user);
                         }
@@ -1856,6 +1916,10 @@ static fg_status compress_gpu_stream(GpuEncoder *encoder, fg_preset preset, fg_r
             if (ahead->size && ahead_worker != current_worker) ahead_worker->submit(*ahead);
             current_worker->wait();
             if (current->status != FG_OK) return current->status;
+            if (pinned && current->owned_input) {
+                current->input = pinned + (current == &first ? 0 : batch);
+                current->owned_input.reset();
+            }
             const bool same_worker = ahead->size && ahead_worker == current_worker;
             if (same_worker && !borrow) ahead_worker->submit(*ahead);
             status = writer(user, current->output, current->packed);
@@ -1914,54 +1978,64 @@ static fg_status compress_stream(fg_encoder *encoder, fg_read_fn reader,
     if (encoder->gpu) {
 #ifdef FG_RESIDENT_SHARED_RANS
         // Streaming manages its own read-ahead slots.
-        encoder->buffer_third.reset();
-        encoder->buffer_peer.reset();
+        for (auto &peer : encoder->buffer_peers) peer.reset();
 #endif
-        return compress_gpu_stream(encoder->gpu, encoder->preset, reader, writer, user, extra_read_ahead);
+        return compress_gpu_stream(*encoder, reader, writer, user, extra_read_ahead);
     }
 #endif
-    std::unique_ptr<byte[]> input(new (std::nothrow) byte[batch]);
-    const size_t capacity = fg_compress_bound(batch);
-    std::unique_ptr<byte[]> output(new (std::nothrow) byte[capacity]);
-    if (!input || !output) return FG_NO_MEMORY;
     const bool use_v10 = cpu_v10_enabled(encoder);
     const byte *header = fbw ? fbw_magic : (use_v10 ? magic_v10 : magic);
+    const size_t end_size = fbw ? 4 : record;
     auto status = writer(user, header, fbw ? sizeof(fbw_magic) : sizeof(magic));
     if (status != FG_OK) return status;
-    size_t size = 0;
-    status = fill(reader, user, input.get(), batch, size);
+
+    // Inputs smaller than one tile do not need a full batch buffer.
+    byte initial[min_tile];
+    size_t size;
+    status = fill(reader, user, initial, sizeof(initial), size);
     if (status != FG_OK) return status;
+    if (!size) return writer(user, end, end_size);
+
+    std::unique_ptr<byte[]> batch_input;
+    byte *input = initial;
+    if (size == sizeof(initial)) {
+        batch_input.reset(new (std::nothrow) byte[batch]);
+        if (!batch_input) return FG_NO_MEMORY;
+        input = batch_input.get();
+        std::memcpy(input, initial, size);
+        size_t rest;
+        status = fill(reader, user, input + size, batch - size, rest);
+        if (status != FG_OK) return status;
+        size += rest;
+    }
+    const size_t capacity = fg_compress_bound(size);
+    std::unique_ptr<byte[]> output(new (std::nothrow) byte[capacity]);
+    if (!output) return FG_NO_MEMORY;
     if (extra_read_ahead && use_v10 && size == batch) {
         std::unique_ptr<byte[]> next_input(new (std::nothrow) byte[batch]);
         std::unique_ptr<byte[]> next_output(new (std::nothrow) byte[capacity]);
         if (next_input && next_output) {
-            CpuStreamBatch first{input.get(), output.get(), capacity, size, false};
+            CpuStreamBatch first{input, output.get(), capacity, size, false};
             CpuStreamBatch second{next_input.get(), next_output.get(), capacity, 0, true};
             std::optional<StreamWorkerFor<CpuEncoder, CpuStreamBatch>> worker;
-            try {
-                worker.emplace(encoder->cpu);
-            } catch (const std::system_error &) {
-                // The already-read first batch can still use the serial path.
-            } catch (const std::bad_alloc &) {
-                // The optional worker infrastructure could not be allocated.
-            }
-            if (worker) return compress_v10_pipelined(*worker, first, second, reader, writer, user);
+            if (start_stream_worker(worker, encoder->cpu))
+                return compress_v10_pipelined(*worker, first, second, reader, writer, user);
         }
     }
     bool reset_history = false;
     while (size) {
         unsigned packed = 0;
-        status = cpu_compress(encoder->cpu, input.get(), unsigned(size), output.get(), capacity,
+        status = cpu_compress(encoder->cpu, input, unsigned(size), output.get(), capacity,
                               &packed, use_v10, reset_history);
         if (status != FG_OK) return status;
         status = writer(user, output.get(), packed);
         if (status != FG_OK) return status;
         if (size < batch) break;
         reset_history = true;
-        status = fill(reader, user, input.get(), batch, size);
+        status = fill(reader, user, input, batch, size);
         if (status != FG_OK) return status;
     }
-    return writer(user, end, fbw ? 4 : record);
+    return writer(user, end, end_size);
 }
 
 fg_status fg_compress_stream(fg_encoder *encoder, fg_read_fn reader, fg_write_fn writer, void *user) {
@@ -1972,17 +2046,41 @@ fg_status fg_compress_stream_pipelined(fg_encoder *encoder, fg_read_fn reader, f
     return compress_stream(encoder, reader, writer, user, true);
 }
 
-fg_status fg_decompress_stream(fg_read_fn reader, fg_write_fn writer, void *user) {
-    if (!reader || !writer) return FG_INVALID_ARGUMENT;
-    byte header[record];
-    size_t got;
-    auto status = fill(reader, user, header, sizeof(fbw_magic), got);
+fg_status fg_compress_stream_checked(fg_encoder *encoder, fg_read_fn reader,
+                                     fg_write_fn writer, void *user, int pipelined) {
+    if (!encoder || !reader || !writer) return FG_INVALID_ARGUMENT;
+    struct Context {
+        fg_read_fn read;
+        fg_write_fn write;
+        void *user;
+        fg_checksum::Digest digest;
+    } context{reader, writer, user, {}};
+    auto status = context.digest.start();
     if (status != FG_OK) return status;
-    if (got != sizeof(fbw_magic)) return FG_BAD_DATA;
+    status = writer(user, fg_checksum::header, sizeof(fg_checksum::header));
+    if (status != FG_OK) return status;
+    auto read = [](void *opaque, void *data, size_t capacity, size_t *count) {
+        auto &state = *static_cast<Context *>(opaque);
+        return state.read(state.user, data, capacity, count);
+    };
+    auto write = [](void *opaque, const void *data, size_t size) {
+        auto &state = *static_cast<Context *>(opaque);
+        const auto result = state.digest.add(data, size);
+        return result == FG_OK ? state.write(state.user, data, size) : result;
+    };
+    status = compress_stream(encoder, read, write, &context, pipelined != 0);
+    if (status != FG_OK) return status;
+    const auto footer = context.digest.finish();
+    return writer(user, footer.digest, fg_checksum::footer_size);
+}
+
+static fg_status decode_stream(byte (&header)[record], fg_read_fn reader,
+                               fg_write_fn writer, void *user) {
     if (std::memcmp(header, fbw_magic, 3) == 0)
         return fbw_decompress_stream(header, reader, writer, user);
-    status = fill(reader, user, header + sizeof(fbw_magic),
-                  sizeof(magic) - sizeof(fbw_magic), got);
+    size_t got;
+    auto status = fill(reader, user, header + sizeof(fbw_magic),
+                       sizeof(magic) - sizeof(fbw_magic), got);
     if (status != FG_OK) return status;
     if (got != sizeof(magic) - sizeof(fbw_magic)) return FG_BAD_DATA;
     status = read_magic(header);
@@ -1990,9 +2088,7 @@ fg_status fg_decompress_stream(fg_read_fn reader, fg_write_fn writer, void *user
     const unsigned version = header[4];
     SharedRansGroup shared;
     const unsigned capacity = history_capacity(version);
-    std::unique_ptr<byte[]> input(new (std::nothrow) byte[largest_record]);
-    std::unique_ptr<byte[]> output(new (std::nothrow) byte[capacity]);
-    if (!input || !output) return FG_NO_MEMORY;
+    std::unique_ptr<byte[]> input, output;
     unsigned history = 0;
     while (true) {
         status = fill(reader, user, header, record, got);
@@ -2000,10 +2096,23 @@ fg_status fg_decompress_stream(fg_read_fn reader, fg_write_fn writer, void *user
         if (got != record) return FG_BAD_DATA;
         const Record info(header, version);
         if (!info.valid(history) || !shared.valid(info)) return FG_BAD_DATA;
-        status = fill(reader, user, input.get(), info.raw ? info.packed : 1, got);
+        if (!info.raw) {
+            byte trailing;
+            status = fill(reader, user, &trailing, 1, got);
+            if (status != FG_OK) return status;
+            return got == 0 ? FG_OK : FG_BAD_DATA;
+        }
+        if (!input) {
+            input.reset(new (std::nothrow) byte[largest_record]);
+            if (!input) return FG_NO_MEMORY;
+        }
+        status = fill(reader, user, input.get(), info.packed, got);
         if (status != FG_OK) return status;
-        if (!info.raw) return got == 0 ? FG_OK : FG_BAD_DATA;
         if (got != info.packed) return FG_BAD_DATA;
+        if (!output) {
+            output.reset(new (std::nothrow) byte[capacity]);
+            if (!output) return FG_NO_MEMORY;
+        }
         if (!info.linked && !info.context_group) history = 0;
         status = info.shared_rans ? shared.decode(input.get(), output.get() + history, info, history,
                                                   ignore_literals{})
@@ -2014,4 +2123,30 @@ fg_status fg_decompress_stream(fg_read_fn reader, fg_write_fn writer, void *user
         if (status != FG_OK) return status;
         history += info.raw;
     }
+}
+
+fg_status fg_decompress_stream(fg_read_fn reader, fg_write_fn writer, void *user) {
+    if (!reader || !writer) return FG_INVALID_ARGUMENT;
+    byte header[record];
+    size_t got;
+    auto status = fill(reader, user, header, sizeof(fbw_magic), got);
+    if (status != FG_OK) return status;
+    if (got != sizeof(fbw_magic)) return FG_BAD_DATA;
+    if (!fg_checksum::has_magic(header, got)) return decode_stream(header, reader, writer, user);
+
+    constexpr size_t suffix = sizeof(fg_checksum::header) - sizeof(fbw_magic);
+    status = fill(reader, user, header + sizeof(fbw_magic), suffix, got);
+    if (status != FG_OK) return status;
+    if (got != suffix) return FG_BAD_DATA;
+    if (std::memcmp(header, fg_checksum::header, sizeof(fg_checksum::header)))
+        return FG_UNSUPPORTED;
+
+    fg_checksum::Reader checked(reader, writer, user);
+    status = checked.start();
+    if (status != FG_OK) return status;
+    status = fill(checked.read, &checked, header, sizeof(fbw_magic), got);
+    if (status != FG_OK) return status;
+    if (got != sizeof(fbw_magic)) return FG_BAD_DATA;
+    status = decode_stream(header, checked.read, checked.write, &checked);
+    return status == FG_OK && !checked.verified() ? FG_BAD_DATA : status;
 }

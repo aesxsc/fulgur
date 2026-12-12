@@ -2,8 +2,8 @@
 set -euo pipefail
 export LC_ALL=C
 
-if (( $# != 2 )); then
-    printf 'Usage: %s BUILD_DIR OUTPUT_DIR\n' "$0" >&2
+if (( $# < 2 || $# > 3 )) || { (( $# == 3 )) && [[ $3 != --sdk ]]; }; then
+    printf 'Usage: %s BUILD_DIR OUTPUT_DIR [--sdk]\n' "$0" >&2
     exit 2
 fi
 
@@ -59,9 +59,16 @@ version=$(sed -n 's/^set(CPACK_PACKAGE_VERSION "\([^"]*\)")$/\1/p' "$config")
 mkdir -p -- "$2"
 output_dir=$(realpath -e -- "$2")
 name=Fulgur-$version-linux-x86_64-$flavor
+components=(--component Runtime)
+if [[ ${3:-} == --sdk ]]; then
+    name+=-sdk
+    components=()
+fi
 staging=$(mktemp -d -- "$output_dir/.fulgur.XXXXXXXX")
 trap 'rm -rf -- "$staging"' EXIT
-cmake --install "$build_dir" --prefix "$staging/$name" --component Runtime --strip
+# CMake creates package directories with the process umask.
+umask 022
+cmake --install "$build_dir" --prefix "$staging/$name" --strip "${components[@]}"
 tar -C "$staging" --sort=name --format=ustar --owner=0 --group=0 --numeric-owner \
     --mtime="@${SOURCE_DATE_EPOCH:-0}" -cf - "$name" |
     gzip -n > "$staging/$name.tar.gz"

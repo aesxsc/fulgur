@@ -15,6 +15,9 @@ paths, link and special-file entries, sparse members, and existing output
 directories. File modification times and portable permission bits travel
 with tar metadata. Ownership and privilege-changing permissions are omitted.
 
+The tar layer checks member headers and structure. Intact compression records
+can be removed or reordered if the resulting tar remains valid.
+
 ## FULG stream
 
 All fixed-width fields are unsigned and little-endian. The stream starts with four magic bytes `46 55 4c 47` followed by a 32-bit version number. The default encoder writes version 7. The decoder also accepts versions 1–6.
@@ -139,6 +142,9 @@ The decoder also accepts experimental adaptive LZ records with up to 64 MiB of l
 The buffer and stream decoders accept the six-byte hexadecimal headers `46 42 57 33 12 1a` for version 51 and `46 42 57 35 12 1a` for version 53. Both use 256 KiB entropy tiles and at most 64 MiB per block. Other tile or block logs are unsupported. Each block starts with a 32-bit raw size and member selector. A zero raw size ends the stream and must be followed immediately by EOF.
 
 Selector `0xfffffffd` stores an Adler-32 word followed by verbatim raw bytes. Selector `0xffffffff` stores a 32-bit nested FULG payload length followed by that payload. Selector `0xfffffffe` stores a period, packed prefix length, Adler-32 of the expanded block, and either a raw prefix when both lengths match or a nested FULG prefix. Periods are nonzero, at most 65,536 bytes, and at most half the block. Nested payloads must be FULG, not recursively nested FBW frames.
+
+Intact FBW blocks can be removed or reordered while retaining valid checksums
+and a valid stream ending.
 
 Other selectors are a primary BWT row index. Blocks shorter than 16 bytes use selector zero and omit the inverse transform; larger blocks require an index from 1 through the raw size. Sampled inverse checkpoints follow the primary index. The checkpoint stride starts at 256 KiB and doubles until `ceil(raw / stride) <= 255`; `floor((raw - 1) / stride)` additional indexes are stored. Each tile then has a packed length, Adler-32 of its transformed bytes XORed with the primary index, and its payload. A packed length equal to the tile's raw length selects verbatim bytes; otherwise the payload uses reverse-MTF range coding. Version 51 uses learned linear weights in the exponent model. Version 53 uses fixed weights of one half for the byte-local estimate and one quarter each for the magnitude and trend estimates. All three estimates continue adapting. Mantissa coding is unchanged. All lengths, checkpoint indexes, tile outputs, nested output sizes, checksums, and final stream boundaries are validated.
 

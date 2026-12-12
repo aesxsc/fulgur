@@ -24,6 +24,8 @@ def main():
                         help="stage working inputs and outputs here (defaults to the data root)")
     parser.add_argument("--zstd", type=Path, help="Zstandard CLI (Windows release or Linux PATH by default)")
     parser.add_argument("--decoder", type=Path, help="verify Fulgur with this CPU-only executable")
+    parser.add_argument("--fulgur-control", type=Path,
+                        help="include a second Fulgur CLI and force CUDA for both Fulgur arms")
     parser.add_argument("--restore-file", action="store_true",
                         help="measure a batch file-to-file decode and compare the restored files")
     args = parser.parse_args()
@@ -40,11 +42,18 @@ def main():
             raise RuntimeError(f"Corpus hash mismatch: {path.name}")
 
     fulgur = args.fulgur.resolve()
+    fulgur_flags = ["-q", "-l", "high"]
+    if args.fulgur_control:
+        fulgur_flags += ["--backend", "cuda"]
     settings = {
-        "high": (fulgur, ["-q", "-l", "high"], ".fg"),
+        "high": (fulgur, fulgur_flags, ".fg"),
+    }
+    if args.fulgur_control:
+        settings["high-control"] = (args.fulgur_control.resolve(), fulgur_flags, ".fg")
+    settings.update({
         "zstd3-auto": (zstd, ["-q", "-3", "--check", "-T0"], ".zst"),
         "zstd3-t32": (zstd, ["-q", "-3", "--check", "-T32"], ".zst"),
-    }
+    })
     report = dict(manifest_sha256=sha256(manifest), input_bytes=sum(p.stat().st_size for p in sources),
                   configurations={key: dict(executable=binary.name, sha256=sha256(binary), flags=flags)
                                   for key, (binary, flags, _) in settings.items()}, trials=[],
@@ -54,10 +63,13 @@ def main():
     if args.scratch_root or args.data_root != ROOT / "data":
         report["scratch_root"] = str(scratch)
     decoder = args.decoder.resolve() if args.decoder else fulgur
-    report["configurations"]["high"]["decoder_sha256"] = sha256(decoder)
+    decoder_sha256 = sha256(decoder)
+    for name, (_, _, suffix) in settings.items():
+        if suffix == ".fg":
+            report["configurations"][name]["decoder_sha256"] = decoder_sha256
     scratch.mkdir(parents=True, exist_ok=True)
     names = tuple(settings)
-    for repeat in range(3):
+    for repeat in range(len(names)):
         for name in names[repeat:] + names[:repeat]:
             binary, flags, suffix = settings[name]
             with tempfile.TemporaryDirectory(dir=scratch) as temporary:
@@ -72,7 +84,7 @@ def main():
                 sizes = {p.name: a.stat().st_size for p, a in zip(work, archives)}
                 for path in work:
                     path.unlink()
-                decode_binary = decoder if name == "high" else binary
+                decode_binary = decoder if suffix == ".fg" else binary
                 if args.restore_file:
                     decode, _ = run([decode_binary, "-q", "-d", "--", *archives])
                     for path, source in zip(work, sources):

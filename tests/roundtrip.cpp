@@ -1,5 +1,6 @@
 #include "fulgur.h"
 #include <algorithm>
+#include <future>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -190,6 +191,22 @@ static void v12_decode_ranges() {
     CHECK(written == total && std::equal(expected.begin(), expected.end(), output.begin()));
     CHECK(output.back() == 0x7f);
 
+    // Concurrent calls may share an immutable archive but each has its own output.
+    std::promise<void> start;
+    const auto ready = start.get_future().share();
+    const auto decode = [&] {
+        Bytes restored(total);
+        ready.wait();
+        size_t count = 0;
+        CHECK(fg_decompress(packed.data(), packed.size(), restored.data(), restored.size(), &count) == FG_OK);
+        CHECK(count == total && restored == expected);
+    };
+    auto first = std::async(std::launch::async, decode);
+    auto second = std::async(std::launch::async, decode);
+    start.set_value();
+    first.get();
+    second.get();
+
     const auto expect_error = [&](size_t input_size, size_t capacity, fg_status status) {
         written = total;
         output[capacity] = 0x7f;
@@ -198,6 +215,9 @@ static void v12_decode_ranges() {
     };
     expect_error(packed.size(), total - 1, FG_NO_SPACE);
     expect_error(packed.size() - 1, total, FG_BAD_DATA);
+    packed.push_back(1);
+    expect_error(packed.size(), total, FG_BAD_DATA);
+    packed.pop_back();
     packed[first_span] = 3; // The next range starts before this group ends.
     expect_error(packed.size(), total, FG_BAD_DATA);
     expect_error(packed.size(), total - 1, FG_BAD_DATA);
@@ -246,6 +266,9 @@ static void v7_decode_ranges() {
     };
     expect_error(packed.size(), total - 1, FG_NO_SPACE);
     expect_error(packed.size() - 1, total, FG_BAD_DATA);
+    packed.push_back(1);
+    expect_error(packed.size(), total, FG_BAD_DATA);
+    packed.pop_back();
     packed[middle_checksum] ^= 1;
     expect_error(packed.size(), total, FG_BAD_DATA);
     expect_error(packed.size(), total - 1, FG_BAD_DATA);
@@ -257,6 +280,23 @@ static void decoder() {
     CHECK(fg_encoder_create(&unavailable, FG_MAX_RATIO, -1) == FG_UNSUPPORTED);
     CHECK(unavailable == nullptr);
 #endif
+    Bytes empty_frame{'F', 'U', 'L', 'G', 12, 0, 0, 0};
+    empty_frame.resize(20);
+    const auto read_fragment = [](void *user, void *dst, size_t capacity, size_t *got) {
+        return read_some(user, dst, std::min(capacity, size_t(3)), got);
+    };
+    IO empty{empty_frame, {}};
+    CHECK(fg_decompress_stream(read_fragment, write_some, &empty) == FG_OK);
+    CHECK(empty.writes == 0);
+    empty = {empty_frame, {}};
+    empty.fail_on_read = empty_frame.size();
+    CHECK(fg_decompress_stream(read_some, write_some, &empty) == FG_IO_ERROR);
+    CHECK(empty.writes == 0);
+    empty_frame.push_back(1);
+    empty = {empty_frame, {}};
+    CHECK(fg_decompress_stream(read_some, write_some, &empty) == FG_BAD_DATA);
+    CHECK(empty.writes == 0);
+
     // Independent handwritten block containing literal 'a' then a length-7 copy at distance one.
     const Bytes valid = {'F','U','L','G',1,0,0,0, 8,0,0,0, 4,0,0,0,
                          9,3,0xac,0x0d, 1,'a',3,1, 0,0,0,0,0,0,0,0,0,0,0,0};
@@ -273,8 +313,15 @@ static void decoder() {
         CHECK(fg_decompress(invalid.data(), invalid.size(), out.data(), out.size(), &size) != FG_OK);
     }
     IO io{valid, {}};
-    CHECK(fg_decompress_stream(read_some, write_some, &io) == FG_OK);
+    CHECK(fg_decompress_stream(read_fragment, write_some, &io) == FG_OK);
     CHECK(io.output == Bytes(8, 'a'));
+    IO missing_payload{Bytes(valid.begin(), valid.begin() + 20), {}};
+    CHECK(fg_decompress_stream(read_fragment, write_some, &missing_payload) == FG_BAD_DATA);
+    CHECK(missing_payload.writes == 0);
+    missing_payload = {valid, {}};
+    missing_payload.fail_on_read = 20;
+    CHECK(fg_decompress_stream(read_fragment, write_some, &missing_payload) == FG_IO_ERROR);
+    CHECK(missing_payload.writes == 0);
     io.input.push_back(0);
     io.offset = 0;
     CHECK(fg_decompress_stream(read_some, write_some, &io) == FG_BAD_DATA);
@@ -378,6 +425,24 @@ static void decoder() {
     IO fbw_io{fbw, {}};
     CHECK(fg_decompress_stream(read_some, write_some, &fbw_io) == FG_OK);
     CHECK(fbw_io.output == fbw_expected);
+    IO failed_verbatim_io{fbw, {}};
+    failed_verbatim_io.fail_on_write = 1;
+    CHECK(fg_decompress_stream(read_some, write_some, &failed_verbatim_io) == FG_IO_ERROR);
+    CHECK(failed_verbatim_io.offset == 20 && failed_verbatim_io.writes == 1);
+    auto corrupt_verbatim = fbw;
+    corrupt_verbatim[18] ^= 1;
+    IO corrupt_verbatim_io{corrupt_verbatim, {}};
+    CHECK(fg_decompress_stream(read_some, write_some, &corrupt_verbatim_io) == FG_BAD_DATA);
+    CHECK(corrupt_verbatim_io.output.empty());
+    corrupt_verbatim.resize(19);
+    IO truncated_verbatim_io{corrupt_verbatim, {}};
+    CHECK(fg_decompress_stream(read_some, write_some, &truncated_verbatim_io) == FG_BAD_DATA);
+    CHECK(truncated_verbatim_io.output.empty());
+    truncated_verbatim_io = {corrupt_verbatim, {}};
+    truncated_verbatim_io.input[6] = 0;
+    truncated_verbatim_io.input[9] = 4; // Advertise a full 64 MiB member before EOF.
+    CHECK(fg_decompress_stream(read_some, write_some, &truncated_verbatim_io) == FG_BAD_DATA);
+    CHECK(truncated_verbatim_io.writes == 0);
     fbw_io.input.push_back(0);
     fbw_io.offset = 0;
     fbw_io.output.clear();
@@ -390,6 +455,79 @@ static void decoder() {
     CHECK(fg_decompress(bad_fbw.data(), bad_fbw.size(), out.data(), out.size(), &size) == FG_UNSUPPORTED);
     IO bad_params{bad_fbw, {}};
     CHECK(fg_decompress_stream(read_some, write_some, &bad_params) == FG_UNSUPPORTED);
+}
+
+static void fbw_sampled() {
+    constexpr unsigned tile = 1u << 18, split = tile / 2 - 2, size = tile + 3;
+    Bytes original(size, 'b'), transformed(size, 'b'), output(size);
+    std::fill_n(original.begin(), split, 'a');
+    // Suffixes starting with 'a' are ordered longest first, then the 'b'
+    // suffixes shortest first. The empty suffix contributes the initial 'b'.
+    std::fill_n(transformed.begin() + 1, split - 1, 'a');
+    transformed.back() = 'a';
+    const auto word = [](Bytes &frame, unsigned value) {
+        for (unsigned shift = 0; shift < 32; shift += 8)
+            frame.push_back(uint8_t(value >> shift));
+    };
+    for (uint8_t version : {51, 53}) {
+        Bytes archive{'F','B','W',version,18,26};
+        archive.reserve(size);
+        word(archive, size);
+        word(archive, 1);
+        const size_t checkpoint = archive.size();
+        word(archive, split + size - tile);
+        for (unsigned begin = 0; begin < size; begin += tile) {
+            const unsigned count = std::min(tile, size - begin);
+            unsigned a = 1, b = 0;
+            for (unsigned i = begin; i < begin + count; ++i) {
+                a = (a + transformed[i]) % 65521;
+                b = (b + a) % 65521;
+            }
+            word(archive, count);
+            word(archive, ((b << 16) | a) ^ 1u);
+            archive.insert(archive.end(), transformed.begin() + begin, transformed.begin() + begin + count);
+        }
+        word(archive, 0);
+        size_t written = 0;
+        CHECK(fg_decompress(archive.data(), archive.size(), output.data(), size, &written) == FG_OK);
+        CHECK(written == size && output == original);
+        IO stream{archive, {}};
+        CHECK(fg_decompress_stream(read_some, write_some, &stream) == FG_OK);
+        CHECK(stream.output == original);
+
+        // Decode a smaller inverse member on both sides of the larger one.
+        // For repeated bytes, the full suffix sorts last, so primary == size.
+        constexpr unsigned short_size = 32;
+        constexpr unsigned short_adler =
+            ((short_size + 'a' * short_size * (short_size + 1) / 2) << 16) |
+            (1 + 'a' * short_size);
+        Bytes multiple(archive.begin(), archive.begin() + 6);
+        const auto append_short = [&] {
+            for (unsigned value : {short_size, short_size, short_size, short_adler ^ short_size})
+                word(multiple, value);
+            multiple.insert(multiple.end(), short_size, 'a');
+        };
+        append_short();
+        multiple.insert(multiple.end(), archive.begin() + 6, archive.end() - 4);
+        append_short();
+        word(multiple, 0);
+        Bytes expected(short_size, 'a'), restored(size + 2 * short_size);
+        expected.insert(expected.end(), original.begin(), original.end());
+        expected.insert(expected.end(), short_size, 'a');
+        CHECK(fg_decompress(multiple.data(), multiple.size(), restored.data(), restored.size(),
+                            &written) == FG_OK);
+        CHECK(written == expected.size() && restored == expected);
+        IO multiple_stream{std::move(multiple), {}};
+        CHECK(fg_decompress_stream(read_some, write_some, &multiple_stream) == FG_OK);
+        CHECK(multiple_stream.output == expected);
+
+        // An in-range but incorrect checkpoint must fail after tile verification.
+        ++archive[checkpoint];
+        CHECK(fg_decompress(archive.data(), archive.size(), output.data(), size, &written) == FG_BAD_DATA);
+        stream = {archive, {}};
+        CHECK(fg_decompress_stream(read_some, write_some, &stream) == FG_BAD_DATA);
+        CHECK(stream.output.empty());
+    }
 }
 
 static void gpu() {
@@ -467,6 +605,10 @@ static void gpu() {
             CHECK(fg_compress_stream_pipelined(encoder, read_some, write_some, &pipelined) == FG_OK);
             CHECK(pipelined.first_payload_after <= 3 * stream_batch);
             IO ordinary{std::move(pipelined.input), {}};
+            ordinary.fail_on_read = 2 * stream_batch;
+            CHECK(fg_compress_stream(encoder, read_some, write_some, &ordinary) == FG_IO_ERROR);
+            ordinary.fail_on_read = ordinary.offset = ordinary.writes = 0;
+            ordinary.output.clear();
             CHECK(fg_compress_stream(encoder, read_some, write_some, &ordinary) == FG_OK);
             CHECK(ordinary.first_payload_after == 2 * stream_batch);
             CHECK(ordinary.output == pipelined.output);
@@ -704,7 +846,7 @@ static void cpu() {
         fg_encoder *encoder = nullptr;
         CHECK(fg_encoder_create_with_backend(&encoder, preset, FG_BACKEND_CPU, -1) == FG_OK);
         CHECK(fg_encoder_backend(encoder) == FG_BACKEND_CPU);
-        for (unsigned length : {0u, 1u, 8191u, 16384u, 16387u, 262147u, 1048579u}) {
+        for (unsigned length : {0u, 1u, 8191u, 8192u, 8193u, 16384u, 16387u, 262147u, 1048579u}) {
             Bytes input(length);
             for (size_t i = 0; i < length; ++i)
                 input[i] = uint8_t(length == 8191 ? random() : (random() % 6 + i / 251) % 13);
@@ -735,6 +877,37 @@ static void cpu() {
     }
 }
 
+static void concurrent_encoders(fg_backend backend) {
+    std::promise<void> start;
+    const auto ready = start.get_future().share();
+    const auto roundtrip = [&](unsigned seed) {
+        Bytes input((1 << 20) + seed);
+        for (size_t i = 0; i < input.size(); ++i)
+            input[i] = uint8_t((i / 257 + i % 7 + seed) % 23);
+        ready.wait();
+
+        fg_encoder *encoder = nullptr;
+        CHECK(fg_encoder_create_with_backend(&encoder, FG_HIGH, backend, -1) == FG_OK);
+        IO stream{input, {}};
+        CHECK(fg_compress_stream(encoder, read_some, write_some, &stream) == FG_OK);
+        Bytes archive(fg_compress_bound(input.size()));
+        size_t written = 0;
+        CHECK(fg_compress(encoder, input.data(), input.size(), archive.data(), archive.size(), &written) == FG_OK);
+        archive.resize(written);
+        CHECK(archive == stream.output);
+        fg_encoder_destroy(encoder);
+
+        IO decoded{std::move(archive), {}};
+        CHECK(fg_decompress_stream(read_some, write_some, &decoded) == FG_OK);
+        CHECK(decoded.output == input);
+    };
+    auto first = std::async(std::launch::async, roundtrip, 1u);
+    auto second = std::async(std::launch::async, roundtrip, 2u);
+    start.set_value();
+    first.get();
+    second.get();
+}
+
 int main(int argc, char **argv) {
     if (argc == 1) {
         decoder();
@@ -742,9 +915,11 @@ int main(int argc, char **argv) {
         v12_shared_group();
         v12_decode_ranges();
         v7_decode_ranges();
+        fbw_sampled();
     }
     else if (std::string_view(argv[1]) == "--cpu") {
         cpu();
+        concurrent_encoders(FG_BACKEND_CPU);
 #ifdef FG_TEST_CPU_V10
         v10_cpu_boundary();
         v10_cpu_columns();
@@ -756,5 +931,6 @@ int main(int argc, char **argv) {
         CHECK(fg_encoder_backend(probe) == FG_BACKEND_CUDA);
         fg_encoder_destroy(probe);
         gpu();
+        concurrent_encoders(FG_BACKEND_CUDA);
     } else return 2;
 }

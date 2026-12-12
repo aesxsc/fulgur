@@ -42,6 +42,129 @@ def wrap_tar(root, member, body=b"bad"):
     return wrap_tar_bytes(root, payload.getvalue())
 
 
+def check_interrupts(root, packed, listing_archive):
+    if os.name == "nt" and ctypes.windll.kernel32.GetConsoleCP() == 0:
+        # Detached test runners need a console to send a targeted Ctrl+Break.
+        assert ENCODER_ARGS[:1] != ["--interrupt-only"], "cannot create a test console"
+        startup = subprocess.STARTUPINFO()
+        startup.dwFlags = subprocess.STARTF_USESHOWWINDOW
+        startup.wShowWindow = subprocess.SW_HIDE
+        child = subprocess.run([sys.executable, __file__, EXE, DECODER,
+                                "--interrupt-only", root, packed, listing_archive],
+                               creationflags=subprocess.CREATE_NEW_CONSOLE,
+                               startupinfo=startup, capture_output=True, timeout=30)
+        assert child.returncode == 0, (child.stdout, child.stderr)
+        return
+
+    destination = root / "bad"
+    existing = root / "extra.txt"
+    original = existing.read_bytes()
+    archive = packed.read_bytes()
+    prefix = archive[:20]
+    group = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+    interrupt = signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT
+    replace = interrupt if os.name == "nt" else signal.SIGTERM
+    cases = ((["-x", "-o", destination], prefix, interrupt, 130),
+             (["-d", "-f", "-o", existing], prefix[8:], replace, 130 if os.name == "nt" else 143))
+    for args, data, stop, status in cases:
+        proc = subprocess.Popen([DECODER, *args, "-"], stdin=subprocess.PIPE,
+                                stderr=subprocess.PIPE, creationflags=group)
+        try:
+            proc.stdin.write(data)
+            proc.stdin.flush()
+            deadline = time.monotonic() + 10
+            while not list(root.glob(".fulgur-*.tmp")):
+                assert proc.poll() is None and time.monotonic() < deadline
+                time.sleep(0.01)
+            proc.send_signal(stop)
+            assert proc.wait(timeout=10) == status  # The writer must stay open through exit.
+            diagnostic = proc.stderr.read()
+            assert b"interrupted" in diagnostic, diagnostic
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.stdin.close()
+            proc.wait(timeout=10)
+            proc.stderr.close()
+        assert not destination.exists()
+        assert existing.read_bytes() == original
+        assert not list(root.glob(".fulgur-*.tmp"))
+
+    if os.name == "nt":
+        import msvcrt
+
+        raw = root / "interrupted-stdout.fg"
+        raw.write_bytes(archive[8:])  # The decoded tar exceeds the anonymous pipe capacity.
+        for args in (["-d", "-c", raw], ["--list", listing_archive]):
+            with subprocess.Popen([DECODER, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  creationflags=group) as proc:
+                pipe = ctypes.c_void_p(msvcrt.get_osfhandle(proc.stdout.fileno()))
+                capacity = ctypes.c_ulong()
+                available = ctypes.c_ulong()
+                try:
+                    assert ctypes.windll.kernel32.GetNamedPipeInfo(
+                        pipe, None, ctypes.byref(capacity), None, None) and capacity.value
+                    deadline = time.monotonic() + 10
+                    while available.value < capacity.value:
+                        assert proc.poll() is None and time.monotonic() < deadline
+                        assert ctypes.windll.kernel32.PeekNamedPipe(
+                            pipe, None, 0, None, ctypes.byref(available), None)
+                        time.sleep(0.01)
+                    proc.send_signal(interrupt)
+                    assert proc.wait(timeout=10) == 130  # Keep the reader open without draining it.
+                    stderr = proc.stderr.read()
+                    assert b"interrupted" in stderr, stderr
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                    proc.wait(timeout=10)
+    elif sys.platform.startswith("linux"):
+        import array
+        import fcntl
+        import termios
+
+        if Path("/proc/self/task").is_dir():
+            # Wait for the tar worker before interrupting a blocked stdin read.
+            for args in (("--test",), ("--extract", "-o", destination)):
+                for stop in (signal.SIGINT, signal.SIGTERM):
+                    with subprocess.Popen([DECODER, *args, "-"], stdin=subprocess.PIPE,
+                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+                        try:
+                            proc.stdin.write(prefix[:8])
+                            proc.stdin.flush()
+                            tasks = Path(f"/proc/{proc.pid}/task")
+                            deadline = time.monotonic() + 10
+                            while len(list(tasks.iterdir())) < 2:
+                                assert proc.poll() is None and time.monotonic() < deadline
+                                time.sleep(0.01)
+                            proc.send_signal(stop)
+                            assert proc.wait(timeout=10) == 128 + stop
+                            assert b"interrupted" in proc.stderr.read()
+                            assert proc.stdout.read() == b""
+                        finally:
+                            if proc.poll() is None:
+                                proc.kill()
+                    assert not destination.exists()
+                    assert not list(root.glob(".fulgur-extract-*.tmp"))
+
+        if hasattr(fcntl, "F_GETPIPE_SZ"):
+            for stop in (signal.SIGINT, signal.SIGTERM):
+                with subprocess.Popen([DECODER, "--list", listing_archive], stdout=subprocess.PIPE) as proc:
+                    capacity = fcntl.fcntl(proc.stdout, fcntl.F_GETPIPE_SZ)
+                    available = array.array("i", [0])
+                    try:
+                        deadline = time.monotonic() + 10
+                        while available[0] < capacity:
+                            assert proc.poll() is None and time.monotonic() < deadline
+                            fcntl.ioctl(proc.stdout, termios.FIONREAD, available)
+                            time.sleep(0.01)
+                        proc.send_signal(stop)
+                        assert proc.wait(timeout=10) == 128 + stop
+                    finally:
+                        if proc.poll() is None:
+                            proc.kill()
+
+
 def main(root):
     tree = root / "données 漢字"
     nested = tree / "空 dir" / "nested"
@@ -86,6 +209,22 @@ def main(root):
     call("-d", "-o", implicit, automatic, exe=DECODER)
     assert (implicit / tree.name / source.name).read_bytes() == body
 
+    checked = root / "checked.tar.fg"
+    call("--stream-checksum", "-a", "-o", checked, tree, extra)
+    checked_data = checked.read_bytes()
+    assert checked_data[:12] == b"FGAR\x01\0\0\0FGIC"
+    call("--test", checked, exe=EXE)
+    assert b"extra.txt" in call("--list", checked, exe=EXE)
+    checked_output = root / "checked-output"
+    call("-d", "-o", checked_output, checked, exe=EXE)
+    assert (checked_output / tree.name / source.name).read_bytes() == body
+    checked.write_bytes(checked_data[:-1] + bytes([checked_data[-1] ^ 1]))
+    for operation in ("--list", "--test"):
+        call(operation, checked, exe=EXE, ok=False)
+    rejected = root / "rejected-checksum"
+    call("-x", "-o", rejected, checked, exe=EXE, ok=False)
+    assert not rejected.exists() and not list(root.glob(".fulgur-*.tmp"))
+
     # Use an external tar creator plus the existing stream-compression path
     # to exercise an untrusted archive even when our tar writer rejects it.
     bad_dest = root / "bad"
@@ -115,6 +254,14 @@ def main(root):
 
     # Pause at stdin after staging is created and race publication with a new directory.
     racing = root / "racing"
+    for destination, diagnostic in (
+        (root, b"extraction destination exists"),
+        (root / "missing-parent" / "restored", b"missing-parent: extraction requires an existing"),
+    ):
+        failure = subprocess.run([DECODER, "-x", "-o", destination, packed], capture_output=True)
+        assert failure.returncode == 1 and diagnostic in failure.stderr, failure.stderr
+    failure = subprocess.run([DECODER, "-t", root / "missing.fg"], capture_output=True)
+    assert failure.returncode == 1 and b"missing.fg: cannot open input:" in failure.stderr, failure.stderr
     proc = subprocess.Popen([DECODER, "-x", "-o", racing, "-"], stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
@@ -125,6 +272,7 @@ def main(root):
         racing.mkdir()
         stdout, stderr = proc.communicate(packed.read_bytes(), timeout=10)
         assert proc.returncode != 0, (stdout, stderr)
+        assert b"racing: cannot publish extraction destination:" in stderr
         assert racing.is_dir() and not list(racing.iterdir())
     finally:
         if proc.poll() is None:
@@ -138,25 +286,51 @@ def main(root):
     call("-t", broken, exe=DECODER, ok=False)
     assert not list(root.glob(".fulgur-*.tmp"))
 
-    can_interrupt = os.name != "nt" or ctypes.windll.kernel32.GetConsoleCP() != 0
-    if can_interrupt:
-        # Block on a partial archive stream, then interrupt and close the pipe.
-        group = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
-        proc = subprocess.Popen([DECODER, "-x", "-o", bad_dest, "-"],
-                                stdin=subprocess.PIPE, creationflags=group)
-        proc.stdin.write(packed.read_bytes()[:100])
-        proc.stdin.flush()
-        time.sleep(0.15)
-        proc.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
-        proc.stdin.close()
-        assert proc.wait(timeout=10) == 130 and not bad_dest.exists()
-        assert not list(root.glob(".fulgur-*.tmp"))
-    else:
-        print("Native console interrupt check skipped because this process has no console.")
+    corrupted = bytearray(packed.read_bytes())
+    assert corrupted[8:12] == b"FULG"
+    corrupted[24] ^= 1  # First FULG record's checksum after the wrapper and stream header.
+    damaged = root / "checksum.tar.fg"
+    damaged.write_bytes(corrupted)
+    for operation in ("--list", "-t"):
+        call(operation, damaged, exe=DECODER, ok=False)
+    call("-x", "-o", bad_dest, damaged, exe=DECODER, ok=False)
+    assert not bad_dest.exists()
+    damaged.write_bytes(corrupted[8:])
+    call("-d", "-f", "-o", extra, damaged, exe=DECODER, ok=False)
+    assert extra.read_text() == "second source\n"
+    assert not list(root.glob(".fulgur-*.tmp"))
+
+    listing_source = io.BytesIO()
+    with tarfile.open(fileobj=listing_source, mode="w") as tar:
+        # Each rendered line is 64 bytes, which divides a Windows pipe page.
+        for number in range(2048):
+            tar.addfile(tarfile.TarInfo(f"{number:050d}"))
+    listing_archive = wrap_tar_bytes(root, listing_source.getvalue())
+    if Path("/dev/full").exists():
+        with open("/dev/full", "wb") as full:
+            failure = subprocess.run([DECODER, "--list", listing_archive], stdout=full,
+                                     stderr=subprocess.PIPE, timeout=10)
+        assert failure.returncode == 1 and b"cannot write archive listing:" in failure.stderr, failure.stderr
+    if sys.platform.startswith("linux"):
+        import resource
+
+        def limit_output_file():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (4096, 4096))
+
+        limited = root / "limited"
+        failure = subprocess.run([DECODER, "-x", "-o", limited, packed], capture_output=True,
+                                 preexec_fn=limit_output_file, timeout=10)
+        assert failure.returncode == 1 and b"limited:" in failure.stderr, failure.stderr
+        assert not limited.exists() and not list(root.glob(".fulgur-*.tmp"))
+    check_interrupts(root, packed, listing_archive)
 
 
-with tempfile.TemporaryDirectory() as workspace:
-    main(Path(workspace))
+if ENCODER_ARGS[:1] == ["--interrupt-only"]:
+    check_interrupts(*(Path(argument) for argument in ENCODER_ARGS[1:]))
+else:
+    with tempfile.TemporaryDirectory() as workspace:
+        main(Path(workspace))
 
 # Independently authored FBW members cross the stream buffer growth threshold.
 fbw = b"FBW\x33\x12\x1a"

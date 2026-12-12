@@ -3,17 +3,183 @@ import argparse
 import gzip
 import hashlib
 import json
-from pathlib import Path
+import lzma
+from pathlib import Path, PurePosixPath
 import shutil
 import tarfile
+import zipfile
 import zlib
 from urllib.request import Request, urlopen
 
 from exclusive import entrypoint
 
 ROOT = Path(__file__).resolve().parents[1]
+GENERAL_TIERS = ("real-general-v1-dev", "real-general-v1-holdout")
 TIERS = ("real-dev", "real-extended", "real-specialized", "real-holdout", "real-holdout-media",
-         "real-sustained")
+         "real-sustained", *GENERAL_TIERS)
+
+
+def fingerprint(path):
+    with path.open("rb") as contents:
+        return path.stat().st_size, hashlib.file_digest(contents, "sha256").hexdigest()
+
+
+def zip_collection(archive, output, row):
+    suffixes = set(row["suffixes"])
+    minimum = row.get("min_member_bytes", 1)
+    maximum = row.get("max_member_bytes", 64 << 20)
+    with tarfile.open(fileobj=output, mode="w|", format=tarfile.USTAR_FORMAT) as container:
+        count = 0
+        names = set()
+        for member in sorted(archive.infolist(), key=lambda item: item.filename):
+            path = PurePosixPath(member.filename)
+            if (member.is_dir() or (row.get("root_members_only") and len(path.parts) != 1)
+                    or path.suffix.lower() not in suffixes
+                    or not minimum <= member.file_size <= maximum):
+                continue
+            if "\\" in path.name or path.name in names:
+                raise ValueError(f"Duplicate collection member: {path.name}")
+            names.add(path.name)
+            entry = tarfile.TarInfo(path.name)
+            entry.size = member.file_size
+            with archive.open(member) as contents:
+                container.addfile(entry, contents)
+            count += 1
+            if count == row.get("member_limit"):
+                break
+        if not count:
+            raise ValueError(f"No eligible members: {row['name']}")
+
+
+def unpack_deb_data(source, output):
+    with source.open("rb") as archive:
+        if archive.read(8) != b"!<arch>\n":
+            raise ValueError("Invalid Debian archive")
+        while header := archive.read(60):
+            if len(header) != 60 or header[58:] != b"`\n":
+                raise ValueError("Invalid archive member header")
+            name = header[:16].strip().rstrip(b"/")
+            size = int(header[48:58])
+            if size < 0:
+                raise ValueError("Negative archive member size")
+            if name != b"data.tar.xz":
+                archive.seek(size + (size % 2), 1)
+                continue
+            decompressor = lzma.LZMADecompressor(format=lzma.FORMAT_XZ)
+            while size:
+                block = archive.read(min(size, 1 << 20))
+                if not block or decompressor.eof:
+                    raise ValueError("Truncated or oversized data.tar.xz")
+                size -= len(block)
+                output.write(decompressor.decompress(block, 1 << 20))
+                while not decompressor.eof and not decompressor.needs_input:
+                    output.write(decompressor.decompress(b"", 1 << 20))
+            if not decompressor.eof or decompressor.unused_data:
+                raise ValueError("Invalid data.tar.xz size")
+            return
+    raise ValueError("Missing data.tar.xz")
+
+
+def materialize(source, output, row):
+    transform = row.get("transform", "identity")
+    if transform in ("zip-member", "zip-collection"):
+        with zipfile.ZipFile(source) as archive:
+            if transform == "zip-collection":
+                zip_collection(archive, output, row)
+            else:
+                with archive.open(row["member"]) as contents:
+                    shutil.copyfileobj(contents, output, 1 << 20)
+    elif transform == "tar-member":
+        with tarfile.open(source, "r|*") as archive:
+            for entry in archive:
+                if entry.isfile() and entry.name == row["member"]:
+                    with archive.extractfile(entry) as contents:
+                        shutil.copyfileobj(contents, output, 1 << 20)
+                    return
+        raise ValueError(f"Missing archive member: {row['member']}")
+    elif transform == "deb-data-xz":
+        unpack_deb_data(source, output)
+    else:
+        opener = {"identity": open, "gunzip": gzip.open, "unxz": lzma.open}.get(transform)
+        if opener is None:
+            raise ValueError(f"Unknown transformation: {transform}")
+        with opener(source, "rb") as contents:
+            shutil.copyfileobj(contents, output, 1 << 20)
+
+
+def verify_edition_families():
+    families = {}
+    for tier in GENERAL_TIERS:
+        for row in general_recipe(tier):
+            for kind in ("family", "url"):
+                key = kind, row[kind]
+                if families.setdefault(key, tier) != tier:
+                    raise ValueError(f"{kind} crosses development and holdout: {row[kind]}")
+
+
+def general_recipe(tier):
+    path = ROOT / "bench" / f"{tier}-sources.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def acquire_general(tier, data_root, rows, expected):
+    verify_edition_families()
+    output = data_root / tier
+    output.mkdir(parents=True, exist_ok=True)
+    cache = data_root / ".real-sources"
+    cache.mkdir(exist_ok=True)
+    verified_sources = {}
+    if expected is not None:
+        recipes = [{k: v for k, v in row.items()
+                    if k not in ("assignment", "bytes", "sha256", "source_bytes", "source_sha256")}
+                   for row in expected]
+        if rows != recipes:
+            raise ValueError(f"Frozen source recipes changed: {tier}")
+    observed = []
+    for index, row in enumerate(rows):
+        target = output / row["name"]
+        if target.parent != output or target.name != row["name"]:
+            raise ValueError(f"Invalid output name: {row['name']}")
+        frozen = expected[index] if expected is not None else None
+        if frozen is not None and target.exists():
+            size, digest = fingerprint(target)
+            if (size, digest) != (frozen["bytes"], frozen["sha256"]):
+                raise ValueError(f"Frozen input changed: {target}")
+            observed.append(frozen)
+        else:
+            key = hashlib.sha256(row["url"].encode("utf-8")).hexdigest()
+            source = cache / key
+            if not source.exists():
+                request = dict(name=target.name, url=row["url"])
+                if frozen is not None:
+                    request["expected_bytes"] = frozen["source_bytes"]
+                download(request, source)
+            if key not in verified_sources:
+                verified_sources[key] = fingerprint(source)
+            source_size, source_digest = verified_sources[key]
+            if frozen is not None and (source_size, source_digest) != (
+                    frozen["source_bytes"], frozen["source_sha256"]):
+                raise ValueError(f"Source object changed: {row['url']}")
+            temporary = output / (target.name + ".part")
+            try:
+                with temporary.open("wb") as contents:
+                    materialize(source, contents, row)
+                size, digest = fingerprint(temporary)
+                with temporary.open("rb") as contents:
+                    prefix = contents.read(256).lstrip().lower()
+                if not size or (prefix.startswith((b"<!doctype html", b"<html"))
+                                and target.suffix != ".html"):
+                    raise ValueError(f"Empty source or unexpected HTML response: {row['url']}")
+                result = dict(row, assignment=tier, bytes=size, sha256=digest,
+                              source_bytes=source_size, source_sha256=source_digest)
+                if frozen is not None and result != frozen:
+                    raise ValueError(f"Frozen transformation changed: {target}")
+                temporary.replace(target)
+                observed.append(result)
+            finally:
+                temporary.unlink(missing_ok=True)
+        print(f"{target.name}  {size:,} bytes", flush=True)
+    return observed
 
 
 def download(row, destination):
@@ -66,11 +232,29 @@ def download(row, destination):
 
 
 def acquire(tier, allow_freeze, data_root):
-    rows = json.loads((ROOT / "bench/real-sources.json").read_text(encoding="utf-8"))[tier]
+    rows = (general_recipe(tier) if tier in GENERAL_TIERS else
+            json.loads((ROOT / "bench/real-sources.json").read_text(encoding="utf-8"))[tier])
     frozen = ROOT / "bench" / f"{tier}-manifest.json"
     expected = json.loads(frozen.read_text(encoding="utf-8")) if frozen.exists() else None
     if expected is None and not allow_freeze:
         raise SystemExit("No frozen manifest exists. Pass --freeze for the first acquisition.")
+    if tier in GENERAL_TIERS:
+        observed = acquire_general(tier, data_root, rows, expected)
+        historical = set()
+        other_edition_sources = set()
+        for other_manifest in (ROOT / "bench").glob("*-manifest.json"):
+            other = other_manifest.name.removesuffix("-manifest.json")
+            if other != tier:
+                entries = json.loads(other_manifest.read_text(encoding="utf-8"))
+                historical.update(row["sha256"] for row in entries)
+                if other in GENERAL_TIERS:
+                    other_edition_sources.update(row["source_sha256"] for row in entries)
+        for row in observed:
+            if row["sha256"] in historical or row["source_sha256"] in other_edition_sources:
+                raise ValueError(f"Duplicate corpus material: {row['name']}")
+            historical.add(row["sha256"])
+        write_manifest(frozen, expected, observed)
+        return
     output = data_root / tier
     output.mkdir(parents=True, exist_ok=True)
     identities = set()
@@ -99,12 +283,16 @@ def acquire(tier, allow_freeze, data_root):
         identities.add(digest)
         observed.append(dict(row, assignment=tier, bytes=size, sha256=digest))
         print(f"{target.name}  {size:,} bytes", flush=True)
+    write_manifest(frozen, expected, observed)
+
+
+def write_manifest(frozen, expected, observed):
     if expected is None:
         with frozen.open("x", encoding="utf-8", newline="\n") as manifest:
             json.dump(observed, manifest, ensure_ascii=False, indent=2)
             manifest.write("\n")
     elif expected != observed:
-        raise ValueError(f"Input bytes or source recipe changed: {tier}")
+        raise ValueError(f"Input bytes or source recipe changed: {frozen.name}")
 
 
 def main():

@@ -12,6 +12,7 @@ import tempfile
 import time
 
 from scratch import archive_in_memory, CHUNK_BYTES, verify_stdout
+from real_corpus import GENERAL_TIERS
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI_NAME = "fulgur.exe" if os.name == "nt" else "fulgur"
@@ -62,12 +63,14 @@ def main():
     parser.add_argument("--fulgur", type=Path,
                         default=ROOT / "build" / ("Release/" + CLI_NAME if os.name == "nt" else CLI_NAME))
     parser.add_argument("--zstd", type=Path, help="Zstandard CLI (Windows release or Linux PATH by default)")
+    parser.add_argument("--with-zstd3", action="store_true",
+                        help="rotate Fulgur against checksummed Zstandard level 3 with -T0 and -T32")
     parser.add_argument("--seven-zip", type=Path, help="7-Zip CLI (defaults to the native release or PATH)")
     parser.add_argument("--fulgur-decoder", type=Path,
                         help="verify the Fulgur suite with a separate CPU-only CLI")
     parser.add_argument("--fulgur-arg", action="append", default=[],
                         help="append an encoder option to the Fulgur command, e.g. --fulgur-arg=--quiet")
-    parser.add_argument("--fulgur-backend", choices=["cpu", "cuda"],
+    parser.add_argument("--fulgur-backend", choices=["auto", "cpu", "cuda"],
                         help="select the encoding backend (default: CUDA)")
     parser.add_argument("--bsc", type=Path)
     parser.add_argument("--bsc-configuration", action="append", metavar="NAME",
@@ -78,7 +81,14 @@ def main():
     parser.add_argument("--preset", action="append", choices=["fast", "balanced", "high", "max-ratio"])
     parser.add_argument("--corpus", choices=["dev", "validation", "validation-supplement",
                                            "real-dev", "real-extended", "real-specialized", "real-holdout",
-                                           "real-holdout-media", "real-sustained"], default="dev")
+                                           "real-holdout-media", "real-sustained", *GENERAL_TIERS],
+                        default="dev")
+    parser.add_argument("--workload", choices=["small-block", "small-file", "large-stream", "mixed-entropy", "incompressible"],
+                        help="select a workload in a versioned manifest")
+    parser.add_argument("--pipe-diagnostics", action="store_true",
+                        help="record time to first pipe output and process peak host memory")
+    parser.add_argument("--gnu-time", type=Path,
+                        help="Linux GNU Time executable for --pipe-diagnostics")
     parser.add_argument("--data-root", type=Path, default=ROOT / "data")
     parser.add_argument("--scratch-root", type=Path,
                         help="store temporary archives and decoded files on this drive")
@@ -106,10 +116,27 @@ def main():
         parser.error("--windows-peak-ram requires Windows")
     if args.fulgur_decoder and args.suite != "fulgur":
         parser.error("--fulgur-decoder requires the Fulgur suite")
+    if args.with_zstd3 and args.suite != "fulgur":
+        parser.error("--with-zstd3 requires the Fulgur suite")
     if (args.fulgur_arg or args.fulgur_backend) and args.suite != "fulgur":
         parser.error("--fulgur-arg and --fulgur-backend require the Fulgur suite")
     if any(flag.split('=', 1)[0] == '--backend' for flag in args.fulgur_arg):
         parser.error("select the encoder with --fulgur-backend")
+    if args.pipe_diagnostics and not args.memory_output:
+        parser.error("--pipe-diagnostics requires --memory-output")
+    if args.gnu_time and (os.name == "nt" or not args.pipe_diagnostics):
+        parser.error("--gnu-time requires Linux --pipe-diagnostics")
+    if args.pipe_diagnostics and os.name != "nt":
+        timer = args.gnu_time or shutil.which("time")
+        if not timer:
+            parser.error("--pipe-diagnostics requires GNU Time on Linux (pass --gnu-time)")
+        args.gnu_time = Path(timer).resolve()
+        try:
+            version = subprocess.check_output([args.gnu_time, "--version"], text=True)
+        except (OSError, subprocess.CalledProcessError) as exc:
+            parser.error(f"Cannot run GNU Time: {exc}")
+        if not version.startswith(("time (GNU Time)", "GNU time")):
+            parser.error("--gnu-time must specify GNU Time")
     if args.bsc_configuration and args.suite != "block-sort":
         parser.error("--bsc-configuration requires the block-sort suite")
     if args.memory_limit_mib < 1:
@@ -128,6 +155,7 @@ def main():
     lz4 = None
     libdeflate = None
     configurations = {}
+    fulgur_labels = ()
     if args.suite == "cpu":
         for label, mode in [("single", "--single-thread"), ("t1", "-T1"),
                             ("auto", "-T0"), ("t32", "-T32")]:
@@ -150,8 +178,12 @@ def main():
             flags = []  # Historical Fulgur builds encoded only with CUDA.
         else:
             parser.error("this Fulgur build has no selectable CPU encoder")
-        for preset in args.preset or ["fast", "balanced"]:
+        fulgur_labels = args.preset or ("fast", "balanced")
+        for preset in fulgur_labels:
             configurations[preset] = (encoder, ["-q", "-l", preset, *flags, *args.fulgur_arg])
+        if args.with_zstd3:
+            configurations["zstd3-auto"] = (zstd, ["-q", "-3", "--check", "-T0"])
+            configurations["zstd3-t32"] = (zstd, ["-q", "-3", "--check", "-T32"])
     elif args.suite == "bwt-hybrid":
         if not args.bwt_encoder or not args.bwt_decoder:
             parser.error("the bwt-hybrid suite requires --bwt-encoder and --bwt-decoder")
@@ -200,7 +232,28 @@ def main():
             parser.error(f"codec executable not found: {tool}")
     manifest = (ROOT / f"bench/{args.corpus}-manifest.json").read_bytes()
     rows = json.loads(manifest)
+    if args.workload:
+        rows = [row for row in rows if args.workload in row.get("workloads", ())]
+        if not rows:
+            parser.error(f"no {args.workload} inputs in {args.corpus}")
     corpus = args.data_root.resolve() / args.corpus
+    if args.workload in ("small-block", "small-file"):
+        from real_workloads import prepare
+
+        scratch = (args.scratch_root or corpus.parent).resolve()
+        scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as inputs:
+            derived = Path(inputs)
+            derived_rows = prepare(rows, corpus, derived, args.workload)
+            run_corpus(args, configurations, fulgur_labels, zstd, zip7, lz4, libdeflate,
+                       manifest, derived_rows, derived, scratch)
+    else:
+        run_corpus(args, configurations, fulgur_labels, zstd, zip7, lz4, libdeflate,
+                   manifest, rows, corpus, corpus.parent)
+
+
+def run_corpus(args, configurations, fulgur_labels, zstd, zip7, lz4, libdeflate,
+               manifest, rows, corpus, default_scratch):
     for row in rows:
         path = corpus / row["name"]
         if args.no_prewarm:
@@ -214,6 +267,17 @@ def main():
                                                sha256=hashlib.sha256(tool.read_bytes()).hexdigest())
                                     for name, (tool, flags) in configurations.items()},
                     manifest_sha256=hashlib.sha256(manifest).hexdigest(), repeats=args.runs)
+    if args.corpus in GENERAL_TIERS:
+        settings["corpus"] = args.corpus
+    if args.workload:
+        settings["workload"] = args.workload
+        settings["workload_sha256"] = hashlib.sha256(
+            json.dumps(rows, sort_keys=True).encode("utf-8")).hexdigest()
+    if args.pipe_diagnostics:
+        settings["pipe_diagnostics"] = ("GNU Time child peak RSS" if args.gnu_time
+                                        else "Windows process peak working set")
+        if args.gnu_time:
+            settings["gnu_time_sha256"] = hashlib.sha256(args.gnu_time.read_bytes()).hexdigest()
     if args.suite == "bwt-hybrid":
         bwt_decoder = args.bwt_decoder.resolve()
         settings["configurations"]["bwt-hybrid"]["decoder"] = dict(
@@ -224,8 +288,8 @@ def main():
         decoder = dict(executable=fulgur_decoder.name,
                        flags=["-q", "-d", "-c" if args.stream_verify else "-o"],
                        sha256=hashlib.sha256(fulgur_decoder.read_bytes()).hexdigest())
-        for config in settings["configurations"].values():
-            config["decoder"] = decoder
+        for label in fulgur_labels:
+            settings["configurations"][label]["decoder"] = decoder
     if args.windows_peak_ram:
         settings["windows_peak_ram"] = True
     if args.no_prewarm:
@@ -236,7 +300,7 @@ def main():
         settings.update(encode_boundary="file-to-pipe",
                         decode_boundary="pipe-to-pipe-with-verification",
                         memory_limit_mib=args.memory_limit_mib, scratch_file_bytes_written=0)
-    scratch = args.scratch_root.resolve() if args.scratch_root else corpus.parent
+    scratch = args.scratch_root.resolve() if args.scratch_root else default_scratch
     if args.scratch_root:
         settings["scratch_root"] = str(scratch)
     scratch.mkdir(parents=True, exist_ok=True)
@@ -254,6 +318,7 @@ def main():
     trial_count = args.runs * len(rows) * len(configurations)
     with tempfile.TemporaryDirectory(dir=scratch) as temp:
         decoded = Path(temp) / "decoded"
+        host_memory = (args.gnu_time, Path(temp) / "peak_host_kib") if args.gnu_time else None
         names = list(configurations)
         for repeat in range(args.runs):
             for index, row in enumerate(rows):
@@ -264,16 +329,18 @@ def main():
                     if (name, label, repeat) in completed:
                         continue
                     tool, flags = configurations[label]
+                    decoder_tool = (fulgur_decoder or tool) if label in fulgur_labels else tool
                     expected = row["sha256"] if args.no_prewarm else None
                     memory = [] if args.windows_peak_ram else None
                     observed = None
+                    encode_diagnostics, decode_diagnostics = ({}, {}) if args.pipe_diagnostics else (None, None)
                     if args.memory_output:
                         compress, chunks, archive_size, archive_sha256 = archive_in_memory(
                             [tool, *flags, "-c", source], args.memory_limit_mib * CHUNK_BYTES,
-                            memory=memory)
-                        decompress = verify_stdout([fulgur_decoder or tool, "-q", "-d", "-c", "-"],
+                            memory=memory, diagnostics=encode_diagnostics, host_memory=host_memory)
+                        decompress = verify_stdout([decoder_tool, "-q", "-d", "-c", "-"],
                                                    source, chunks=chunks, expected_sha256=expected,
-                                                   memory=memory)
+                                                   memory=memory, diagnostics=decode_diagnostics, host_memory=host_memory)
                         del chunks
                     else:
                         suffix = ".zip" if label == "deflate-7zip-on" else ".7z" if tool == zip7 else ""
@@ -309,7 +376,7 @@ def main():
                             decode_command = [tool, "-d", "-c", packed]
                         else:
                             output_flags = ["-c"] if args.stream_verify else ["-o", decoded]
-                            decode_command = [fulgur_decoder or tool, "-q", "-d", *output_flags, packed]
+                            decode_command = [decoder_tool, "-q", "-d", *output_flags, packed]
                         if args.stream_verify:
                             decompress = verify_stdout(decode_command, source, expected_sha256=expected,
                                                        memory=memory)
@@ -331,6 +398,9 @@ def main():
                                  settings=observed, repeat=repeat)
                     if memory is not None:
                         trial["compress_peak_working_set"], trial["decompress_peak_working_set"] = memory
+                    if args.pipe_diagnostics:
+                        trial["encode_diagnostics"] = encode_diagnostics
+                        trial["decode_diagnostics"] = decode_diagnostics
                     if args.memory_output:
                         trial["archive_sha256"] = archive_sha256
                     trials.append(trial)

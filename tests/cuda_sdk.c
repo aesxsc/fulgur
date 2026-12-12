@@ -31,6 +31,8 @@ int main(void) {
     fg_cuda_encoder *encoder = NULL;
     require(fg_cuda_encoder_create(&encoder, FG_HIGH, -1, 0) == FG_INVALID_ARGUMENT && !encoder,
             "The CUDA SDK accepted zero queues");
+    require(fg_cuda_encoder_create(&encoder, FG_HIGH, -1, 9) == FG_INVALID_ARGUMENT && !encoder,
+            "The CUDA SDK accepted more than eight queues");
     require(fg_cuda_encoder_create(&encoder, FG_MAX_RATIO, -1, 1) == FG_UNSUPPORTED && !encoder,
             "The CUDA SDK accepted an unsupported preset");
 
@@ -57,7 +59,7 @@ int main(void) {
 
     const fg_preset presets[] = {FG_FAST, FG_BALANCED, FG_HIGH};
     for (unsigned i = 0; i < sizeof(presets) / sizeof(presets[0]); ++i) {
-        check_fulgur(fg_cuda_encoder_create(&encoder, presets[i], -1, 3));
+        check_fulgur(fg_cuda_encoder_create(&encoder, presets[i], -1, 8));
         check_fulgur(fg_cuda_compress(encoder, NULL, 0, device_archive, capacity, device_length, NULL));
         check_cuda(cudaMemcpy(archive_length, device_length, sizeof(*archive_length), cudaMemcpyDeviceToHost));
         require(*archive_length <= fg_compress_bound(0), "Empty CUDA archive exceeds its bound");

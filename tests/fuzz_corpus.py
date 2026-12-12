@@ -1,8 +1,30 @@
-"""Generate compact, verified decoder seeds with a CPU-v10-enabled CLI."""
+"""Generate compact decoder seeds and verify them with a CPU-v10-enabled CLI."""
 
 import argparse
 from pathlib import Path
+import struct
 import subprocess
+import zlib
+
+
+def verify_seed(writer, path, archive, expected):
+    restored = subprocess.run(
+        [writer, "-q", "-d", "-c", "-"], input=archive,
+        stdout=subprocess.PIPE, check=True,
+    ).stdout
+    if restored != expected:
+        raise RuntimeError(f"{path.name} seed did not round-trip exactly")
+    path.write_bytes(archive)
+
+
+def encode_seed(writer, preset, version, source):
+    archive = subprocess.run(
+        [writer, "-q", "--backend", "cpu", "-l", preset, "-c", "-"],
+        input=source, stdout=subprocess.PIPE, check=True,
+    ).stdout
+    if not archive.startswith(b"FULG" + version.to_bytes(4, "little")):
+        raise RuntimeError(f"The {preset} seed requires a FULG v{version} writer")
+    return archive
 
 
 def main():
@@ -18,19 +40,38 @@ def main():
         for row in range(2048)
     ).encode("ascii")
     for preset, version in (("fast", 7), ("high", 10)):
-        archive = subprocess.run(
-            [writer, "-q", "--backend", "cpu", "-l", preset, "-c", "-"],
-            input=source, stdout=subprocess.PIPE, check=True,
-        ).stdout
-        if not archive.startswith(b"FULG" + version.to_bytes(4, "little")):
-            raise RuntimeError(f"The {preset} seed requires a FULG v{version} writer")
-        restored = subprocess.run(
-            [writer, "-q", "-d", "-c", "-"], input=archive,
-            stdout=subprocess.PIPE, check=True,
-        ).stdout
-        if restored != source:
-            raise RuntimeError(f"FULG v{version} seed did not round-trip exactly")
-        (args.directory / f"fulg-v{version}.fg").write_bytes(archive)
+        archive = encode_seed(writer, preset, version, source)
+        verify_seed(writer, args.directory / f"fulg-v{version}.fg", archive, source)
+        if version == 7:
+            nested = archive
+
+    # Each independently encoded 4 MiB segment starts with an unlinked record.
+    segments = [line * (1 << 19) for line in (b"weather\n", b"station\n", b"reading\n")]
+    members = [encode_seed(writer, "fast", 7, segment) for segment in segments]
+    parallel = members[0][:8] + b"".join(member[8:-12] for member in members) + bytes(12)
+    verify_seed(writer, args.directory / "fulg-v7-ranges.fg", parallel, b"".join(segments))
+
+    # A shared rANS table followed by a record that reuses it.
+    raw = b"a" * 64
+    stripes = struct.pack("<3H4I", 4, 4, 4, *([1 << 23] * 4))
+    table = b"\x02\x71\x00" + b"".join(bytes((0, symbol, 0x80, 0x20)) for symbol in (97, 1, 59, 3))
+    checksum = zlib.adler32(raw)
+    install = struct.pack("<III", len(raw), (1 << 21) | (1 << 20) | (len(table) + len(stripes)), checksum)
+    reuse = struct.pack("<III", len(raw), (1 << 30) | (1 << 21) | len(stripes), checksum)
+    v12 = b"FULG" + struct.pack("<I", 12) + install + table + stripes + reuse + stripes + bytes(12)
+    verify_seed(writer, args.directory / "fulg-v12.fg", v12, raw * 2)
+
+    # The FBW decoder has separate paths for verbatim, periodic and nested members.
+    verbatim = struct.pack("<III", len(raw), 0xFFFFFFFD, checksum) + raw
+    period = b"test"
+    repeated = period * 32
+    periodic = struct.pack("<5I", len(repeated), 0xFFFFFFFE, len(period), len(period),
+                           zlib.adler32(repeated)) + period
+    fbw51 = b"FBW" + bytes((51, 18, 26)) + verbatim + periodic + bytes(4)
+    verify_seed(writer, args.directory / "fbw-v51.fg", fbw51, raw + repeated)
+    nested_lz = struct.pack("<III", len(source), 0xFFFFFFFF, len(nested)) + nested
+    fbw53 = b"FBW" + bytes((53, 18, 26)) + nested_lz + bytes(4)
+    verify_seed(writer, args.directory / "fbw-v53.fg", fbw53, source)
 
 
 if __name__ == "__main__":

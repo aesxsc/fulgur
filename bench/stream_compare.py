@@ -53,8 +53,10 @@ def main():
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--corpus", choices=["dev", "real-dev", "real-extended", "real-specialized"],
+    parser.add_argument("--corpus", choices=["dev", "real-dev", "real-extended", "real-specialized",
+                                              "real-general-v1-dev"],
                         default="dev")
+    parser.add_argument("--data-root", type=Path, help="base directory for corpus files (default: data)")
     parser.add_argument("--case", metavar="MEMBER", help="compare one manifest member directly")
     parser.add_argument("--corpus-repetitions", type=int,
                         help="repeat the legacy development corpus for diagnostic comparisons")
@@ -103,7 +105,7 @@ def main():
     root = Path.cwd()
     manifest = root / "bench" / f"{args.corpus}-manifest.json"
     rows = json.loads(manifest.read_bytes())
-    corpus_root = root / "data" / args.corpus
+    corpus_root = (args.data_root or root / "data") / args.corpus
     scratch_root = (args.scratch_root or root / "data").resolve()
     if args.case:
         member = next((row for row in rows if row["name"] == args.case), None)

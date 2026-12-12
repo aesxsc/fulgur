@@ -19,6 +19,11 @@ CODECS = (
     "nvcomp-gdeflate-4", "nvcomp-gdeflate-5", "nvcomp-snappy",
 )
 EXTRA_CODECS = ("nvcomp-zstd-128k", "nvcomp-zstd-256k", "nvcomp-ans", "nvcomp-bitcomp")
+PROFILE_FIELDS = (
+    "device_encode_ms", "device_compact_ms", "device_upload_ms", "device_directory_ms",
+    "device_lz_ms", "device_entropy_ms", "device_download_ms", "device_keys_ms",
+    "device_sort_ms", "device_verify_ms", "device_prep_ms", "device_price_ms", "device_emit_ms",
+)
 
 
 def run(binary, codec, source, measure_memory=False):
@@ -51,11 +56,24 @@ def summarize(inputs, rows, codecs, repeats, *, independent=False):
                      for row in files]
             sizes = [[size for row in case for size in row["archive_bytes"][1:]] for case in cases]
             summary = dict(
+                input_bytes=byte_count,
                 archive_min=sum(min(case) for case in sizes),
                 archive_median=sum(median(case) for case in sizes),
                 archive_max=sum(max(case) for case in sizes),
                 peak_working_set=max(row["process_peak_working_set"]
                                      for case in cases for row in case))
+            summary["archive_fraction"] = summary["archive_median"] / byte_count
+            summary["init_ms"] = sum(median(row["init_ms"] for row in case) for case in cases)
+            summary["first_encode_ms"] = sum(median(row["encode_ms"][0] for row in case)
+                                             for case in cases)
+            summary["first_decode_ms"] = sum(median(row["decode_ms"][0] for row in case)
+                                             for case in cases)
+            if all("first_archive_ms" in row for case in cases for row in case):
+                summary["first_archive_ms"] = sum(
+                    median(row["first_archive_ms"] for row in case) for case in cases)
+            for metric in ("tracked_device_bytes", "tracked_pinned_bytes"):
+                peak = max(row.get(metric, 0) for case in cases for row in case)
+                summary[metric] = peak or None
             for metric in ("encode_ms", "decode_ms"):
                 total = sum(median(t for row in case for t in row[metric][1:]) for case in cases)
                 times = [[median(row[metric][1:]) for row in case] for case in cases]
@@ -76,11 +94,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--corpus", choices=("real-dev", "real-extended", "real-specialized"),
+    parser.add_argument("--corpus",
+                        choices=("real-dev", "real-extended", "real-specialized", "real-general-v1-dev"),
                         default="real-extended")
+    parser.add_argument("--data-root", type=Path, default=ROOT / "data",
+                        help="directory containing the verified corpus subdirectories")
     parser.add_argument("--codec", choices=(*CODECS, *EXTRA_CODECS), action="append")
-    parser.add_argument("--case", metavar="MEMBER",
-                        help="retest a named member of the selected manifest")
+    parser.add_argument("--case", metavar="MEMBER", action="append",
+                        help="retest a named manifest member (repeat to select several)")
     parser.add_argument("--repeats", type=int, choices=(1, 3), default=3)
     parser.add_argument("--order-offset", type=int, default=0,
                         help="rotate codec order across separately leased repetitions")
@@ -92,10 +113,12 @@ def main():
     manifest = ROOT / "bench" / f"{args.corpus}-manifest.json"
     inputs = json.loads(manifest.read_bytes())
     if args.case:
-        inputs = [item for item in inputs if item["name"] == args.case]
-        if len(inputs) != 1:
-            parser.error(f"unknown or ambiguous corpus member: {args.case}")
-    data = ROOT / "data" / args.corpus
+        for name in dict.fromkeys(args.case):
+            if sum(item["name"] == name for item in inputs) != 1:
+                parser.error(f"unknown or ambiguous corpus member: {name}")
+        selected = set(args.case)
+        inputs = [item for item in inputs if item["name"] in selected]
+    data = args.data_root.resolve() / args.corpus
     for item in inputs:
         source = data / item["name"]
         if source.stat().st_size != item["bytes"] or sha256(source) != item["sha256"]:
@@ -119,15 +142,21 @@ def main():
                 if any(int(x["bytes"]) != item["bytes"] for x in rows):
                     raise RuntimeError(f"Input length changed: {source.name} {codec}")
                 report.setdefault("hardware", hardware.strip())
-                report["trials"].append(dict(
+                trial = dict(
                     file=source.name, codec=codec, repeat=repeat,
                     archive_bytes=[int(x["packed"]) for x in rows[:5]],
                     init_ms=float(row["init_ms"]), verified=True,
                     encode_ms=[float(x["host_encode_ms"]) for x in rows[:5]],
                     decode_ms=[float(x["host_decode_ms"]) for x in rows[:5]],
+                    device_profile_ms={key.removeprefix("device_").removesuffix("_ms"):
+                                       float(profile[key]) for key in PROFILE_FIELDS
+                                       if profile.get(key)},
                     process_peak_working_set=int(profile["process_peak_working_set"]),
                     tracked_device_bytes=int(profile["device_allocated"]),
-                    tracked_pinned_bytes=int(profile["pinned_allocated"])))
+                    tracked_pinned_bytes=int(profile["pinned_allocated"]))
+                if row.get("first_archive_ms"):
+                    trial["first_archive_ms"] = float(row["first_archive_ms"])
+                report["trials"].append(trial)
         print(f"{args.corpus} repetition {repeat + 1}/{args.repeats} verified", flush=True)
     report["summary"] = summarize(inputs, report["trials"], codecs, args.repeats)
     if args.memory_sample:

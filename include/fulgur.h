@@ -28,14 +28,16 @@ typedef enum fg_backend {
 
 /* Legacy CUDA-only constructor. Device -1 selects the default device. */
 FG_API fg_status fg_encoder_create(fg_encoder **encoder, fg_preset preset, int device);
-/* Use each context from one operation at a time. CPU and AUTO require device
-   -1. AUTO chooses CUDA when initialization succeeds, otherwise CPU. The
-   backend remains fixed for the context. A failed create sets *encoder to NULL. */
+/* Use each context from one operation at a time. Independent encoder contexts
+   can be used concurrently. CPU and AUTO require device -1. AUTO chooses CUDA
+   when initialization succeeds, otherwise CPU. The backend remains fixed for
+   the context. A failed create sets *encoder to NULL. */
 FG_API fg_status fg_encoder_create_with_backend(fg_encoder **encoder, fg_preset preset,
                                                fg_backend backend, int device);
 /* Returns FG_BACKEND_NONE for NULL. */
 FG_API fg_backend fg_encoder_backend(const fg_encoder *encoder);
 FG_API void fg_encoder_destroy(fg_encoder *encoder);
+/* Returns zero if the capacity cannot be represented as size_t. */
 FG_API size_t fg_compress_bound(size_t size);
 
 /* Buffers must not overlap. Size outputs are zero on failure. A NULL buffer
@@ -48,16 +50,25 @@ FG_API fg_status fg_decompress(const void *src, size_t size, void *dst,
 /* Read must report <= capacity bytes or return an error. Zero means EOF.
    Write must consume the entire span or return an error. Returning an error
    aborts the operation. Callbacks execute synchronously on the caller's thread.
+   Buffer pointers are valid only until the callback returns.
    Compression may read ahead by one batch before writing the previous batch. */
 typedef fg_status (*fg_read_fn)(void *user, void *dst, size_t capacity, size_t *read);
 typedef fg_status (*fg_write_fn)(void *user, const void *src, size_t size);
 FG_API fg_status fg_compress_stream(fg_encoder *encoder, fg_read_fn read,
                                    fg_write_fn write, void *user);
-/* Allows two batches of read-ahead for FG_HIGH. Allocation failure for the
-   optional extra buffers or CUDA context uses the ordinary stream depth. The
-   callback threading, error behavior and output format are the same. */
+/* Allows up to two batches of read-ahead for FG_HIGH. The encoder can use
+   less read-ahead if optional buffers, CUDA contexts or workers are unavailable.
+   A CUDA FG_HIGH encoder can keep up to 24 MiB of pinned upload memory
+   for reuse until fg_encoder_destroy.
+   The callback threading, error behavior and output format are the same. */
 FG_API fg_status fg_compress_stream_pipelined(fg_encoder *encoder, fg_read_fn read,
                                              fg_write_fn write, void *user);
+/* Writes a stream with a checksum covering the framing and encoded data.
+   A nonzero pipelined value enables the same read-ahead as the pipelined API. */
+FG_API fg_status fg_compress_stream_checked(fg_encoder *encoder, fg_read_fn read,
+                                           fg_write_fn write, void *user, int pipelined);
+/* Accepts both ordinary and checksummed streams. Until the call succeeds,
+   output callbacks may receive unverified data. */
 FG_API fg_status fg_decompress_stream(fg_read_fn read, fg_write_fn write, void *user);
 FG_API const char *fg_status_string(fg_status status);
 

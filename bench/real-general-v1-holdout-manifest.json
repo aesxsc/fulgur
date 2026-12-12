@@ -1,0 +1,186 @@
+[
+  {
+    "name": "ubuntu-24.04-minimal-20261203-amd64.img",
+    "category": "disk_image",
+    "family": "canonical-ubuntu-cloud",
+    "version": "24.04 / 20261203",
+    "url": "https://cloud-images.ubuntu.com/minimal/releases/noble/release-20261203/ubuntu-24.04-minimal-cloudimg-amd64.img",
+    "license": "Mixed Ubuntu package licenses",
+    "info": "https://cloud-images.ubuntu.com/minimal/releases/noble/release-20261203/",
+    "workloads": [
+      "mixed-entropy"
+    ],
+    "assignment": "real-general-v1-holdout",
+    "bytes": 244645888,
+    "sha256": "104057a8e744fa36b713544e6b8e73dc7af2ecbfd4fc24914b518b708906041d",
+    "source_bytes": 244645888,
+    "source_sha256": "104057a8e744fa36b713544e6b8e73dc7af2ecbfd4fc24914b518b708906041d"
+  },
+  {
+    "name": "blender-4.5.3-linux-x64",
+    "category": "executables",
+    "family": "blender",
+    "version": "4.5.3",
+    "url": "https://download.blender.org/release/Blender4.5/blender-4.5.3-linux-x64.tar.xz",
+    "license": "GPL-3.0-or-later and bundled dependency notices",
+    "info": "https://download.blender.org/release/Blender4.5/",
+    "workloads": [
+      "small-block"
+    ],
+    "transform": "tar-member",
+    "member": "blender-4.5.3-linux-x64/blender",
+    "assignment": "real-general-v1-holdout",
+    "bytes": 163554136,
+    "sha256": "5e15447670804c855fef6033ac9b8fd82696b762095becf0df79b1c2f8034397",
+    "source_bytes": 377397328,
+    "source_sha256": "975c58fcb244273838534bba771e64ad87739216b0f9b39a888531a49a72d845"
+  },
+  {
+    "name": "supertuxkart-1.4-src.tar",
+    "category": "game_assets",
+    "family": "supertuxkart",
+    "version": "1.4",
+    "url": "https://github.com/supertuxkart/stk-code/releases/download/1.4/SuperTuxKart-1.4-src.tar.xz",
+    "license": "GPL-3.0-or-later for code; individually credited open asset licenses",
+    "info": "https://supertuxkart.github.io/stk-website/Licensing",
+    "workloads": [
+      "large-stream",
+      "mixed-entropy"
+    ],
+    "transform": "unxz",
+    "assignment": "real-general-v1-holdout",
+    "bytes": 801187840,
+    "sha256": "098c679d20190de56bb5b0b2f5e20a837cb5aec577a2d5d4f25edf67b800e99e",
+    "source_bytes": 650010456,
+    "source_sha256": "9890392419baf4715313f14d5ad60746f276eed36eb580636caf44e2532c0f03"
+  },
+  {
+    "name": "powershell-7.5.0-winx64-pe.tar",
+    "category": "executables",
+    "family": "powershell",
+    "version": "7.5.0",
+    "url": "https://github.com/PowerShell/PowerShell/releases/download/v7.5.0/PowerShell-7.5.0-win-x64.zip",
+    "license": "MIT PowerShell and bundled runtime notices",
+    "info": "https://github.com/PowerShell/PowerShell/releases/tag/v7.5.0",
+    "workloads": [
+      "mixed-entropy",
+      "small-block"
+    ],
+    "transform": "zip-collection",
+    "suffixes": [
+      ".exe",
+      ".dll"
+    ],
+    "min_member_bytes": 131072,
+    "max_member_bytes": 67108864,
+    "root_members_only": true,
+    "assignment": "real-general-v1-holdout",
+    "bytes": 228311040,
+    "sha256": "f43d9b4f6e0cfe1c0fd7cb2d754ba656f811d89c704677800ebb02482698da24",
+    "source_bytes": 115125105,
+    "source_sha256": "c270f392d63d4297d78730fbffc0fefa2aa7fb39c80307c3105d22cd7fc9040e"
+  },
+  {
+    "name": "stanford-dragon-recon.tar",
+    "category": "mesh",
+    "family": "stanford-dragon-scans",
+    "version": "1996-08-14",
+    "url": "https://graphics.stanford.edu/pub/3Dscanrep/dragon/dragon_recon.tar.gz",
+    "license": "Stanford 3D Scanning Repository research usage and attribution conditions",
+    "info": "https://graphics.stanford.edu/data/3Dscanrep/",
+    "workloads": [
+      "small-block"
+    ],
+    "transform": "gunzip",
+    "assignment": "real-general-v1-holdout",
+    "bytes": 43202560,
+    "sha256": "952ffbc82b7b54707512d5adc9e4bb453bdfddbd0e91dedb68e5b5aceded9134",
+    "source_bytes": 11197764,
+    "source_sha256": "74ac1d90989c9b1732edee82d57e9ce71452144cf4355f108d8c9c616d28d02f"
+  },
+  {
+    "name": "v16-beacon-nbiot-20251231.sigmf-data",
+    "category": "sdr",
+    "family": "v16-beacon-sigmf",
+    "version": "Zenodo 18202739 / 2025-12-31",
+    "url": "https://zenodo.org/records/18202739/files/V16-beacon-NB-IoT-uplink-20251231.sigmf-data?download=1",
+    "license": "CC-BY-4.0",
+    "info": "https://zenodo.org/records/18202739",
+    "workloads": [
+      "large-stream",
+      "small-block"
+    ],
+    "assignment": "real-general-v1-holdout",
+    "bytes": 438824272,
+    "sha256": "5cae5f52b0b7c4367eda2de5b780f2494ef9a39b48ab860b52f72f6ee50b398f",
+    "source_bytes": 438824272,
+    "source_sha256": "5cae5f52b0b7c4367eda2de5b780f2494ef9a39b48ab860b52f72f6ee50b398f"
+  },
+  {
+    "name": "irs-soi-p1304-2022.pdf",
+    "category": "pdf",
+    "family": "irs-statistics-of-income",
+    "version": "Tax year 2022",
+    "url": "https://www.irs.gov/pub/irs-prior/p1304--2022.pdf",
+    "license": "US federal government work, public domain",
+    "info": "https://www.irs.gov/statistics/soi-tax-stats-individual-income-tax-returns-complete-report-publication-1304",
+    "workloads": [
+      "incompressible",
+      "small-block"
+    ],
+    "assignment": "real-general-v1-holdout",
+    "bytes": 13417954,
+    "sha256": "fad212ec29a9c4351c3a366e25370f75ae31fdc81c99fa7cfb28dbec2a6cecb4",
+    "source_bytes": 13417954,
+    "source_sha256": "fad212ec29a9c4351c3a366e25370f75ae31fdc81c99fa7cfb28dbec2a6cecb4"
+  },
+  {
+    "name": "world-bank-wdi-20241216.xlsx",
+    "category": "office",
+    "family": "world-bank-wdi",
+    "version": "2024-12-16",
+    "url": "https://databank.worldbank.org/data/download/Archive/WDI_excel_2024_12_16.zip",
+    "license": "CC-BY-4.0, applicable WDI third-party terms",
+    "info": "https://datatopics.worldbank.org/world-development-indicators/wdi-archives.html",
+    "workloads": [
+      "incompressible"
+    ],
+    "transform": "zip-member",
+    "member": "WDIEXCEL.xlsx",
+    "assignment": "real-general-v1-holdout",
+    "bytes": 78580224,
+    "sha256": "9972556ff2a88b586e0b196821b3c86088aba05de4a55125aa09c25ef6e4fbfe",
+    "source_bytes": 78592354,
+    "source_sha256": "6c4bc69d159ca520e70e2c27118a5da3cf03d18c7e25be3148cf1a0e709625b1"
+  },
+  {
+    "name": "powershell-7.5.0-win-support.tar",
+    "category": "small_files",
+    "family": "powershell",
+    "version": "7.5.0",
+    "url": "https://github.com/PowerShell/PowerShell/releases/download/v7.5.0/PowerShell-7.5.0-win-x64.zip",
+    "license": "MIT PowerShell and bundled runtime notices",
+    "info": "https://github.com/PowerShell/PowerShell/releases/tag/v7.5.0",
+    "workloads": [
+      "small-file"
+    ],
+    "transform": "zip-collection",
+    "suffixes": [
+      ".ps1",
+      ".psd1",
+      ".ps1xml",
+      ".json",
+      ".txt",
+      ".xml",
+      ".md",
+      ".html"
+    ],
+    "min_member_bytes": 1,
+    "max_member_bytes": 16384,
+    "assignment": "real-general-v1-holdout",
+    "bytes": 256000,
+    "sha256": "f369da59b9b012571a2a3c31599890b925922861f8115cbbf7f8c081b5c4ec26",
+    "source_bytes": 115125105,
+    "source_sha256": "c270f392d63d4297d78730fbffc0fefa2aa7fb39c80307c3105d22cd7fc9040e"
+  }
+]

@@ -153,8 +153,11 @@ class Conditions:
         self.waited_for_quiet = False
 
     def sample(self, *, admitting=False):
-        now = time.monotonic()
         cpu = psutil.cpu_times()
+        now = time.monotonic()
+        # Keep the host and job counters adjacent. GPU sensors can take a
+        # substantial fraction of a sample interval on Windows.
+        owned_cpu, owned_disk = self.job_accounting()
         total_cpu = cpu.user + cpu.system
         gpu_busy = gpu_total = None
         if self.linux:
@@ -163,7 +166,6 @@ class Conditions:
             io = [devices[name] for name in self.disks if name in devices]
             disk_writes = sum(device.write_bytes for device in io) if io else None
             disk = sum(device.read_bytes + device.write_bytes for device in io) if io else None
-            owned_cpu, owned_disk = self.job_accounting()
         else:
             io = psutil.disk_io_counters()
             disk = io.read_bytes + io.write_bytes if io else None
@@ -175,8 +177,6 @@ class Conditions:
             utilization = [float(sensor["utilization.gpu"]) for sensor in sensors or []
                            if sensor["utilization.gpu"].isdigit()]
             gpu_total = max(utilization, default=None)
-        else:
-            owned_cpu, owned_disk = self.job_accounting()
         snapshot = (now, total_cpu, disk, owned_cpu, owned_disk, disk_writes)
         if self.previous:
             before, original_cpu, original_disk, original_owned_cpu, original_owned_disk, prior_writes = self.previous
@@ -200,6 +200,8 @@ class Conditions:
                        if disk_writes is not None and prior_writes is not None and disk_writes >= prior_writes
                        else None)
             row = dict(utc=datetime.now(timezone.utc).isoformat(),
+                       interval_seconds=round(elapsed, 4),
+                       benchmark_cpu_seconds=round(owned_cpu_delta, 4),
                        background_cpu_percent=round(cpu_percent, 2),
                        disk_mib_s=round(disk_mib, 2) if disk_mib is not None else None,
                        host_disk_write_bytes=written,
@@ -212,9 +214,8 @@ class Conditions:
                 temperatures = {name: [sensor._asdict() for sensor in group]
                                 for name, group in psutil.sensors_temperatures().items()}
                 thermal_known = thermal_status and all(status == "not active" for status in thermal_status)
-                row.update(interval_seconds=round(elapsed, 4), nvidia_max_gpu_percent=gpu_total,
+                row.update(nvidia_max_gpu_percent=gpu_total,
                            nvidia_thermal_throttling=thermal if thermal or thermal_known else None,
-                           benchmark_cpu_seconds=round(owned_cpu_delta, 4),
                            benchmark_storage_bytes=owned_disk_delta,
                            temperatures_c=temperatures)
             self.rows.append(row)

@@ -10,6 +10,7 @@ constexpr unsigned route_fast = 1u;
 constexpr unsigned route_verbatim = 2u;
 constexpr unsigned route_mode_mask = 3u;
 constexpr unsigned route_has_hot_flag = 1u << 2;
+constexpr unsigned route_dense_hot_flag = 1u << 3;
 
 constexpr unsigned sb_mode_verbatim = 0u;
 constexpr unsigned sb_mode_direct_rans = 1u;
@@ -116,10 +117,10 @@ struct FastWorkspace {
 #ifdef FG_STRUCTURED_ENTROPY
     SppeSBInfo *sppe_info;           // [num_sb]
     uint16_t *sppe_lut;              // [num_sb * 7 * 256]
-    unsigned *sppe_stream_bytes;     // [num_sb * 8]
+    unsigned *sppe_run_bits;         // [num_sb * sppe_max_runs]
     unsigned *sppe_stream_dst_off;   // [num_sb * 8]
-    unsigned *sppe_adler_a;          // [num_sb * 8]
-    unsigned *sppe_adler_b;          // [num_sb * 8]
+    unsigned *sppe_adler_a;          // [num_sb * sppe_max_runs]
+    unsigned *sppe_adler_b;          // [num_sb * sppe_max_runs]
 #endif
     size_t zero_bytes;
     size_t bytes;
@@ -160,10 +161,10 @@ static inline FastWorkspace make_workspace(unsigned *base, unsigned num_sb) {
 #ifdef FG_STRUCTURED_ENTROPY
     ws.sppe_info = static_cast<SppeSBInfo *>(alloc(size_t(num_sb) * sizeof(SppeSBInfo)));
     ws.sppe_lut = static_cast<uint16_t *>(alloc(size_t(num_sb) * sppe_max_models * 256u * sizeof(uint16_t)));
-    ws.sppe_stream_bytes = static_cast<unsigned *>(alloc(size_t(num_sb) * sppe_max_streams * sizeof(unsigned)));
+    ws.sppe_run_bits = static_cast<unsigned *>(alloc(size_t(num_sb) * sppe_max_runs * sizeof(unsigned)));
     ws.sppe_stream_dst_off = static_cast<unsigned *>(alloc(size_t(num_sb) * sppe_max_streams * sizeof(unsigned)));
-    ws.sppe_adler_a = static_cast<unsigned *>(alloc(size_t(num_sb) * sppe_max_streams * sizeof(unsigned)));
-    ws.sppe_adler_b = static_cast<unsigned *>(alloc(size_t(num_sb) * sppe_max_streams * sizeof(unsigned)));
+    ws.sppe_adler_a = static_cast<unsigned *>(alloc(size_t(num_sb) * sppe_max_runs * sizeof(unsigned)));
+    ws.sppe_adler_b = static_cast<unsigned *>(alloc(size_t(num_sb) * sppe_max_runs * sizeof(unsigned)));
 #endif
     ws.bytes = used;
     return ws;
@@ -215,6 +216,12 @@ __device__ __forceinline__ unsigned warp_exclusive_sum(unsigned value, unsigned 
 //   1-in-4 long-anchor sub-selection (~1-in-28 overall spacing).
 // - Packed 2 KiB sampled 4-lane batch histogram (1/8 epochs for >=64 KiB, 100% for <64 KiB).
 // - Per-superblock register-only Rényi-H2 coincidence counters (1/4 epochs) across 5 transforms.
+// One lane owns each four-byte interval and can append at most one anchor.
+// A partial interval at the end cannot start the required eight-byte key.
+constexpr unsigned route_anchor_capacity(unsigned capacity) {
+    return capacity / 4u;
+}
+
 __global__ void probe_tiles_fast(const byte *input, unsigned size,
                                  unsigned *anchor_table, unsigned anchor_log,
                                  uint2 *anchor_list, unsigned anchor_cap,
@@ -730,6 +737,7 @@ __global__ void decide_batch_route_early(unsigned size, unsigned num_sb,
     }
 }
 
+template<bool device_output>
 __global__ void decide_batch_route_final(unsigned size, BatchProbeStats *stats,
                                          unsigned *out_route) {
     if (threadIdx.x != 0u) return;
@@ -762,6 +770,9 @@ __global__ void decide_batch_route_final(unsigned size, BatchProbeStats *stats,
         decision = route_verbatim;
     } else {
         decision = route_fast | (stats->hot_tiles ? route_has_hot_flag : 0u);
+        if constexpr (device_output) {
+            if (stats->hot_tiles >= max_tiles_per_batch / 2u) decision |= route_dense_hot_flag;
+        }
     }
     stats->route_decision = decision;
     *out_route = decision;
@@ -1914,30 +1925,21 @@ __global__ void direct_rans_encode(const byte *input, unsigned size, unsigned nu
 
 #endif // FG_PARALLEL_DIRECT_RANS
 
+template<bool sharded>
 __device__ void emit_local_warp(const byte *src, unsigned raw, byte *dst,
-                                const uint16_t *candidates, unsigned &record_bytes) {
-    const unsigned lane = threadIdx.x; // warp 0 (0..31)
+                                const uint16_t *candidates, const unsigned *hits,
+                                unsigned &record_bytes) {
+    const unsigned lane = sharded ? threadIdx.x & 31u : threadIdx.x;
     if (lane == 0u) record_bytes = raw + record;
     unsigned anchor = 0u, at = 0u, out = 0u;
     while (at + 4u <= raw) {
-        const unsigned p = at + lane;
-        const bool valid = p + 4u <= raw;
-        const unsigned cand = valid ? unsigned(candidates[p]) : 0u;
-        bool hit = false;
-        if (cand) {
-            const unsigned prev = cand - 1u;
-            if (load4(src + p) == load4(src + prev)) {
-                const unsigned dist = p - prev;
-                hit = (dist < 128u) || (p + 5u <= raw && src[p + 4u] == src[prev + 4u]);
-            }
-        }
-        const unsigned mask = __ballot_sync(0xffffffffu, hit);
+        const unsigned base = at & ~31u;
+        const unsigned mask = hits[base >> 5u] & (0xffffffffu << (at & 31u));
         if (!mask) {
-            at += 32u;
+            at = base + 32u;
             continue;
         }
-        const unsigned first = unsigned(__ffs(mask) - 1);
-        const unsigned mpos = at + first;
+        const unsigned mpos = base + unsigned(__ffs(mask) - 1);
         unsigned len = 0u, dist = 0u;
         if (lane == 0u) {
             const unsigned prev = unsigned(candidates[mpos]) - 1u;
@@ -1979,56 +1981,138 @@ __device__ void emit_local_warp(const byte *src, unsigned raw, byte *dst,
     if (lane == 0u) record_bytes = out + record;
 }
 
-// Fast tile-local LZ for sparse hot tiles inside a low-match batch (no global ranking).
-__global__ void encode_hot_local(const byte *input, unsigned size, byte *scratch,
-                                 unsigned *records, FastRecordDesc *rec_desc,
-                                 uint16_t *candidate_storage) {
+constexpr unsigned hot_match_threads = 128u;
+constexpr unsigned hot_match_shards = 4u;
+constexpr unsigned hot_match_masks = max_tile / 32u;
+constexpr unsigned hot_dictionary_log = 12u;
+constexpr unsigned hot_dictionary_slots = 1u << hot_dictionary_log;
+
+template<bool sharded>
+__device__ __forceinline__ void find_hot_local_matches(const byte *src, unsigned raw,
+                                                       unsigned first, unsigned end,
+                                                       uint16_t *candidates, unsigned *hits,
+                                                       unsigned *table) {
+    constexpr unsigned position_bits = 15u;
+    constexpr unsigned position_mask = (1u << position_bits) - 1u;
+    static_assert(max_tile <= position_mask);
+    const unsigned threads = sharded ? hot_match_threads : blockDim.x;
+    for (unsigned i = threadIdx.x; i < hot_dictionary_slots; i += threads) table[i] = 0u;
+    __syncthreads();
+
+    if constexpr (sharded) {
+        if (first) {
+            // Each slot's latest prior position is a publisher. An earlier
+            // suppressed peer has the same hash and cannot win the maximum.
+            for (unsigned pos = threadIdx.x; pos < first; pos += hot_match_threads) {
+                const unsigned word = load4(src + pos);
+                const unsigned hash = (word * 2654435761u) >> (32u - hot_dictionary_log);
+                atomicMax(table + hash, (pos + 1u) << position_bits);
+            }
+            __syncthreads();
+        }
+    }
+
+    const unsigned lane = threadIdx.x & 31u;
+    for (unsigned epoch = first; (!sharded || epoch < end) && epoch + 4u <= raw; epoch += threads) {
+        const unsigned pos = epoch + threadIdx.x;
+        const bool valid = pos + 4u <= raw;
+        const unsigned mask = __ballot_sync(0xffffffffu, valid);
+        bool hit = false;
+        if (valid) {
+            const unsigned word = load4(src + pos);
+            const unsigned hash = (word * 2654435761u) >> (32u - hot_dictionary_log);
+            const unsigned peers = __match_any_sync(mask, word);
+            const unsigned earlier = peers & ((1u << lane) - 1u);
+            const bool publish = lane == 31u - unsigned(__clz(peers));
+            unsigned previous = 0u;
+            if (!earlier || publish) {
+                const cuda::atomic_ref<unsigned, cuda::thread_scope_block> slot(table[hash]);
+                const unsigned entry = slot.load(cuda::memory_order_relaxed);
+                const unsigned latest = entry >> position_bits;
+                // All writers in this epoch carry the same prior position. The
+                // high field orders updates by position, and the low field lets
+                // peers still see the prior epoch after any of those updates.
+                previous = latest > epoch ? entry & position_mask : latest;
+                if (publish) slot.fetch_max(((pos + 1u) << position_bits) | previous,
+                                            cuda::memory_order_relaxed);
+            }
+            const unsigned candidate = earlier ? pos - lane + 32u - unsigned(__clz(earlier)) : previous;
+            if (candidate) {
+                const unsigned prev = candidate - 1u;
+                hit = word == load4(src + prev) &&
+                      (pos - prev < 128u || (pos + 5u <= raw && src[pos + 4u] == src[prev + 4u]));
+                if (hit) candidates[pos] = uint16_t(candidate);
+            }
+        }
+        // The greedy scan can jump to the next verified position without
+        // loading the candidates it skips.
+        const unsigned hit_mask = __ballot_sync(0xffffffffu, hit);
+        if (lane == 0u) hits[pos >> 5u] = hit_mask;
+        __syncthreads();
+    }
+}
+
+template<bool sharded>
+__device__ __forceinline__ void finish_hot_local(unsigned tile, const byte *input, byte *scratch,
+                                                 unsigned *records, FastRecordDesc *rec_desc,
+                                                 const FastRecordDesc &desc,
+                                                 const uint16_t *candidates, const unsigned *hits) {
+    const unsigned start = desc.src_offset, raw = desc.raw_len;
+    unsigned rec_bytes = raw + record;
+    emit_local_warp<sharded>(input + start, raw, scratch + start, candidates, hits, rec_bytes);
+    const unsigned lane = sharded ? threadIdx.x & 31u : threadIdx.x;
+    if (lane == 0u) {
+        const unsigned payload = rec_bytes - record;
+        records[tile] = rec_bytes;
+        if (payload < raw) {
+            rec_desc[tile] = {start, raw, payload, 2u};
+        } else {
+            rec_desc[tile] = {start, raw, raw, 0u};
+        }
+    }
+}
+
+// The fused path keeps sparse work local to each tile's block.
+__global__ void encode_hot_local(const byte *input, unsigned size, byte *scratch, unsigned *records,
+                                 FastRecordDesc *rec_desc, uint16_t *candidate_storage) {
     const unsigned tile = blockIdx.x;
     const FastRecordDesc desc = rec_desc[tile];
     if (desc.raw_len == 0u || desc.payload_kind != 2u) return;
 
-    const unsigned start = desc.src_offset;
-    const unsigned raw = desc.raw_len;
-    constexpr unsigned Log = 12;
-    constexpr unsigned slots = 1u << Log;
-    __shared__ unsigned table[slots];
-    uint16_t *const candidates = candidate_storage + start;
-    for (unsigned i = threadIdx.x; i < slots; i += blockDim.x) table[i] = 0u;
-    __syncthreads();
+    __shared__ unsigned table[hot_dictionary_slots];
+    __shared__ unsigned hits[hot_match_masks];
+    uint16_t *const candidates = candidate_storage + desc.src_offset;
+    find_hot_local_matches<false>(input + desc.src_offset, desc.raw_len, 0u, desc.raw_len,
+                                  candidates, hits, table);
+    if (threadIdx.x < 32u)
+        finish_hot_local<false>(tile, input, scratch, records, rec_desc, desc, candidates, hits);
+}
 
-    const byte *src = input + start;
-    const unsigned lane = threadIdx.x & 31u;
-    for (unsigned epoch = 0u; epoch + 4u <= raw; epoch += blockDim.x) {
-        const unsigned pos = epoch + threadIdx.x;
-        const bool valid = pos + 4u <= raw;
-        const unsigned mask = __ballot_sync(0xffffffffu, valid);
-        unsigned hash = 0u, peers = 0u;
-        if (valid) {
-            const unsigned word = load4(src + pos);
-            hash = (word * 2654435761u) >> (32u - Log);
-            peers = __match_any_sync(mask, word);
-            const unsigned earlier = peers & ((1u << lane) - 1u);
-            const unsigned previous = earlier ? pos - lane + 32u - unsigned(__clz(earlier)) : table[hash];
-            candidates[pos] = uint16_t(previous);
-        }
-        __syncthreads();
-        if (valid && lane == 31u - unsigned(__clz(peers)))
-            atomicMax(&table[hash], pos + 1u);
-        __syncthreads();
-    }
-    if (threadIdx.x < 32u) {
-        unsigned rec_bytes = raw + record;
-        emit_local_warp(src, raw, scratch + start, candidates, rec_bytes);
-        if (threadIdx.x == 0u) {
-            const unsigned payload = rec_bytes - record;
-            records[tile] = rec_bytes;
-            if (payload < raw) {
-                rec_desc[tile] = {start, raw, payload, 2u};
-            } else {
-                rec_desc[tile] = {start, raw, raw, 0u};
-            }
-        }
-    }
+__global__ void find_hot_local_shard(const byte *input, const FastRecordDesc *rec_desc,
+                                     uint16_t *candidate_storage, unsigned *hit_storage) {
+    constexpr unsigned shard_bytes = max_tile / hot_match_shards;
+    static_assert(shard_bytes % hot_match_threads == 0u);
+    const unsigned tile = blockIdx.x / hot_match_shards;
+    const unsigned first = (blockIdx.x % hot_match_shards) * shard_bytes;
+    const FastRecordDesc desc = rec_desc[tile];
+    if (first + 4u > desc.raw_len || desc.payload_kind != 2u) return;
+    __shared__ unsigned table[hot_dictionary_slots];
+    find_hot_local_matches<true>(input + desc.src_offset, desc.raw_len, first,
+                                 min(desc.raw_len, first + shard_bytes),
+                                 candidate_storage + desc.src_offset, hit_storage + tile * hot_match_masks,
+                                 table);
+}
+
+__global__ void emit_hot_local(unsigned tiles, const byte *input, byte *scratch,
+                               unsigned *records, FastRecordDesc *rec_desc,
+                               const uint16_t *candidate_storage, const unsigned *hit_storage) {
+    const unsigned warps = blockDim.x / 32u;
+    const unsigned tile = blockIdx.x * warps + threadIdx.x / 32u;
+    if (tile >= tiles) return;
+    const FastRecordDesc desc = rec_desc[tile];
+    if (desc.raw_len == 0u || desc.payload_kind != 2u) return;
+    finish_hot_local<true>(tile, input, scratch, records, rec_desc, desc,
+                          candidate_storage + desc.src_offset, hit_storage + tile * hot_match_masks);
 }
 
 __device__ __forceinline__ unsigned hot_local_frequency(unsigned count, unsigned range,
@@ -2227,6 +2311,57 @@ __global__ void entropy_hot_local(const byte *scratch, unsigned *records,
 
 #ifdef FG_PARALLEL_DIRECT_RANS
 
+#ifdef FG_STRUCTURED_ENTROPY
+__device__ __forceinline__ byte sppe_shifted_byte(const byte *src, unsigned size,
+                                                 unsigned index, unsigned shift) {
+    const unsigned prev = unsigned(src[index - 1u]);
+    const unsigned next = index < size ? unsigned(src[index]) : 0u;
+    return byte((prev >> (8u - shift)) | (next << shift));
+}
+
+__device__ __forceinline__ void pack_sppe_runs(byte *dst, const byte *first,
+                                               const byte *second, unsigned first_bits,
+                                               unsigned second_bits, unsigned begin, unsigned end,
+                                               unsigned tid, unsigned stride) {
+    const unsigned first_bytes = first_bits >> 3;
+    const unsigned first_end = min(end, first_bytes);
+    if (begin < first_end)
+        copy_bytes_fast(dst + begin, first + begin, first_end - begin, tid, stride);
+
+    if (end <= first_bytes) return;
+    dst += first_bytes;
+    begin = max(begin, first_bytes) - first_bytes;
+    end -= first_bytes;
+    const unsigned shift = first_bits & 7u;
+    if (shift == 0u) {
+        copy_bytes_fast(dst + begin, second + begin, end - begin, tid, stride);
+        return;
+    }
+
+    const unsigned second_bytes = (second_bits + 7u) >> 3;
+    if (begin == 0u && tid == 0u)
+        dst[0] = byte((first[first_bytes] & ((1u << shift) - 1u)) | (unsigned(second[0]) << shift));
+
+    begin = max(begin, 1u);
+    const unsigned dst_mis = unsigned(reinterpret_cast<uintptr_t>(dst + begin) & 3u);
+    const unsigned word_begin = min(end, begin + ((4u - dst_mis) & 3u));
+    // Each word reads two aligned words from the second run. Keep both inside
+    // its written bytes, and handle the shared byte and edges with byte loads.
+    const unsigned word_limit = min(end, max(3u, second_bytes) - 3u);
+    const unsigned word_end = word_begin + ((max(word_begin, word_limit) - word_begin) & ~3u);
+    for (unsigned i = begin + tid; i < word_begin; i += stride)
+        dst[i] = sppe_shifted_byte(second, second_bytes, i, shift);
+    const auto *const src32 = reinterpret_cast<const unsigned *>(second);
+    const unsigned bit_shift = 8u - shift + ((word_begin - 1u) & 3u) * 8u;
+    for (unsigned i = word_begin + tid * 4u; i < word_end; i += stride * 4u) {
+        const unsigned wi = (i - 1u) >> 2;
+        *reinterpret_cast<unsigned *>(dst + i) = __funnelshift_r(src32[wi], src32[wi + 1u], bit_shift);
+    }
+    for (unsigned i = word_end + tid; i < end; i += stride)
+        dst[i] = sppe_shifted_byte(second, second_bytes, i, shift);
+}
+#endif
+
 template<bool device_output>
 __global__ void pack_fast_parallel(const byte *input, unsigned size, unsigned num_tiles,
                                    const byte *scratch, const byte *entropy,
@@ -2238,7 +2373,7 @@ __global__ void pack_fast_parallel(const byte *input, unsigned size, unsigned nu
                                    const size_t *archive_cursor
 #ifdef FG_STRUCTURED_ENTROPY
                                    , const byte *sppe_stage, const SppeSBInfo *sppe_info,
-                                   const unsigned *sppe_stream_bytes,
+                                   const unsigned *sppe_run_bits,
                                    const unsigned *sppe_stream_dst_off
 #endif
                                    ) {
@@ -2327,7 +2462,7 @@ __global__ void pack_fast_parallel(const byte *input, unsigned size, unsigned nu
             }
             copy_bytes_fast(dst + record, entropy + sb_start_off, hdr_total, tid, blockDim.x);
         }
-        const byte *const sb_stage = sppe_stage + sppe::sb_stage_base_off(sb, sb_start_off);
+        const byte *const sb_stage = sppe_stage + sppe::sb_stage_base_off(sb);
         if (si.raw_sec_bytes) {
             const unsigned r_beg = (local_tile * si.raw_sec_bytes) / nt;
             const unsigned r_end = ((local_tile + 1u) * si.raw_sec_bytes) / nt;
@@ -2337,29 +2472,28 @@ __global__ void pack_fast_parallel(const byte *input, unsigned size, unsigned nu
             }
         }
         if (si.coded_cols) {
+            const bool split = sppe::split_coded_runs(sb_raw, G, si.coded_cols);
             const size_t raw_aligned = (size_t(si.raw_sec_bytes) + 15u) & ~size_t(15u);
-            const size_t cstride = sppe::chunk_coded_stride(sb_raw, G);
-            const unsigned gbase = sb * sppe_max_streams;
-            if (nt >= G) {
-                const unsigned g = local_tile % G;
+            const size_t cstride = sppe::chunk_coded_stride(sb_raw, split ? 2u * G : G);
+            for (unsigned g = local_tile % G; g < G; g += nt) {
+                const unsigned run = split ? 2u * g : g;
+                const unsigned run_idx = sb * sppe_max_runs + run;
+                const unsigned first_bits = sppe_run_bits[run_idx];
+                const unsigned second_bits = split ? sppe_run_bits[run_idx + 1u] : 0u;
+                const unsigned bytes = (first_bits + second_bits + 7u) >> 3;
                 const unsigned slice = local_tile / G;
-                const unsigned slices = (nt - 1u - g) / G + 1u;
-                const unsigned g_len = sppe_stream_bytes[gbase + g];
-                const unsigned g_off = sppe_stream_dst_off[gbase + g];
-                const byte *const g_src = sb_stage + raw_aligned + size_t(g) * cstride;
-                const unsigned s_beg = (slice * g_len) / slices;
-                const unsigned s_end = ((slice + 1u) * g_len) / slices;
-                if (s_end > s_beg) {
-                    copy_bytes_fast(dst + record + g_off + s_beg,
-                                    g_src + s_beg, s_end - s_beg, tid, blockDim.x);
-                }
-            } else {
-                for (unsigned g = local_tile; g < G; g += nt) {
-                    const unsigned g_len = sppe_stream_bytes[gbase + g];
-                    const unsigned g_off = sppe_stream_dst_off[gbase + g];
-                    const byte *const g_src = sb_stage + raw_aligned + size_t(g) * cstride;
-                    if (g_len) copy_bytes_fast(dst + record + g_off, g_src, g_len, tid, blockDim.x);
-                }
+                const unsigned slices = nt >= G ? (nt - 1u - g) / G + 1u : 1u;
+                const unsigned begin = (slice * bytes) / slices;
+                const unsigned end = ((slice + 1u) * bytes) / slices;
+                if (begin == end) continue;
+                const unsigned g_off = sppe_stream_dst_off[sb * sppe_max_streams + g];
+                byte *const g_dst = dst + record + g_off;
+                const byte *const g_src = sb_stage + raw_aligned + size_t(run) * cstride;
+                if (second_bits)
+                    pack_sppe_runs(g_dst, g_src, g_src + cstride, first_bits, second_bits,
+                                   begin, end, tid, blockDim.x);
+                else
+                    copy_bytes_fast(g_dst + begin, g_src + begin, end - begin, tid, blockDim.x);
             }
         }
         return;

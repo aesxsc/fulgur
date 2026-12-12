@@ -11,8 +11,9 @@ namespace sppe {
 
 constexpr unsigned sb_mode_sppe = 3u;
 constexpr unsigned max_active_cluster = 24u;
-constexpr unsigned warps_per_cta = 2u;
-constexpr unsigned ctas_per_sb = sppe_max_streams / warps_per_cta; // 4 CTAs/SB = 8 warps/SB
+constexpr unsigned warps_per_cta = 4u;
+constexpr unsigned streams_per_cta = 2u;
+constexpr unsigned ctas_per_sb = sppe_max_streams / streams_per_cta;
 
 using SppeSBInfo = ae::SppeSBInfo;
 
@@ -22,15 +23,43 @@ __device__ __forceinline__ unsigned select_sppe_stream_log(unsigned sb_raw, unsi
     return 3u;                                  // G=8 (keeps all 8 warps busy on Adler + bypass)
 }
 
-// Per-SB staging slice in enc.positions[1] (size >= 4 * count * max_tile >= 64 KiB).
-__device__ __forceinline__ size_t sb_stage_base_off(unsigned sb, unsigned sb_start_off) {
-    return size_t(3u) * sb_start_off + size_t(sb) * 4096u;
+__host__ __device__ constexpr size_t stage_align(size_t bytes) {
+    return (bytes + 15u) & ~size_t(15u);
 }
 
-__device__ __forceinline__ size_t chunk_coded_stride(unsigned sb_raw, unsigned G) {
+__host__ __device__ constexpr size_t chunk_coded_stride(unsigned sb_raw, unsigned G) {
     const unsigned max_chunk_raw = (sb_raw + G - 1u) / G + sppe_max_period;
     const unsigned max_coded = (max_chunk_raw * sppe_max_code_bits + 7u) / 8u + 320u;
-    return (size_t(max_coded) + 15u) & ~size_t(15u);
+    return stage_align(max_coded);
+}
+
+__device__ __forceinline__ bool split_coded_runs(unsigned sb_raw, unsigned streams,
+                                                  unsigned coded_cols) {
+    return sb_raw == superblock_size && streams == sppe_max_streams && coded_cols != 0u;
+}
+
+constexpr size_t sb_stage_bytes(unsigned capacity) {
+    if (capacity == superblock_size)
+        return stage_align(capacity) + sppe_max_runs * chunk_coded_stride(capacity, sppe_max_runs);
+    size_t coded = 0;
+    for (unsigned G = 1; G <= sppe_max_streams; G *= 2u) {
+        const size_t streams = G * chunk_coded_stride(capacity, G);
+        if (streams > coded) coded = streams;
+    }
+    // The raw section contains bypass symbols, a delta prefix, and the tail.
+    // Each is disjoint and each coded stream gets a separate aligned stride.
+    return stage_align(capacity) + coded;
+}
+
+constexpr size_t full_sb_stage_bytes = sb_stage_bytes(superblock_size);
+
+constexpr size_t stage_buffer_bytes(unsigned capacity) {
+    const unsigned tail = capacity % superblock_size;
+    return (capacity / superblock_size) * full_sb_stage_bytes + (tail ? sb_stage_bytes(tail) : 0u);
+}
+
+__device__ __forceinline__ size_t sb_stage_base_off(unsigned sb) {
+    return size_t(sb) * full_sb_stage_bytes;
 }
 
 __device__ __forceinline__ unsigned make_fast_recip(unsigned d) {
@@ -1642,11 +1671,11 @@ __device__ __forceinline__ unsigned load_warp_word_coalesced(const byte *src, un
 }
 
 // Warp-parallel SPPE encoder with 100% coalesced dense path + fused inline Adler-32!
-__global__ __launch_bounds__(warps_per_cta * 32, 8)
+__global__ __launch_bounds__(warps_per_cta * 32, 4)
 void sppe_encode(const byte *input, unsigned size,
                  const ae::FastSBInfo *sb_info, const SppeSBInfo *sppe_info,
                  const uint16_t *sppe_lut, byte *sppe_stage,
-                 unsigned *sppe_stream_bytes,
+                 unsigned *sppe_run_bits,
                  unsigned *sppe_adler_a, unsigned *sppe_adler_b) {
     const unsigned sb = blockIdx.x / ctas_per_sb;
     const unsigned cta_in_sb = blockIdx.x % ctas_per_sb;
@@ -1660,10 +1689,11 @@ void sppe_encode(const byte *input, unsigned size,
     const unsigned tid = threadIdx.x;
     const unsigned warp = tid >> 5;
     const unsigned lane = tid & 31u;
-    const unsigned g = cta_in_sb * warps_per_cta + warp;
     const byte *const src = input + sb_start_off;
 
     if (f_info.mode == ae::sb_mode_verbatim) {
+        if (warp >= streams_per_cta) return;
+        const unsigned g = cta_in_sb * streams_per_cta + warp;
         const unsigned first = (g * sb_raw) / sppe_max_streams;
         const unsigned last = ((g + 1u) * sb_raw) / sppe_max_streams;
         unsigned my_a = 0u;
@@ -1701,7 +1731,7 @@ void sppe_encode(const byte *input, unsigned size,
         const unsigned wa = warp_sum(my_a);
         const unsigned wb = warp_sum(unsigned(my_b % 65521ull));
         if (lane == 0u) {
-            const unsigned gidx = sb * sppe_max_streams + g;
+            const unsigned gidx = sb * sppe_max_runs + g;
             sppe_adler_a[gidx] = wa % 65521u;
             sppe_adler_b[gidx] = wb % 65521u;
         }
@@ -1745,14 +1775,28 @@ void sppe_encode(const byte *input, unsigned size,
     }
     __syncthreads();
 
+    const bool split = split_coded_runs(sb_raw, G, cd_cols);
+    if (!split && warp >= streams_per_cta) return;
+    const unsigned g = cta_in_sb * streams_per_cta + (split ? warp / 2u : warp);
     const unsigned adler_G = cd_cols ? G : sppe_max_streams;
     if (g >= adler_G) return;
 
-    const unsigned r0 = (g * rows) / adler_G;
-    const unsigned r1 = ((g + 1u) * rows) / adler_G;
+    unsigned r0 = (g * rows) / adler_G;
+    unsigned r1 = ((g + 1u) * rows) / adler_G;
+    const unsigned run = split ? warp % 2u : 0u;
+    if (split) {
+        // Subdivide the existing stream's row interval, even when row counts round.
+        const unsigned middle = (r0 + r1) / 2u;
+        if (run == 0u) r1 = middle;
+        else r0 = middle;
+    }
     const unsigned chunk_rows = r1 - r0;
-    const unsigned gidx = sb * sppe_max_streams + g;
-    byte *const sb_stage = sppe_stage + sb_stage_base_off(sb, sb_start_off);
+    const unsigned run_in_sb = split ? 2u * g + run : g;
+    const unsigned run_idx = sb * sppe_max_runs + run_in_sb;
+    const unsigned run_count = split ? 2u * G : G;
+    const bool first_run = run_in_sb == 0u;
+    const bool last_run = run_in_sb + 1u == (split ? run_count : adler_G);
+    byte *const sb_stage = sppe_stage + sb_stage_base_off(sb);
 
     const bool dense_raw_all = (cd_cols == P) && (tr == 0u);
     const bool single_model_all = dense_raw_all && (M == 1u);
@@ -1767,7 +1811,7 @@ void sppe_encode(const byte *input, unsigned size,
         const unsigned tot_cd = chunk_rows * P;
         const unsigned chunk_off = r0 * P;
 
-        if (g + 1u == adler_G && tail) {
+        if (last_run && tail) {
             const unsigned tail_src_off = rows * P;
             for (unsigned i = lane; i < tail; i += 32u) {
                 const unsigned v = src[tail_src_off + i];
@@ -1781,16 +1825,16 @@ void sppe_encode(const byte *input, unsigned size,
             const unsigned wa = warp_sum(my_a);
             const unsigned wb = warp_sum(unsigned(my_b % 65521ull));
             if (lane == 0u) {
-                sppe_stream_bytes[gidx] = 0u;
-                sppe_adler_a[gidx] = wa % 65521u;
-                sppe_adler_b[gidx] = wb % 65521u;
+                sppe_run_bits[run_idx] = 0u;
+                sppe_adler_a[run_idx] = wa % 65521u;
+                sppe_adler_b[run_idx] = wb % 65521u;
             }
             return;
         }
 
         const size_t raw_aligned = (size_t(info.raw_sec_bytes) + 15u) & ~size_t(15u);
-        const size_t cstride = chunk_coded_stride(sb_raw, G);
-        byte *g_out = sb_stage + raw_aligned + size_t(g) * cstride;
+        const size_t cstride = chunk_coded_stride(sb_raw, run_count);
+        byte *g_out = sb_stage + raw_aligned + size_t(run_in_sb) * cstride;
         unsigned *const wb_ptr = wbuf[warp];
         wb_ptr[lane] = 0u;
         wb_ptr[lane + 32u] = 0u;
@@ -1920,9 +1964,9 @@ void sppe_encode(const byte *input, unsigned size,
         const unsigned wa = warp_sum(my_a);
         const unsigned wb = warp_sum(unsigned(my_b % 65521ull));
         if (lane == 0u) {
-            sppe_stream_bytes[gidx] = total_bytes;
-            sppe_adler_a[gidx] = wa % 65521u;
-            sppe_adler_b[gidx] = wb % 65521u;
+            sppe_run_bits[run_idx] = total_bits;
+            sppe_adler_a[run_idx] = wa % 65521u;
+            sppe_adler_b[run_idx] = wb % 65521u;
         }
         return;
     }
@@ -1933,8 +1977,8 @@ void sppe_encode(const byte *input, unsigned size,
     // 2. 4-bytes/lane coalesced bypass staging (no per-byte fast_divmod!).
     // 3. 4-symbols/lane Huffman encoding over ONLY the sparse coded columns!
     // -------------------------------------------------------------------------
-    const unsigned byte_start = (g == 0u) ? 0u : (prefix + r0 * P);
-    const unsigned byte_end = (g + 1u == adler_G) ? sb_raw : (prefix + r1 * P);
+    const unsigned byte_start = first_run ? 0u : (prefix + r0 * P);
+    const unsigned byte_end = last_run ? sb_raw : (prefix + r1 * P);
     unsigned my_a = 0u;
     unsigned long long my_b = 0ull;
     const unsigned aligned_s = (byte_start + 3u) & ~3u;
@@ -1970,14 +2014,14 @@ void sppe_encode(const byte *input, unsigned size,
     const unsigned wa = warp_sum(my_a);
     const unsigned wb = warp_sum(unsigned(my_b % 65521ull));
     if (lane == 0u) {
-        sppe_adler_a[gidx] = wa % 65521u;
-        sppe_adler_b[gidx] = wb % 65521u;
+        sppe_adler_a[run_idx] = wa % 65521u;
+        sppe_adler_b[run_idx] = wb % 65521u;
     }
 
-    if (g == 0u && prefix) {
+    if (first_run && prefix) {
         for (unsigned i = lane; i < prefix; i += 32u) sb_stage[i] = src[i];
     }
-    if (g + 1u == adler_G && tail) {
+    if (last_run && tail) {
         const unsigned tail_src_off = prefix + rows * P;
         const unsigned tail_dst_off = prefix + rows * bp_cols;
         for (unsigned i = lane; i < tail; i += 32u)
@@ -2033,13 +2077,13 @@ void sppe_encode(const byte *input, unsigned size,
     if (cd_cols == 0u) return;
     const unsigned tot_cd = chunk_rows * cd_cols;
     if (tot_cd == 0u) {
-        if (lane == 0u) sppe_stream_bytes[gidx] = 0u;
+        if (lane == 0u) sppe_run_bits[run_idx] = 0u;
         return;
     }
 
     const size_t raw_aligned = (size_t(info.raw_sec_bytes) + 15u) & ~size_t(15u);
-    const size_t cstride = chunk_coded_stride(sb_raw, G);
-    byte *g_out = sb_stage + raw_aligned + size_t(g) * cstride;
+    const size_t cstride = chunk_coded_stride(sb_raw, run_count);
+    byte *g_out = sb_stage + raw_aligned + size_t(run_in_sb) * cstride;
     unsigned *const wb_ptr = wbuf[warp];
     wb_ptr[lane] = 0u;
     wb_ptr[lane + 32u] = 0u;
@@ -2110,13 +2154,13 @@ void sppe_encode(const byte *input, unsigned size,
         g_out[bi] = byte(wb_ptr[wi] >> ((bi & 3u) * 8u));
     }
     if (lane == 0u) {
-        sppe_stream_bytes[gidx] = total_bytes;
+        sppe_run_bits[run_idx] = total_bits;
     }
 }
 
 __global__ void sppe_finalize(unsigned size, unsigned num_tiles,
                               const ae::FastSBInfo *sb_info, const SppeSBInfo *sppe_info,
-                              const unsigned *sppe_stream_bytes,
+                              const unsigned *sppe_run_bits,
                               const unsigned *sppe_adler_a, const unsigned *sppe_adler_b,
                               unsigned *sppe_stream_dst_off, unsigned *sb_adler,
                               byte *entropy_out, ae::FastRecordDesc *rec_desc,
@@ -2131,25 +2175,31 @@ __global__ void sppe_finalize(unsigned size, unsigned num_tiles,
     const unsigned t0 = sb * superblock_tiles;
     const unsigned t1 = min(num_tiles, t0 + superblock_tiles);
     const unsigned lane = threadIdx.x; // 32 threads
-    const unsigned gbase = sb * sppe_max_streams;
-
-    const unsigned adler_G =
-        (f_info.mode == ae::sb_mode_verbatim) ? sppe_max_streams
-      : (sppe_info[sb].coded_cols ? (1u << sppe_info[sb].stream_log) : sppe_max_streams);
-    const unsigned ga = (lane < adler_G) ? sppe_adler_a[gbase + lane] : 0u;
-    const unsigned gb = (lane < adler_G) ? sppe_adler_b[gbase + lane] : 0u;
+    const bool structured = f_info.mode == sb_mode_sppe;
+    const SppeSBInfo &info = sppe_info[sb];
+    const unsigned G = structured ? 1u << info.stream_log : sppe_max_streams;
+    const unsigned cd_cols = structured ? info.coded_cols : 0u;
+    const bool split = split_coded_runs(sb_raw, G, cd_cols);
+    const unsigned run_count = split ? 2u * G : G;
+    const unsigned run_base = sb * sppe_max_runs;
+    const unsigned adler_runs = cd_cols ? run_count : sppe_max_streams;
+    const unsigned ga = (lane < adler_runs) ? sppe_adler_a[run_base + lane] : 0u;
+    const unsigned gb = (lane < adler_runs) ? sppe_adler_b[run_base + lane] : 0u;
     const unsigned sum_a = warp_sum(ga);
     const unsigned sum_b = warp_sum(gb);
     if (lane == 0u) {
         sb_adler[sb] = (((sb_raw + sum_b) % 65521u) << 16) | ((1u + sum_a) % 65521u);
     }
 
-    if (f_info.mode == ae::sb_mode_verbatim) return;
+    if (!structured) return;
 
-    const SppeSBInfo &info = sppe_info[sb];
-    const unsigned G = 1u << info.stream_log;
-    const unsigned cd_cols = info.coded_cols;
-    const unsigned sb_len = (cd_cols && lane < G) ? sppe_stream_bytes[gbase + lane] : 0u;
+    unsigned sb_len = 0u;
+    if (cd_cols && lane < G) {
+        const unsigned run_idx = run_base + (split ? 2u * lane : lane);
+        const unsigned bits = sppe_run_bits[run_idx] + (split ? sppe_run_bits[run_idx + 1u] : 0u);
+        // The header and record decision use padding only at the end of each wire stream.
+        sb_len = (bits + 7u) >> 3;
+    }
     unsigned total_coded_bytes = 0u;
     const unsigned rel_off = ae::warp_exclusive_sum(sb_len, total_coded_bytes);
     const unsigned stream_hdr_bytes = cd_cols ? (G * 4u) : 0u;
@@ -2159,7 +2209,7 @@ __global__ void sppe_finalize(unsigned size, unsigned num_tiles,
 
     if (accept) {
         if (cd_cols && lane < G) {
-            sppe_stream_dst_off[gbase + lane] = coded_base + rel_off;
+            sppe_stream_dst_off[sb * sppe_max_streams + lane] = coded_base + rel_off;
             put32(entropy_out + sb_start_off + info.header_bytes + lane * 4u, sb_len);
         }
         if (lane == 0u) {

@@ -1,0 +1,299 @@
+[
+  {
+    "name": "censusdp1tract.sqlite",
+    "category": "database",
+    "family": "census-demographic-profile",
+    "version": "PUDL v2025.11.0 / Census 2010",
+    "url": "https://zenodo.org/records/17606427/files/censusdp1tract.sqlite.zip?download=1",
+    "license": "CC-BY-4.0 PUDL data release, US Census source data",
+    "info": "https://zenodo.org/records/17606427",
+    "workloads": [
+      "large-stream",
+      "small-block"
+    ],
+    "transform": "zip-member",
+    "member": "censusdp1tract.sqlite",
+    "assignment": "real-general-v1-dev",
+    "bytes": 843649024,
+    "sha256": "d8d4f7dc1e4c5cd8b05994513a1ac15b2ada0e90547e84979a81930e420eaca1",
+    "source_bytes": 506670551,
+    "source_sha256": "990a5a3d26ecda092ba7235ff763e342aefa65b1f5ff144f426842565229a89d"
+  },
+  {
+    "name": "alpine-extended-3.22.2-x86_64.iso",
+    "category": "disk_image",
+    "family": "alpine-linux",
+    "version": "3.22.2",
+    "url": "https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/x86_64/alpine-extended-3.22.2-x86_64.iso",
+    "license": "Mixed Alpine package licenses",
+    "info": "https://www.alpinelinux.org/downloads/",
+    "workloads": [
+      "large-stream",
+      "mixed-entropy"
+    ],
+    "assignment": "real-general-v1-dev",
+    "bytes": 1169817600,
+    "sha256": "5b52ef0f808337b2224bb9ee872f6dad64c40fbe60570148b0ab72fe1e7a93f5",
+    "source_bytes": 1169817600,
+    "source_sha256": "5b52ef0f808337b2224bb9ee872f6dad64c40fbe60570148b0ab72fe1e7a93f5"
+  },
+  {
+    "name": "govdocs1-025-office.tar",
+    "category": "office",
+    "family": "govdocs1",
+    "version": "Govdocs1 archive 025",
+    "url": "https://downloads.digitalcorpora.org/corpora/files/govdocs1/zipfiles/025.zip",
+    "license": "Publicly distributed Digital Corpora Govdocs1; individual document rights vary",
+    "info": "https://digitalcorpora.org/corpora/file-corpora/files/",
+    "workloads": [
+      "small-block"
+    ],
+    "transform": "zip-collection",
+    "suffixes": [
+      ".doc",
+      ".ppt",
+      ".xls"
+    ],
+    "min_member_bytes": 16385,
+    "assignment": "real-general-v1-dev",
+    "bytes": 151214080,
+    "sha256": "c31272327f7a3375e343ccfc1a17cda00f94ee88be69625f59a1ca0bac670e0d",
+    "source_bytes": 254085116,
+    "source_sha256": "2ce05610e34ad4fd3f1de34b481ff3c8e9efb071125600964cbfc2bc67e8f6b7"
+  },
+  {
+    "name": "govdocs1-025-pdf.tar",
+    "category": "pdf",
+    "family": "govdocs1",
+    "version": "Govdocs1 archive 025",
+    "url": "https://downloads.digitalcorpora.org/corpora/files/govdocs1/zipfiles/025.zip",
+    "license": "Publicly distributed Digital Corpora Govdocs1; individual document rights vary",
+    "info": "https://digitalcorpora.org/corpora/file-corpora/files/",
+    "workloads": [
+      "small-block"
+    ],
+    "transform": "zip-collection",
+    "suffixes": [
+      ".pdf"
+    ],
+    "min_member_bytes": 16385,
+    "assignment": "real-general-v1-dev",
+    "bytes": 125091840,
+    "sha256": "ad0d2513874816db7890ecd5038f1ad38f2a10f98dfb352d2d48900bc03a605c",
+    "source_bytes": 254085116,
+    "source_sha256": "2ce05610e34ad4fd3f1de34b481ff3c8e9efb071125600964cbfc2bc67e8f6b7"
+  },
+  {
+    "name": "govdocs1-025-web.tar",
+    "category": "web",
+    "family": "govdocs1",
+    "version": "Govdocs1 archive 025",
+    "url": "https://downloads.digitalcorpora.org/corpora/files/govdocs1/zipfiles/025.zip",
+    "license": "Publicly distributed Digital Corpora Govdocs1; individual document rights vary",
+    "info": "https://digitalcorpora.org/corpora/file-corpora/files/",
+    "workloads": [],
+    "transform": "zip-collection",
+    "suffixes": [
+      ".html",
+      ".xml"
+    ],
+    "min_member_bytes": 16385,
+    "assignment": "real-general-v1-dev",
+    "bytes": 7710720,
+    "sha256": "2ccee1b9c6ff0f1f1ce30b00a15c0e7433813cffa79a4a18a4fbcef49730a59f",
+    "source_bytes": 254085116,
+    "source_sha256": "2ce05610e34ad4fd3f1de34b481ff3c8e9efb071125600964cbfc2bc67e8f6b7"
+  },
+  {
+    "name": "govdocs1-025-small.tar",
+    "category": "small_files",
+    "family": "govdocs1",
+    "version": "Govdocs1 archive 025",
+    "url": "https://downloads.digitalcorpora.org/corpora/files/govdocs1/zipfiles/025.zip",
+    "license": "Publicly distributed Digital Corpora Govdocs1; individual document rights vary",
+    "info": "https://digitalcorpora.org/corpora/file-corpora/files/",
+    "workloads": [
+      "small-file",
+      "mixed-entropy"
+    ],
+    "transform": "zip-collection",
+    "suffixes": [
+      ".csv",
+      ".doc",
+      ".gif",
+      ".html",
+      ".jpg",
+      ".pdf",
+      ".png",
+      ".ppt",
+      ".txt",
+      ".xls",
+      ".xml"
+    ],
+    "max_member_bytes": 16384,
+    "assignment": "real-general-v1-dev",
+    "bytes": 1955840,
+    "sha256": "f12a3c2ebfd9320b7e6df34c7a1f17460a37d7d060dd557312b22646b4a750c4",
+    "source_bytes": 254085116,
+    "source_sha256": "2ce05610e34ad4fd3f1de34b481ff3c8e9efb071125600964cbfc2bc67e8f6b7"
+  },
+  {
+    "name": "canon-eos-5d-mark-iv-983.cr2",
+    "category": "camera_raw",
+    "family": "rawpixls-canon-5d4",
+    "version": "file 983",
+    "url": "https://raw.pixls.us/getfile.php/983/nice/Canon%20-%20EOS%205D%20Mark%20IV%20-%20RAW.CR2",
+    "license": "CC0-1.0",
+    "info": "https://raw.pixls.us/",
+    "workloads": [
+      "small-block",
+      "incompressible"
+    ],
+    "assignment": "real-general-v1-dev",
+    "bytes": 33900585,
+    "sha256": "02b23f9cc6dc4c99fb39aa4d1f65ac227804d06461ac1bd0f842aa2f3beb8fe4",
+    "source_bytes": 33900585,
+    "source_sha256": "02b23f9cc6dc4c99fb39aa4d1f65ac227804d06461ac1bd0f842aa2f3beb8fe4"
+  },
+  {
+    "name": "freedoom2-0.13.0.wad",
+    "category": "game_assets",
+    "family": "freedoom",
+    "version": "0.13.0",
+    "url": "https://github.com/freedoom/freedoom/releases/download/v0.13.0/freedoom-0.13.0.zip",
+    "license": "BSD-3-Clause",
+    "info": "https://github.com/freedoom/freedoom/releases/tag/v0.13.0",
+    "workloads": [
+      "mixed-entropy"
+    ],
+    "transform": "zip-member",
+    "member": "freedoom-0.13.0/freedoom2.wad",
+    "assignment": "real-general-v1-dev",
+    "bytes": 28787748,
+    "sha256": "a8772e088847032510d97ba2312406a6998f21cbab44d4ff10696faa9c0ecd4b",
+    "source_bytes": 24143781,
+    "source_sha256": "3f9b264f3e3ce503b4fb7f6bdcb1f419d93c7b546f4df3e874dd878db9688f59"
+  },
+  {
+    "name": "luxembourg-261210.osm.pbf",
+    "category": "geospatial",
+    "family": "openstreetmap",
+    "version": "2026-12-10",
+    "url": "https://download.geofabrik.de/europe/luxembourg/luxembourg-261210.osm.pbf",
+    "license": "ODbL-1.0; © OpenStreetMap contributors",
+    "info": "https://download.geofabrik.de/europe/luxembourg.html",
+    "workloads": [
+      "incompressible"
+    ],
+    "assignment": "real-general-v1-dev",
+    "bytes": 48126309,
+    "sha256": "9478f9d0318d6c1065eb012403805e58d60c61b2373d4658117d738df865836b",
+    "source_bytes": 48126309,
+    "source_sha256": "9478f9d0318d6c1065eb012403805e58d60c61b2373d4658117d738df865836b"
+  },
+  {
+    "name": "yellow_tripdata_2025-01.parquet",
+    "category": "analytics",
+    "family": "nyc-tlc-trip-records",
+    "version": "2025-01",
+    "url": "https://d37ci6vzurychx.cloudfront.net/trip-data/yellow_tripdata_2025-01.parquet",
+    "license": "NYC Open Data terms of use",
+    "info": "https://www.nyc.gov/site/tlc/about/tlc-trip-record-data.page",
+    "workloads": [
+      "small-block"
+    ],
+    "assignment": "real-general-v1-dev",
+    "bytes": 59158238,
+    "sha256": "9af277e4c0d3f9deb30644da822981e1e7df6af58313170fd3aa8a474485488a",
+    "source_bytes": 59158238,
+    "source_sha256": "9af277e4c0d3f9deb30644da822981e1e7df6af58313170fd3aa8a474485488a"
+  },
+  {
+    "name": "NotoSerifCJKsc-Regular.otf",
+    "category": "font",
+    "family": "noto-cjk-source-han",
+    "version": "Serif2.003",
+    "url": "https://raw.githubusercontent.com/notofonts/noto-cjk/Serif2.003/Serif/OTF/SimplifiedChinese/NotoSerifCJKsc-Regular.otf",
+    "license": "OFL-1.1",
+    "info": "https://github.com/notofonts/noto-cjk/releases/tag/Serif2.003",
+    "workloads": [
+      "small-block"
+    ],
+    "assignment": "real-general-v1-dev",
+    "bytes": 24543080,
+    "sha256": "2a2eae2628df83556c54018c41e20fa532c1b862c5256ae8b3f23feb918d12ca",
+    "source_bytes": 24543080,
+    "source_sha256": "2a2eae2628df83556c54018c41e20fa532c1b862c5256ae8b3f23feb918d12ca"
+  },
+  {
+    "name": "libllvm19-dbgsym-19.1.7-3+b1-amd64.tar",
+    "category": "debug_symbols",
+    "family": "llvm",
+    "version": "19.1.7-3+b1",
+    "url": "https://deb.debian.org/debian-debug/pool/main/l/llvm-toolchain-19/libllvm19-dbgsym_19.1.7-3%2Bb1_amd64.deb",
+    "license": "Apache-2.0 WITH LLVM-exception and individual Debian package notices",
+    "info": "https://packages.debian.org/trixie/libllvm19",
+    "workloads": [
+      "small-block"
+    ],
+    "transform": "deb-data-xz",
+    "assignment": "real-general-v1-dev",
+    "bytes": 90122240,
+    "sha256": "f930f4a7083177b5a341d84e19364bce53ed80fdc52e7e56c76691cac59e855e",
+    "source_bytes": 73058980,
+    "source_sha256": "c38d1c83faa38d6f7678ae40b11d7216b0fc97e95d4c27a2d9b870a152759262"
+  },
+  {
+    "name": "arabidopsis-thaliana-tair10-r60.fa",
+    "category": "genomic",
+    "family": "arabidopsis-tair10",
+    "version": "TAIR10 / Ensembl Plants 60",
+    "url": "https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-60/fasta/arabidopsis_thaliana/dna/Arabidopsis_thaliana.TAIR10.dna.toplevel.fa.gz",
+    "license": "Ensembl data terms; publicly available TAIR10 reference assembly",
+    "info": "https://plants.ensembl.org/Arabidopsis_thaliana/Info/Index",
+    "workloads": [
+      "small-block"
+    ],
+    "transform": "gunzip",
+    "assignment": "real-general-v1-dev",
+    "bytes": 121662600,
+    "sha256": "85c83b6dd6820769dae5df190adda7ca0762872d61e5634a91f1d14c8f4fd8ce",
+    "source_bytes": 36462703,
+    "source_sha256": "80a13166003333ba4982b57abdb3d2b62037bc831f4da29ea378c1b776fff8e2"
+  },
+  {
+    "name": "mawi-f-20080103-1400.pcap",
+    "category": "packet_capture",
+    "family": "mawi-samplepoint-f",
+    "version": "2008-01-03 14:00 JST",
+    "url": "https://mawi.wide.ad.jp/mawi/samplepoint-F/2008/200801031400.dump.gz",
+    "license": "MAWI Traffic Archive usage conditions",
+    "info": "https://mawi.wide.ad.jp/mawi/",
+    "workloads": [
+      "large-stream"
+    ],
+    "transform": "gunzip",
+    "assignment": "real-general-v1-dev",
+    "bytes": 822469973,
+    "sha256": "bfc55bc665cfff4a60376dd822dcae84cdb9c1ecb4b80e053307e64d9288cd5d",
+    "source_bytes": 318019438,
+    "source_sha256": "4d22ff2821d7ad86652b5d7f416a462d94e65c384dc20f7d3f164f8b32f789f4"
+  },
+  {
+    "name": "dwingeloo-crab-giantpulse.sigmf-data",
+    "category": "sdr",
+    "family": "dwingeloo-crab-pulsar",
+    "version": "Zenodo 13143544",
+    "url": "https://zenodo.org/records/13143544/files/crab-giantpulse.sigmf-data?download=1",
+    "license": "CC-BY-4.0",
+    "info": "https://zenodo.org/records/13143544",
+    "workloads": [
+      "small-block"
+    ],
+    "assignment": "real-general-v1-dev",
+    "bytes": 16000000,
+    "sha256": "e12a408af4d963802623a95ee732c20b0b6b0cbf787454f5b10753d6d04f992e",
+    "source_bytes": 16000000,
+    "source_sha256": "e12a408af4d963802623a95ee732c20b0b6b0cbf787454f5b10753d6d04f992e"
+  }
+]

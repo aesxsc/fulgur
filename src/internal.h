@@ -64,6 +64,7 @@ inline unsigned reverse_code_bits(unsigned code, unsigned length) {
     return reversed;
 }
 constexpr unsigned sppe_max_streams = 8;
+constexpr unsigned sppe_max_runs = 2u * sppe_max_streams;
 constexpr unsigned ans12_bits = 12;
 constexpr unsigned ans12_scale = 1u << ans12_bits;
 constexpr unsigned ans12_lower = 1u << 23;

@@ -481,7 +481,7 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared,
                     if (cand_intra) {
                         const int rw = w_k[k] - int(S - S_tgt);
                         if (rw < 0) {
-                            w_k[k] = (rw << 3) | int(2u * k + 1u);
+                            w_k[k] = rw * 8 + int(2u * k + 1u);
                             min_tgt = min(min_tgt, lane + l_k[k]);
                         } else {
                             w_k[k] = 0;
@@ -494,7 +494,7 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared,
                 if (has_intra_ql) {
                     const int rw = int(ql_tok_key >> 3) - int(S - S_ql);
                     if (rw < 0) {
-                        ql_w_tb = (rw << 3) | int(ql_tok_key & 7u);
+                        ql_w_tb = rw * 8 + int(ql_tok_key & 7u);
                         min_tgt = min(min_tgt, lane + quick_limit);
                     }
                 }

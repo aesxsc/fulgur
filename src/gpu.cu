@@ -5,6 +5,7 @@
 #endif
 #ifdef FG_ADAPTIVE_ENTROPY
 #include <cub/block/block_scan.cuh>
+#include <cuda/atomic>
 #endif
 #include <cub/device/device_radix_sort.cuh>
 #include <algorithm>
@@ -1241,10 +1242,15 @@ size_t layout_buffers(GpuEncoder &enc, unsigned count) {
         enc.keys[0] = reinterpret_cast<unsigned *>(take(std::max({sorted, prices, route_keys,
                                                                   resident_rans::Workspace::metadata_bytes(count)})));
         enc.positions[0] = reinterpret_cast<unsigned *>(take(std::max({sorted, route_stats, ranked_symbols})));
-        // Pricing writes one decision per byte. The route probe can also fill
-        // one uint2 anchor for every two bytes in the batch.
+        // Pricing writes one decision per byte. Positions alternate between
+        // radix output, the route's anchor list, and route-specific staging.
         enc.keys[1] = reinterpret_cast<unsigned *>(take(full));
-        enc.positions[1] = reinterpret_cast<unsigned *>(take(full));
+        const size_t anchor_list = size_t(ae::route_anchor_capacity(input)) * sizeof(uint2);
+        size_t stage = input;
+#ifdef FG_STRUCTURED_ENTROPY
+        stage = std::max(stage, sppe::stage_buffer_bytes(input));
+#endif
+        enc.positions[1] = reinterpret_cast<unsigned *>(take(std::max({sorted, anchor_list, stage})));
         // The verifier initializes its output after radix sorting finishes.
         const size_t matches = size_t(cover_count(input)) * sizeof(uint2);
         enc.prepared = reinterpret_cast<uint2 *>(take(std::max(matches, enc.sort_size)));
@@ -1503,7 +1509,7 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
                (1u << (anchor_log + 1u)) <= (size >> 4))
             ++anchor_log;
         const unsigned anchor_slots = 1u << anchor_log;
-        const unsigned anchor_cap = (enc.tiles * max_tile) / 2u;
+        const unsigned anchor_cap = ae::route_anchor_capacity(max_slots);
         auto *const anchor_list = reinterpret_cast<uint2 *>(enc.positions[1]);
         const auto ws = ae::make_workspace(enc.positions[0], num_sb);
         if ((err = cudaMemsetAsync(enc.keys[0], 0xff, size_t(anchor_slots) * sizeof(unsigned),
@@ -1521,7 +1527,7 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
         ae::probe_long_anchors_fast<<<anchor_blocks, 256, 0, enc.stream>>>(
             input, size, enc.keys[0], anchor_list, anchor_cap, ws.tile_hot, ws.stats);
         if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
-        ae::decide_batch_route_final<<<1, 32, 0, enc.stream>>>(
+        ae::decide_batch_route_final<device_output><<<1, 32, 0, enc.stream>>>(
             size, ws.stats, enc.lengths);
         if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
         if ((err = cudaMemcpyAsync(enc.host, enc.lengths, sizeof(unsigned),
@@ -1573,10 +1579,10 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
                                 0, enc.stream>>>(
                 input, size, ws.sb_info, ws.sppe_info, ws.sppe_lut,
                 reinterpret_cast<byte *>(enc.positions[1]),
-                ws.sppe_stream_bytes, ws.sppe_adler_a, ws.sppe_adler_b);
+                ws.sppe_run_bits, ws.sppe_adler_a, ws.sppe_adler_b);
             if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
             sppe::sppe_finalize<<<num_sb, 32, 0, enc.stream>>>(
-                size, count, ws.sb_info, ws.sppe_info, ws.sppe_stream_bytes,
+                size, count, ws.sb_info, ws.sppe_info, ws.sppe_run_bits,
                 ws.sppe_adler_a, ws.sppe_adler_b, ws.sppe_stream_dst_off,
                 ws.sb_adler, enc.entropy, ws.rec_desc, enc.lengths);
             if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
@@ -1616,12 +1622,22 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
 #endif
 #endif
             if (has_hot_tiles) {
-                // The ranked predecessor arena is idle on this route and has
-                // at least one halfword per input byte in all ranked layouts.
-                constexpr unsigned hot_match_threads = 128;
-                ae::encode_hot_local<<<count, hot_match_threads, 0, enc.stream>>>(
-                    input, size, enc.scratch, enc.lengths, ws.rec_desc,
-                    reinterpret_cast<uint16_t *>(enc.prepared));
+                // The ranked predecessor arena is idle on this route.
+                static_assert(3u * (max_tile / 7u) * sizeof(uint2) >=
+                              max_tile * sizeof(uint16_t) + ae::hot_match_masks * sizeof(unsigned));
+                auto *const candidates = reinterpret_cast<uint16_t *>(enc.prepared);
+                if (device_output && (route_word & ae::route_dense_hot_flag)) {
+                    auto *const hits = reinterpret_cast<unsigned *>(candidates + count * max_tile);
+                    ae::find_hot_local_shard<<<count * ae::hot_match_shards, ae::hot_match_threads, 0, enc.stream>>>(
+                        input, ws.rec_desc, candidates, hits);
+                    if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+                    constexpr unsigned emit_warps = 4u;
+                    ae::emit_hot_local<<<(count + emit_warps - 1u) / emit_warps, emit_warps * 32u, 0, enc.stream>>>(
+                        count, input, enc.scratch, enc.lengths, ws.rec_desc, candidates, hits);
+                } else {
+                    ae::encode_hot_local<<<count, ae::hot_match_threads, 0, enc.stream>>>(
+                        input, size, enc.scratch, enc.lengths, ws.rec_desc, candidates);
+                }
                 if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
 
                 // The smallest prepared layout is DC7, with three uint2s per full seven bytes.
@@ -1647,7 +1663,7 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
                 enc.lengths, enc.offsets, ws.rec_desc, packed, archive_cursor
 #ifdef FG_STRUCTURED_ENTROPY
                 , reinterpret_cast<const byte *>(enc.positions[1]), ws.sppe_info,
-                ws.sppe_stream_bytes, ws.sppe_stream_dst_off
+                ws.sppe_run_bits, ws.sppe_stream_dst_off
 #endif
                 );
 #else
@@ -1960,7 +1976,7 @@ fg_status fg::gpu_synchronize(GpuEncoder *encoder) {
 
 #ifdef FG_CUDA_DEVICE_API
 struct fg_cuda_encoder {
-    static constexpr unsigned max_queues = 3;
+    static constexpr unsigned max_queues = 8;
     GpuEncoder *queues[max_queues]{};
     unsigned count = 0;
 };

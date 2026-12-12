@@ -37,6 +37,7 @@ file-to-file holdout above.
 ```text
 python bench/public/run.py --data corpus --fetch --fetch-only
 python bench/public/run.py --data corpus --fulgur fulgur --zstd zstd --backend cuda --runs 3
+python bench/public/run.py --data corpus --fulgur fulgur --zstd zstd --backend auto --preset fast --runs 3
 ```
 
 On Windows, `py -3` also works. Use executable paths if the programs are
@@ -50,6 +51,35 @@ timings include startup and pipe transfers. All streams are counted in
 full, and every decoded byte is checked before a run counts. Output
 contains each trial and category. The aggregate divides total input bytes
 by the sum of per-file median times.
+
+The Linux runtime package replays used 37,516,550 verified input bytes on
+cache-warm Btrfs with filesystem compression disabled. Each configuration
+checked 72 reconstructions, including the Zstandard reference. The measured
+Fast package chose software for all 12 inputs under its 32 MiB cutoff.
+Both High configurations from the earlier package used CUDA and produced
+the same output sizes on every input. The smallest input was 141,933 bytes,
+above the 64 KiB automatic software cutoff for High.
+
+| Configuration | Fulgur bytes | Zstandard bytes | Encode MB/s, Fulgur / Zstandard | Decode MB/s, Fulgur / Zstandard |
+| --- | ---: | ---: | ---: | ---: |
+| Fast, auto (32 MiB cutoff) | 23,291,194 | 19,730,208 | 345.84 / 307.89 | 620.59 / 639.73 |
+| Fast, auto (earlier 1 MiB cutoff) | 25,601,260 | 19,730,208 | 23.26 / 291.24 | 620.80 / 628.07 |
+| High, auto | 19,660,151 | 19,730,208 | 16.59 / 294.31 | 434.90 / 590.30 |
+| High, CUDA | 19,660,151 | 19,730,208 | 17.30 / 300.33 | 443.13 / 625.79 |
+
+With the 32 MiB cutoff, Fast encoded faster in aggregate and in six of nine
+categories. It lost encode speed on already-compressed inputs, databases
+and meshes, decoded more slowly in aggregate and used 18.05% more bytes,
+with a size loss in every category. With the earlier cutoff, it used
+29.76% more bytes and encoded faster only on structured data. High used
+0.36% fewer bytes in aggregate, lost on size for already-compressed inputs
+and executables, and encoded more slowly in all nine categories.
+[32 MiB Fast auto trials](../bench/public/linux-beta-fast32-auto.json) ·
+[Earlier Fast auto trials](../bench/public/linux-beta-fast-auto.json) ·
+[High auto trials](../bench/public/linux-beta-high-auto.json) ·
+[High CUDA trials](../bench/public/linux-beta-high-cuda.json)
+
+### Earlier beta builds
 
 On Arch Linux and Windows 11 with a Ryzen 9 5900XT and GeForce RTX 4070 Ti
 SUPER, all 72 reconstructions per system matched the source bytes across

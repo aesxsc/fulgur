@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <new>
 #include <system_error>
 #include <thread>
 
@@ -37,30 +38,60 @@ inline bool inverse_bwt(const std::uint8_t *transformed, std::uint8_t *original,
 
 constexpr unsigned inverse_width = 8;
 
-inline bool inverse_groups(const std::uint8_t *transformed, std::uint8_t *original,
-                            unsigned size, const unsigned *indexes, unsigned stride,
-                            const unsigned *link, unsigned count, unsigned first, unsigned last) {
+struct ForwardSymbols {
+    std::array<unsigned, 256> end;
+    std::array<std::uint16_t, 8193> hints;
+    unsigned shift;
+
+    std::uint8_t at(unsigned row) const {
+        const unsigned hint = hints[row >> shift];
+        unsigned symbol = hint & 255u;
+        // A hint that spans a symbol boundary needs the exact interval.
+        if (hint >= 256u)
+            while (row >= end[symbol]) ++symbol;
+        return std::uint8_t(symbol);
+    }
+
+    void prepare(unsigned size) {
+        shift = 0;
+        while ((size >> shift) >= hints.size()) ++shift;
+        unsigned symbol = 0;
+        for (unsigned i = 0; i <= (size >> shift); ++i) {
+            const unsigned start = i << shift;
+            const unsigned first = std::max(1u, start);
+            const unsigned last = std::min(size, start + ((1u << shift) - 1u));
+            while (first >= end[symbol]) ++symbol;
+            hints[i] = std::uint16_t(symbol | (last >= end[symbol] ? 256u : 0u));
+        }
+    }
+};
+
+inline bool inverse_groups(std::uint8_t *original, unsigned size, const unsigned *indexes,
+                           unsigned stride, const unsigned *link, const ForwardSymbols &symbols,
+                           unsigned count, unsigned first, unsigned last) {
     constexpr unsigned width = inverse_width;
-    const unsigned primary = indexes[0];
     for (unsigned chunk = first; chunk < last; chunk += width) {
-        unsigned row[width]{}, out[width]{};
+        unsigned row[width]{}, out[width]{}, end[width]{};
         const unsigned lanes = std::min(width, count - chunk);
         for (unsigned lane = 0; lane < lanes; ++lane) {
-            const unsigned next = chunk + lane + 1;
-            row[lane] = next == count ? 0 : indexes[next];
-            out[lane] = std::min(size, next * stride);
+            const unsigned part = chunk + lane;
+            row[lane] = indexes[part];
+            out[lane] = part * stride;
+            end[lane] = std::min(size, out[lane] + stride);
         }
         for (unsigned i = 0; i < stride; ++i) {
             for (unsigned lane = 0; lane < lanes; ++lane) {
-                if (out[lane] == (chunk + lane) * stride) continue;
+                if (out[lane] == end[lane]) continue;
                 const unsigned at = row[lane];
-                if (at == primary) return false;
-                original[--out[lane]] = transformed[at - (at > primary)];
+                if (!at) return false;
+                original[out[lane]++] = symbols.at(at);
                 row[lane] = link[at];
             }
         }
-        for (unsigned lane = 0; lane < lanes; ++lane)
-            if (row[lane] != indexes[chunk + lane]) return false;
+        for (unsigned lane = 0; lane < lanes; ++lane) {
+            const unsigned next = chunk + lane + 1;
+            if (row[lane] != (next == count ? 0u : indexes[next])) return false;
+        }
     }
     return true;
 }
@@ -68,7 +99,8 @@ inline bool inverse_groups(const std::uint8_t *transformed, std::uint8_t *origin
 template <typename Function>
 bool parallel_ranges(unsigned groups, unsigned requested, Function work) {
     constexpr unsigned max_workers = 8;
-    const unsigned workers = std::min({max_workers, groups, requested});
+    // A zero request still takes the serial path; never divide by workers == 0 in walk.
+    const unsigned workers = std::max(1u, std::min({max_workers, groups, requested}));
     const auto walk = [&](unsigned worker) {
         return work(worker * groups / workers, (worker + 1) * groups / workers);
     };
@@ -82,8 +114,10 @@ bool parallel_ranges(unsigned groups, unsigned requested, Function work) {
             const unsigned worker = launched;
             threads[worker - 1] = std::thread([&, worker] { valid[worker] = walk(worker); });
         }
+    } catch (const std::bad_alloc &) {
+        // A worker launch can fail after other workers have started.
     } catch (const std::system_error &) {
-        // The caller handles any groups that could not get a worker.
+        // Unstarted ranges run on the calling thread below.
     }
     valid[0] = walk(0);
     for (unsigned i = launched; i < workers; ++i) valid[i] = walk(i);
@@ -91,15 +125,12 @@ bool parallel_ranges(unsigned groups, unsigned requested, Function work) {
     return std::all_of(valid.begin(), valid.begin() + workers, [](bool good) { return good; });
 }
 
-inline void bwt_links_parallel(const std::uint8_t *transformed, unsigned size, unsigned primary,
-                               unsigned *link) {
-    if (size < (8u << 20)) {
-        bwt_links(transformed, size, primary, link);
-        return;
-    }
-    constexpr unsigned chunks = 8;
+inline void bwt_forward_links(const std::uint8_t *transformed, unsigned size, unsigned primary,
+                              unsigned *link, ForwardSymbols &symbols) {
+    constexpr unsigned max_chunks = 8;
+    const unsigned chunks = size < (8u << 20) ? 1u : max_chunks;
     struct alignas(64) Histogram { unsigned next[256]{}; };
-    std::array<Histogram, chunks> rows;
+    std::array<Histogram, max_chunks> rows;
     const unsigned chunk_size = size / chunks;
     parallel_ranges(chunks, chunks, [&](unsigned first, unsigned last) {
         for (unsigned chunk = first; chunk < last; ++chunk) {
@@ -109,23 +140,26 @@ inline void bwt_links_parallel(const std::uint8_t *transformed, unsigned size, u
         }
         return true;
     });
-    // Consecutive ranges contribute occurrences in the same order as the
-    // serial link builder. Row zero still represents the virtual sentinel.
+    // Consecutive ranges contribute ordered occurrences to the same symbol
+    // interval. Invert the mapping to visit the original in forward order.
     unsigned offset = 1;
     for (unsigned symbol = 0; symbol < 256; ++symbol) {
-        for (auto &row : rows) {
+        for (unsigned chunk = 0; chunk < chunks; ++chunk) {
+            auto &row = rows[chunk];
             const unsigned count = row.next[symbol];
             row.next[symbol] = offset;
             offset += count;
         }
+        symbols.end[symbol] = offset;
     }
-    link[primary] = 0;
+    symbols.prepare(size);
+    link[0] = primary;
     parallel_ranges(chunks, chunks, [&](unsigned first, unsigned last) {
         for (unsigned chunk = first; chunk < last; ++chunk) {
             const unsigned end = chunk + 1 == chunks ? size : (chunk + 1) * chunk_size;
             auto &next = rows[chunk].next;
             for (unsigned i = chunk * chunk_size; i < end; ++i)
-                link[i + (i >= primary)] = next[transformed[i]]++;
+                link[next[transformed[i]]++] = i + (i >= primary);
         }
         return true;
     });
@@ -135,13 +169,14 @@ inline bool inverse_bwt_sampled(const std::uint8_t *transformed, std::uint8_t *o
                                 unsigned size, const unsigned *indexes, unsigned stride,
                                 unsigned *link) {
     if (!size || !stride) return false;
-    const unsigned count = 1 + (size - 1) / stride, primary = indexes[0];
+    const unsigned count = 1 + (size - 1) / stride;
     for (unsigned i = 0; i < count; ++i)
         if (indexes[i] == 0 || indexes[i] > size) return false;
-    bwt_links_parallel(transformed, size, primary, link);
+    ForwardSymbols symbols;
+    bwt_forward_links(transformed, size, indexes[0], link, symbols);
     const unsigned groups = (count + inverse_width - 1) / inverse_width;
     return parallel_ranges(groups, 1 + (size - 1) / (4 << 20), [&](unsigned first, unsigned end) {
-        return inverse_groups(transformed, original, size, indexes, stride, link, count,
+        return inverse_groups(original, size, indexes, stride, link, symbols, count,
                               first * inverse_width, end * inverse_width);
     });
 }

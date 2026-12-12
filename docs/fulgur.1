@@ -1,0 +1,137 @@
+.TH FULGUR 1
+.SH NAME
+fulgur \- compress and restore files and directories
+.SH SYNOPSIS
+.B fulgur
+.RI [ options ]
+.IR file " ..."
+.br
+.B fulgur
+.RI [ options ]
+.B \-
+.SH DESCRIPTION
+Fulgur compresses each input file to a separate
+.B .fg
+file by default.
+A directory is stored as a
+.B .tar.fg
+archive.
+Source files are kept.
+The
+.B \-
+input reads standard input.
+Use
+.B \-\-
+before filenames that begin with a dash.
+.PP
+Named outputs are staged and published after a successful operation.
+Existing files are protected unless
+.B \-\-force
+is given.
+Extraction always requires a new directory under an existing,
+link-free parent.
+Archive members may be ordinary files or directories.
+.SH OPTIONS
+.TP
+.BR \-d ", " \-\-decompress
+Restore a file.
+The default output removes the
+.B .fg
+suffix.
+A directory archive in a regular input file is extracted automatically
+when output goes to a named destination.
+.TP
+.BR \-a ", " \-\-archive
+Create one archive from the given paths.
+For multiple inputs, specify the output with
+.B \-o
+or
+.BR \-c .
+.TP
+.BR \-x ", " \-\-extract
+Extract a directory archive.
+Use this option for archive input from standard input or a named pipe.
+Use
+.B \-o
+to choose the extraction directory.
+For a named
+.B .tar.fg
+archive the default removes both suffixes.
+.TP
+.BR \-t ", " \-\-test
+Check record checksums and stream framing without writing output.
+With directory archive support, also check archive structure and member paths.
+Use a saved SHA-256 checksum to verify the complete archive byte for byte.
+Pass
+.B \-
+to verify a stream from standard input.
+.TP
+.B \-\-list
+List archive members and verify the archive.
+A failed or interrupted listing can leave partial output.
+.TP
+.BR \-c ", " \-\-stdout
+Write compressed or restored bytes to standard output.
+A failed operation can leave partial data on standard output.
+.TP
+.BI \-o " path"
+Set the destination for one operation.
+Use
+.B \-
+as the destination to write binary data to standard output.
+.TP
+.BR \-l ", " \-\-level " " \fIpreset\fR
+Choose
+.BR fast " (the default), " balanced ", " high ", or " max\-ratio .
+.TP
+.BI \-\-backend " backend"
+Choose
+.BR auto " (the default), " cpu ", or " cuda
+for compression.
+Decoding uses the CPU.
+.TP
+.BI \-\-device " index"
+Require compression on the specified CUDA device.
+.TP
+.BR \-f ", " \-\-force
+Replace an existing output file on success.
+Use a separate destination when reading from a file, including redirected
+standard input.
+.TP
+.BR \-q ", " \-\-quiet
+Suppress progress and verbose reporting.
+.TP
+.BR \-v ", " \-\-verbose
+Show byte counts and throughput.
+.TP
+.B \-\-help
+Show the available options.
+.TP
+.B \-\-version
+Show the build version.
+.SH EXIT STATUS
+.TP
+.B 0
+Success.
+.TP
+.B 1
+An operation failed.
+.TP
+.B 2
+Invalid arguments.
+.TP
+.B 130
+Interrupted by SIGINT.
+.TP
+.B 143
+Terminated by SIGTERM.
+.SH EXAMPLES
+.nf
+fulgur report.bin
+fulgur \-\-test report.bin.fg
+fulgur \-d \-o report.restored report.bin.fg
+fulgur \-a \-o project.tar.fg project/
+fulgur \-\-test project.tar.fg
+fulgur \-x \-o restored project.tar.fg
+fulgur \-d \-c \- < report.bin.fg > report.streamed
+.fi
