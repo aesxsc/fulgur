@@ -3,28 +3,30 @@
 **Lossless compression on the CPU or an NVIDIA GPU.** Fulgur packs files,
 directories and streams into `.fg` archives. Every archive opens on a CPU.
 
-[![Fulgur High compression in GB/s. Device buffers 5.25 vs 5.10 for nvCOMP LZ4. Host buffers 4.62 vs 2.84 for nvCOMP LZ4. Batch 2.48 vs 1.53 for Zstandard 3.](assets/performance-overview.svg)](docs/performance.md)
+[![Fulgur High vs the comparison codec, GB/s and percent of input stored. Device 5.25 at 57.3% vs LZ4 5.10 at 77.4%. Host 4.62 at 64.7% vs LZ4 2.84 at 81.0%. Batch 2.48 at 64.7% vs Zstandard 1.53 at 67.3%.](assets/performance-overview.svg)](docs/performance.md)
 
 *RTX 4070 Ti SUPER · Ryzen 9 5900XT · [7 device samples](docs/performance.md#data-already-on-the-gpu) ·
 [15 files, warm transfers included](docs/performance.md#reused-encoders-on-host-buffers) ·
 [15 files on RAM disk](docs/performance.md#one-command-for-many-files)*
 
-High compressed the host buffers to **64.7%** of their original size versus **81.0%** for nvCOMP LZ4.
 nvCOMP decoded faster on the GPU. Zstandard led in batch decoding and
 [separate CLI invocations](docs/performance.md#from-the-command-line).
 
-## Install
+## Download · Linux x86-64
 
-Run from the folder containing your [verified Linux package](docs/install.md#native-packages).
+| | CPU | NVIDIA GPU |
+| --- | --- | --- |
+| **Standalone** | [**Static executable**](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.1/fulgur-linux-x86_64-static) | [**CUDA executable**](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.1/fulgur-linux-x86_64-cuda) |
+| Debian · Ubuntu | [CPU .deb](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.1/fulgur_0.1.0-beta.1-2_amd64.deb) | [CUDA .deb](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.1/fulgur-cuda_0.1.0-beta.1-2_amd64.deb) |
+| Fedora · Rocky | [CPU .rpm](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.1/fulgur-0.1.0-beta.1-2.x86_64.rpm) | [CUDA .rpm](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.1/fulgur-cuda-0.1.0-beta.1-2.x86_64.rpm) |
+| Arch Linux | [CPU package](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.1/fulgur-0.1.0beta.1-19-x86_64.pkg.tar.zst) | [CUDA package](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.1/fulgur-cuda-bin-0.1.0beta.1-1-x86_64.pkg.tar.zst) |
+| C SDK | [CPU SDK](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.1/Fulgur-0.1.0-beta.1-linux-x86_64-cpu-sdk.tar.gz) | [CUDA SDK](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.1/Fulgur-0.1.0-beta.1-linux-x86_64-cuda-sdk.tar.gz) |
 
-| Linux x86-64 | Local CPU package |
-| --- | --- |
-| Debian · Ubuntu | `sudo apt install ./fulgur_0.1.0~beta.1-2_amd64.deb` |
-| Fedora · Rocky | `sudo dnf install ./fulgur-0.1.0~beta.1-2.x86_64.rpm` |
-| Arch | `sudo pacman -U ./fulgur-0.1.0beta.1-19-x86_64.pkg.tar.zst` |
+The static executable runs without shared libraries. The CUDA executable needs
+glibc 2.34+ and a compatible NVIDIA driver for GPU compression.
 
-[CUDA packages](docs/install.md#native-packages) · [Homebrew and Nix](release/channels/README.md) ·
-[Portable builds](docs/install.md#linux-x86-64) · [Build from source](docs/build.md)
+[Install](docs/install.md#standalone-executables) · [Checksums](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.1/SHA256SUMS) ·
+[Notices](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.1/Fulgur-0.1.0-beta.1-linux-NOTICES.txt) · [All release assets](https://github.com/aesxsc/fulgur/releases/tag/v0.1.0-beta.1) · [Build from source](docs/build.md)
 
 ## Quick start
 
@@ -47,6 +49,15 @@ fulgur -l high monday.db tuesday.db wednesday.db
 
 [CLI reference](docs/usage.md) · [Streams and pipes](docs/usage.md#streams-and-scripts) ·
 [Archive integrity](docs/usage.md#verify-an-archive)
+
+## [Benchmark](docs/benchmark.md)
+
+```sh
+fulgur bench
+```
+
+Compare CPU and CUDA encoding on the same generated inputs. Every archive
+is decoded and checked byte for byte.
 
 ## C SDK
 

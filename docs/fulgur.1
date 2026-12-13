@@ -10,6 +10,16 @@ fulgur \- lossless compression for files, directories and streams
 .B fulgur
 .RI [ options ]
 .B \-
+.br
+.B fulgur bench
+.RI [ options ]
+.SH BENCHMARK
+.B bench
+(also \-b or \-\-benchmark) measures verified CPU and available CUDA paths
+using generated inputs. Use \-\-backend cpu or cuda, \-\-device N,
+\-l PRESET, \-\-duration SECONDS (1 to 600), \-\-extended, \-v or \-\-json.
+The standard run targets 22 seconds total. Extended adds Max Ratio.
+Use fulgur \-\- bench for a file named bench.
 .SH DESCRIPTION
 Fulgur compresses each input file to a separate
 .B .fg

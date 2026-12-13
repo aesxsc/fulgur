@@ -1,19 +1,28 @@
 # Distribution
 
-All channels are staged locally. No public feed or package submission is live.
+The first beta targets direct Linux downloads. Package feeds and registry submissions are separate releases.
 
 | Channel | Tested locally | Before publication |
 | --- | --- | --- |
-| GitHub Releases | Linux x86-64 CPU and CUDA runtime and SDK archives | Match the source archive to the approved tag and verify every asset and sidecar |
+| GitHub Releases | Static CPU and CUDA executables, runtime and SDK archives, tagged source and checksums | Verify downloaded files against the reviewed manifest |
 | Debian 12, Ubuntu 22.04 | DEB install, upgrade, removal and signed APT feed | Production signing key and HTTPS host |
 | Fedora 43, Rocky Linux 9 | RPM install, upgrade, removal and signed DNF feed | Production signing key and HTTPS host |
-| Arch Linux | CPU and CUDA packages with pacman, AUR recipe checks against cached files | Verify public sources and rebuild in clean chroots before AUR submission |
+| Arch Linux | CPU and CUDA packages with pacman, offline AUR builds, installation and removal | Verify public sources and rebuild in clean chroots before AUR submission |
 | [Homebrew on Linux](channels/README.md#homebrew-tap) | CPU SDK tap install, formula test and removal | Test the published asset URL and tap upgrades |
 | [Nix](channels/README.md#nix) | CPU source build and install check in a container | Test sandboxed fetch and NixOS activation |
 | [Windows](windows-channels.md) | WinGet and Scoop manifest fixtures | Native ZIP, installer, SDK, signing and package manager checks |
 
 The Linux container checks exercise CPU fallback in the CUDA package.
 They do not measure GPU performance. Windows validation is independent.
+
+## Standalone Linux builds
+
+Run [standalone.sh](standalone.sh) with Bash in an empty Alpine 3.23 x86-64
+directory. Pass the directory containing the release source and CUDA runtime
+tarballs, then a directory containing `libarchive-3.8.11.tar.gz`. The script
+checks the pinned inputs and writes both executables, notices and checksums
+to `standalone/`. Use the release source asset, as GitHub generates its own
+source snapshots with different checksums.
 
 ## Build DEB and RPM files
 

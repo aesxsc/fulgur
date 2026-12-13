@@ -10,10 +10,31 @@ Both runtimes can compress and restore on the CPU. The CUDA CLI needs a
 compatible NVIDIA driver for GPU encoding. The CUDA SDK also needs a
 compatible CUDA Toolkit at link time.
 
+## Standalone executables
+
+Download the [executable](../README.md#download--linux-x86-64) and its matching
+`.sha256` from the same trusted release. Run these commands in the download
+directory. For CUDA, change the filename suffix from `static` to `cuda`.
+
+```bash
+file=fulgur-linux-x86_64-static
+sha256sum -- "$file" | cmp - "$file.sha256" &&
+  chmod +x "$file" && "./$file" --version
+```
+
+Run `./fulgur-linux-x86_64-static data.csv` directly. To use `fulgur` from
+any directory, put the verified file on your PATH as `fulgur`, for example
+with `install -Dm755 "$file" ~/.local/bin/fulgur`.
+
+The CPU executable is statically linked with musl. The CUDA executable
+uses the glibc 2.34+ loader, libc and libm. It runs on the CPU without a
+GPU and needs an NVIDIA driver for GPU encoding. Neither CLI needs the
+CUDA Toolkit. Keep the Linux notices file with redistributed binaries.
+
 ## Native packages
 
-The beta packages are available for local testing. No public package
-repository is live. Use one runtime at a time on Linux x86-64.
+Use one runtime at a time on Linux x86-64. Download the package directly
+from the release page. No package repository setup is required.
 
 | System | CPU | NVIDIA GPU | CPU development |
 | --- | --- | --- | --- |
@@ -26,7 +47,7 @@ detects damage but cannot authenticate a compromised download site.
 Run the check in the download directory, substituting the exact filename.
 
 ```bash
-file=fulgur_0.1.0~beta.1-2_amd64.deb
+file=fulgur_0.1.0-beta.1-2_amd64.deb
 sha256sum -- "$file" | cmp - "$file.sha256" && sudo apt install "./$file"
 ```
 

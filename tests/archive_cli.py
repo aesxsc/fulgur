@@ -156,6 +156,12 @@ def check_interrupts(root, packed, listing_archive):
                         deadline = time.monotonic() + 10
                         while available[0] < capacity:
                             assert proc.poll() is None and time.monotonic() < deadline
+                            # musl uses writev. A partially occupied pipe can block
+                            # another atomic write before all bytes are occupied.
+                            tasks = Path(f"/proc/{proc.pid}/task")
+                            if available[0] and any("pipe_write" in wait.read_text()
+                                                    for wait in tasks.glob("*/wchan")):
+                                break
                             fcntl.ioctl(proc.stdout, termios.FIONREAD, available)
                             time.sleep(0.01)
                         proc.send_signal(stop)

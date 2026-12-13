@@ -25,3 +25,7 @@ The supported Windows build uses libarchive 3.8.11 for the standard tar/PAX
 layer in the CLI. Its source distribution includes BSD-style and other
 component notices and the build installs its `COPYING` file. The compression
 library itself does not link libarchive. [libarchive release](https://github.com/libarchive/libarchive/releases/tag/v3.8.11)
+
+The standalone static Linux CLI includes musl 1.2.5. See the
+[musl copyright and license](musl-COPYRIGHT.txt). Keep the accompanying
+Linux notices file with redistributions of the standalone executables.

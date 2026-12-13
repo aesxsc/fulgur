@@ -147,32 +147,40 @@ def draw_overview():
     host = load("warm-host")["summary"]["overall"]
     batch = load("batch")
 
-    def batch_rate(codec):
-        times = [t["encode_s"] for t in batch["trials"] if t["codec"] == codec]
-        return batch["input_bytes"] / median(times) / 1e6
+    def batch_metrics(codec):
+        trials = [t for t in batch["trials"] if t["codec"] == codec]
+        rate = batch["input_bytes"] / median(t["encode_s"] for t in trials) / 1e9
+        stored = median(sum(t["stored_bytes"].values()) for t in trials)
+        return rate, stored / batch["input_bytes"]
+
+    def metrics(report, codec):
+        result = report[codec]
+        speed = result["encode_mb_s"]
+        if isinstance(speed, dict):
+            speed = speed["median"]
+        return speed / 1000, result["archive_fraction"]
 
     rows = [
-        ("Device buffers", "nvCOMP LZ4",
-         device["fulgur-high"]["encode_mb_s"], device["nvcomp-lz4"]["encode_mb_s"]),
-        ("Host buffers", "nvCOMP LZ4",
-         host["fulgur-high"]["encode_mb_s"]["median"], host["nvcomp-lz4"]["encode_mb_s"]["median"]),
-        ("CLI batch", "Zstandard 3", batch_rate("high"), batch_rate("zstd3-auto")),
+        ("Device buffers", "nvCOMP LZ4", metrics(device, "fulgur-high"), metrics(device, "nvcomp-lz4")),
+        ("Host buffers", "nvCOMP LZ4", metrics(host, "fulgur-high"), metrics(host, "nvcomp-lz4")),
+        ("CLI batch", "Zstandard 3", batch_metrics("high"), batch_metrics("zstd3-auto")),
     ]
-    elements = [label(18, 31, "Compression", "title"), label(620, 31, "GB/s", "note", "end"),
-                bar(199, 19, 14, 14, "encode", 4), label(221, 32, "Fulgur High", "title"),
-                bar(351, 19, 14, 14, "restore", 4), label(373, 32, "Comparison", "title")]
-    for index, (boundary, reference, rate, other) in enumerate(rows):
-        y = 84 + index * 72
-        elements += [bar(18, y - 36, 602, 1, "grid"),
-                     label(18, y - 5, boundary, "title"),
-                     label(18, y + 18, reference, "restore")]
-        for value, offset, style in [(rate, -11, "encode"), (other, 11, "restore")]:
-            length = value * 0.073
-            elements += [bar(176, y + offset - 7, length, 14, style, 3),
-                         label(round(186 + length, 2), y + offset + 6, f"{value / 1000:.2f}", style + " title")]
-    write("overview", 268, "Fulgur High compression throughput",
-          "Compare within each pair. Device and host results use different inputs. "
-          "Batch jobs read and write RAM-backed files.", elements)
+    elements = [bar(16, 16, 13, 13, "encode", 3), label(37, 28, "Fulgur High", "encode title"),
+                label(168, 28, "Encode · GB/s ↑", "title"),
+                label(403, 28, "Input stored ↓", "title")]
+    for index, (boundary, reference, fulgur, other) in enumerate(rows):
+        y = 81 + index * 72
+        elements += [bar(16, y - 36, 608, 1, "grid"),
+                     label(16, y - 5, boundary, "title"),
+                     label(16, y + 18, reference, "restore")]
+        for (rate, fraction), offset, style in [(fulgur, -11, "encode"), (other, 11, "restore")]:
+            for x, length, value in [(168, rate * 29, f"{rate:.2f}"),
+                                     (403, fraction * 178, f"{fraction:.1%}")]:
+                elements += [bar(x, y + offset - 7, length, 14, style, 3),
+                             label(round(x + length + 8, 2), y + offset + 6, value, style + " title")]
+    write("overview", 264, "Fulgur High encoding speed and compressed size",
+          "Fulgur High is the top bar in each pair. Smaller percentages mean smaller archives. "
+          "The device and host samples differ. Batch jobs use RAM-backed files.", elements)
 
 
 if __name__ == "__main__":

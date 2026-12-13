@@ -475,7 +475,9 @@ with tempfile.TemporaryDirectory() as temporary:
                     stderr=subprocess.PIPE,
                 )
             assert failure.returncode == 1, failure.stderr
-            assert b"cannot flush output:" in failure.stderr
+            # The stdio buffer may fill during the write or at the final flush.
+            assert (b"cannot flush output:" in failure.stderr or
+                    b"cannot write output:" in failure.stderr), failure.stderr
 
             with open("/dev/full", "wb") as full:
                 failure = subprocess.run(

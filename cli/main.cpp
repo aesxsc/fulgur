@@ -1,3 +1,4 @@
+#include "benchmark.h"
 #include "fulgur.h"
 #ifdef FG_ARCHIVE
 #include "tar_archive.h"
@@ -465,6 +466,8 @@ const char help[] =
     "\n"
     "Usage: fulgur [options] [--] FILE...\n"
     "       fulgur [options] -\n"
+    "       fulgur bench [options]        Run verified benchmarks (-b, --benchmark)\n"
+    "       fulgur bench --help           Benchmark options. Use -- bench for a file.\n"
     "\n"
     "Compress to .fg and keep the original. Restore on the CPU.\n"
     "Use - once to read stdin. Use -- before dash-prefixed paths or ./- for\n"
@@ -995,7 +998,37 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder, bool
     return true;
 }
 
+int install_handlers(const Options &opt) {
+#ifdef _WIN32
+    if (!SetConsoleCtrlHandler(on_console_interrupt, TRUE)) {
+        std::fprintf(stderr, "fulgur: cannot install console handler (Windows error %lu)\n", GetLastError());
+        return 1;
+    }
+#else
+    // Report a closed stdout pipe through the same write or flush path as other I/O failures.
+    if ((opt.stdout_output || opt.output == "-" || opt.list) && std::signal(SIGPIPE, SIG_IGN) == SIG_ERR) {
+        std::perror("fulgur: cannot configure broken pipe handling");
+        return 1;
+    }
+    // Leave blocking stdio interruptible so staging can be cleaned up while a pipe stays open.
+    struct sigaction action{};
+    action.sa_handler = opt.list ? on_listing_interrupt : on_interrupt;
+    sigemptyset(&action.sa_mask);
+    if (sigaction(SIGINT, &action, nullptr) || sigaction(SIGTERM, &action, nullptr)) {
+        std::perror("fulgur: cannot install signal handlers");
+        return 1;
+    }
+#endif
+    return 0;
+}
+
 int run(const std::vector<std::string> &args) {
+    if (args.size() > 1 && (args[1] == "bench" || args[1] == "-b" || args[1] == "--benchmark")) {
+        Options signals;
+        signals.stdout_output = true;
+        if (install_handlers(signals)) return 1;
+        return fg_bench::run(args, interrupted);
+    }
     Options opt;
     bool positional = false;
     for (size_t i = 1; i < args.size(); ++i) {
@@ -1093,26 +1126,7 @@ int run(const std::vector<std::string> &args) {
         stdout_pipe = fstat(STDOUT_FILENO, &info) == 0 && S_ISFIFO(info.st_mode);
     }
 #endif
-#ifdef _WIN32
-    if (!SetConsoleCtrlHandler(on_console_interrupt, TRUE)) {
-        std::fprintf(stderr, "fulgur: cannot install console handler (Windows error %lu)\n", GetLastError());
-        return 1;
-    }
-#else
-    // Report a closed stdout pipe through the same write or flush path as other I/O failures.
-    if ((opt.stdout_output || opt.output == "-" || opt.list) && std::signal(SIGPIPE, SIG_IGN) == SIG_ERR) {
-        std::perror("fulgur: cannot configure broken pipe handling");
-        return 1;
-    }
-    // Leave blocking stdio interruptible so staging can be cleaned up while a pipe stays open.
-    struct sigaction action{};
-    action.sa_handler = opt.list ? on_listing_interrupt : on_interrupt;
-    sigemptyset(&action.sa_mask);
-    if (sigaction(SIGINT, &action, nullptr) || sigaction(SIGTERM, &action, nullptr)) {
-        std::perror("fulgur: cannot install signal handlers");
-        return 1;
-    }
-#endif
+    if (install_handlers(opt)) return 1;
     Encoder encoder(nullptr, fg_encoder_destroy);
     std::set<FileIdentity> batch_inputs;
     if (opt.force && opt.inputs.size() > 1 && !opt.archive && !opt.test && !opt.list && !opt.extract) {
