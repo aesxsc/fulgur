@@ -1,0 +1,22 @@
+class Fulgur < Formula
+  desc "Lossless compressor and C library for files, directories and streams"
+  homepage "@HOMEPAGE@"
+  url "@RELEASE_BASE@/Fulgur-0.1.0-beta.1-linux-x86_64-cpu-sdk.tar.gz"
+  version "0.1.0-beta.1"
+  sha256 "a447a11114b6046a1319d0c8c2bd5aa293409c9b3e2fc51f3db2954b928f6783"
+  license all_of: ["BSD-3-Clause", "BSD-2-Clause"]
+
+  depends_on arch: :x86_64
+  depends_on :linux
+
+  def install
+    prefix.install "bin", "include", "lib", "share"
+  end
+
+  test do
+    (testpath/"input").write "Fulgur\n"
+    system bin/"fulgur", "input"
+    system bin/"fulgur", "-d", "-o", "restored", "input.fg"
+    assert_equal (testpath/"input").read, (testpath/"restored").read
+  end
+end

@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" viewBox="0 0 640 268" role="img" aria-labelledby="title desc">
+<title id="title">Fulgur High compression throughput</title>
+<desc id="desc">Compare within each pair. Device and host results use different inputs. Batch jobs read and write RAM-backed files.</desc>
+<style>
+text { font-family: system-ui, sans-serif; font-size: 16px; font-variant-numeric: tabular-nums; fill: #172045 }
+.title { font-weight: 650 }
+.encode { fill: #484fd5 }
+.restore { fill: #008275 }
+.loss { fill: #b14924 }
+.note { fill: #57647c }
+.grid { fill: #dce2ef }
+.bg { fill: #f6f8fd }
+@media (prefers-color-scheme: dark) {
+  text { fill: #f4f6ff }
+  .encode { fill: #a6a4ff }
+  .restore { fill: #55d9c9 }
+  .loss { fill: #ffad7c }
+  .note { fill: #bac5db }
+  .grid { fill: #343e58 }
+  .bg { fill: #13192a }
+}
+</style>
+<rect x="0.00" y="0" width="640.00" height="268" rx="14" class="bg"/>
+<text x="18" y="31" class="title" text-anchor="start">Compression</text>
+<text x="620" y="31" class="note" text-anchor="end">GB/s</text>
+<rect x="199.00" y="19" width="14.00" height="14" rx="4" class="encode"/>
+<text x="221" y="32" class="title" text-anchor="start">Fulgur High</text>
+<rect x="351.00" y="19" width="14.00" height="14" rx="4" class="restore"/>
+<text x="373" y="32" class="title" text-anchor="start">Comparison</text>
+<rect x="18.00" y="48" width="602.00" height="1" rx="0" class="grid"/>
+<text x="18" y="79" class="title" text-anchor="start">Device buffers</text>
+<text x="18" y="102" class="restore" text-anchor="start">nvCOMP LZ4</text>
+<rect x="176.00" y="66" width="382.91" height="14" rx="3" class="encode"/>
+<text x="568.91" y="79" class="encode title" text-anchor="start">5.25</text>
+<rect x="176.00" y="88" width="372.32" height="14" rx="3" class="restore"/>
+<text x="558.32" y="101" class="restore title" text-anchor="start">5.10</text>
+<rect x="18.00" y="120" width="602.00" height="1" rx="0" class="grid"/>
+<text x="18" y="151" class="title" text-anchor="start">Host buffers</text>
+<text x="18" y="174" class="restore" text-anchor="start">nvCOMP LZ4</text>
+<rect x="176.00" y="138" width="337.41" height="14" rx="3" class="encode"/>
+<text x="523.41" y="151" class="encode title" text-anchor="start">4.62</text>
+<rect x="176.00" y="160" width="207.60" height="14" rx="3" class="restore"/>
+<text x="393.6" y="173" class="restore title" text-anchor="start">2.84</text>
+<rect x="18.00" y="192" width="602.00" height="1" rx="0" class="grid"/>
+<text x="18" y="223" class="title" text-anchor="start">CLI batch</text>
+<text x="18" y="246" class="restore" text-anchor="start">Zstandard 3</text>
+<rect x="176.00" y="210" width="180.70" height="14" rx="3" class="encode"/>
+<text x="366.7" y="223" class="encode title" text-anchor="start">2.48</text>
+<rect x="176.00" y="232" width="111.82" height="14" rx="3" class="restore"/>
+<text x="297.82" y="245" class="restore title" text-anchor="start">1.53</text>
+</svg>

@@ -1,0 +1,84 @@
+# Distribution
+
+All channels are staged locally. No public feed or package submission is live.
+
+| Channel | Tested locally | Before publication |
+| --- | --- | --- |
+| GitHub Releases | Linux x86-64 CPU and CUDA runtime and SDK archives | Match the source archive to the approved tag and verify every asset and sidecar |
+| Debian 12, Ubuntu 22.04 | DEB install, upgrade, removal and signed APT feed | Production signing key and HTTPS host |
+| Fedora 43, Rocky Linux 9 | RPM install, upgrade, removal and signed DNF feed | Production signing key and HTTPS host |
+| Arch Linux | CPU and CUDA packages with pacman, AUR recipe checks against cached files | Verify public sources and rebuild in clean chroots before AUR submission |
+| [Homebrew on Linux](channels/README.md#homebrew-tap) | CPU SDK tap install, formula test and removal | Test the published asset URL and tap upgrades |
+| [Nix](channels/README.md#nix) | CPU source build and install check in a container | Test sandboxed fetch and NixOS activation |
+| [Windows](windows-channels.md) | WinGet and Scoop manifest fixtures | Native ZIP, installer, SDK, signing and package manager checks |
+
+The Linux container checks exercise CPU fallback in the CUDA package.
+They do not measure GPU performance. Windows validation is independent.
+
+## Build DEB and RPM files
+
+Use Ubuntu 22.04 x86-64 with `dpkg-dev rpm xz-utils` and the three
+verified runtime and CPU SDK archives in `assets/`. Export
+`MAINTAINER_EMAIL` with the public package contact. Run from the source root.
+
+```sh
+REVISION=2 bash release/native.sh assets packages
+REVISION=2 bash release/native.sh assets repeat
+cmp packages/SHA256SUMS repeat/SHA256SUMS
+```
+
+The script pins the archive hashes and build timestamp. It preserves the
+binaries and puts the RPM library under `/usr/lib64`. Increment the packaging
+revision when replacing a published package. Use `DEB_ONLY=1` for a
+contact-only change. Compare unsigned files before signing.
+
+## Sign a snapshot
+
+Install `apt-utils createrepo-c gnupg` alongside RPM. Review the six
+packages and their manifest before signing. Set `FINGERPRINT` to the full
+fingerprint of the signing key. Use a disposable key for local tests.
+
+```sh
+bash release/repositories.sh packages snapshot "$FINGERPRINT"
+```
+
+This creates a new local tree with APT suite `beta`, component `main`,
+signed RPM copies and signed repository metadata. Signatures and feed
+dates vary. Keep the unsigned build manifest separate from signed files.
+
+To test, mount `packages` at `/packages`, `snapshot` at `/repo` and
+[the smoke test](../tests/native-packages.sh) at `/check`, all read-only
+in a disposable container. Run `bash /check` as container root with
+networking disabled. Mount revision 1 at `/previous` for upgrade checks.
+Run `bash /check sdk` in an image with a C and C++ toolchain, CMake,
+make and pkg-config for downstream integration.
+
+Only after approval, serve the snapshot over HTTPS. Distribute the public
+key through a trusted channel and confirm its fingerprint independently.
+Scope [APT trust](https://manpages.debian.org/bookworm/apt/apt-secure.8.en.html)
+to the feed with `Signed-By`. Enable both package and metadata checks in
+[DNF](https://dnf.readthedocs.io/en/latest/conf_ref.html).
+Replace the example host before enabling either configuration.
+
+`/etc/apt/sources.list.d/fulgur.sources`
+
+```text
+Types: deb
+URIs: https://packages.example.org/apt
+Suites: beta
+Components: main
+Architectures: amd64
+Signed-By: /etc/apt/keyrings/fulgur.asc
+```
+
+`/etc/yum.repos.d/fulgur.repo`
+
+```ini
+[fulgur]
+name=Fulgur beta
+baseurl=https://packages.example.org/rpm/x86_64
+gpgkey=file:/etc/pki/rpm-gpg/fulgur.asc
+gpgcheck=1
+repo_gpgcheck=1
+enabled=1
+```

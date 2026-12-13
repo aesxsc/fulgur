@@ -1,53 +1,60 @@
-# Arch Linux package
+# Arch Linux packages
 
-This x86-64 recipe installs the CPU `fulgur` CLI, directory archiving through
-the system libarchive, and the shared library with its C header and CMake
-package files. Compression and decompression work without NVIDIA hardware,
-drivers or the CUDA Toolkit. CMake and Ninja build the package, and Python
-runs the archive integration checks.
+| Local recipe | Includes | Input |
+| --- | --- | --- |
+| [fulgur](PKGBUILD) | CPU CLI, shared library, C header, CMake and pkg-config files | `fulgur-0.1.0-beta.1.tar.gz` |
+| [fulgur-cuda-bin](fulgur-cuda-bin/PKGBUILD) | CLI with CUDA encoding and CPU fallback | `Fulgur-0.1.0-beta.1-linux-x86_64-cuda.tar.gz` |
 
-## Local build
+Both install `/usr/bin/fulgur` and `man fulgur` on x86-64. Choose one.
+The CUDA package preserves the prebuilt executable. GPU encoding needs
+a compatible NVIDIA driver. Use the separate CUDA SDK for development.
 
-Copy `PKGBUILD` and `.SRCINFO` to a scratch directory. Place the reviewed
-`fulgur-0.1.0-beta.1.tar.gz` source archive beside them. To recreate it,
-set `source_repo` to the reviewed source repository and run these commands
-from the scratch directory.
+## Build and install
 
-```sh
-source_revision=e360bea854033e4164ab0c131d80a716abe11822
-git -C "$source_repo" archive --format=tar \
-  --prefix=fulgur-0.1.0-beta.1/ "$source_revision" |
-  gzip -n > fulgur-0.1.0-beta.1.tar.gz
-export SOURCE_DATE_EPOCH=$(git -C "$source_repo" show -s --format=%ct "$source_revision")
-```
-
-With Arch's `base-devel` installed, build as a regular user. `makepkg` checks
-the archive's SHA-256 and runs the CTest suite. The package list starts
-with the runtime package and may also include a separate debug package.
-Install the runtime package with pacman. Use the same command to upgrade
-an earlier package.
+Copy the chosen `PKGBUILD`, `.SRCINFO` and verified release input into a
+clean directory. With Arch's `base-devel` installed, run as a regular user.
 
 ```sh
+export SOURCE_DATE_EPOCH=1797033600
+makepkg --printsrcinfo | cmp - .SRCINFO
 makepkg --syncdeps --cleanbuild --check
 package=$(makepkg --packagelist | sed -n '1p')
 pacman -Qip "$package"
 sudo pacman -U "$package"
 fulgur --version
-fulgur --help
 ```
 
-The installed package provides `man fulgur`. CMake projects can use
-`find_package(Fulgur CONFIG REQUIRED)` and link `Fulgur::fulgur` with their
-usual system search paths. Projects using pkg-config can query the same
-shared library with `pkg-config --cflags --libs fulgur`.
-Run `sudo pacman -R fulgur` to remove the package.
+Use the same pacman command to upgrade. To switch editions, remove the
+installed edition with `sudo pacman -R fulgur` or
+`sudo pacman -R fulgur-cuda-bin`. Check reverse dependencies first. The
+CUDA CLI cannot replace the shared library for an installed application.
 
-## Release source
+For the CPU build, link `Fulgur::fulgur` after `find_package(Fulgur CONFIG REQUIRED)`
+or use `pkg-config --cflags --libs fulgur`. CMake and Ninja build the
+package, and Python runs the archive tests.
 
-Once the release has a public home, set `url` to the project page and use the
-immutable release tarball URL in `source`. Retain the source directory name
-or update `_source_dir` to match the archive. Verify the downloaded archive
-and pin its SHA-256, then regenerate `.SRCINFO` with
-`makepkg --printsrcinfo > .SRCINFO` and rebuild in a clean Arch chroot. Keep
-the package recipe alongside the source archive so its checksum can pin the
-archive bytes.
+## Prepare AUR submissions
+
+Keep the recipes outside the source tarball they pin. CPU release 19
+uses the reviewed source archive from sanitized commit
+`4eb5c358f5396d7841f560a51e8b59a1dc299b6d`. To reproduce those bytes,
+run in Bash with `pipefail` enabled.
+
+```sh
+git -C "$source_repo" archive --format=tar --prefix=fulgur-0.1.0-beta.1/ \
+  4eb5c358f5396d7841f560a51e8b59a1dc299b6d |
+  gzip -n > fulgur-0.1.0-beta.1.tar.gz
+```
+
+Run `release/arch/stage-aur.sh "$project_url" "$assets" "$new_directory"`
+with the intended GitHub project URL and the directory containing both
+release inputs. The script checks the local hashes and generates separate
+`PKGBUILD` and `.SRCINFO` pairs using the versioned release assets. The
+new recipes increment `pkgrel` for the changed metadata. No upload occurs.
+
+Before submission, verify name availability, confirm public downloads
+match the pinned hashes, run `makepkg --verifysource` without cached inputs,
+and build in a clean Arch chroot. Review the
+[AUR submission guidelines](https://wiki.archlinux.org/title/AUR_submission_guidelines).
+Obtain explicit publication approval. Submit only the two recipe files
+for each package.

@@ -10,6 +10,39 @@ Both runtimes can compress and restore on the CPU. The CUDA CLI needs a
 compatible NVIDIA driver for GPU encoding. The CUDA SDK also needs a
 compatible CUDA Toolkit at link time.
 
+## Native packages
+
+The beta packages are available for local testing. No public package
+repository is live. Use one runtime at a time on Linux x86-64.
+
+| System | CPU | NVIDIA GPU | CPU development |
+| --- | --- | --- | --- |
+| Debian, Ubuntu | `fulgur` | `fulgur-cuda` | `libfulgur-dev` |
+| Fedora, Rocky Linux | `fulgur` | `fulgur-cuda` | `fulgur-devel` |
+| Arch Linux | `fulgur` | `fulgur-cuda-bin` | Included in `fulgur` |
+
+Get the file and its matching `.sha256` from a trusted release. A checksum
+detects damage but cannot authenticate a compromised download site.
+Run the check in the download directory, substituting the exact filename.
+
+```bash
+file=fulgur_0.1.0~beta.1-2_amd64.deb
+sha256sum -- "$file" | cmp - "$file.sha256" && sudo apt install "./$file"
+```
+
+On Fedora or Rocky Linux replace `sudo apt install` with `sudo dnf install`.
+On Arch use `sudo pacman -U`. Repeat with a newer file to upgrade.
+Run `fulgur --version` and check `command -v fulgur` if an older per-user
+installation shadows `/usr/bin/fulgur`. To uninstall, use `sudo apt remove`,
+`sudo dnf remove` or `sudo pacman -R` followed by the installed package name.
+
+The DEB and RPM development packages provide the static CPU library,
+CMake and pkg-config metadata. They work alongside either runtime.
+Use the [CUDA SDK archive](#sdk-packages) for the device API.
+
+[Homebrew and Nix on Linux](../release/channels/README.md) ·
+[Distribution status](../release/distribution.md)
+
 ## Linux x86-64
 
 The prebuilt packages target glibc 2.34 or newer. Download the runtime archive
@@ -46,11 +79,14 @@ For portable use, stop after extraction and run
 
 ## Arch Linux
 
-Download the `fulgur-*.pkg.tar.zst` package and matching SHA-256 sidecar.
-Verify it before installing with `sudo pacman -U` followed by the package
-filename. This package includes the CPU CLI, C headers and shared library.
+Use the [native packages](#native-packages) with pacman. The CPU build
+includes the shared library. Check dependent applications before switching
+to the CUDA CLI. The AUR recipes have not been submitted.
 
 ## Windows x64
+
+Windows packages await native validation. See the
+[WinGet and Scoop instructions](../release/windows-channels.md) for channel status.
 
 Save the portable ZIP or installer and its `.sha256` file
 in the same directory. Open PowerShell in that directory and verify the

@@ -1,6 +1,7 @@
 """Draw the published comparison figures from the archived beta reports."""
 from html import escape
 import json
+from statistics import median
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -141,7 +142,41 @@ def draw_buffers(host):
           elements)
 
 
+def draw_overview():
+    device = load("resident")["summary"]["overall"]
+    host = load("warm-host")["summary"]["overall"]
+    batch = load("batch")
+
+    def batch_rate(codec):
+        times = [t["encode_s"] for t in batch["trials"] if t["codec"] == codec]
+        return batch["input_bytes"] / median(times) / 1e6
+
+    rows = [
+        ("Device buffers", "nvCOMP LZ4",
+         device["fulgur-high"]["encode_mb_s"], device["nvcomp-lz4"]["encode_mb_s"]),
+        ("Host buffers", "nvCOMP LZ4",
+         host["fulgur-high"]["encode_mb_s"]["median"], host["nvcomp-lz4"]["encode_mb_s"]["median"]),
+        ("CLI batch", "Zstandard 3", batch_rate("high"), batch_rate("zstd3-auto")),
+    ]
+    elements = [label(18, 31, "Compression", "title"), label(620, 31, "GB/s", "note", "end"),
+                bar(199, 19, 14, 14, "encode", 4), label(221, 32, "Fulgur High", "title"),
+                bar(351, 19, 14, 14, "restore", 4), label(373, 32, "Comparison", "title")]
+    for index, (boundary, reference, rate, other) in enumerate(rows):
+        y = 84 + index * 72
+        elements += [bar(18, y - 36, 602, 1, "grid"),
+                     label(18, y - 5, boundary, "title"),
+                     label(18, y + 18, reference, "restore")]
+        for value, offset, style in [(rate, -11, "encode"), (other, 11, "restore")]:
+            length = value * 0.073
+            elements += [bar(176, y + offset - 7, length, 14, style, 3),
+                         label(round(186 + length, 2), y + offset + 6, f"{value / 1000:.2f}", style + " title")]
+    write("overview", 268, "Fulgur High compression throughput",
+          "Compare within each pair. Device and host results use different inputs. "
+          "Batch jobs read and write RAM-backed files.", elements)
+
+
 if __name__ == "__main__":
+    draw_overview()
     draw_cli()
     draw_buffers(host=True)
     draw_buffers(host=False)

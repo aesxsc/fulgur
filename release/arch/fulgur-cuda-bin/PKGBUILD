@@ -1,0 +1,32 @@
+pkgname=fulgur-cuda-bin
+pkgver=0.1.0beta.1
+pkgrel=1
+pkgdesc='Lossless compression CLI with CUDA encoding and portable CPU decoding'
+arch=('x86_64')
+license=('BSD-3-Clause' 'BSD-2-Clause' 'Apache-2.0' 'LicenseRef-NVIDIA-CUDA')
+depends=('glibc>=2.34')
+optdepends=('nvidia-utils: GPU compression')
+provides=("fulgur=$pkgver")
+conflicts=('fulgur')
+options=('!strip' '!debug')
+_source_dir="Fulgur-0.1.0-beta.1-linux-x86_64-cuda"
+source=("${_source_dir}.tar.gz")
+sha256sums=('468e74488b97dea5c9facb3b516684f3e1046b8de34fa90fd22ee4262e45dfbf')
+
+check() {
+    cd "$srcdir/$_source_dir"
+    bin/fulgur --version
+    bin/fulgur -q --force -o "$srcdir/test.fg" share/doc/Fulgur/LICENSE
+    bin/fulgur -q --force -d -o "$srcdir/restored" "$srcdir/test.fg"
+    cmp share/doc/Fulgur/LICENSE "$srcdir/restored"
+}
+
+package() {
+    cd "$srcdir/$_source_dir"
+    install -Dm755 bin/fulgur "$pkgdir/usr/bin/fulgur"
+    install -Dm644 share/man/man1/fulgur.1 "$pkgdir/usr/share/man/man1/fulgur.1"
+    install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" share/doc/Fulgur/*.md
+    cd share/doc/Fulgur
+    install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE NVIDIA-CUDA-LICENSE *.txt libarchive-COPYING
+    install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname/libcubwt" libcubwt/{LICENSE,AUTHORS}
+}
