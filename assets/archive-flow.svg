@@ -1,29 +1,33 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="768" height="246" viewBox="0 0 768 246" role="img" aria-labelledby="title desc">
-<title id="title">From encoder to archive and back</title>
-<desc id="desc">The CPU and CUDA encoders write .fg archives. The CPU decoder restores either to the original bytes.</desc>
-
-<rect width="768" height="246" fill="#f5efe0"/>
-<path d="M0 43H768M0 202H768" stroke="#c7beab"/>
-<g fill="#24211d" font-family="ui-monospace, monospace" font-size="15" font-weight="bold">
-<text x="25" y="28">ENCODE</text>
-<text x="383" y="28" text-anchor="middle">ARCHIVE</text>
-<text x="525" y="28">RESTORE</text>
-</g>
-<g fill="none" stroke="#a93822" stroke-width="2.6" stroke-linejoin="round">
-<path d="M123 86H212L296 113H332M123 153H212L296 128H332M438 122H505M631 122H665"/>
-<path d="M325 107L332 113L325 119M325 122L332 128L325 134M498 116L505 122L498 128M658 116L665 122L658 128"/>
-</g>
-<rect x="338" y="98" width="95" height="46" fill="#e4e266"/>
-<g fill="#24211d" font-size="20" font-weight="670" font-family="system-ui, sans-serif">
-<text x="25" y="92">CPU</text>
-<text x="25" y="160">CUDA</text>
-<text x="386" y="128" text-anchor="middle" font-family="ui-monospace, monospace">.fg</text>
-<text x="524" y="128">CPU</text>
-<text x="735" y="128" text-anchor="end">Bytes</text>
-</g>
-<g fill="#24211d" font-size="15" font-family="ui-monospace, monospace">
-<text x="25" y="228">ONE FORMAT FAMILY</text>
-<text x="743" y="228" text-anchor="end">NO CUDA REQUIRED TO DECODE</text>
-</g>
-
+<svg xmlns="http://www.w3.org/2000/svg" width="960" viewBox="0 0 640 202" role="img" aria-labelledby="title desc">
+<title id="title">Anatomy of a checked directory archive</title>
+<desc id="desc">An eight-byte directory header precedes the checked stream. The checksum covers the checked stream header and compressed tar data, excluding the directory header and footer.</desc>
+<style>
+text { font: 16px system-ui,sans-serif; text-anchor: middle; fill: #1c2643 }
+.name { font-weight: 650 }
+.frame { fill: #e8edfa }
+.payload { fill: #504bd2 }
+.footer { fill: #c2f4eb }
+.line { fill: none; stroke: #008275; stroke-width: 2 }
+@media (prefers-color-scheme:dark) {
+  text { fill: #f2f6ff }
+  .frame { fill: #283252 }
+  .footer { fill: #125954 }
+  .line { stroke: #55d9c9 }
+}
+</style>
+<text x="320" y="26" class="name">photos.tar.fg</text>
+<rect class="frame" x="5" y="44" width="102" height="75" rx="8"/>
+<rect class="frame" x="112" y="44" width="102" height="75" rx="8"/>
+<rect class="payload" x="219" y="44" width="281" height="75" rx="8"/>
+<rect class="footer" x="505" y="44" width="130" height="75" rx="8"/>
+<text x="56" y="76" class="name">FGAR</text>
+<text x="56" y="99">8 bytes</text>
+<text x="163" y="76" class="name">FGIC</text>
+<text x="163" y="99">8 bytes</text>
+<text x="360" y="76" class="name" style="fill:white">FULG or FBW</text>
+<text x="360" y="99" style="fill:white">Compressed tar stream</text>
+<text x="570" y="76" class="name">XXH3-128</text>
+<text x="570" y="99">16 bytes</text>
+<path class="line" d="M113 126v8q0 6 6 6H493q6 0 6-6v-8M306 140v14"/>
+<text x="306" y="178">Bytes covered by the checksum</text>
 </svg>

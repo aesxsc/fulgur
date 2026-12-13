@@ -18,9 +18,14 @@ for the CUDA package.
 
 ```sh
 archive=Fulgur-0.1.0-beta.1-linux-x86_64-cpu.tar.gz
-sha256sum --check "$archive.sha256" &&
-    tar -xzf "$archive" &&
-    "./${archive%.tar.gz}/install.sh"
+if read -r expected _ < "$archive.sha256" &&
+    checksum=$(sha256sum < "$archive") &&
+    [ "${checksum%% *}" = "$expected" ]; then
+    tar -xzf "$archive" && "./${archive%.tar.gz}/install.sh"
+else
+    printf 'Could not verify SHA-256 for %s\n' "$archive" >&2
+    false
+fi
 ```
 
 The installer copies the CLI to `~/.local/bin` and installs the manual and
@@ -85,7 +90,14 @@ the filename for the CUDA SDK.
 
 ```sh
 archive=Fulgur-0.1.0-beta.1-linux-x86_64-cpu-sdk.tar.gz
-sha256sum --check "$archive.sha256" && tar -xzf "$archive"
+if read -r expected _ < "$archive.sha256" &&
+    checksum=$(sha256sum < "$archive") &&
+    [ "${checksum%% *}" = "$expected" ]; then
+    tar -xzf "$archive"
+else
+    printf 'Could not verify SHA-256 for %s\n' "$archive" >&2
+    false
+fi
 ```
 
 The extracted directory is the [CMake prefix](build.md#sdk-quick-start).

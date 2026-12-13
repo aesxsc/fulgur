@@ -4,8 +4,6 @@ import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-PAPER, INK, RULE, ACCENT, REFERENCE = "#f5efe0", "#24211d", "#c7beab", "#a93822", "#505c69"
-SANS, MONO = "system-ui, sans-serif", "ui-monospace, monospace"
 CODECS = {
     "fulgur-high": "Fulgur High",
     "nvcomp-lz4": "nvCOMP LZ4",
@@ -25,28 +23,45 @@ def load(stem):
     return json.loads((ROOT / "bench/public" / f"beta1-{stem}.json").read_text())
 
 
-def label(x, y, value, *, size=16, color=INK, anchor="start", mono=False, bold=False, halo=False):
-    outline = f' stroke="{PAPER}" stroke-width="5" paint-order="stroke"' if halo else ""
-    return (f'<text x="{x}" y="{y}" font-size="{size}" fill="{color}" text-anchor="{anchor}" '
-            f'font-family="{MONO if mono else SANS}" font-weight="{700 if bold else 400}"{outline}>'
-            f'{escape(value)}</text>')
+STYLE = """
+text { font-family: system-ui, sans-serif; font-size: 16px; font-variant-numeric: tabular-nums; fill: #172045 }
+.title { font-weight: 650 }
+.encode { fill: #484fd5 }
+.restore { fill: #008275 }
+.loss { fill: #b14924 }
+.note { fill: #57647c }
+.grid { fill: #dce2ef }
+.bg { fill: #f6f8fd }
+@media (prefers-color-scheme: dark) {
+  text { fill: #f4f6ff }
+  .encode { fill: #a6a4ff }
+  .restore { fill: #55d9c9 }
+  .loss { fill: #ffad7c }
+  .note { fill: #bac5db }
+  .grid { fill: #343e58 }
+  .bg { fill: #13192a }
+}
+"""
 
 
-def rule(x1, y1, x2, y2, color=RULE):
-    return f'<path d="M{x1} {y1}L{x2} {y2}" fill="none" stroke="{color}"/>'
+def label(x, y, text, style="", anchor="start"):
+    return (f'<text x="{x}" y="{y}" class="{style}" text-anchor="{anchor}">'
+            f'{escape(text)}</text>')
 
 
-def block(x, y, width, height, color):
-    return f'<rect x="{x}" y="{y}" width="{width:.2f}" height="{height}" fill="{color}"/>'
+def bar(x, y, width, height, style, radius=0):
+    return (f'<rect x="{x:.2f}" y="{y}" width="{width:.2f}" height="{height}" '
+            f'rx="{radius}" class="{style}"/>')
 
 
-def write(stem, width, height, title, desc, elements):
+def write(stem, height, title, desc, elements):
     svg = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
-        f'viewBox="0 0 {width} {height}" role="img" aria-labelledby="title desc">',
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="960" viewBox="0 0 640 {height}" '
+        'role="img" aria-labelledby="title desc">',
         f'<title id="title">{escape(title)}</title>',
         f'<desc id="desc">{escape(desc)}</desc>',
-        block(0, 0, width, height, PAPER),
+        f'<style>{STYLE}</style>',
+        bar(0, 0, 640, height, "bg", 14),
         *elements,
         '</svg>',
     ]
@@ -62,102 +77,71 @@ def draw_cli():
             counts[category] = counts.get(category, 0) + row["output"]
     changes = sorted((100 * (size / sizes["zstd3-auto"][category] - 1), LABELS[category])
                      for category, size in sizes["high"].items())
-    axis, scale, top, spacing = 535, 16, 136, 26
+    axis, scale = 470, 16
     elements = [
-        label(24, 32, "COLD CLI  /  ARCHIVE SIZE", mono=True, bold=True),
-        rule(0, 46, 768, 46),
-        label(24, 77, "Fulgur High vs. Zstandard 3", size=22, bold=True),
-        label(212, 107, "Smaller", color=ACCENT, mono=True),
-        label(550, 107, "Larger", color=REFERENCE, mono=True),
+        label(20, 32, "Fulgur High vs. Zstandard 3", "title"),
+        label(620, 32, "Archive size", "note", "end"),
+        bar(20, 47, 600, 1, "grid"),
+        bar(axis, 56, 1, 446, "note"),
     ]
-    for tick in (-20, -15, -10, -5, 0, 5):
-        x = axis + tick * scale
-        elements += [
-            rule(x, 116, x, 519, INK if tick == 0 else RULE),
-            label(x, 544, f"{tick:+d}%" if tick else "0%", size=14, anchor="middle", mono=True),
-        ]
     for index, (change, name) in enumerate(changes):
-        y = top + index * spacing
+        y = 69 + index * 30
         end = axis + change * scale
-        color = ACCENT if change < 0 else REFERENCE
-        elements.append(label(24, y + 5, name, size=18))
-        if abs(change) >= 0.05:
-            elements.append(block(round(min(axis, end), 2), y - 6, abs(end - axis), 12, color))
-        value = "0.0%" if abs(change) < 0.05 else f"{change:+.1f}%"
-        elements.append(label(744, y + 5, value, size=17, color=color, anchor="end", mono=True))
-    write("cli", 768, 568, "Archive size by workload",
-          "Percent change for Fulgur High against Zstandard 3 across all 15 development categories. "
-          "Negative percentages mean smaller Fulgur archives.", elements)
+        style = "encode" if change < 0 else "loss"
+        value = f"{change:+.1f}%".replace("-", "−")
+        elements.append(label(20, y + 6, name))
+        if abs(change) < 0.05:
+            style, value = "note", "0.0%"
+        else:
+            elements.append(bar(min(axis, end), y - 6, abs(end - axis), 12, style, 2))
+        elements.append(label(620, y + 6, value, style + " title", "end"))
+    write("cli", 520, "Archive size by workload",
+          "Percent change against Zstandard 3. Negative values mean smaller Fulgur archives.",
+          elements)
 
 
-def draw_device():
-    rows = load("resident")["summary"]["overall"]
+def draw_buffers(host):
+    rows = load("warm-host" if host else "resident")["summary"]["overall"]
+    spacing = 78 if host else 56
     elements = [
-        label(24, 32, "DEVICE BUFFERS  /  ENCODING", mono=True, bold=True),
-        rule(0, 46, 768, 46),
-        label(252, 79, "Input stored", bold=True, size=20),
-        label(252, 101, "Smaller is better", size=15),
-        label(524, 79, "Encode GB/s", bold=True, size=20),
-        label(524, 101, "Faster is better", size=15),
+        bar(20, 21, 14, 14, "encode", 4),
+        label(42, 34, "Encode", "title"),
+        label(620, 34, "Input stored", "title", "end"),
     ]
+    if host:
+        elements += [bar(124, 21, 14, 14, "restore", 4), label(146, 34, "Restore", "title")]
+    elements.append(label(227 if host else 115, 34, "GB/s", "note"))
     for index, (codec, name) in enumerate(CODECS.items()):
         row = rows[codec]
-        y = 141 + index * 43
-        color = ACCENT if index == 0 else REFERENCE
-        elements.append(label(24, y + 5, name, size=18, bold=index == 0))
-        measures = (
-            (252, 0.9, row["archive_fraction"], f'{100 * row["archive_fraction"]:.1f}%'),
-            (524, 6000, row["encode_mb_s"], f'{row["encode_mb_s"] / 1000:.2f}'),
-        )
-        for x, scale, value, display in measures:
-            elements.append(block(x, y - 7, 145, 12, RULE))
-            elements.append(block(x, y - 7, 145 * value / scale, 12, color))
-            elements.append(label(x + 214, y + 5, display, size=17, anchor="end", mono=True))
-    write("device", 768, 300, "Compression on device buffers",
-          "Input fraction stored and encoding throughput for seven samples. "
-          "All inputs and outputs were in GPU memory.", elements)
-
-
-def draw_host():
-    rows = load("warm-host")["summary"]["overall"]
-    left, right, top, bottom = 88, 594, 77, 270
-
-    def point(speed, stored):
-        return left + speed / 5 * (right - left), bottom - (85 - stored) / 25 * (bottom - top)
-
-    elements = [
-        label(24, 32, "REUSED ENCODERS  /  HOST BUFFERS", mono=True, bold=True),
-        rule(0, 46, 768, 46),
-        label(left, 65, "Input stored (%)  ·  smaller ↑", size=16),
-    ]
-    for stored in (60, 65, 70, 75, 80, 85):
-        _, y = point(0, stored)
-        elements += [rule(left, y, right, y),
-                     label(left - 12, y + 6, f"{stored}", mono=True, anchor="end")]
-    for speed in range(6):
-        x, _ = point(speed, 85)
-        elements += [rule(x, top, x, bottom),
-                     label(x, bottom + 23, str(speed), mono=True, anchor="middle")]
-    elements += [
-        rule(left, top, left, bottom, INK),
-        rule(left, bottom, right, bottom, INK),
-        label(right, 323, "Encode (GB/s)  ·  faster →", size=16, anchor="end"),
-    ]
-    for index, (codec, name) in enumerate(CODECS.items()):
-        row = rows[codec]
-        speed = row["encode_mb_s"]["median"] / 1000
-        x, y = point(speed, row["archive_fraction"] * 100)
-        color = ACCENT if index == 0 else REFERENCE
+        y = 50 + index * spacing
+        center = y + spacing // 2
+        speed = row["encode_mb_s"]
+        measures = [(center, speed, "encode")]
+        if host:
+            measures = [(center - 12, speed["median"], "encode"),
+                        (center + 12, row["decode_mb_s"]["median"], "restore")]
         elements += [
-            f'<circle cx="{x:.2f}" cy="{y:.2f}" r="{7 if index == 0 else 5}" fill="{color}"/>',
-            label(round(x + 12, 2), round(y + 6, 2), name, color=color, size=18, bold=index == 0, halo=True),
+            bar(20, y, 600, 1, "grid"),
+            label(20, center + (5 if host else 11), name.removeprefix("nvCOMP "), "title"),
+            label(620, center + 6, f'{100 * row["archive_fraction"]:.1f}%', "title", "end"),
         ]
-    write("host", 768, 343, "Reused encoders on host buffers",
-          "Four codecs on 15 development workloads. Faster encoding is to the right, "
-          "and smaller archives are higher on the plot.", elements)
+        if index:
+            elements.append(label(20, center - (14 if host else 8), "nvCOMP", "note"))
+        if host:
+            elements.append(label(20, center + 24, "CPU restore" if index == 0 else "GPU restore", "note"))
+        for baseline, rate, style in measures:
+            length = rate / 1000 * 49
+            elements += [
+                bar(149, baseline - 7, length, 14, style, 3),
+                label(round(158 + length, 2), baseline + 6, f"{rate / 1000:.2f}", style + " title"),
+            ]
+    location = "host" if host else "device"
+    write(location, 54 + 4 * spacing, f"Throughput on {location} buffers",
+          "Fulgur High compared with nvCOMP LZ4, GDeflate 1 and Zstandard with 256 KiB chunks.",
+          elements)
 
 
 if __name__ == "__main__":
     draw_cli()
-    draw_device()
-    draw_host()
+    draw_buffers(host=True)
+    draw_buffers(host=False)

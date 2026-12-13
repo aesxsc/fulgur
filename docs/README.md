@@ -1,19 +1,40 @@
-# Fulgur documentation
+# Using Fulgur
 
-![Files, tar archives and application buffers enter the CPU or CUDA encoder. Their .fg streams are restored by a portable CPU decoder.](../assets/archive-flow.svg)
+[Install the CLI](install.md) · [Build from source](build.md) ·
+[Link the C SDK](build.md#sdk-quick-start) · [Beta notes](../release/notes/v0.1.0-beta.1.md)
 
-| For | Start here |
-| --- | --- |
-| Installing a binary or SDK | [Installation](install.md) |
-| Compressing, restoring or scripting | [Command reference](usage.md) |
-| Building from source or linking the library | [Build and C SDK](build.md) |
-| Reading or writing the archive format | [Format reference](format.md) |
-| Choosing a backend for a workload | [Performance and reproducibility](performance.md) |
+## What’s inside an archive?
 
-## Source map
+```sh
+fulgur -a --stream-checksum -o photos.tar.fg photos/
+```
 
-- [`cli/`](../cli/) contains the command-line tools and directory archive handling.
-- [`include/`](../include/) contains the public C and CUDA headers.
-- [`src/`](../src/) contains the codecs, backends and stream implementation.
-- [`bench/`](../bench/) contains the benchmark and replay tooling.
-- [`release/`](../release/) contains the package builders and release notes.
+This command packs the directory into a tar stream and compresses it.
+The first eight bytes tell the CLI to expect a directory. The next eight
+tell the decoder to check the entire compressed stream, including the
+order of its records.
+
+![A checked directory archive in byte order. FGAR precedes FGIC and the compressed tar stream. The final XXH3-128 checksum covers FGIC and the compressed stream.](../assets/archive-flow.svg)
+
+Run `fulgur --test photos.tar.fg` to check the archive without extracting it.
+If you’re writing a reader, the [format reference](format.md) describes the
+headers, block layouts and termination rules. A checksum can catch accidental
+damage. It cannot establish who wrote the file.
+
+## Working with files
+
+- [Compress several files at once](usage.md#compress-and-restore-files) or
+  [bundle them into one archive](usage.md#archive-a-directory).
+- [Restore from a pipe](usage.md#streams-and-scripts) and handle partial output.
+- [Choose a preset and backend](usage.md#compression-choices) using
+  [measurements from real workloads](performance.md).
+
+## Embedding the library
+
+Start with the [C round trip](build.md#sdk-quick-start). The
+[portable API](../include/fulgur.h) accepts byte buffers and synchronous
+callbacks. For large streams, [limit the decoded output](build.md#restore-a-stream-with-an-output-limit)
+before committing it to storage. The [CUDA header](../include/fulgur_cuda.h)
+covers applications that already manage device memory.
+
+[Contributing](../CONTRIBUTING.md) · [Security](../SECURITY.md) · [Changelog](../CHANGELOG.md)

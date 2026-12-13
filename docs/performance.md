@@ -1,14 +1,14 @@
 # Performance
 
-Fulgur's CUDA encoder can trade GPU time for smaller archives while keeping
-restoration portable. The trade depends on the data and where it starts.
-A new command, a reused host encoder and a CUDA application with input
-already in device memory have different costs. The comparisons below
-measure those workflows separately.
+How often do you start the encoder? On the same 15 files, High compressed
+at **798 MB/s** in separate processes, **2,475 MB/s** in a single batch
+and **4,622 MB/s** with a warm CUDA encoder and host buffers. The three
+tests change the I/O path as well as the lifetime of the encoder. Choose
+the one closest to your application.
 
-[Cold CLI](#from-the-command-line) · [Warm host buffers](#reused-encoders-on-host-buffers) ·
+[Cold CLI](#from-the-command-line) · [One batch](#one-command-for-many-files) · [Warm host buffers](#reused-encoders-on-host-buffers) ·
 [Device buffers](#data-already-on-the-gpu) · [SDK streams](#bounded-streaming-through-the-cuda-sdk) ·
-[Reproduce](#reproduce-the-comparisons)
+[CPU buffers](#reused-cpu-buffers) · [Reproduce](#reproduce-the-comparisons)
 
 ## From the command line
 
@@ -42,8 +42,8 @@ In development, median time to the first encoded bytes was 3.37 ms
 for Fast, 110.54 ms for High, and 8.07 ms for Zstandard 3. Peak encoder
 RSS was 233, 159, and 287 MiB respectively. High's portable decoder
 peaked at 15.5 MiB, with a median of 3.42 ms to first output. Many short
-files favor avoiding GPU initialization. Auto uses software for
-known-size inputs up to 4 MiB in High and 32 MiB in Fast.
+files favor avoiding GPU initialization. See the
+[current backend cutoffs](usage.md#compression-choices) for named inputs.
 
 [Development trials](../bench/public/beta1-cli.json) ·
 [Holdout trials](../bench/public/beta1-holdout.json)
