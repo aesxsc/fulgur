@@ -124,7 +124,8 @@ def main():
     for codec, rows in data.items():
         if set(rows) != set(files):
             raise SystemExit(f"mismatched corpus for {codec}")
-    families = [("zstd3-auto", "zstd3-t32"), ("lzma2-on", "lzma2-32")]
+    families = [("zstd3-auto", "zstd3-t32"), ("lzma2-on", "lzma2-32"),
+                ("lz4-1-auto",), ("lz4-9-auto",)]
     primary = [max(variants, key=lambda c: measure(data[c].values())[1])
                for variants in families if all(codec in data for codec in variants)]
     if not primary:

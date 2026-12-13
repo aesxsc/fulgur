@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="768" height="568" viewBox="0 0 768 568" role="img" aria-labelledby="title desc">
+<title id="title">Archive size by workload</title>
+<desc id="desc">Percent change for Fulgur High against Zstandard 3 across all 15 development categories. Negative percentages mean smaller Fulgur archives.</desc>
+<rect x="0" y="0" width="768.00" height="568" fill="#f5efe0"/>
+<text x="24" y="32" font-size="16" fill="#24211d" text-anchor="start" font-family="ui-monospace, monospace" font-weight="700">COLD CLI  /  ARCHIVE SIZE</text>
+<path d="M0 46L768 46" fill="none" stroke="#c7beab"/>
+<text x="24" y="77" font-size="22" fill="#24211d" text-anchor="start" font-family="system-ui, sans-serif" font-weight="700">Fulgur High vs. Zstandard 3</text>
+<text x="212" y="107" font-size="16" fill="#a93822" text-anchor="start" font-family="ui-monospace, monospace" font-weight="400">Smaller</text>
+<text x="550" y="107" font-size="16" fill="#505c69" text-anchor="start" font-family="ui-monospace, monospace" font-weight="400">Larger</text>
+<path d="M215 116L215 519" fill="none" stroke="#c7beab"/>
+<text x="215" y="544" font-size="14" fill="#24211d" text-anchor="middle" font-family="ui-monospace, monospace" font-weight="400">-20%</text>
+<path d="M295 116L295 519" fill="none" stroke="#c7beab"/>
+<text x="295" y="544" font-size="14" fill="#24211d" text-anchor="middle" font-family="ui-monospace, monospace" font-weight="400">-15%</text>
+<path d="M375 116L375 519" fill="none" stroke="#c7beab"/>
+<text x="375" y="544" font-size="14" fill="#24211d" text-anchor="middle" font-family="ui-monospace, monospace" font-weight="400">-10%</text>
+<path d="M455 116L455 519" fill="none" stroke="#c7beab"/>
+<text x="455" y="544" font-size="14" fill="#24211d" text-anchor="middle" font-family="ui-monospace, monospace" font-weight="400">-5%</text>
+<path d="M535 116L535 519" fill="none" stroke="#24211d"/>
+<text x="535" y="544" font-size="14" fill="#24211d" text-anchor="middle" font-family="ui-monospace, monospace" font-weight="400">0%</text>
+<path d="M615 116L615 519" fill="none" stroke="#c7beab"/>
+<text x="615" y="544" font-size="14" fill="#24211d" text-anchor="middle" font-family="ui-monospace, monospace" font-weight="400">+5%</text>
+<text x="24" y="141" font-size="18" fill="#24211d" text-anchor="start" font-family="system-ui, sans-serif" font-weight="400">SQLite</text>
+<rect x="224.56" y="130" width="310.44" height="12" fill="#a93822"/>
+<text x="744" y="141" font-size="17" fill="#a93822" text-anchor="end" font-family="ui-monospace, monospace" font-weight="400">-19.4%</text>
+<text x="24" y="167" font-size="18" fill="#24211d" text-anchor="start" font-family="system-ui, sans-serif" font-weight="400">SDR</text>
+<rect x="250.47" y="156" width="284.53" height="12" fill="#a93822"/>
+<text x="744" y="167" font-size="17" fill="#a93822" text-anchor="end" font-family="ui-monospace, monospace" font-weight="400">-17.8%</text>
+<text x="24" y="193" font-size="18" fill="#24211d" text-anchor="start" font-family="system-ui, sans-serif" font-weight="400">Genome</text>
+<rect x="345.12" y="182" width="189.88" height="12" fill="#a93822"/>
+<text x="744" y="193" font-size="17" fill="#a93822" text-anchor="end" font-family="ui-monospace, monospace" font-weight="400">-11.9%</text>
+<text x="24" y="219" font-size="18" fill="#24211d" text-anchor="start" font-family="system-ui, sans-serif" font-weight="400">Web</text>
+<rect x="477.24" y="208" width="57.76" height="12" fill="#a93822"/>
+<text x="744" y="219" font-size="17" fill="#a93822" text-anchor="end" font-family="ui-monospace, monospace" font-weight="400">-3.6%</text>
+<text x="24" y="245" font-size="18" fill="#24211d" text-anchor="start" font-family="system-ui, sans-serif" font-weight="400">Camera RAW</text>
+<rect x="527.44" y="234" width="7.56" height="12" fill="#a93822"/>
+<text x="744" y="245" font-size="17" fill="#a93822" text-anchor="end" font-family="ui-monospace, monospace" font-weight="400">-0.5%</text>
+<text x="24" y="271" font-size="18" fill="#24211d" text-anchor="start" font-family="system-ui, sans-serif" font-weight="400">PDF</text>
+<rect x="531.47" y="260" width="3.53" height="12" fill="#a93822"/>
+<text x="744" y="271" font-size="17" fill="#a93822" text-anchor="end" font-family="ui-monospace, monospace" font-weight="400">-0.2%</text>
+<text x="24" y="297" font-size="18" fill="#24211d" text-anchor="start" font-family="system-ui, sans-serif" font-weight="400">Debug symbols</text>
+<rect x="531.63" y="286" width="3.37" height="12" fill="#a93822"/>
+<text x="744" y="297" font-size="17" fill="#a93822" text-anchor="end" font-family="ui-monospace, monospace" font-weight="400">-0.2%</text>
+<text x="24" y="323" font-size="18" fill="#24211d" text-anchor="start" font-family="system-ui, sans-serif" font-weight="400">Disk image</text>
+<rect x="532.12" y="312" width="2.88" height="12" fill="#a93822"/>
+<text x="744" y="323" font-size="17" fill="#a93822" text-anchor="end" font-family="ui-monospace, monospace" font-weight="400">-0.2%</text>
+<text x="24" y="349" font-size="18" fill="#24211d" text-anchor="start" font-family="system-ui, sans-serif" font-weight="400">Analytics</text>
+<rect x="532.54" y="338" width="2.46" height="12" fill="#a93822"/>
+<text x="744" y="349" font-size="17" fill="#a93822" text-anchor="end" font-family="ui-monospace, monospace" font-weight="400">-0.2%</text>
+<text x="24" y="375" font-size="18" fill="#24211d" text-anchor="start" font-family="system-ui, sans-serif" font-weight="400">Geospatial</text>
+<rect x="534.0" y="364" width="1.00" height="12" fill="#a93822"/>
+<text x="744" y="375" font-size="17" fill="#a93822" text-anchor="end" font-family="ui-monospace, monospace" font-weight="400">-0.1%</text>
+<text x="24" y="401" font-size="18" fill="#24211d" text-anchor="start" font-family="system-ui, sans-serif" font-weight="400">Small files</text>
+<text x="744" y="401" font-size="17" fill="#505c69" text-anchor="end" font-family="ui-monospace, monospace" font-weight="400">0.0%</text>
+<text x="24" y="427" font-size="18" fill="#24211d" text-anchor="start" font-family="system-ui, sans-serif" font-weight="400">Office</text>
+<rect x="535" y="416" width="10.54" height="12" fill="#505c69"/>
+<text x="744" y="427" font-size="17" fill="#505c69" text-anchor="end" font-family="ui-monospace, monospace" font-weight="400">+0.7%</text>
+<text x="24" y="453" font-size="18" fill="#24211d" text-anchor="start" font-family="system-ui, sans-serif" font-weight="400">Game assets</text>
+<rect x="535" y="442" width="39.33" height="12" fill="#505c69"/>
+<text x="744" y="453" font-size="17" fill="#505c69" text-anchor="end" font-family="ui-monospace, monospace" font-weight="400">+2.5%</text>
+<text x="24" y="479" font-size="18" fill="#24211d" text-anchor="start" font-family="system-ui, sans-serif" font-weight="400">Font</text>
+<rect x="535" y="468" width="54.04" height="12" fill="#505c69"/>
+<text x="744" y="479" font-size="17" fill="#505c69" text-anchor="end" font-family="ui-monospace, monospace" font-weight="400">+3.4%</text>
+<text x="24" y="505" font-size="18" fill="#24211d" text-anchor="start" font-family="system-ui, sans-serif" font-weight="400">Packet capture</text>
+<rect x="535" y="494" width="62.43" height="12" fill="#505c69"/>
+<text x="744" y="505" font-size="17" fill="#505c69" text-anchor="end" font-family="ui-monospace, monospace" font-weight="400">+3.9%</text>
+</svg>

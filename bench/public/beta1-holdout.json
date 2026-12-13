@@ -1,0 +1,1921 @@
+{
+  "configurations": {
+    "high": {
+      "executable": "fulgur",
+      "flags": [
+        "-q",
+        "-l",
+        "high",
+        "--backend",
+        "auto",
+        "--stream-checksum"
+      ],
+      "sha256": "23cc0ea6259a319ee09998378874ea0ebd3d7b585bdb099cb4e836d6ba4d6ec9",
+      "decoder": {
+        "executable": "fulgur",
+        "flags": [
+          "-q",
+          "-d",
+          "-c"
+        ],
+        "sha256": "35f96084eec2355f766e3211fc716496a7ee770eda02d8063612e1d2e5af5b10"
+      }
+    },
+    "zstd3-auto": {
+      "executable": "zstd",
+      "flags": [
+        "-q",
+        "-3",
+        "--check",
+        "-T0"
+      ],
+      "sha256": "14c355711bc37df0fa78d850f1e4bca60abb326fe79fa454394413360de1f88e"
+    },
+    "zstd3-t32": {
+      "executable": "zstd",
+      "flags": [
+        "-q",
+        "-3",
+        "--check",
+        "-T32"
+      ],
+      "sha256": "14c355711bc37df0fa78d850f1e4bca60abb326fe79fa454394413360de1f88e"
+    }
+  },
+  "manifest_sha256": "f1817db15e4b0c1bd494e292fe594fb0266ff0baa6086dcd4bf662c6b4c39989",
+  "repeats": 3,
+  "corpus": "real-general-v1-holdout",
+  "pipe_diagnostics": "GNU Time child peak RSS",
+  "gnu_time_sha256": "ccc576561484fe2c3f83bbceabfeba78408e59ac9c9a8161ad2a017b1037663d",
+  "decode_boundary": "pipe-to-pipe-with-verification",
+  "encode_boundary": "file-to-pipe",
+  "memory_limit_mib": 1536,
+  "scratch_file_bytes_written": 0,
+  "files": [
+    {
+      "codec": "high",
+      "file": "ubuntu-24.04-minimal-20261203-amd64.img",
+      "category": "disk_image",
+      "input": 244645888,
+      "output": 230822004,
+      "compress_s": 0.36176606099979836,
+      "decompress_s": 0.16936132399996495
+    },
+    {
+      "codec": "high",
+      "file": "blender-4.5.3-linux-x64",
+      "category": "executables",
+      "input": 163554136,
+      "output": 60129542,
+      "compress_s": 0.25570871499985515,
+      "decompress_s": 0.5047981110005821
+    },
+    {
+      "codec": "high",
+      "file": "supertuxkart-1.4-src.tar",
+      "category": "game_assets",
+      "input": 801187840,
+      "output": 673592178,
+      "compress_s": 0.7006786849997297,
+      "decompress_s": 1.040242632000627
+    },
+    {
+      "codec": "high",
+      "file": "powershell-7.5.0-winx64-pe.tar",
+      "category": "executables",
+      "input": 228311040,
+      "output": 95149326,
+      "compress_s": 0.29248207900036505,
+      "decompress_s": 0.7553817079997316
+    },
+    {
+      "codec": "high",
+      "file": "stanford-dragon-recon.tar",
+      "category": "mesh",
+      "input": 43202560,
+      "output": 9927400,
+      "compress_s": 0.21208631400077138,
+      "decompress_s": 0.14131655099936324
+    },
+    {
+      "codec": "high",
+      "file": "v16-beacon-nbiot-20251231.sigmf-data",
+      "category": "sdr",
+      "input": 438824272,
+      "output": 180855528,
+      "compress_s": 0.34271228699981293,
+      "decompress_s": 1.1841689900002166
+    },
+    {
+      "codec": "high",
+      "file": "irs-soi-p1304-2022.pdf",
+      "category": "pdf",
+      "input": 13417954,
+      "output": 11518691,
+      "compress_s": 0.2054303169998093,
+      "decompress_s": 0.023509598999680748
+    },
+    {
+      "codec": "high",
+      "file": "world-bank-wdi-20241216.xlsx",
+      "category": "office",
+      "input": 78580224,
+      "output": 78591180,
+      "compress_s": 0.23764983800083428,
+      "decompress_s": 0.04812768400006462
+    },
+    {
+      "codec": "high",
+      "file": "powershell-7.5.0-win-support.tar",
+      "category": "small_files",
+      "input": 256000,
+      "output": 62327,
+      "compress_s": 0.00651102899973921,
+      "decompress_s": 0.003934470999411133
+    },
+    {
+      "codec": "zstd3-auto",
+      "file": "ubuntu-24.04-minimal-20261203-amd64.img",
+      "category": "disk_image",
+      "input": 244645888,
+      "output": 231307416,
+      "compress_s": 0.1837705550001374,
+      "decompress_s": 0.07980488199973479
+    },
+    {
+      "codec": "zstd3-auto",
+      "file": "blender-4.5.3-linux-x64",
+      "category": "executables",
+      "input": 163554136,
+      "output": 59634381,
+      "compress_s": 0.10922249800023565,
+      "decompress_s": 0.1351818469997852
+    },
+    {
+      "codec": "zstd3-auto",
+      "file": "supertuxkart-1.4-src.tar",
+      "category": "game_assets",
+      "input": 801187840,
+      "output": 672694237,
+      "compress_s": 0.5543923569998697,
+      "decompress_s": 0.30966263600021193
+    },
+    {
+      "codec": "zstd3-auto",
+      "file": "powershell-7.5.0-winx64-pe.tar",
+      "category": "executables",
+      "input": 228311040,
+      "output": 93861624,
+      "compress_s": 0.1679787809998743,
+      "decompress_s": 0.18840348800040374
+    },
+    {
+      "codec": "zstd3-auto",
+      "file": "stanford-dragon-recon.tar",
+      "category": "mesh",
+      "input": 43202560,
+      "output": 12666063,
+      "compress_s": 0.05847094599994307,
+      "decompress_s": 0.04182179199960956
+    },
+    {
+      "codec": "zstd3-auto",
+      "file": "v16-beacon-nbiot-20251231.sigmf-data",
+      "category": "sdr",
+      "input": 438824272,
+      "output": 205567667,
+      "compress_s": 0.30896985499975926,
+      "decompress_s": 0.4783111490005467
+    },
+    {
+      "codec": "zstd3-auto",
+      "file": "irs-soi-p1304-2022.pdf",
+      "category": "pdf",
+      "input": 13417954,
+      "output": 11570340,
+      "compress_s": 0.022765048000110255,
+      "decompress_s": 0.008448476000012306
+    },
+    {
+      "codec": "zstd3-auto",
+      "file": "world-bank-wdi-20241216.xlsx",
+      "category": "office",
+      "input": 78580224,
+      "output": 78582038,
+      "compress_s": 0.06466342000021541,
+      "decompress_s": 0.029326806999961264
+    },
+    {
+      "codec": "zstd3-auto",
+      "file": "powershell-7.5.0-win-support.tar",
+      "category": "small_files",
+      "input": 256000,
+      "output": 64263,
+      "compress_s": 0.0032237000000350235,
+      "decompress_s": 0.0023568510000586684
+    },
+    {
+      "codec": "zstd3-t32",
+      "file": "ubuntu-24.04-minimal-20261203-amd64.img",
+      "category": "disk_image",
+      "input": 244645888,
+      "output": 231307416,
+      "compress_s": 0.19067625000025146,
+      "decompress_s": 0.0846643419999964
+    },
+    {
+      "codec": "zstd3-t32",
+      "file": "blender-4.5.3-linux-x64",
+      "category": "executables",
+      "input": 163554136,
+      "output": 59634381,
+      "compress_s": 0.11287506299959205,
+      "decompress_s": 0.1329846940002426
+    },
+    {
+      "codec": "zstd3-t32",
+      "file": "supertuxkart-1.4-src.tar",
+      "category": "game_assets",
+      "input": 801187840,
+      "output": 672694237,
+      "compress_s": 0.5614582590005739,
+      "decompress_s": 0.3088439869998183
+    },
+    {
+      "codec": "zstd3-t32",
+      "file": "powershell-7.5.0-winx64-pe.tar",
+      "category": "executables",
+      "input": 228311040,
+      "output": 93861624,
+      "compress_s": 0.16188016600017363,
+      "decompress_s": 0.19349327400050242
+    },
+    {
+      "codec": "zstd3-t32",
+      "file": "stanford-dragon-recon.tar",
+      "category": "mesh",
+      "input": 43202560,
+      "output": 12666063,
+      "compress_s": 0.058717203000014706,
+      "decompress_s": 0.042619872000159376
+    },
+    {
+      "codec": "zstd3-t32",
+      "file": "v16-beacon-nbiot-20251231.sigmf-data",
+      "category": "sdr",
+      "input": 438824272,
+      "output": 205567667,
+      "compress_s": 0.3072507859997131,
+      "decompress_s": 0.4768835559998479
+    },
+    {
+      "codec": "zstd3-t32",
+      "file": "irs-soi-p1304-2022.pdf",
+      "category": "pdf",
+      "input": 13417954,
+      "output": 11570340,
+      "compress_s": 0.022495862000141642,
+      "decompress_s": 0.00827405700010786
+    },
+    {
+      "codec": "zstd3-t32",
+      "file": "world-bank-wdi-20241216.xlsx",
+      "category": "office",
+      "input": 78580224,
+      "output": 78582038,
+      "compress_s": 0.06484733700017387,
+      "decompress_s": 0.02938274600001023
+    },
+    {
+      "codec": "zstd3-t32",
+      "file": "powershell-7.5.0-win-support.tar",
+      "category": "small_files",
+      "input": 256000,
+      "output": 64263,
+      "compress_s": 0.0029270640006870963,
+      "decompress_s": 0.0024588799997218302
+    }
+  ],
+  "trials": [
+    {
+      "file": "ubuntu-24.04-minimal-20261203-amd64.img",
+      "category": "disk_image",
+      "codec": "high",
+      "input": 244645888,
+      "output": 230822004,
+      "compress_s": 0.4079186900003151,
+      "decompress_s": 0.16936132399996495,
+      "settings": null,
+      "repeat": 0,
+      "encode_diagnostics": {
+        "first_output_s": 0.15581890100020246,
+        "peak_host_bytes": 166825984
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0032918900001277507,
+        "peak_host_bytes": 16080896
+      },
+      "archive_sha256": "df650102b27debc9b309aacc0246e92ad6e35d4a644449ffc92690823e97728e"
+    },
+    {
+      "file": "ubuntu-24.04-minimal-20261203-amd64.img",
+      "category": "disk_image",
+      "codec": "zstd3-auto",
+      "input": 244645888,
+      "output": 231307416,
+      "compress_s": 0.1837705550001374,
+      "decompress_s": 0.08611939399997937,
+      "settings": null,
+      "repeat": 0,
+      "encode_diagnostics": {
+        "first_output_s": 0.007229670000015176,
+        "peak_host_bytes": 192299008
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0026164169998992293,
+        "peak_host_bytes": 7544832
+      },
+      "archive_sha256": "fa53712ed5d012d04054b35e1c2269061e362a844089e8c45babf09e5bcc8b5f"
+    },
+    {
+      "file": "ubuntu-24.04-minimal-20261203-amd64.img",
+      "category": "disk_image",
+      "codec": "zstd3-t32",
+      "input": 244645888,
+      "output": 231307416,
+      "compress_s": 0.19067625000025146,
+      "decompress_s": 0.07741934199975731,
+      "settings": null,
+      "repeat": 0,
+      "encode_diagnostics": {
+        "first_output_s": 0.006781996999961848,
+        "peak_host_bytes": 279912448
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.002146534000075917,
+        "peak_host_bytes": 7573504
+      },
+      "archive_sha256": "fa53712ed5d012d04054b35e1c2269061e362a844089e8c45babf09e5bcc8b5f"
+    },
+    {
+      "file": "blender-4.5.3-linux-x64",
+      "category": "executables",
+      "codec": "zstd3-auto",
+      "input": 163554136,
+      "output": 59634381,
+      "compress_s": 0.12089309400016646,
+      "decompress_s": 0.1351818469997852,
+      "settings": null,
+      "repeat": 0,
+      "encode_diagnostics": {
+        "first_output_s": 0.007505068000227766,
+        "peak_host_bytes": 217567232
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.002339770999697066,
+        "peak_host_bytes": 7569408
+      },
+      "archive_sha256": "4012fdb61bc457261b55160c96c92d8fafa89b6ab4daa162dc4758f634e5bd3e"
+    },
+    {
+      "file": "blender-4.5.3-linux-x64",
+      "category": "executables",
+      "codec": "zstd3-t32",
+      "input": 163554136,
+      "output": 59634381,
+      "compress_s": 0.10829457899990302,
+      "decompress_s": 0.12685566999971343,
+      "settings": null,
+      "repeat": 0,
+      "encode_diagnostics": {
+        "first_output_s": 0.0075587259998428635,
+        "peak_host_bytes": 234201088
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.002240612999685254,
+        "peak_host_bytes": 6991872
+      },
+      "archive_sha256": "4012fdb61bc457261b55160c96c92d8fafa89b6ab4daa162dc4758f634e5bd3e"
+    },
+    {
+      "file": "blender-4.5.3-linux-x64",
+      "category": "executables",
+      "codec": "high",
+      "input": 163554136,
+      "output": 60129542,
+      "compress_s": 0.2645762150000337,
+      "decompress_s": 0.499589835000279,
+      "settings": null,
+      "repeat": 0,
+      "encode_diagnostics": {
+        "first_output_s": 0.12310302600008072,
+        "peak_host_bytes": 166588416
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0034286780000911676,
+        "peak_host_bytes": 16003072
+      },
+      "archive_sha256": "a0534f175a44f44c32d46c722e22243284681144166f6cf4a056ef51d3ba423e"
+    },
+    {
+      "file": "supertuxkart-1.4-src.tar",
+      "category": "game_assets",
+      "codec": "zstd3-t32",
+      "input": 801187840,
+      "output": 672694237,
+      "compress_s": 0.5576092270002846,
+      "decompress_s": 0.3088439869998183,
+      "settings": null,
+      "repeat": 0,
+      "encode_diagnostics": {
+        "first_output_s": 0.008211458000005223,
+        "peak_host_bytes": 405327872
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0023480909999307187,
+        "peak_host_bytes": 7766016
+      },
+      "archive_sha256": "2af5ce18f335b66217f07ed26322d0e6965f5147a1fb0938fdef9bc992a27fbf"
+    },
+    {
+      "file": "supertuxkart-1.4-src.tar",
+      "category": "game_assets",
+      "codec": "high",
+      "input": 801187840,
+      "output": 673592178,
+      "compress_s": 0.7039845249996688,
+      "decompress_s": 1.055648870999903,
+      "settings": null,
+      "repeat": 0,
+      "encode_diagnostics": {
+        "first_output_s": 0.13364506600009918,
+        "peak_host_bytes": 165056512
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.003655644999980723,
+        "peak_host_bytes": 15822848
+      },
+      "archive_sha256": "62ef764b42f4da7d6e91fb3beaac026e7fd5be7e4e145170ad966a179e765999"
+    },
+    {
+      "file": "supertuxkart-1.4-src.tar",
+      "category": "game_assets",
+      "codec": "zstd3-auto",
+      "input": 801187840,
+      "output": 672694237,
+      "compress_s": 0.5543923569998697,
+      "decompress_s": 0.3171854130000611,
+      "settings": null,
+      "repeat": 0,
+      "encode_diagnostics": {
+        "first_output_s": 0.008275127999695542,
+        "peak_host_bytes": 279592960
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0023946209998939594,
+        "peak_host_bytes": 7712768
+      },
+      "archive_sha256": "2af5ce18f335b66217f07ed26322d0e6965f5147a1fb0938fdef9bc992a27fbf"
+    },
+    {
+      "file": "powershell-7.5.0-winx64-pe.tar",
+      "category": "executables",
+      "codec": "high",
+      "input": 228311040,
+      "output": 95149326,
+      "compress_s": 0.29248207900036505,
+      "decompress_s": 0.7580251559998032,
+      "settings": null,
+      "repeat": 0,
+      "encode_diagnostics": {
+        "first_output_s": 0.13053374400033135,
+        "peak_host_bytes": 166211584
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0035089469997728884,
+        "peak_host_bytes": 15491072
+      },
+      "archive_sha256": "ac9d31528a1994830bc20c2bdd54f06318d4f56ea64f490f95bf355fef600925"
+    },
+    {
+      "file": "powershell-7.5.0-winx64-pe.tar",
+      "category": "executables",
+      "codec": "zstd3-auto",
+      "input": 228311040,
+      "output": 93861624,
+      "compress_s": 0.16876515100011602,
+      "decompress_s": 0.18689577599980112,
+      "settings": null,
+      "repeat": 0,
+      "encode_diagnostics": {
+        "first_output_s": 0.008673062000070786,
+        "peak_host_bytes": 235827200
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0021163739997973607,
+        "peak_host_bytes": 7483392
+      },
+      "archive_sha256": "2ae008874d4a38e94b33d86747a7515c55949b0555d5a29c0ed20d72a13221ca"
+    },
+    {
+      "file": "powershell-7.5.0-winx64-pe.tar",
+      "category": "executables",
+      "codec": "zstd3-t32",
+      "input": 228311040,
+      "output": 93861624,
+      "compress_s": 0.16188016600017363,
+      "decompress_s": 0.19074249799996323,
+      "settings": null,
+      "repeat": 0,
+      "encode_diagnostics": {
+        "first_output_s": 0.00883220000014262,
+        "peak_host_bytes": 297426944
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0022610020000684017,
+        "peak_host_bytes": 7233536
+      },
+      "archive_sha256": "2ae008874d4a38e94b33d86747a7515c55949b0555d5a29c0ed20d72a13221ca"
+    },
+    {
+      "file": "stanford-dragon-recon.tar",
+      "category": "mesh",
+      "codec": "zstd3-auto",
+      "input": 43202560,
+      "output": 12666063,
+      "compress_s": 0.05857857499995589,
+      "decompress_s": 0.04398682600003667,
+      "settings": null,
+      "repeat": 0,
+      "encode_diagnostics": {
+        "first_output_s": 0.007874663000166038,
+        "peak_host_bytes": 70766592
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.002280762000282266,
+        "peak_host_bytes": 7036928
+      },
+      "archive_sha256": "1f5c1c2ebff0355fe7b0fe8d7eab800e6bc79f4fc2fa3513028d05c471578403"
+    },
+    {
+      "file": "stanford-dragon-recon.tar",
+      "category": "mesh",
+      "codec": "zstd3-t32",
+      "input": 43202560,
+      "output": 12666063,
+      "compress_s": 0.058717203000014706,
+      "decompress_s": 0.042619872000159376,
+      "settings": null,
+      "repeat": 0,
+      "encode_diagnostics": {
+        "first_output_s": 0.007742484000118566,
+        "peak_host_bytes": 77045760
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.002188402999763639,
+        "peak_host_bytes": 7319552
+      },
+      "archive_sha256": "1f5c1c2ebff0355fe7b0fe8d7eab800e6bc79f4fc2fa3513028d05c471578403"
+    },
+    {
+      "file": "stanford-dragon-recon.tar",
+      "category": "mesh",
+      "codec": "high",
+      "input": 43202560,
+      "output": 9927400,
+      "compress_s": 0.21314951100021062,
+      "decompress_s": 0.1415410080003312,
+      "settings": null,
+      "repeat": 0,
+      "encode_diagnostics": {
+        "first_output_s": 0.12057437700013907,
+        "peak_host_bytes": 164544512
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0034023480002360884,
+        "peak_host_bytes": 15613952
+      },
+      "archive_sha256": "29dee3fc4dc403173a9f6e6fd5556ff7a27b39d08d819550d20162286ab94abf"
+    },
+    {
+      "file": "v16-beacon-nbiot-20251231.sigmf-data",
+      "category": "sdr",
+      "codec": "zstd3-t32",
+      "input": 438824272,
+      "output": 205567667,
+      "compress_s": 0.3072507859997131,
+      "decompress_s": 0.4768835559998479,
+      "settings": null,
+      "repeat": 0,
+      "encode_diagnostics": {
+        "first_output_s": 0.009432082999865088,
+        "peak_host_bytes": 412344320
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0021435939997900277,
+        "peak_host_bytes": 6696960
+      },
+      "archive_sha256": "0f7f2fa5b3e7fbefbec54598e86db12516c5979be6ae4757adf50f2fc5a8fe5c"
+    },
+    {
+      "file": "v16-beacon-nbiot-20251231.sigmf-data",
+      "category": "sdr",
+      "codec": "high",
+      "input": 438824272,
+      "output": 180855528,
+      "compress_s": 0.3323365050000575,
+      "decompress_s": 1.1968231029995877,
+      "settings": null,
+      "repeat": 0,
+      "encode_diagnostics": {
+        "first_output_s": 0.11260632500034262,
+        "peak_host_bytes": 165961728
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.004105768999579595,
+        "peak_host_bytes": 9551872
+      },
+      "archive_sha256": "07e45411e718bfec3478da43d6b2dcb95638f70933fce309076992f15b167d37"
+    },
+    {
+      "file": "v16-beacon-nbiot-20251231.sigmf-data",
+      "category": "sdr",
+      "codec": "zstd3-auto",
+      "input": 438824272,
+      "output": 205567667,
+      "compress_s": 0.30896985499975926,
+      "decompress_s": 0.4841648960000384,
+      "settings": null,
+      "repeat": 0,
+      "encode_diagnostics": {
+        "first_output_s": 0.009914317000038864,
+        "peak_host_bytes": 265904128
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.002363060999869049,
+        "peak_host_bytes": 6955008
+      },
+      "archive_sha256": "0f7f2fa5b3e7fbefbec54598e86db12516c5979be6ae4757adf50f2fc5a8fe5c"
+    },
+    {
+      "file": "irs-soi-p1304-2022.pdf",
+      "category": "pdf",
+      "codec": "high",
+      "input": 13417954,
+      "output": 11518691,
+      "compress_s": 0.19962692900026013,
+      "decompress_s": 0.023509598999680748,
+      "settings": null,
+      "repeat": 0,
+      "encode_diagnostics": {
+        "first_output_s": 0.12842351000017516,
+        "peak_host_bytes": 155537408
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.003377677999651496,
+        "peak_host_bytes": 15384576
+      },
+      "archive_sha256": "5cb4741a68559ecaf4f9c999bd521a0a2d5b24eedc4a6919312b08937a6734b1"
+    },
+    {
+      "file": "irs-soi-p1304-2022.pdf",
+      "category": "pdf",
+      "codec": "zstd3-auto",
+      "input": 13417954,
+      "output": 11570340,
+      "compress_s": 0.022765048000110255,
+      "decompress_s": 0.008484725000016624,
+      "settings": null,
+      "repeat": 0,
+      "encode_diagnostics": {
+        "first_output_s": 0.0069933030003994645,
+        "peak_host_bytes": 33681408
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.002021164999860048,
+        "peak_host_bytes": 7815168
+      },
+      "archive_sha256": "139623c994317e561780854f27450bba64bc50ba416ecf8b28cb556aa566c3be"
+    },
+    {
+      "file": "irs-soi-p1304-2022.pdf",
+      "category": "pdf",
+      "codec": "zstd3-t32",
+      "input": 13417954,
+      "output": 11570340,
+      "compress_s": 0.022495862000141642,
+      "decompress_s": 0.00827405700010786,
+      "settings": null,
+      "repeat": 0,
+      "encode_diagnostics": {
+        "first_output_s": 0.00667703800036179,
+        "peak_host_bytes": 34652160
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0018482169998605968,
+        "peak_host_bytes": 7766016
+      },
+      "archive_sha256": "139623c994317e561780854f27450bba64bc50ba416ecf8b28cb556aa566c3be"
+    },
+    {
+      "file": "world-bank-wdi-20241216.xlsx",
+      "category": "office",
+      "codec": "zstd3-auto",
+      "input": 78580224,
+      "output": 78582038,
+      "compress_s": 0.06147889899966685,
+      "decompress_s": 0.026530711999839696,
+      "settings": null,
+      "repeat": 0,
+      "encode_diagnostics": {
+        "first_output_s": 0.006801985999572935,
+        "peak_host_bytes": 101568512
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0021527639996747894,
+        "peak_host_bytes": 7024640
+      },
+      "archive_sha256": "8b7f2247af8e123c1706e737c152a417d6934e9702272521b9186ce9e5e7e449"
+    },
+    {
+      "file": "world-bank-wdi-20241216.xlsx",
+      "category": "office",
+      "codec": "zstd3-t32",
+      "input": 78580224,
+      "output": 78582038,
+      "compress_s": 0.06484733700017387,
+      "decompress_s": 0.02612700700001369,
+      "settings": null,
+      "repeat": 0,
+      "encode_diagnostics": {
+        "first_output_s": 0.006799025999953301,
+        "peak_host_bytes": 105525248
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0019512459998622944,
+        "peak_host_bytes": 7753728
+      },
+      "archive_sha256": "8b7f2247af8e123c1706e737c152a417d6934e9702272521b9186ce9e5e7e449"
+    },
+    {
+      "file": "world-bank-wdi-20241216.xlsx",
+      "category": "office",
+      "codec": "high",
+      "input": 78580224,
+      "output": 78591180,
+      "compress_s": 0.23627843499980372,
+      "decompress_s": 0.047180806000142184,
+      "settings": null,
+      "repeat": 0,
+      "encode_diagnostics": {
+        "first_output_s": 0.11263329599978533,
+        "peak_host_bytes": 163958784
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0032334100001207844,
+        "peak_host_bytes": 9551872
+      },
+      "archive_sha256": "fca3af34d9e467b3d55222c6de9d5235bb280d0a717d1d2d5e3cebf605910644"
+    },
+    {
+      "file": "powershell-7.5.0-win-support.tar",
+      "category": "small_files",
+      "codec": "zstd3-t32",
+      "input": 256000,
+      "output": 64263,
+      "compress_s": 0.003090581999913411,
+      "decompress_s": 0.0025350680002702575,
+      "settings": null,
+      "repeat": 0,
+      "encode_diagnostics": {
+        "first_output_s": 0.0023707210002612555,
+        "peak_host_bytes": 3543040
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0018428270000185876,
+        "peak_host_bytes": 3608576
+      },
+      "archive_sha256": "430ad0c42e5cab0e701f5a105c153745814f9f603df54660e1da90e3003eee0f"
+    },
+    {
+      "file": "powershell-7.5.0-win-support.tar",
+      "category": "small_files",
+      "codec": "high",
+      "input": 256000,
+      "output": 62327,
+      "compress_s": 0.006405539999832399,
+      "decompress_s": 0.004361966000033135,
+      "settings": null,
+      "repeat": 0,
+      "encode_diagnostics": {
+        "first_output_s": 0.002771744999790826,
+        "peak_host_bytes": 11726848
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.003648854999937612,
+        "peak_host_bytes": 9355264
+      },
+      "archive_sha256": "18fb1ef6396280e9e38eb930c494948570a81fe2577ea2b6fd01d006252dce67"
+    },
+    {
+      "file": "powershell-7.5.0-win-support.tar",
+      "category": "small_files",
+      "codec": "zstd3-auto",
+      "input": 256000,
+      "output": 64263,
+      "compress_s": 0.0032237000000350235,
+      "decompress_s": 0.0023568510000586684,
+      "settings": null,
+      "repeat": 0,
+      "encode_diagnostics": {
+        "first_output_s": 0.0025682780001261563,
+        "peak_host_bytes": 3891200
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0018085480000991083,
+        "peak_host_bytes": 3047424
+      },
+      "archive_sha256": "430ad0c42e5cab0e701f5a105c153745814f9f603df54660e1da90e3003eee0f"
+    },
+    {
+      "file": "ubuntu-24.04-minimal-20261203-amd64.img",
+      "category": "disk_image",
+      "codec": "zstd3-auto",
+      "input": 244645888,
+      "output": 231307416,
+      "compress_s": 0.18230754399974103,
+      "decompress_s": 0.07881179500009239,
+      "settings": null,
+      "repeat": 1,
+      "encode_diagnostics": {
+        "first_output_s": 0.006307361999915884,
+        "peak_host_bytes": 192475136
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.002287852000335988,
+        "peak_host_bytes": 7847936
+      },
+      "archive_sha256": "fa53712ed5d012d04054b35e1c2269061e362a844089e8c45babf09e5bcc8b5f"
+    },
+    {
+      "file": "ubuntu-24.04-minimal-20261203-amd64.img",
+      "category": "disk_image",
+      "codec": "zstd3-t32",
+      "input": 244645888,
+      "output": 231307416,
+      "compress_s": 0.18884634200003347,
+      "decompress_s": 0.0846643419999964,
+      "settings": null,
+      "repeat": 1,
+      "encode_diagnostics": {
+        "first_output_s": 0.006510069999876578,
+        "peak_host_bytes": 276910080
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.002382670999850234,
+        "peak_host_bytes": 7684096
+      },
+      "archive_sha256": "fa53712ed5d012d04054b35e1c2269061e362a844089e8c45babf09e5bcc8b5f"
+    },
+    {
+      "file": "ubuntu-24.04-minimal-20261203-amd64.img",
+      "category": "disk_image",
+      "codec": "high",
+      "input": 244645888,
+      "output": 230822004,
+      "compress_s": 0.3565897460002816,
+      "decompress_s": 0.1702056030003405,
+      "settings": null,
+      "repeat": 1,
+      "encode_diagnostics": {
+        "first_output_s": 0.11689647299999706,
+        "peak_host_bytes": 164278272
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0034458370000720606,
+        "peak_host_bytes": 16228352
+      },
+      "archive_sha256": "df650102b27debc9b309aacc0246e92ad6e35d4a644449ffc92690823e97728e"
+    },
+    {
+      "file": "blender-4.5.3-linux-x64",
+      "category": "executables",
+      "codec": "zstd3-t32",
+      "input": 163554136,
+      "output": 59634381,
+      "compress_s": 0.11637223999969137,
+      "decompress_s": 0.1329846940002426,
+      "settings": null,
+      "repeat": 1,
+      "encode_diagnostics": {
+        "first_output_s": 0.007158421999974962,
+        "peak_host_bytes": 225886208
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0021723230001953198,
+        "peak_host_bytes": 7208960
+      },
+      "archive_sha256": "4012fdb61bc457261b55160c96c92d8fafa89b6ab4daa162dc4758f634e5bd3e"
+    },
+    {
+      "file": "blender-4.5.3-linux-x64",
+      "category": "executables",
+      "codec": "high",
+      "input": 163554136,
+      "output": 60129542,
+      "compress_s": 0.25570871499985515,
+      "decompress_s": 0.5047981110005821,
+      "settings": null,
+      "repeat": 1,
+      "encode_diagnostics": {
+        "first_output_s": 0.11741439699972034,
+        "peak_host_bytes": 164651008
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.00358552600027906,
+        "peak_host_bytes": 15634432
+      },
+      "archive_sha256": "a0534f175a44f44c32d46c722e22243284681144166f6cf4a056ef51d3ba423e"
+    },
+    {
+      "file": "blender-4.5.3-linux-x64",
+      "category": "executables",
+      "codec": "zstd3-auto",
+      "input": 163554136,
+      "output": 59634381,
+      "compress_s": 0.10267191900038597,
+      "decompress_s": 0.13521152599969355,
+      "settings": null,
+      "repeat": 1,
+      "encode_diagnostics": {
+        "first_output_s": 0.007319319000089308,
+        "peak_host_bytes": 229285888
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.002310161999957927,
+        "peak_host_bytes": 7233536
+      },
+      "archive_sha256": "4012fdb61bc457261b55160c96c92d8fafa89b6ab4daa162dc4758f634e5bd3e"
+    },
+    {
+      "file": "supertuxkart-1.4-src.tar",
+      "category": "game_assets",
+      "codec": "high",
+      "input": 801187840,
+      "output": 673592178,
+      "compress_s": 0.668363314999624,
+      "decompress_s": 1.0388431889996355,
+      "settings": null,
+      "repeat": 1,
+      "encode_diagnostics": {
+        "first_output_s": 0.10887448199991923,
+        "peak_host_bytes": 166686720
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.003359098000146332,
+        "peak_host_bytes": 16052224
+      },
+      "archive_sha256": "62ef764b42f4da7d6e91fb3beaac026e7fd5be7e4e145170ad966a179e765999"
+    },
+    {
+      "file": "supertuxkart-1.4-src.tar",
+      "category": "game_assets",
+      "codec": "zstd3-auto",
+      "input": 801187840,
+      "output": 672694237,
+      "compress_s": 0.5521536639998885,
+      "decompress_s": 0.3048403459997644,
+      "settings": null,
+      "repeat": 1,
+      "encode_diagnostics": {
+        "first_output_s": 0.00832250599978579,
+        "peak_host_bytes": 280981504
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.002503248999346397,
+        "peak_host_bytes": 7823360
+      },
+      "archive_sha256": "2af5ce18f335b66217f07ed26322d0e6965f5147a1fb0938fdef9bc992a27fbf"
+    },
+    {
+      "file": "supertuxkart-1.4-src.tar",
+      "category": "game_assets",
+      "codec": "zstd3-t32",
+      "input": 801187840,
+      "output": 672694237,
+      "compress_s": 0.5646354200007409,
+      "decompress_s": 0.30493833499986067,
+      "settings": null,
+      "repeat": 1,
+      "encode_diagnostics": {
+        "first_output_s": 0.007915902000604547,
+        "peak_host_bytes": 415391744
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0023257210004885565,
+        "peak_host_bytes": 7749632
+      },
+      "archive_sha256": "2af5ce18f335b66217f07ed26322d0e6965f5147a1fb0938fdef9bc992a27fbf"
+    },
+    {
+      "file": "powershell-7.5.0-winx64-pe.tar",
+      "category": "executables",
+      "codec": "zstd3-auto",
+      "input": 228311040,
+      "output": 93861624,
+      "compress_s": 0.1679787809998743,
+      "decompress_s": 0.18840348800040374,
+      "settings": null,
+      "repeat": 1,
+      "encode_diagnostics": {
+        "first_output_s": 0.009000319000733725,
+        "peak_host_bytes": 234860544
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0021849230006409925,
+        "peak_host_bytes": 7499776
+      },
+      "archive_sha256": "2ae008874d4a38e94b33d86747a7515c55949b0555d5a29c0ed20d72a13221ca"
+    },
+    {
+      "file": "powershell-7.5.0-winx64-pe.tar",
+      "category": "executables",
+      "codec": "zstd3-t32",
+      "input": 228311040,
+      "output": 93861624,
+      "compress_s": 0.16558379999969475,
+      "decompress_s": 0.19619618100023217,
+      "settings": null,
+      "repeat": 1,
+      "encode_diagnostics": {
+        "first_output_s": 0.009391063999828475,
+        "peak_host_bytes": 301309952
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0023298109999814187,
+        "peak_host_bytes": 7503872
+      },
+      "archive_sha256": "2ae008874d4a38e94b33d86747a7515c55949b0555d5a29c0ed20d72a13221ca"
+    },
+    {
+      "file": "powershell-7.5.0-winx64-pe.tar",
+      "category": "executables",
+      "codec": "high",
+      "input": 228311040,
+      "output": 95149326,
+      "compress_s": 0.3332036949996109,
+      "decompress_s": 0.7553817079997316,
+      "settings": null,
+      "repeat": 1,
+      "encode_diagnostics": {
+        "first_output_s": 0.15733370199995989,
+        "peak_host_bytes": 164470784
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.003495436999401136,
+        "peak_host_bytes": 15421440
+      },
+      "archive_sha256": "ac9d31528a1994830bc20c2bdd54f06318d4f56ea64f490f95bf355fef600925"
+    },
+    {
+      "file": "stanford-dragon-recon.tar",
+      "category": "mesh",
+      "codec": "zstd3-t32",
+      "input": 43202560,
+      "output": 12666063,
+      "compress_s": 0.059967168000184756,
+      "decompress_s": 0.042693641999903775,
+      "settings": null,
+      "repeat": 1,
+      "encode_diagnostics": {
+        "first_output_s": 0.007959322000715474,
+        "peak_host_bytes": 74448896
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0021250439995128545,
+        "peak_host_bytes": 6942720
+      },
+      "archive_sha256": "1f5c1c2ebff0355fe7b0fe8d7eab800e6bc79f4fc2fa3513028d05c471578403"
+    },
+    {
+      "file": "stanford-dragon-recon.tar",
+      "category": "mesh",
+      "codec": "high",
+      "input": 43202560,
+      "output": 9927400,
+      "compress_s": 0.21208631400077138,
+      "decompress_s": 0.14115370299987262,
+      "settings": null,
+      "repeat": 1,
+      "encode_diagnostics": {
+        "first_output_s": 0.10748864900051558,
+        "peak_host_bytes": 164642816
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.003307008999399841,
+        "peak_host_bytes": 15818752
+      },
+      "archive_sha256": "29dee3fc4dc403173a9f6e6fd5556ff7a27b39d08d819550d20162286ab94abf"
+    },
+    {
+      "file": "stanford-dragon-recon.tar",
+      "category": "mesh",
+      "codec": "zstd3-auto",
+      "input": 43202560,
+      "output": 12666063,
+      "compress_s": 0.05847094599994307,
+      "decompress_s": 0.0408926430000065,
+      "settings": null,
+      "repeat": 1,
+      "encode_diagnostics": {
+        "first_output_s": 0.007773633999931917,
+        "peak_host_bytes": 74383360
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.002186402999541315,
+        "peak_host_bytes": 6688768
+      },
+      "archive_sha256": "1f5c1c2ebff0355fe7b0fe8d7eab800e6bc79f4fc2fa3513028d05c471578403"
+    },
+    {
+      "file": "v16-beacon-nbiot-20251231.sigmf-data",
+      "category": "sdr",
+      "codec": "high",
+      "input": 438824272,
+      "output": 180855528,
+      "compress_s": 0.34271228699981293,
+      "decompress_s": 1.1841689900002166,
+      "settings": null,
+      "repeat": 1,
+      "encode_diagnostics": {
+        "first_output_s": 0.10833415900015098,
+        "peak_host_bytes": 164560896
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.004320426000049338,
+        "peak_host_bytes": 9043968
+      },
+      "archive_sha256": "07e45411e718bfec3478da43d6b2dcb95638f70933fce309076992f15b167d37"
+    },
+    {
+      "file": "v16-beacon-nbiot-20251231.sigmf-data",
+      "category": "sdr",
+      "codec": "zstd3-auto",
+      "input": 438824272,
+      "output": 205567667,
+      "compress_s": 0.3246508009997342,
+      "decompress_s": 0.47754261800037057,
+      "settings": null,
+      "repeat": 1,
+      "encode_diagnostics": {
+        "first_output_s": 0.009482541999204841,
+        "peak_host_bytes": 254689280
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.002552787999775319,
+        "peak_host_bytes": 6508544
+      },
+      "archive_sha256": "0f7f2fa5b3e7fbefbec54598e86db12516c5979be6ae4757adf50f2fc5a8fe5c"
+    },
+    {
+      "file": "v16-beacon-nbiot-20251231.sigmf-data",
+      "category": "sdr",
+      "codec": "zstd3-t32",
+      "input": 438824272,
+      "output": 205567667,
+      "compress_s": 0.31771287599985953,
+      "decompress_s": 0.48738779599989357,
+      "settings": null,
+      "repeat": 1,
+      "encode_diagnostics": {
+        "first_output_s": 0.009989426000174717,
+        "peak_host_bytes": 398757888
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0024651399999129353,
+        "peak_host_bytes": 6451200
+      },
+      "archive_sha256": "0f7f2fa5b3e7fbefbec54598e86db12516c5979be6ae4757adf50f2fc5a8fe5c"
+    },
+    {
+      "file": "irs-soi-p1304-2022.pdf",
+      "category": "pdf",
+      "codec": "zstd3-auto",
+      "input": 13417954,
+      "output": 11570340,
+      "compress_s": 0.023953894000442233,
+      "decompress_s": 0.008448476000012306,
+      "settings": null,
+      "repeat": 1,
+      "encode_diagnostics": {
+        "first_output_s": 0.007271729999956733,
+        "peak_host_bytes": 33775616
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.00208593400020618,
+        "peak_host_bytes": 7704576
+      },
+      "archive_sha256": "139623c994317e561780854f27450bba64bc50ba416ecf8b28cb556aa566c3be"
+    },
+    {
+      "file": "irs-soi-p1304-2022.pdf",
+      "category": "pdf",
+      "codec": "zstd3-t32",
+      "input": 13417954,
+      "output": 11570340,
+      "compress_s": 0.022466202000032354,
+      "decompress_s": 0.008149049000166997,
+      "settings": null,
+      "repeat": 1,
+      "encode_diagnostics": {
+        "first_output_s": 0.006655588000285206,
+        "peak_host_bytes": 33947648
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0019967650005128235,
+        "peak_host_bytes": 7835648
+      },
+      "archive_sha256": "139623c994317e561780854f27450bba64bc50ba416ecf8b28cb556aa566c3be"
+    },
+    {
+      "file": "irs-soi-p1304-2022.pdf",
+      "category": "pdf",
+      "codec": "high",
+      "input": 13417954,
+      "output": 11518691,
+      "compress_s": 0.21505063800032076,
+      "decompress_s": 0.024253399999906833,
+      "settings": null,
+      "repeat": 1,
+      "encode_diagnostics": {
+        "first_output_s": 0.13586364799994044,
+        "peak_host_bytes": 154816512
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0032814899996083113,
+        "peak_host_bytes": 15831040
+      },
+      "archive_sha256": "5cb4741a68559ecaf4f9c999bd521a0a2d5b24eedc4a6919312b08937a6734b1"
+    },
+    {
+      "file": "world-bank-wdi-20241216.xlsx",
+      "category": "office",
+      "codec": "zstd3-t32",
+      "input": 78580224,
+      "output": 78582038,
+      "compress_s": 0.06294230999992578,
+      "decompress_s": 0.02938274600001023,
+      "settings": null,
+      "repeat": 1,
+      "encode_diagnostics": {
+        "first_output_s": 0.006269772000450757,
+        "peak_host_bytes": 101916672
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.00206194400016102,
+        "peak_host_bytes": 7262208
+      },
+      "archive_sha256": "8b7f2247af8e123c1706e737c152a417d6934e9702272521b9186ce9e5e7e449"
+    },
+    {
+      "file": "world-bank-wdi-20241216.xlsx",
+      "category": "office",
+      "codec": "high",
+      "input": 78580224,
+      "output": 78591180,
+      "compress_s": 0.24788351100050932,
+      "decompress_s": 0.04812768400006462,
+      "settings": null,
+      "repeat": 1,
+      "encode_diagnostics": {
+        "first_output_s": 0.11609942199993384,
+        "peak_host_bytes": 164376576
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.003223420000722399,
+        "peak_host_bytes": 9641984
+      },
+      "archive_sha256": "fca3af34d9e467b3d55222c6de9d5235bb280d0a717d1d2d5e3cebf605910644"
+    },
+    {
+      "file": "world-bank-wdi-20241216.xlsx",
+      "category": "office",
+      "codec": "zstd3-auto",
+      "input": 78580224,
+      "output": 78582038,
+      "compress_s": 0.06511627399959252,
+      "decompress_s": 0.029326806999961264,
+      "settings": null,
+      "repeat": 1,
+      "encode_diagnostics": {
+        "first_output_s": 0.006812755999817455,
+        "peak_host_bytes": 105517056
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0020879140001852647,
+        "peak_host_bytes": 6975488
+      },
+      "archive_sha256": "8b7f2247af8e123c1706e737c152a417d6934e9702272521b9186ce9e5e7e449"
+    },
+    {
+      "file": "powershell-7.5.0-win-support.tar",
+      "category": "small_files",
+      "codec": "high",
+      "input": 256000,
+      "output": 62327,
+      "compress_s": 0.006726046000039787,
+      "decompress_s": 0.003934470999411133,
+      "settings": null,
+      "repeat": 1,
+      "encode_diagnostics": {
+        "first_output_s": 0.0031526310003755498,
+        "peak_host_bytes": 11689984
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.003185269999448792,
+        "peak_host_bytes": 9027584
+      },
+      "archive_sha256": "18fb1ef6396280e9e38eb930c494948570a81fe2577ea2b6fd01d006252dce67"
+    },
+    {
+      "file": "powershell-7.5.0-win-support.tar",
+      "category": "small_files",
+      "codec": "zstd3-auto",
+      "input": 256000,
+      "output": 64263,
+      "compress_s": 0.0032018000001698965,
+      "decompress_s": 0.0023088019997885567,
+      "settings": null,
+      "repeat": 1,
+      "encode_diagnostics": {
+        "first_output_s": 0.0025459190001129173,
+        "peak_host_bytes": 3829760
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0017252789994017803,
+        "peak_host_bytes": 3629056
+      },
+      "archive_sha256": "430ad0c42e5cab0e701f5a105c153745814f9f603df54660e1da90e3003eee0f"
+    },
+    {
+      "file": "powershell-7.5.0-win-support.tar",
+      "category": "small_files",
+      "codec": "zstd3-t32",
+      "input": 256000,
+      "output": 64263,
+      "compress_s": 0.0024868190002962365,
+      "decompress_s": 0.002323951000107627,
+      "settings": null,
+      "repeat": 1,
+      "encode_diagnostics": {
+        "first_output_s": 0.0018506670003262116,
+        "peak_host_bytes": 3575808
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0018097669999406207,
+        "peak_host_bytes": 3272704
+      },
+      "archive_sha256": "430ad0c42e5cab0e701f5a105c153745814f9f603df54660e1da90e3003eee0f"
+    },
+    {
+      "file": "ubuntu-24.04-minimal-20261203-amd64.img",
+      "category": "disk_image",
+      "codec": "zstd3-t32",
+      "input": 244645888,
+      "output": 231307416,
+      "compress_s": 0.19802936899941415,
+      "decompress_s": 0.0851660959997389,
+      "settings": null,
+      "repeat": 2,
+      "encode_diagnostics": {
+        "first_output_s": 0.0064313599996239645,
+        "peak_host_bytes": 285945856
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0023537810002380866,
+        "peak_host_bytes": 7622656
+      },
+      "archive_sha256": "fa53712ed5d012d04054b35e1c2269061e362a844089e8c45babf09e5bcc8b5f"
+    },
+    {
+      "file": "ubuntu-24.04-minimal-20261203-amd64.img",
+      "category": "disk_image",
+      "codec": "high",
+      "input": 244645888,
+      "output": 230822004,
+      "compress_s": 0.36176606099979836,
+      "decompress_s": 0.16900204800003849,
+      "settings": null,
+      "repeat": 2,
+      "encode_diagnostics": {
+        "first_output_s": 0.12304130700067617,
+        "peak_host_bytes": 164622336
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.003384057999937795,
+        "peak_host_bytes": 15458304
+      },
+      "archive_sha256": "df650102b27debc9b309aacc0246e92ad6e35d4a644449ffc92690823e97728e"
+    },
+    {
+      "file": "ubuntu-24.04-minimal-20261203-amd64.img",
+      "category": "disk_image",
+      "codec": "zstd3-auto",
+      "input": 244645888,
+      "output": 231307416,
+      "compress_s": 0.18743917999927362,
+      "decompress_s": 0.07980488199973479,
+      "settings": null,
+      "repeat": 2,
+      "encode_diagnostics": {
+        "first_output_s": 0.006771555999876,
+        "peak_host_bytes": 198598656
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.002256521999697725,
+        "peak_host_bytes": 7766016
+      },
+      "archive_sha256": "fa53712ed5d012d04054b35e1c2269061e362a844089e8c45babf09e5bcc8b5f"
+    },
+    {
+      "file": "blender-4.5.3-linux-x64",
+      "category": "executables",
+      "codec": "high",
+      "input": 163554136,
+      "output": 60129542,
+      "compress_s": 0.25241365500005486,
+      "decompress_s": 0.5064200510005321,
+      "settings": null,
+      "repeat": 2,
+      "encode_diagnostics": {
+        "first_output_s": 0.11408497800039186,
+        "peak_host_bytes": 164560896
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.003386199000487977,
+        "peak_host_bytes": 15675392
+      },
+      "archive_sha256": "a0534f175a44f44c32d46c722e22243284681144166f6cf4a056ef51d3ba423e"
+    },
+    {
+      "file": "blender-4.5.3-linux-x64",
+      "category": "executables",
+      "codec": "zstd3-auto",
+      "input": 163554136,
+      "output": 59634381,
+      "compress_s": 0.10922249800023565,
+      "decompress_s": 0.12750064200008637,
+      "settings": null,
+      "repeat": 2,
+      "encode_diagnostics": {
+        "first_output_s": 0.007311190000109491,
+        "peak_host_bytes": 221753344
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0022268120001172065,
+        "peak_host_bytes": 7540736
+      },
+      "archive_sha256": "4012fdb61bc457261b55160c96c92d8fafa89b6ab4daa162dc4758f634e5bd3e"
+    },
+    {
+      "file": "blender-4.5.3-linux-x64",
+      "category": "executables",
+      "codec": "zstd3-t32",
+      "input": 163554136,
+      "output": 59634381,
+      "compress_s": 0.11287506299959205,
+      "decompress_s": 0.13345489800030919,
+      "settings": null,
+      "repeat": 2,
+      "encode_diagnostics": {
+        "first_output_s": 0.007483127000341483,
+        "peak_host_bytes": 219406336
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0022215330000108224,
+        "peak_host_bytes": 7487488
+      },
+      "archive_sha256": "4012fdb61bc457261b55160c96c92d8fafa89b6ab4daa162dc4758f634e5bd3e"
+    },
+    {
+      "file": "supertuxkart-1.4-src.tar",
+      "category": "game_assets",
+      "codec": "zstd3-auto",
+      "input": 801187840,
+      "output": 672694237,
+      "compress_s": 0.5609468459997515,
+      "decompress_s": 0.30966263600021193,
+      "settings": null,
+      "repeat": 2,
+      "encode_diagnostics": {
+        "first_output_s": 0.008717402000002039,
+        "peak_host_bytes": 278110208
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0024176890001399443,
+        "peak_host_bytes": 7303168
+      },
+      "archive_sha256": "2af5ce18f335b66217f07ed26322d0e6965f5147a1fb0938fdef9bc992a27fbf"
+    },
+    {
+      "file": "supertuxkart-1.4-src.tar",
+      "category": "game_assets",
+      "codec": "zstd3-t32",
+      "input": 801187840,
+      "output": 672694237,
+      "compress_s": 0.5614582590005739,
+      "decompress_s": 0.3113066659998367,
+      "settings": null,
+      "repeat": 2,
+      "encode_diagnostics": {
+        "first_output_s": 0.008230448000176693,
+        "peak_host_bytes": 410796032
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0022974319999775616,
+        "peak_host_bytes": 7528448
+      },
+      "archive_sha256": "2af5ce18f335b66217f07ed26322d0e6965f5147a1fb0938fdef9bc992a27fbf"
+    },
+    {
+      "file": "supertuxkart-1.4-src.tar",
+      "category": "game_assets",
+      "codec": "high",
+      "input": 801187840,
+      "output": 673592178,
+      "compress_s": 0.7006786849997297,
+      "decompress_s": 1.040242632000627,
+      "settings": null,
+      "repeat": 2,
+      "encode_diagnostics": {
+        "first_output_s": 0.14291878000040015,
+        "peak_host_bytes": 163975168
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0035401969998929417,
+        "peak_host_bytes": 16015360
+      },
+      "archive_sha256": "62ef764b42f4da7d6e91fb3beaac026e7fd5be7e4e145170ad966a179e765999"
+    },
+    {
+      "file": "powershell-7.5.0-winx64-pe.tar",
+      "category": "executables",
+      "codec": "zstd3-t32",
+      "input": 228311040,
+      "output": 93861624,
+      "compress_s": 0.15916863900019962,
+      "decompress_s": 0.19349327400050242,
+      "settings": null,
+      "repeat": 2,
+      "encode_diagnostics": {
+        "first_output_s": 0.008482254999762517,
+        "peak_host_bytes": 309940224
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.002299651000612357,
+        "peak_host_bytes": 7483392
+      },
+      "archive_sha256": "2ae008874d4a38e94b33d86747a7515c55949b0555d5a29c0ed20d72a13221ca"
+    },
+    {
+      "file": "powershell-7.5.0-winx64-pe.tar",
+      "category": "executables",
+      "codec": "high",
+      "input": 228311040,
+      "output": 95149326,
+      "compress_s": 0.27827046499987773,
+      "decompress_s": 0.7549676139997246,
+      "settings": null,
+      "repeat": 2,
+      "encode_diagnostics": {
+        "first_output_s": 0.1194606710005246,
+        "peak_host_bytes": 166735872
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0034260579996043816,
+        "peak_host_bytes": 15462400
+      },
+      "archive_sha256": "ac9d31528a1994830bc20c2bdd54f06318d4f56ea64f490f95bf355fef600925"
+    },
+    {
+      "file": "powershell-7.5.0-winx64-pe.tar",
+      "category": "executables",
+      "codec": "zstd3-auto",
+      "input": 228311040,
+      "output": 93861624,
+      "compress_s": 0.16609939399950235,
+      "decompress_s": 0.1893824050002877,
+      "settings": null,
+      "repeat": 2,
+      "encode_diagnostics": {
+        "first_output_s": 0.008894820000023174,
+        "peak_host_bytes": 228278272
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0022175620006237295,
+        "peak_host_bytes": 7569408
+      },
+      "archive_sha256": "2ae008874d4a38e94b33d86747a7515c55949b0555d5a29c0ed20d72a13221ca"
+    },
+    {
+      "file": "stanford-dragon-recon.tar",
+      "category": "mesh",
+      "codec": "high",
+      "input": 43202560,
+      "output": 9927400,
+      "compress_s": 0.2047127059995546,
+      "decompress_s": 0.14131655099936324,
+      "settings": null,
+      "repeat": 2,
+      "encode_diagnostics": {
+        "first_output_s": 0.11683069399987289,
+        "peak_host_bytes": 167989248
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.00340371799939021,
+        "peak_host_bytes": 15691776
+      },
+      "archive_sha256": "29dee3fc4dc403173a9f6e6fd5556ff7a27b39d08d819550d20162286ab94abf"
+    },
+    {
+      "file": "stanford-dragon-recon.tar",
+      "category": "mesh",
+      "codec": "zstd3-auto",
+      "input": 43202560,
+      "output": 12666063,
+      "compress_s": 0.05766243600010057,
+      "decompress_s": 0.04182179199960956,
+      "settings": null,
+      "repeat": 2,
+      "encode_diagnostics": {
+        "first_output_s": 0.008395026000471262,
+        "peak_host_bytes": 76144640
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.002112582999870938,
+        "peak_host_bytes": 6455296
+      },
+      "archive_sha256": "1f5c1c2ebff0355fe7b0fe8d7eab800e6bc79f4fc2fa3513028d05c471578403"
+    },
+    {
+      "file": "stanford-dragon-recon.tar",
+      "category": "mesh",
+      "codec": "zstd3-t32",
+      "input": 43202560,
+      "output": 12666063,
+      "compress_s": 0.05851823600005446,
+      "decompress_s": 0.04185638099988864,
+      "settings": null,
+      "repeat": 2,
+      "encode_diagnostics": {
+        "first_output_s": 0.008053831000324863,
+        "peak_host_bytes": 74047488
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0022258019998844247,
+        "peak_host_bytes": 6176768
+      },
+      "archive_sha256": "1f5c1c2ebff0355fe7b0fe8d7eab800e6bc79f4fc2fa3513028d05c471578403"
+    },
+    {
+      "file": "v16-beacon-nbiot-20251231.sigmf-data",
+      "category": "sdr",
+      "codec": "zstd3-auto",
+      "input": 438824272,
+      "output": 205567667,
+      "compress_s": 0.30215682899961394,
+      "decompress_s": 0.4783111490005467,
+      "settings": null,
+      "repeat": 2,
+      "encode_diagnostics": {
+        "first_output_s": 0.009722699000121793,
+        "peak_host_bytes": 257703936
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0024278000000776956,
+        "peak_host_bytes": 7028736
+      },
+      "archive_sha256": "0f7f2fa5b3e7fbefbec54598e86db12516c5979be6ae4757adf50f2fc5a8fe5c"
+    },
+    {
+      "file": "v16-beacon-nbiot-20251231.sigmf-data",
+      "category": "sdr",
+      "codec": "zstd3-t32",
+      "input": 438824272,
+      "output": 205567667,
+      "compress_s": 0.30247959600001195,
+      "decompress_s": 0.469554127000265,
+      "settings": null,
+      "repeat": 2,
+      "encode_diagnostics": {
+        "first_output_s": 0.009756049000316125,
+        "peak_host_bytes": 408993792
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.002498869999726594,
+        "peak_host_bytes": 6807552
+      },
+      "archive_sha256": "0f7f2fa5b3e7fbefbec54598e86db12516c5979be6ae4757adf50f2fc5a8fe5c"
+    },
+    {
+      "file": "v16-beacon-nbiot-20251231.sigmf-data",
+      "category": "sdr",
+      "codec": "high",
+      "input": 438824272,
+      "output": 180855528,
+      "compress_s": 0.36651446300038515,
+      "decompress_s": 1.1835924070001056,
+      "settings": null,
+      "repeat": 2,
+      "encode_diagnostics": {
+        "first_output_s": 0.126021060000312,
+        "peak_host_bytes": 167301120
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.00396183100019698,
+        "peak_host_bytes": 9469952
+      },
+      "archive_sha256": "07e45411e718bfec3478da43d6b2dcb95638f70933fce309076992f15b167d37"
+    },
+    {
+      "file": "irs-soi-p1304-2022.pdf",
+      "category": "pdf",
+      "codec": "zstd3-t32",
+      "input": 13417954,
+      "output": 11570340,
+      "compress_s": 0.02378346500063344,
+      "decompress_s": 0.008297006999782752,
+      "settings": null,
+      "repeat": 2,
+      "encode_diagnostics": {
+        "first_output_s": 0.007316588999856322,
+        "peak_host_bytes": 34152448
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0018899869992310414,
+        "peak_host_bytes": 7254016
+      },
+      "archive_sha256": "139623c994317e561780854f27450bba64bc50ba416ecf8b28cb556aa566c3be"
+    },
+    {
+      "file": "irs-soi-p1304-2022.pdf",
+      "category": "pdf",
+      "codec": "high",
+      "input": 13417954,
+      "output": 11518691,
+      "compress_s": 0.2054303169998093,
+      "decompress_s": 0.022800966999966477,
+      "settings": null,
+      "repeat": 2,
+      "encode_diagnostics": {
+        "first_output_s": 0.1266852310000104,
+        "peak_host_bytes": 155070464
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.003285888999926101,
+        "peak_host_bytes": 15507456
+      },
+      "archive_sha256": "5cb4741a68559ecaf4f9c999bd521a0a2d5b24eedc4a6919312b08937a6734b1"
+    },
+    {
+      "file": "irs-soi-p1304-2022.pdf",
+      "category": "pdf",
+      "codec": "zstd3-auto",
+      "input": 13417954,
+      "output": 11570340,
+      "compress_s": 0.02226341500045237,
+      "decompress_s": 0.008186658999875362,
+      "settings": null,
+      "repeat": 2,
+      "encode_diagnostics": {
+        "first_output_s": 0.006958284000575077,
+        "peak_host_bytes": 34246656
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0019597560003603576,
+        "peak_host_bytes": 7319552
+      },
+      "archive_sha256": "139623c994317e561780854f27450bba64bc50ba416ecf8b28cb556aa566c3be"
+    },
+    {
+      "file": "world-bank-wdi-20241216.xlsx",
+      "category": "office",
+      "codec": "high",
+      "input": 78580224,
+      "output": 78591180,
+      "compress_s": 0.23764983800083428,
+      "decompress_s": 0.050994369000363804,
+      "settings": null,
+      "repeat": 2,
+      "encode_diagnostics": {
+        "first_output_s": 0.11131683200073894,
+        "peak_host_bytes": 164413440
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0032415699997727643,
+        "peak_host_bytes": 9666560
+      },
+      "archive_sha256": "fca3af34d9e467b3d55222c6de9d5235bb280d0a717d1d2d5e3cebf605910644"
+    },
+    {
+      "file": "world-bank-wdi-20241216.xlsx",
+      "category": "office",
+      "codec": "zstd3-auto",
+      "input": 78580224,
+      "output": 78582038,
+      "compress_s": 0.06466342000021541,
+      "decompress_s": 0.03080563900039124,
+      "settings": null,
+      "repeat": 2,
+      "encode_diagnostics": {
+        "first_output_s": 0.006673787999716296,
+        "peak_host_bytes": 104755200
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.001984116000130598,
+        "peak_host_bytes": 6995968
+      },
+      "archive_sha256": "8b7f2247af8e123c1706e737c152a417d6934e9702272521b9186ce9e5e7e449"
+    },
+    {
+      "file": "world-bank-wdi-20241216.xlsx",
+      "category": "office",
+      "codec": "zstd3-t32",
+      "input": 78580224,
+      "output": 78582038,
+      "compress_s": 0.0660003829998459,
+      "decompress_s": 0.0325502769992454,
+      "settings": null,
+      "repeat": 2,
+      "encode_diagnostics": {
+        "first_output_s": 0.007537576999311568,
+        "peak_host_bytes": 105205760
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0020488149993980187,
+        "peak_host_bytes": 6983680
+      },
+      "archive_sha256": "8b7f2247af8e123c1706e737c152a417d6934e9702272521b9186ce9e5e7e449"
+    },
+    {
+      "file": "powershell-7.5.0-win-support.tar",
+      "category": "small_files",
+      "codec": "zstd3-auto",
+      "input": 256000,
+      "output": 64263,
+      "compress_s": 0.003441847000431153,
+      "decompress_s": 0.002524438999898848,
+      "settings": null,
+      "repeat": 2,
+      "encode_diagnostics": {
+        "first_output_s": 0.002804034999826399,
+        "peak_host_bytes": 3813376
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.0018668669999897247,
+        "peak_host_bytes": 3547136
+      },
+      "archive_sha256": "430ad0c42e5cab0e701f5a105c153745814f9f603df54660e1da90e3003eee0f"
+    },
+    {
+      "file": "powershell-7.5.0-win-support.tar",
+      "category": "small_files",
+      "codec": "zstd3-t32",
+      "input": 256000,
+      "output": 64263,
+      "compress_s": 0.0029270640006870963,
+      "decompress_s": 0.0024588799997218302,
+      "settings": null,
+      "repeat": 2,
+      "encode_diagnostics": {
+        "first_output_s": 0.001921697000398126,
+        "peak_host_bytes": 3543040
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.001905765999254072,
+        "peak_host_bytes": 3297280
+      },
+      "archive_sha256": "430ad0c42e5cab0e701f5a105c153745814f9f603df54660e1da90e3003eee0f"
+    },
+    {
+      "file": "powershell-7.5.0-win-support.tar",
+      "category": "small_files",
+      "codec": "high",
+      "input": 256000,
+      "output": 62327,
+      "compress_s": 0.00651102899973921,
+      "decompress_s": 0.0038398930000766995,
+      "settings": null,
+      "repeat": 2,
+      "encode_diagnostics": {
+        "first_output_s": 0.002856834999874991,
+        "peak_host_bytes": 11476992
+      },
+      "decode_diagnostics": {
+        "first_output_s": 0.003119222000350419,
+        "peak_host_bytes": 9506816
+      },
+      "archive_sha256": "18fb1ef6396280e9e38eb930c494948570a81fe2577ea2b6fd01d006252dce67"
+    }
+  ]
+}

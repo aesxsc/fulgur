@@ -1,4 +1,8 @@
-# Building Fulgur
+# Fulgur build and SDK guide
+
+[Build from source](#software-build) · [Use the C SDK](#sdk-quick-start) ·
+[Link with pkg-config](#build-with-pkg-config) · [Build with CUDA](#cuda-build) ·
+[Build Linux packages](#linux-packages)
 
 Fulgur uses CMake 3.26+, a C++17 compiler and threads. The archive CLI needs
 libarchive 3.8 or later. Python enables the CLI workflow tests. Runtime
@@ -52,12 +56,10 @@ typically libstdc++ on Linux. Make that runtime available to the consumer's
 linker. A C-only CMake project can use the SDK directly.
 Static CUDA consumers also need a compatible CUDA Toolkit at link time.
 
-Set `-DFULGUR_CPU_V10=ON` to enable the experimental software High writer.
-It works without CUDA and encodes in batches of up to 8 MiB. It covers
-the buffer and streaming C APIs, regular files, pipes, and the compressed
-tar/PAX stream inside directory archives. Software-only and CUDA builds both
-decode v10.
-Default software builds write v7 for Fast, Balanced and High.
+Software High writes v10 by default. It works without CUDA and encodes in
+batches of up to 8 MiB across the buffer, stream and archive interfaces.
+Fast and Balanced write v7. Set `-DFULGUR_CPU_V10=OFF` when building for
+older consumers that require v7 from the High writer. Both builds read v10.
 
 ## SDK quick start
 
@@ -68,12 +70,14 @@ notices. Use the CPU SDK if your application does not need GPU compression.
 The static CUDA SDK needs a compatible toolkit at link time.
 
 The Linux shared library exports the functions declared in `fulgur.h`.
-Builds with the experimental device-buffer SDK also export the functions
-declared in `fulgur_cuda.h`.
+CUDA builds with `FULGUR_CUDA_DEVICE_API=ON` also install
+`fulgur_cuda.h` and export its device-buffer functions.
 
+On Windows, verify the software SDK ZIP against its SHA-256 file, extract it,
+and use the directory containing `include/fulgur.h` as the SDK prefix.
+Use x64 Visual Studio Developer PowerShell to build the application.
 You can also build Fulgur and install it with
-`cmake --install build --prefix out/install`. On Windows, see
-[Windows packages](#windows-packages) for the relocatable software SDK.
+`cmake --install build --prefix out/install`.
 Create a separate directory for your application and save these two files there.
 
 `CMakeLists.txt`
@@ -138,8 +142,16 @@ cmake --build build
 ./build/roundtrip
 ```
 
-On Windows, run `.\build\roundtrip.exe`. For a shared Windows SDK, make the
-installed `bin` directory available on PATH when running the application.
+On Windows, replace the prefix below with the path to the extracted SDK.
+
+```powershell
+$sdk = (Resolve-Path 'C:/path/to/Fulgur-windows-sdk').Path
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$sdk"
+cmake --build build
+Copy-Item -LiteralPath "$sdk/bin/fulgur.dll" -Destination build
+.\build\roundtrip.exe
+```
+
 The application prints `Hello from Fulgur` after verifying the byte-for-byte
 roundtrip.
 
@@ -159,8 +171,74 @@ After a callback aborts compression, reset the input and output to retry with
 the same encoder. Publish decoded output only after the decoder returns
 `FG_OK`, which includes verification of the stream ending.
 Use `fg_compress_stream_checked` to add a whole-stream checksum. Pass zero
-for ordinary streaming or one to enable read-ahead. Both decoder APIs
+to use the standard streaming path or one to enable extra read-ahead for
+`FG_HIGH`. Both decoder APIs
 verify checked streams automatically.
+
+## Restore a stream with an output limit
+
+This C function reads a Fulgur stream into a staging file. Open `input` and
+`staging` as distinct binary streams. Start with an empty staging file in a
+location controlled by your application. Set `limit` to the maximum number
+of restored bytes your application can accept.
+
+```c
+#include <stdio.h>
+#include "fulgur.h"
+
+struct restore_io {
+    FILE *input;
+    FILE *staging;
+    size_t remaining;
+};
+
+static fg_status read_archive(void *user, void *dst, size_t capacity, size_t *count) {
+    struct restore_io *io = user;
+    *count = fread(dst, 1, capacity, io->input);
+    return ferror(io->input) ? FG_IO_ERROR : FG_OK;
+}
+
+static fg_status write_restored(void *user, const void *src, size_t size) {
+    struct restore_io *io = user;
+    if (size > io->remaining) return FG_NO_SPACE;
+    if (fwrite(src, 1, size, io->staging) != size) return FG_IO_ERROR;
+    io->remaining -= size;
+    return FG_OK;
+}
+
+fg_status restore_stream(FILE *input, FILE *staging, size_t limit) {
+    struct restore_io io = {input, staging, limit};
+    return fg_decompress_stream(read_archive, write_restored, &io);
+}
+```
+
+`FG_NO_SPACE` here means the output exceeded the application limit.
+`FG_IO_ERROR` reports a failed read or write. The decoder propagates these
+callback statuses. Even if `restore_stream` returns `FG_OK`, check
+`fclose(staging)` for errors from buffered writes before publishing the
+staging file. If either step fails, discard the staging file.
+
+## Build with pkg-config
+
+For the Linux CPU SDK, point `PKG_CONFIG_PATH` at the directory containing
+`fulgur.pc` if the package manager installed it outside the system search
+path or if you unpacked the SDK. The download places it under `lib/pkgconfig`.
+
+```sh
+export PKG_CONFIG_PATH="/path/to/fulgur-sdk/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+pkg-config --modversion fulgur
+```
+
+For example, this Makefile builds the same `roundtrip.c` against the CPU SDK.
+Use a tab to indent the recipe. The static SDK needs the C++ runtime used to
+build Fulgur.
+
+```make
+roundtrip: roundtrip.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(shell pkg-config --cflags fulgur) $< -o $@ $(LDFLAGS) $(shell pkg-config --static --libs fulgur)
+```
+
+Use the CMake package for the CUDA SDK.
 
 ## CUDA build
 
@@ -198,9 +276,9 @@ instead bundle the matching redistributable via `FULGUR_CUDA_RUNTIME_DLL`.
 Both runtime packages support software compression and decompression on systems
 without NVIDIA hardware or a CUDA Toolkit.
 
-Set `-DFULGUR_CUDA_V12=ON` in a CUDA build to enable the experimental v12
-encoder for the High preset. The CPU decoder reads v12 archives without a GPU
-or CUDA runtime. Standard release builds use v7 for CUDA High.
+CUDA builds use the v12 encoder for the High preset by default. The CPU
+decoder reads v12 archives without a GPU or CUDA runtime. Set
+`-DFULGUR_CUDA_V12=OFF` when writing for a v7-only reader.
 
 For repeated CUDA High calls to `fg_compress` with host input, a CUDA
 application can allocate reusable page-locked input buffers with
@@ -274,19 +352,18 @@ The script emits a runtime-only ZIP and verifies its SHA-256 checksum.
 It requires `makensis` (NSIS 3.13 was used for the beta build). The packages
 include the relevant third-party notices.
 
-For a relocatable Windows software SDK, configure a separate MSVC Release
-build with `-DBUILD_SHARED_LIBS=ON` and the same software build options.
-Build and verify the package before extraction.
+For a relocatable Windows software SDK, reuse the `$common` options from the
+software build and select a shared library. The packaging script writes the
+versioned Windows x64 CPU SDK ZIP and verifies its checksum.
 
 ```powershell
-cpack --config build/sdk/CPackConfig.cmake -G ZIP -B out/packages `
-    -D CPACK_PACKAGE_FILE_NAME=Fulgur-windows-x64-sdk
-./release/check-windows-package.ps1 -Package out/packages/Fulgur-windows-x64-sdk.zip
+cmake -S . -B build/sdk -G Ninja @common -DBUILD_SHARED_LIBS=ON
+cmake --build build/sdk
+ctest --test-dir build/sdk --output-on-failure
+./release/windows.ps1 -Build build/sdk -Output out/packages -Sdk
 ```
 
-Pass the extracted directory as `CMAKE_PREFIX_PATH` and link to
-`Fulgur::fulgur` from `find_package(Fulgur CONFIG REQUIRED)`. Place the
-packaged `bin/fulgur.dll` alongside the consuming executable for deployment.
+Use the extracted package to run the [SDK quick start](#sdk-quick-start).
 
 WinGet manifests use the signed x64 software installer and its SHA-256. After checking the
 installer's Authenticode signature, generate the three manifests with
@@ -322,13 +399,15 @@ release/linux.sh "$native/build/release-cpu" "$native/packages" --sdk
 
 For the CUDA archive, check out the pinned libbsc revision from
 [CUDA build](#cuda-build) at `tools/libbsc`. Select a separate build directory and add
-`-DFULGUR_CUDA=ON`, `-DFULGUR_BWT=ON`,
+`-DFULGUR_CUDA=ON`, `-DFULGUR_BWT=ON`, and
+`-DFULGUR_CUDA_DEVICE_API=ON`,
 `-DFULGUR_LIBCUBWT_SOURCE_DIR="$PWD/tools/libbsc/libbsc/bwt/libcubwt"`,
 and `-DFULGUR_CUDA_NOTICE` pointing to the selected toolkit license.
 Use the default CUDA architecture list for release builds. The script
 checks the executable's dynamic dependencies and emits a runtime `tar.gz`
 with a SHA-256 checksum. Use `--sdk` for a separate tarball that adds the
-static library, public headers and CMake metadata. Build release artifacts
+static library, public headers, the CUDA device-buffer header and CMake metadata.
+The CUDA SDK build must enable `FULGUR_CUDA_DEVICE_API`. Build release artifacts
 on the oldest distribution toolchain you intend to support, and use
 `CUDAToolkit_ROOT` when configuring a static CUDA SDK consumer if CMake
 does not find the toolkit. Distribution packages can use the shared

@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="768" height="280" viewBox="0 0 768 280" role="img" aria-labelledby="title desc">
+<title id="title">Fulgur</title>
+<desc id="desc">Lossless compression. CPU and CUDA encoders, portable CPU decoder.</desc>
+
+<rect width="768" height="280" fill="#f5efe0"/>
+<path d="M0 43H768M0 232H768" stroke="#c7beab"/>
+<g fill="#24211d" font-family="ui-monospace, monospace" font-size="14" font-weight="bold">
+  <text x="31" y="29">LOSSLESS COMPRESSION</text>
+  <text x="738" y="29" text-anchor="end">CLI / C LIBRARY</text>
+</g>
+<g color="#24211d" transform="translate(31,61) scale(1.23)"><g fill="none" stroke="currentColor" stroke-width="13">
+<path d="M17 99V32c0-12 7-19 19-19h14M1 48h45M58 40v33c0 14 5 20 16 20 10 0 18-6 22-13M97 40v59M119 7v75c0 8 3 11 10 11h7M191 40v51c0 22-12 29-27 29h-15M190 54c-5-9-11-12-20-12-13 0-23 11-23 26s10 26 23 26c9 0 15-4 20-12M213 40v33c0 14 5 20 16 20 10 0 18-6 22-13M252 40v59M276 40v59M276 60c6-12 15-18 28-18"/>
+</g></g>
+
+<path d="M435 188H488L554 76H735" stroke="#a93822" stroke-width="2.6" fill="none"/>
+<path d="M435 197H494L560 85H735" stroke="#a93822" stroke-width="2.6" fill="none"/>
+<path d="M435 206H500L566 94H735" stroke="#a93822" stroke-width="2.6" fill="none"/>
+<path d="M435 215H506L572 103H735" stroke="#a93822" stroke-width="2.6" fill="none"/>
+<path d="M435 224H512L578 112H735" stroke="#a93822" stroke-width="2.6" fill="none"/>
+<g fill="#24211d" font-family="ui-monospace, monospace" font-size="15" font-weight="bold">
+<text x="31" y="262">CPU + CUDA ENCODE</text>
+<text x="738" y="262" text-anchor="end">PORTABLE CPU DECODE</text>
+</g>
+<rect x="680" y="48" width="55" height="20" fill="#e4e266"/>
+<text x="727" y="63" text-anchor="end" fill="#24211d" font-family="ui-monospace, monospace" font-size="15" font-weight="bold">.fg</text>
+</svg>

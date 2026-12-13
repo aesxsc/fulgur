@@ -1,5 +1,6 @@
 """Exercise the CUDA CLI's auto routing and explicit overrides."""
 
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -9,8 +10,8 @@ import tempfile
 EXE = Path(sys.argv[1]).resolve()
 
 
-def call(*args, data=None, check=True):
-    return subprocess.run([EXE, *args], input=data, capture_output=True, check=check)
+def call(*args, data=None, check=True, env=None):
+    return subprocess.run([EXE, *args], input=data, capture_output=True, check=check, env=env)
 
 
 def check_stream(result, backend, expected):
@@ -39,7 +40,8 @@ with tempfile.TemporaryDirectory() as directory:
 
     fast_limit = 64 << 20
     balanced_limit = 32 << 20
-    for preset, limit in (("fast", fast_limit), ("balanced", balanced_limit), ("high", 64 << 10)):
+    high_limit = 4 << 20
+    for preset, limit in (("fast", fast_limit), ("balanced", balanced_limit), ("high", high_limit)):
         expected = bytes(limit)
         with source.open("wb") as stream:
             stream.truncate(limit)
@@ -72,3 +74,31 @@ with tempfile.TemporaryDirectory() as directory:
         with source.open("wb") as stream:
             stream.truncate(balanced_limit + 1)
         check_stream(call("-v", "-l", "balanced", "-c", source), b"cuda", bytes(balanced_limit + 1))
+
+    if sys.platform == "linux":
+        # Automatic mode must keep working when a CUDA build runs without an
+        # available device. Match its software stream against an explicit CPU run.
+        no_device_env = os.environ.copy()
+        no_device_env["CUDA_VISIBLE_DEVICES"] = ""
+        no_device_source = root / "no-device-input"
+        for preset, size in (("fast", fast_limit + 1),
+                             ("balanced", balanced_limit + 1),
+                             ("high", high_limit + 1),
+                             ("max-ratio", (64 << 10) + 1)):
+            with no_device_source.open("wb") as stream:
+                stream.truncate(size)
+            options = () if preset == "fast" else ("-l", preset)
+            expected = call("-q", "--backend", "cpu", *options, "-c", no_device_source).stdout
+            automatic = call("-v", *options, "-c", no_device_source,
+                             env=no_device_env)
+            assert b" [cpu]:" in automatic.stderr, automatic.stderr
+            assert automatic.stdout == expected
+            assert call("-q", "-d", "-c", "-", data=automatic.stdout,
+                        env=no_device_env).stdout == bytes(size)
+
+        protected = root / "protected.fg"
+        protected.write_bytes(b"keep this destination")
+        forced = call("-f", "--backend", "cuda", "-o", protected,
+                      no_device_source, check=False, env=no_device_env)
+        assert forced.returncode == 1, forced.stderr
+        assert protected.read_bytes() == b"keep this destination"

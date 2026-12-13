@@ -42,14 +42,10 @@ static fg_status write_some(void *ptr, const void *src, size_t size) {
     return FG_OK;
 }
 
-static void v10_context_group() {
-    Bytes packed{'F', 'U', 'L', 'G', 10, 0, 0, 0};
-    packed.insert(packed.end(), {1, 0, 0, 0, 1, 0, 0, 0, 0x62, 0, 0x62, 0, 'a'});
-    const size_t group = packed.size();
-    packed.insert(packed.end(), {4, 0, 0, 0, 118, 0, 0x20, 0, 0x85, 1, 0xce, 3});
-
+static size_t append_v10_context_group(Bytes &packed) {
     // A single member copies four bytes from distance one. The first byte
-    // comes from the preceding verbatim record through implicit v10 history.
+    // comes from the preceding record through implicit v10 history.
+    packed.insert(packed.end(), {4, 0, 0, 0, 118, 0, 0x20, 0, 0x85, 1, 0xce, 3});
     const size_t payload = packed.size();
     packed.insert(packed.end(), {1, 4, 0});
     for (unsigned slot : {0, 0, 3}) {
@@ -62,7 +58,36 @@ static void v10_context_group() {
     const size_t first_lane = packed.size();
     for (unsigned i = 0; i < 4; ++i) packed.insert(packed.end(), {4, 0, 0, 128, 0});
     CHECK(packed.size() == payload + 118);
+    return first_lane;
+}
+
+static void v10_context_group() {
+    Bytes packed{'F', 'U', 'L', 'G', 10, 0, 0, 0};
+    packed.insert(packed.end(), {1, 0, 0, 0, 1, 0, 0, 0, 0x62, 0, 0x62, 0, 'a'});
+    const size_t group = packed.size();
+    const size_t payload = group + 12;
+    const size_t first_lane = append_v10_context_group(packed);
     packed.insert(packed.end(), 12, 0);
+
+    // Two length codes each consume six side bits. The second crosses
+    // the byte boundary and ends in a byte with four padding bits.
+    Bytes with_side = packed;
+    with_side[group] = 9;
+    with_side[group + 1] = 1;
+    with_side[group + 4] += 2;
+    const Bytes side_checksum{0x6a, 0x64, 0xa2, 0x2e};
+    std::copy(side_checksum.begin(), side_checksum.end(), with_side.begin() + group + 8);
+    with_side[payload + 1] = 9;
+    with_side[payload + 2] = 1;
+    const size_t length_model = payload + 3 + 10;
+    with_side[length_model] = 0;
+    with_side[length_model + 2] = 0x40;
+    with_side[first_lane - 1] = 12;
+    const size_t side_start = with_side.size() - 12;
+    with_side.insert(with_side.begin() + side_start, {0x40, 0});
+    IO side_input{with_side, {}};
+    CHECK(fg_decompress_stream(read_some, write_some, &side_input) == FG_OK);
+    CHECK(side_input.output == Bytes(266, 'a'));
 
     const Bytes expected(5, 'a');
     Bytes decoded(expected.size());
@@ -98,9 +123,55 @@ static void v10_context_group() {
         malformed[change.first] = uint8_t(change.second);
         reject(malformed);
     }
+    for (unsigned invalid_size : {11u, 13u}) {
+        malformed = with_side;
+        malformed[first_lane - 1] = uint8_t(invalid_size);
+        // The shared payload has a valid raw prefix and a larger group.
+        IO invalid_side{std::move(malformed), {}};
+        CHECK(fg_decompress_stream(read_some, write_some, &invalid_side) == FG_BAD_DATA);
+        CHECK(invalid_side.output == Bytes(1, 'a'));
+    }
+    with_side[side_start + 1] = 0x80;
+    IO bad_padding{std::move(with_side), {}};
+    CHECK(fg_decompress_stream(read_some, write_some, &bad_padding) == FG_BAD_DATA);
+    CHECK(bad_padding.output == Bytes(1, 'a'));
     malformed = packed;
     malformed.push_back(0);
     reject(malformed);
+}
+
+static void v10_decode_ranges() {
+    constexpr size_t tile = 16u << 10;
+    constexpr size_t range = 4u << 20;
+    constexpr size_t total = 2 * range + 8;
+    Bytes packed{'F', 'U', 'L', 'G', 10, 0, 0, 0};
+    size_t checksum = 0;
+    for (unsigned i = 0; i < 2; ++i) {
+        for (size_t n = 0; n < range; n += tile) {
+            packed.insert(packed.end(), {0, 64, 0, 0, 0, 64, 0, 0, 0x69, 0x41, 0x57, 0xdb});
+            packed.insert(packed.end(), tile, 'a');
+        }
+        checksum = packed.size() + 8;
+        append_v10_context_group(packed);
+    }
+    packed.insert(packed.end(), 12, 0);
+
+    Bytes output(total + 1, 0x7f);
+    size_t written = 0;
+    CHECK(fg_decompress(packed.data(), packed.size(), output.data(), total, &written) == FG_OK);
+    CHECK(written == total && output[total] == 0x7f);
+    CHECK(std::all_of(output.begin(), output.end() - 1, [](uint8_t b) { return b == 'a'; }));
+
+    CHECK(fg_decompress(packed.data(), packed.size(), output.data(), total - 1, &written) == FG_NO_SPACE);
+    CHECK(written == 0 && output[total] == 0x7f);
+    packed[checksum] ^= 1;
+    CHECK(fg_decompress(packed.data(), packed.size(), output.data(), total, &written) == FG_BAD_DATA);
+    CHECK(written == 0 && output[total] == 0x7f);
+
+    packed[checksum] ^= 1;
+    packed[16] ^= 1; // Earlier checksum failure takes precedence over later capacity exhaustion.
+    CHECK(fg_decompress(packed.data(), packed.size(), output.data(), total - 1, &written) == FG_BAD_DATA);
+    CHECK(written == 0 && output[total] == 0x7f);
 }
 
 static size_t append_v12_shared_group(Bytes &packed) {
@@ -457,8 +528,8 @@ static void decoder() {
     CHECK(fg_decompress_stream(read_some, write_some, &bad_params) == FG_UNSUPPORTED);
 }
 
-static void fbw_sampled() {
-    constexpr unsigned tile = 1u << 18, split = tile / 2 - 2, size = tile + 3;
+static void fbw_sampled(unsigned size) {
+    constexpr unsigned tile = 1u << 18, split = tile / 2 - 2;
     Bytes original(size, 'b'), transformed(size, 'b'), output(size);
     std::fill_n(original.begin(), split, 'a');
     // Suffixes starting with 'a' are ordered longest first, then the 'b'
@@ -475,7 +546,8 @@ static void fbw_sampled() {
         word(archive, size);
         word(archive, 1);
         const size_t checkpoint = archive.size();
-        word(archive, split + size - tile);
+        for (unsigned begin = tile; begin < size; begin += tile)
+            word(archive, split + size - begin);
         for (unsigned begin = 0; begin < size; begin += tile) {
             const unsigned count = std::min(tile, size - begin);
             unsigned a = 1, b = 0;
@@ -585,7 +657,8 @@ static void gpu() {
             constexpr size_t stream_batch = 8u << 20;
             IO pipelined{Bytes(3 * stream_batch + 333), {}};
             for (size_t i = 0; i < pipelined.input.size(); ++i)
-                pipelined.input[i] = uint8_t(i % 29 + i / stream_batch);
+                pipelined.input[i] = i / stream_batch == 2 ? uint8_t(random())
+                                                         : uint8_t(i % 29 + i / stream_batch);
 #ifdef FG_TEST_CUDA_V12
             // Reuse the encoder with a partial fourth batch and compare ordered output.
             Bytes queued(fg_compress_bound(pipelined.input.size()));
@@ -602,8 +675,13 @@ static void gpu() {
             CHECK(fg_compress_stream_pipelined(encoder, read_some, write_some, &pipelined) == FG_IO_ERROR);
             pipelined.fail_on_read = pipelined.offset = pipelined.writes = 0;
             pipelined.output.clear();
+            // The second and third slots can be active when the first write fails.
+            pipelined.fail_on_write = 2;
+            CHECK(fg_compress_stream_pipelined(encoder, read_some, write_some, &pipelined) == FG_IO_ERROR);
+            pipelined.fail_on_write = pipelined.offset = pipelined.writes = 0;
+            pipelined.output.clear();
             CHECK(fg_compress_stream_pipelined(encoder, read_some, write_some, &pipelined) == FG_OK);
-            CHECK(pipelined.first_payload_after <= 3 * stream_batch);
+            CHECK(pipelined.first_payload_after == 3 * stream_batch);
             IO ordinary{std::move(pipelined.input), {}};
             ordinary.fail_on_read = 2 * stream_batch;
             CHECK(fg_compress_stream(encoder, read_some, write_some, &ordinary) == FG_IO_ERROR);
@@ -912,10 +990,13 @@ int main(int argc, char **argv) {
     if (argc == 1) {
         decoder();
         v10_context_group();
+        v10_decode_ranges();
         v12_shared_group();
         v12_decode_ranges();
         v7_decode_ranges();
-        fbw_sampled();
+        fbw_sampled((1u << 18) + 3);
+        fbw_sampled((8u << 18) - 3);
+        fbw_sampled((8u << 18) + 3);
     }
     else if (std::string_view(argv[1]) == "--cpu") {
         cpu();

@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="768" height="343" viewBox="0 0 768 343" role="img" aria-labelledby="title desc">
+<title id="title">Reused encoders on host buffers</title>
+<desc id="desc">Four codecs on 15 development workloads. Faster encoding is to the right, and smaller archives are higher on the plot.</desc>
+<rect x="0" y="0" width="768.00" height="343" fill="#f5efe0"/>
+<text x="24" y="32" font-size="16" fill="#24211d" text-anchor="start" font-family="ui-monospace, monospace" font-weight="700">REUSED ENCODERS  /  HOST BUFFERS</text>
+<path d="M0 46L768 46" fill="none" stroke="#c7beab"/>
+<text x="88" y="65" font-size="16" fill="#24211d" text-anchor="start" font-family="system-ui, sans-serif" font-weight="400">Input stored (%)  ·  smaller ↑</text>
+<path d="M88 77.0L594 77.0" fill="none" stroke="#c7beab"/>
+<text x="76" y="83.0" font-size="16" fill="#24211d" text-anchor="end" font-family="ui-monospace, monospace" font-weight="400">60</text>
+<path d="M88 115.6L594 115.6" fill="none" stroke="#c7beab"/>
+<text x="76" y="121.6" font-size="16" fill="#24211d" text-anchor="end" font-family="ui-monospace, monospace" font-weight="400">65</text>
+<path d="M88 154.2L594 154.2" fill="none" stroke="#c7beab"/>
+<text x="76" y="160.2" font-size="16" fill="#24211d" text-anchor="end" font-family="ui-monospace, monospace" font-weight="400">70</text>
+<path d="M88 192.8L594 192.8" fill="none" stroke="#c7beab"/>
+<text x="76" y="198.8" font-size="16" fill="#24211d" text-anchor="end" font-family="ui-monospace, monospace" font-weight="400">75</text>
+<path d="M88 231.4L594 231.4" fill="none" stroke="#c7beab"/>
+<text x="76" y="237.4" font-size="16" fill="#24211d" text-anchor="end" font-family="ui-monospace, monospace" font-weight="400">80</text>
+<path d="M88 270.0L594 270.0" fill="none" stroke="#c7beab"/>
+<text x="76" y="276.0" font-size="16" fill="#24211d" text-anchor="end" font-family="ui-monospace, monospace" font-weight="400">85</text>
+<path d="M88.0 77L88.0 270" fill="none" stroke="#c7beab"/>
+<text x="88.0" y="293" font-size="16" fill="#24211d" text-anchor="middle" font-family="ui-monospace, monospace" font-weight="400">0</text>
+<path d="M189.2 77L189.2 270" fill="none" stroke="#c7beab"/>
+<text x="189.2" y="293" font-size="16" fill="#24211d" text-anchor="middle" font-family="ui-monospace, monospace" font-weight="400">1</text>
+<path d="M290.4 77L290.4 270" fill="none" stroke="#c7beab"/>
+<text x="290.4" y="293" font-size="16" fill="#24211d" text-anchor="middle" font-family="ui-monospace, monospace" font-weight="400">2</text>
+<path d="M391.59999999999997 77L391.59999999999997 270" fill="none" stroke="#c7beab"/>
+<text x="391.59999999999997" y="293" font-size="16" fill="#24211d" text-anchor="middle" font-family="ui-monospace, monospace" font-weight="400">3</text>
+<path d="M492.8 77L492.8 270" fill="none" stroke="#c7beab"/>
+<text x="492.8" y="293" font-size="16" fill="#24211d" text-anchor="middle" font-family="ui-monospace, monospace" font-weight="400">4</text>
+<path d="M594.0 77L594.0 270" fill="none" stroke="#c7beab"/>
+<text x="594.0" y="293" font-size="16" fill="#24211d" text-anchor="middle" font-family="ui-monospace, monospace" font-weight="400">5</text>
+<path d="M88 77L88 270" fill="none" stroke="#24211d"/>
+<path d="M88 270L594 270" fill="none" stroke="#24211d"/>
+<text x="594" y="323" font-size="16" fill="#24211d" text-anchor="end" font-family="system-ui, sans-serif" font-weight="400">Encode (GB/s)  ·  faster →</text>
+<circle cx="555.76" cy="113.24" r="7" fill="#a93822"/>
+<text x="567.76" y="119.24" font-size="18" fill="#a93822" text-anchor="start" font-family="system-ui, sans-serif" font-weight="700" stroke="#f5efe0" stroke-width="5" paint-order="stroke">Fulgur High</text>
+<circle cx="375.79" cy="238.81" r="5" fill="#505c69"/>
+<text x="387.79" y="244.81" font-size="18" fill="#505c69" text-anchor="start" font-family="system-ui, sans-serif" font-weight="400" stroke="#f5efe0" stroke-width="5" paint-order="stroke">nvCOMP LZ4</text>
+<circle cx="347.28" cy="202.77" r="5" fill="#505c69"/>
+<text x="359.28" y="208.77" font-size="18" fill="#505c69" text-anchor="start" font-family="system-ui, sans-serif" font-weight="400" stroke="#f5efe0" stroke-width="5" paint-order="stroke">nvCOMP GDeflate 1</text>
+<circle cx="267.50" cy="150.43" r="5" fill="#505c69"/>
+<text x="279.5" y="156.43" font-size="18" fill="#505c69" text-anchor="start" font-family="system-ui, sans-serif" font-weight="400" stroke="#f5efe0" stroke-width="5" paint-order="stroke">nvCOMP Zstandard</text>
+</svg>

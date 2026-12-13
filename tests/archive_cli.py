@@ -166,10 +166,6 @@ def check_interrupts(root, packed, listing_archive):
 
 
 def check_source_change(root, archive):
-    import array
-    import fcntl
-    import termios
-
     tree = root / "changing-tree"
     tree.mkdir(exist_ok=True)
     source = tree / "changing.bin"
@@ -181,12 +177,10 @@ def check_source_change(root, archive):
     with subprocess.Popen([EXE, "--backend", "cpu", "-q", "-c", *inputs],
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
         try:
-            capacity = fcntl.fcntl(proc.stdout, fcntl.F_GETPIPE_SZ)
-            available = array.array("i", [0])
+            wchan = Path(f"/proc/{proc.pid}/wchan")
             deadline = time.monotonic() + 10
-            while available[0] < capacity:
+            while "pipe_write" not in wchan.read_text():
                 assert proc.poll() is None and time.monotonic() < deadline
-                fcntl.ioctl(proc.stdout, termios.FIONREAD, available)
                 time.sleep(0.01)
             # Compression has read the first part and is blocked on stdout.
             descriptors = Path(f"/proc/{proc.pid}/fd")
@@ -257,6 +251,8 @@ def main(root):
     assert not (root / "not-a-directory-archive").exists()
 
     call("-a", "-o", packed, tree, extra)
+    if os.name == "posix":
+        assert packed.stat().st_mode & 0o077 == 0
     expected_version = os.environ.get("FG_TEST_ARCHIVE_VERSION")
     if expected_version:
         with packed.open("rb") as archive:
@@ -264,6 +260,10 @@ def main(root):
     listing = call("--list", packed, exe=DECODER)
     assert "café.txt" in listing.decode("utf-8") and b"extra.txt" in listing
     call("-t", packed, exe=DECODER)
+    assert call("--list", "-", packed, exe=DECODER, data=packed.read_bytes()) == listing * 2
+    failure = subprocess.run([DECODER, "--list", "-", "-"], input=packed.read_bytes(), capture_output=True)
+    assert failure.returncode == 2 and not failure.stdout, failure
+    assert b"standard input may be specified only once" in failure.stderr
     call("-t", "-", exe=DECODER, data=packed.read_bytes())
     piped = root / "piped"
     call("-x", "-o", piped, "-", exe=DECODER, data=packed.read_bytes())
@@ -284,11 +284,38 @@ def main(root):
     assert copied.read_bytes() == body
     call("-a", "-o", tree / "inside.fg", tree, ok=False)
     assert not (tree / "inside.fg").exists()
+    if os.name != "nt":
+        # --force replaces the link itself, so a link to an external path
+        # still places the archive inside the input tree.
+        inside_link = tree / "inside-link.fg"
+        outside_file = root / "outside-file"
+        outside_file.write_bytes(b"untouched")
+        inside_link.symlink_to(outside_file)
+        failure = subprocess.run([EXE, *ENCODER_ARGS, "-a", "-f", "-o", inside_link, tree],
+                                 capture_output=True)
+        assert failure.returncode == 1 and b"archive output is inside an input path" in failure.stderr
+        assert inside_link.is_symlink() and outside_file.read_bytes() == b"untouched"
+        assert not list(tree.glob(".fulgur-*.tmp"))
+        inside_link.unlink()
     call(tree)
     automatic = tree.with_name(tree.name + ".tar.fg")
     implicit = root / "implicit"
     call("-d", "-o", implicit, automatic, exe=DECODER)
     assert (implicit / tree.name / source.name).read_bytes() == body
+
+    if os.name != "nt":
+        # Reject a late member while the TAR writer is filling a borrowed codec span.
+        forbidden = root / "bad:name"
+        forbidden.write_bytes(b"forbidden")
+        protected = root / "protected.fga"
+        protected.write_bytes(b"existing")
+        failure = subprocess.run(
+            [EXE, *ENCODER_ARGS, "-f", "-a", "-o", protected, tree, forbidden],
+            capture_output=True, timeout=10,
+        )
+        assert failure.returncode != 0 and b"unsafe archive pathname" in failure.stderr
+        assert protected.read_bytes() == b"existing"
+        assert not list(root.glob(".fulgur-*.tmp"))
 
     checked = root / "checked.tar.fg"
     call("--stream-checksum", "-a", "-o", checked, tree, extra)
@@ -368,7 +395,7 @@ def main(root):
         (root, b"extraction destination exists"),
         (root / "missing-parent" / "restored", b"missing-parent: extraction requires an existing"),
     ):
-        failure = subprocess.run([DECODER, "-x", "-o", destination, packed], capture_output=True)
+        failure = subprocess.run([DECODER, "-x", "--force", "-o", destination, packed], capture_output=True)
         assert failure.returncode == 1 and diagnostic in failure.stderr, failure.stderr
     failure = subprocess.run([DECODER, "-t", root / "missing.fg"], capture_output=True)
     assert failure.returncode == 1 and b"missing.fg: cannot open input:" in failure.stderr, failure.stderr
@@ -443,10 +470,10 @@ def main(root):
         assert b"limited:" in failure.stderr and b"File too large" in failure.stderr, failure.stderr
         assert not limited.exists() and not list(root.glob(".fulgur-*.tmp"))
 
-        close_fault = os.environ.get("FG_TEST_EXTRACT_CLOSE_FAULT")
+        close_fault = os.environ.get("FG_TEST_FILE_FAULT")
         if close_fault and Path("/proc/self/fd").is_dir():
             failed_close = root / "failed-close"
-            env = os.environ.copy()
+            env = {**os.environ, "FG_FAULT_MEMBER_CLOSE": "1"}
             # An ASan shared runtime can follow the shim in the link map.
             env["ASAN_OPTIONS"] = env.get("ASAN_OPTIONS", "") + ":verify_asan_link_order=0"
             # The dynamic linker splits LD_PRELOAD on spaces and colons in paths.

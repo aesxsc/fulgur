@@ -68,10 +68,12 @@ public:
     bool pop(const Model &model, unsigned &symbol) {
         if (state_ < ans_lower || state_ >= 256u * ans_lower) return false;
         const unsigned slot = state_ & ((1u << Bits) - 1u);
-        symbol = model.symbols[slot];
-        if (symbol >= model.ranges.size()) return false;
-        const auto range = model.ranges[symbol];
-        state_ = range.frequency * (state_ >> Bits) + slot - range.start;
+        const unsigned entry = model.entries[slot];
+        if (!entry) return false;
+        symbol = entry & 255u;
+        const unsigned frequency = (entry >> 8u) & ((2u << Bits) - 1u);
+        const unsigned start = entry >> (9u + Bits);
+        state_ = frequency * (state_ >> Bits) + slot - start;
         while (state_ < ans_lower) {
             if (next_ == end_) return false;
             state_ = (state_ << 8u) | *next_++;
@@ -142,8 +144,9 @@ struct Model : std::array<Range, Size> {
 template<unsigned Bits, size_t Size>
 struct DecodeModel {
     static constexpr unsigned scale = 1u << Bits;
-    std::array<Range, Size> ranges;
-    std::array<byte, scale> symbols;
+    static_assert(Bits <= 11 && Size <= 256);
+    // Low to high: symbol, nonzero frequency, cumulative start.
+    std::array<unsigned, scale> entries;
 
     bool read(Cursor &cursor) {
         const byte *bitmap = cursor.take(Size / 8u);
@@ -153,11 +156,11 @@ struct DecodeModel {
             if (!(bitmap[i / 8u] & (1u << (i % 8u)))) continue;
             unsigned freq;
             if (!cursor.read(freq) || !freq || freq > scale - sum) return false;
-            ranges[i] = {sum, freq};
-            std::fill_n(symbols.data() + sum, freq, byte(i));
+            const unsigned entry = unsigned(i) | (freq << 8u) | (sum << (9u + Bits));
+            std::fill_n(entries.data() + sum, freq, entry);
             sum += freq;
         }
-        if (!sum) symbols.fill(byte(Size));
+        if (!sum) entries.fill(0);
         return !sum || sum == scale;
     }
 };
@@ -221,17 +224,25 @@ inline bool read_lane(Reader<Bits> &lane, Cursor &cursor) {
 inline bool decode_tile(const DecodeGroup &models, Reader<ans_bits> controls[2],
                         Reader<8> literals[2], const byte *side, unsigned side_bits,
                         byte *dst, unsigned history, unsigned start, unsigned raw) {
-    unsigned field = 0, side_pos = 0;
+    unsigned field = 0, side_remaining = side_bits, side_available = 0;
+    uint64_t side_buffer = 0;
     const auto value = [&](unsigned &result) {
         const bool ok = controls[field & 1u].pop(models.control[field % 3u], result);
         ++field;
         if (!ok || result < 16u) return ok;
         const unsigned tail = 3u + (result - 16u) / 2u;
-        if (side_pos > side_bits || tail > side_bits - side_pos) return false;
-        unsigned base = (2u + (result & 1u)) << tail;
-        for (unsigned bit = 0; bit < tail; ++bit, ++side_pos)
-            base |= unsigned((side[side_pos >> 3u] >> (side_pos & 7u)) & 1u) << bit;
-        result = base;
+        if (tail > side_remaining) return false;
+        // Refill only enough bytes for this field. The final byte may
+        // include padding already checked by the caller.
+        while (side_available < tail) {
+            side_buffer |= uint64_t(*side++) << side_available;
+            side_available += 8u;
+        }
+        result = ((2u + (result & 1u)) << tail) |
+                 (unsigned(side_buffer) & ((1u << tail) - 1u));
+        side_buffer >>= tail;
+        side_available -= tail;
+        side_remaining -= tail;
         return true;
     };
     byte *const body = dst + start;
@@ -263,7 +274,7 @@ inline bool decode_tile(const DecodeGroup &models, Reader<ans_bits> controls[2],
         else for (unsigned i = 0; i < length; ++i) at[i] = from[i];
         out += length;
     }
-    return side_pos == side_bits && controls[0].finished() && controls[1].finished() &&
+    return side_remaining == 0 && controls[0].finished() && controls[1].finished() &&
            literals[0].finished() && literals[1].finished();
 }
 

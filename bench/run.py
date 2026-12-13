@@ -56,6 +56,28 @@ def resolve_zstd(override):
     return Path(shutil.which("zstd") or "zstd").resolve()
 
 
+ZSTD3_MODES = {"zstd3-single": "--single-thread", "zstd3-t1": "-T1",
+               "zstd3-auto": "-T0", "zstd3-t32": "-T32"}
+LZMA2_MODES = ("lzma2-1", "lzma2-on", "lzma2-32")
+LZMA2_CHUNKS = {"lzma2-chunk32m": 32, "lzma2-chunk64m": 64}
+LZ4_LEVELS = {"lz4-1-auto": 1, "lz4-9-auto": 9}
+DEFAULT_CPU_CONFIGURATIONS = (*ZSTD3_MODES, *LZMA2_MODES)
+
+
+def cpu_configurations(zstd, zip7, lz4):
+    controls = {label: (zstd, ["-q", "-3", "--check", mode])
+                for label, mode in ZSTD3_MODES.items()}
+    controls.update((label, (zip7, lzma2_flags(label.removeprefix("lzma2-"))))
+                    for label in LZMA2_MODES)
+    for label, chunk in LZMA2_CHUNKS.items():
+        flags = lzma2_flags("32")
+        flags[3] += f":d=32m:c={chunk}m"
+        controls[label] = (zip7, flags)
+    controls.update((label, (lz4, ["-q", "-z", f"-{level}", "-T0", "--content-size"]))
+                    for label, level in LZ4_LEVELS.items())
+    return controls
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
@@ -65,6 +87,7 @@ def main():
     parser.add_argument("--zstd", type=Path, help="Zstandard CLI (Windows release or Linux PATH by default)")
     parser.add_argument("--with-zstd3", action="store_true",
                         help="rotate Fulgur against checksummed Zstandard level 3 with -T0 and -T32")
+    parser.add_argument("--lz4", type=Path, help="LZ4 CLI (defaults to PATH)")
     parser.add_argument("--seven-zip", type=Path, help="7-Zip CLI (defaults to the native release or PATH)")
     parser.add_argument("--fulgur-decoder", type=Path,
                         help="verify the Fulgur suite with a separate CPU-only CLI")
@@ -101,9 +124,8 @@ def main():
     parser.add_argument("--memory-limit-mib", type=int, default=1024,
                         help="per-archive cap for --memory-output (default: 1024 MiB)")
     parser.add_argument("--cpu-configuration", action="append",
-                        choices=["zstd3-single", "zstd3-t1", "zstd3-auto", "zstd3-t32",
-                                 "lzma2-1", "lzma2-on", "lzma2-32",
-                                 "lzma2-chunk32m", "lzma2-chunk64m"])
+                        choices=(*DEFAULT_CPU_CONFIGURATIONS, *LZMA2_CHUNKS, *LZ4_LEVELS),
+                        help="select a CPU reference in the CPU or Fulgur suite, repeat to rotate several")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--stop-after", type=int,
                         help="release the benchmark lease after this many newly verified trials")
@@ -118,6 +140,8 @@ def main():
         parser.error("--fulgur-decoder requires the Fulgur suite")
     if args.with_zstd3 and args.suite != "fulgur":
         parser.error("--with-zstd3 requires the Fulgur suite")
+    if args.cpu_configuration and args.suite not in ("cpu", "fulgur"):
+        parser.error("--cpu-configuration requires the CPU or Fulgur suite")
     if (args.fulgur_arg or args.fulgur_backend) and args.suite != "fulgur":
         parser.error("--fulgur-arg and --fulgur-backend require the Fulgur suite")
     if any(flag.split('=', 1)[0] == '--backend' for flag in args.fulgur_arg):
@@ -152,22 +176,14 @@ def main():
         default_zip7 = Path(shutil.which("7z") or shutil.which("7zz") or "7z")
     zstd = resolve_zstd(args.zstd)
     zip7 = (args.seven_zip or default_zip7).resolve()
-    lz4 = None
+    lz4 = (args.lz4 or Path(shutil.which("lz4") or "lz4")).resolve()
+    controls = cpu_configurations(zstd, zip7, lz4)
     libdeflate = None
     configurations = {}
     fulgur_labels = ()
     if args.suite == "cpu":
-        for label, mode in [("single", "--single-thread"), ("t1", "-T1"),
-                            ("auto", "-T0"), ("t32", "-T32")]:
-            configurations["zstd3-" + label] = (zstd, ["-q", "-3", "--check", mode])
-        for mode in ["1", "on", "32"]:
-            configurations["lzma2-" + mode] = (zip7, lzma2_flags(mode))
-        if args.cpu_configuration:
-            for chunk in (32, 64):
-                flags = configurations["lzma2-32"][1].copy()
-                flags[3] += f":d=32m:c={chunk}m"
-                configurations[f"lzma2-chunk{chunk}m"] = (zip7, flags)
-            configurations = {name: configurations[name] for name in args.cpu_configuration}
+        selected = args.cpu_configuration or DEFAULT_CPU_CONFIGURATIONS
+        configurations = {name: controls[name] for name in selected}
     elif args.suite == "fulgur":
         encoder = args.fulgur.resolve()
         help_text = subprocess.check_output([encoder, "--help"], stderr=subprocess.STDOUT)
@@ -181,9 +197,10 @@ def main():
         fulgur_labels = args.preset or ("fast", "balanced")
         for preset in fulgur_labels:
             configurations[preset] = (encoder, ["-q", "-l", preset, *flags, *args.fulgur_arg])
+        selected = args.cpu_configuration or []
         if args.with_zstd3:
-            configurations["zstd3-auto"] = (zstd, ["-q", "-3", "--check", "-T0"])
-            configurations["zstd3-t32"] = (zstd, ["-q", "-3", "--check", "-T32"])
+            selected = ["zstd3-auto", "zstd3-t32", *selected]
+        configurations.update((name, controls[name]) for name in selected)
     elif args.suite == "bwt-hybrid":
         if not args.bwt_encoder or not args.bwt_decoder:
             parser.error("the bwt-hybrid suite requires --bwt-encoder and --bwt-decoder")
@@ -209,12 +226,7 @@ def main():
     else:
         for level in (1, 6, 9, 15, 19):
             configurations[f"zstd{level}-auto"] = (zstd, ["-q", f"-{level}", "--check", "-T0"])
-        lz4_path = shutil.which("lz4")
-        if not lz4_path:
-            parser.error("the secondary suite requires lz4 on PATH")
-        lz4 = Path(lz4_path).resolve()
-        for level in (1, 9):
-            configurations[f"lz4-{level}-auto"] = (lz4, ["-q", "-z", f"-{level}", "-T0", "--content-size"])
+        configurations.update((name, controls[name]) for name in LZ4_LEVELS)
         configurations["deflate-7zip-on"] = (zip7, ["a", "-tzip", "-mx=5", "-mm=Deflate",
             "-mmt=on", "-mtm=off", "-mtc=off", "-mta=off", "-bb0", "-y"])
         if os.name == "nt":
@@ -223,10 +235,10 @@ def main():
             libdeflate = Path(gzip).resolve()
         if libdeflate:
             configurations["deflate-libdeflate-6"] = (libdeflate, ["-6", "-c"])
-    if args.memory_output and (
-            args.suite not in ("cpu", "fulgur")
-            or (args.suite == "cpu" and any(tool != zstd for tool, _ in configurations.values()))):
-        parser.error("--memory-output requires a pipe-capable Fulgur build or explicit Zstandard configurations")
+    if args.memory_output and (args.suite not in ("cpu", "fulgur") or
+                               any(name not in fulgur_labels and tool not in (zstd, lz4)
+                                   for name, (tool, _) in configurations.items())):
+        parser.error("--memory-output supports Fulgur, Zstandard and LZ4")
     for tool, _ in configurations.values():
         if not tool.is_file():
             parser.error(f"codec executable not found: {tool}")

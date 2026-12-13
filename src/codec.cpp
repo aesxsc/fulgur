@@ -1360,18 +1360,19 @@ static bool start_stream_worker(std::optional<StreamWorkerFor<Encoder, Buffer>> 
 
 #ifdef FG_CUDA
 struct StreamBuffer {
-    explicit StreamBuffer(unsigned chunk, bool borrow, byte *pinned = nullptr)
+    explicit StreamBuffer(unsigned chunk, bool borrow, byte *pinned = nullptr, bool share_staging = false)
         : capacity(chunk + (chunk / min_tile) * record),
           owned_input(pinned ? nullptr : new (std::nothrow) byte[chunk]),
           input(pinned ? pinned : owned_input.get()),
           owned_output(borrow ? nullptr : new (std::nothrow) byte[capacity]),
-          output(owned_output.get()) {}
+          output(owned_output.get()), shared_staging(share_staging ? pinned : nullptr) {}
 
     const unsigned capacity;
     std::unique_ptr<byte[]> owned_input;
     byte *input;
     std::unique_ptr<byte[]> owned_output;
     const byte *output;
+    byte *shared_staging;
     size_t size = 0;
     unsigned packed = 0;
     fg_status status = FG_OK;
@@ -1380,7 +1381,7 @@ struct StreamBuffer {
 
     void encode(GpuEncoder *encoder) {
         status = gpu_compress(encoder, input, unsigned(size), owned_output.get(), capacity,
-                              &packed, owned_output ? nullptr : &output);
+                              &packed, owned_output ? nullptr : &output, shared_staging);
     }
 };
 
@@ -1466,15 +1467,14 @@ static std::optional<fg_status> compress_buffer_queued(fg_encoder &encoder, cons
 
 // The first buffer is already submitted and the second was filled by the
 // two-stream caller. Add another slot while preserving input order.
-static fg_status compress_three_streams(StreamBuffer &first, StreamBuffer &second, StreamBuffer &third,
-                                         StreamWorker &worker, StreamWorker &peer, StreamWorker &third_worker,
-                                         fg_read_fn reader, fg_write_fn writer, void *user) {
+static fg_status compress_three_pinned_slots(StreamBuffer &first, StreamBuffer &second, StreamBuffer &third,
+                                             StreamWorker &worker, StreamWorker &peer,
+                                             fg_read_fn reader, fg_write_fn writer, void *user) {
     StreamBuffer *slots[] = {&first, &second, &third};
-    StreamWorker *workers[] = {&worker, &peer, &third_worker};
+    StreamWorker *workers[] = {&worker, &peer, nullptr};
     peer.submit(second);
     auto status = fill(reader, user, third.input, batch, third.size);
     if (status != FG_OK) return status;
-    if (third.size) third_worker.submit(third);
     bool reached_end = third.size < batch;
     for (unsigned slot = 0; ; slot = (slot + 1u) % 3u) {
         auto &buffer = *slots[slot];
@@ -1482,6 +1482,11 @@ static fg_status compress_three_streams(StreamBuffer &first, StreamBuffer &secon
         auto &owner = *workers[slot];
         owner.wait();
         if (buffer.status != FG_OK) return buffer.status;
+        const auto ready = (slot + 2u) % 3u;
+        // Each pinned slot owns its output, so the worker can start the
+        // prefetched batch while the writer drains the completed slot.
+        workers[ready] = &owner;
+        if (slots[ready]->size) owner.submit(*slots[ready]);
         status = writer(user, buffer.output, buffer.packed);
         if (status != FG_OK) return status;
         if (reached_end) {
@@ -1489,7 +1494,6 @@ static fg_status compress_three_streams(StreamBuffer &first, StreamBuffer &secon
         } else {
             status = fill(reader, user, buffer.input, batch, buffer.size);
             if (status != FG_OK) return status;
-            if (buffer.size) owner.submit(buffer);
             reached_end = buffer.size < batch;
         }
     }
@@ -1697,7 +1701,7 @@ template<unsigned Version>
 static DecodeRangeEnd find_decode_range(const byte *input, size_t size, size_t capacity,
                                        DecodeBoundary begin, DecodeBoundary &end) {
     // Bound lookahead even when records produce very little output. Only an
-    // unlinked record can start decoding with no access to preceding output.
+    // unlinked record without implicit v10 history can start without preceding output.
     // If a malformed v12 group crosses that boundary, the preceding range
     // will reject it when it checks that its shared table group is complete.
     constexpr unsigned max_headers = 2048;
@@ -1713,11 +1717,12 @@ static DecodeRangeEnd find_decode_range(const byte *input, size_t size, size_t c
             end = {packed, raw};
             return DecodeRangeEnd::terminal;
         }
-        if (!info.linked && raw - begin.raw >= min_decode_range) {
+        const bool carries_history = info.linked || info.context_group;
+        if (!carries_history && raw - begin.raw >= min_decode_range) {
             end = {packed, raw};
             return DecodeRangeEnd::next;
         }
-        history = (info.linked ? history : 0) + info.raw;
+        history = (carries_history ? history : 0) + info.raw;
         packed += record + info.packed;
         raw += info.raw;
     }
@@ -1801,13 +1806,16 @@ fg_status fg_decompress(const void *src, size_t size, void *dst, size_t capacity
     if (input && dst && written && size >= sizeof(magic) && capacity >= 2 * min_decode_range &&
         std::memcmp(input, magic, 4) == 0) {
         const auto version = get32(input + 4);
-        if (version == v7_version || version == striped_rans_version) {
+        if (version == v7_version || version == striped_rans_version ||
+            version == contextual_group_version) {
             const auto workers = std::min(max_decode_workers, std::thread::hardware_concurrency());
             if (workers > 1) {
                 auto *output = static_cast<byte *>(dst);
-                return version == v7_version
-                    ? decompress_parallel<v7_version>(input, size, output, capacity, written, workers)
-                    : decompress_parallel<striped_rans_version>(input, size, output, capacity, written, workers);
+                if (version == v7_version)
+                    return decompress_parallel<v7_version>(input, size, output, capacity, written, workers);
+                if (version == contextual_group_version)
+                    return decompress_parallel<contextual_group_version>(input, size, output, capacity, written, workers);
+                return decompress_parallel<striped_rans_version>(input, size, output, capacity, written, workers);
             }
         }
     }
@@ -1835,8 +1843,9 @@ static fg_status compress_gpu_stream(fg_encoder &context, fg_read_fn reader,
     const size_t end_size = fbw ? 4 : record;
     const unsigned chunk_size = fbw ? fbw_block_size : batch;
     const bool reusable = extra_read_ahead && borrow;
+    constexpr unsigned shared_stride = batch + (batch / min_tile) * record;
     byte *pinned = reusable ? context.stream_upload : nullptr;
-    StreamBuffer first(chunk_size, borrow, pinned);
+    StreamBuffer first(chunk_size, borrow, pinned, reusable);
     if (!first.ready(borrow)) return FG_NO_MEMORY;
     auto status = writer(user, header, header_size);
     if (status != FG_OK) return status;
@@ -1859,16 +1868,18 @@ static fg_status compress_gpu_stream(fg_encoder &context, fg_read_fn reader,
     // Keep the three-slot upload slab across regular-file calls. A first
     // partial batch still avoids allocating it, and pageable input is valid.
     if (reusable && !pinned) {
-        pinned = context.stream_upload = gpu_allocate_upload_slab(*encoder, 3 * batch);
+        pinned = context.stream_upload = gpu_allocate_upload_slab(*encoder, 3 * shared_stride);
         if (pinned) {
             std::memcpy(pinned, first.input, first.size);
             first.input = pinned;
+            first.shared_staging = pinned;
             first.owned_input.reset();
         }
     }
     std::unique_ptr<byte, decltype(&gpu_free_upload_slab)> transient(nullptr, gpu_free_upload_slab);
     std::optional<StreamBuffer> second(std::in_place, chunk_size, borrow,
-                                       pinned ? pinned + batch : nullptr);
+                                       pinned ? pinned + shared_stride : nullptr, reusable);
+    std::optional<StreamBuffer> third;
     std::optional<StreamWorker> worker;
     if (!second->ready(borrow) || !start_stream_worker(worker, encoder)) {
         second.reset();
@@ -1896,20 +1907,15 @@ static fg_status compress_gpu_stream(fg_encoder &context, fg_read_fn reader,
                     pinned = transient.get();
                 }
                 GpuEncoder *context = nullptr;
-                if (gpu_create_peer(&context, *encoder) == FG_OK) {
+                const bool share_staging = reusable && pinned;
+                if (gpu_create_peer(&context, *encoder, share_staging) == FG_OK) {
                     peer.reset(context);
                     if (start_stream_worker(peer_worker, context)) ahead_worker = &*peer_worker;
                     else peer.reset();
-                    GpuEncoder *third_context = nullptr;
-                    if (peer_worker && extra_read_ahead && gpu_create_peer(&third_context, *encoder) == FG_OK) {
-                        const std::unique_ptr<GpuEncoder, decltype(&gpu_destroy)> third_peer(third_context, gpu_destroy);
-                        StreamBuffer third(chunk_size, borrow, pinned ? pinned + 2 * batch : nullptr);
-                        if (third.ready(borrow)) {
-                            std::optional<StreamWorker> third_worker;
-                            if (start_stream_worker(third_worker, third_context))
-                                return compress_three_streams(*current, *ahead, third, *current_worker,
-                                                              *ahead_worker, *third_worker, reader, writer, user);
-                        }
+                    if (peer_worker && share_staging) {
+                        third.emplace(chunk_size, borrow, pinned + 2 * shared_stride, true);
+                        return compress_three_pinned_slots(*current, *ahead, *third, *current_worker,
+                                                           *ahead_worker, reader, writer, user);
                     }
                 }
             }

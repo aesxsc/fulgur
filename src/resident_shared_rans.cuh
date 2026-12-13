@@ -222,30 +222,36 @@ __global__ void reserve(unsigned count, Workspace work, const unsigned *lengths,
 }
 
 __global__ void select(unsigned count, Workspace work, unsigned *lengths, byte *flags) {
-    if (threadIdx.x != 0) return;
-    const unsigned first = blockIdx.x * grouped_tiles;
-    const unsigned stop = min(first + grouped_tiles, count);
-    unsigned saving = 0, begin = stop, end = stop;
-    for (unsigned tile = first; tile < stop; ++tile) {
-        const unsigned stream = work.tiles[tile].stream_bytes();
+    constexpr unsigned warp = 32u;
+    constexpr unsigned active = 0xffffffffu;
+    constexpr unsigned rows = alphabet / warp;
+    static_assert(grouped_tiles == warp && alphabet % warp == 0u);
+    static_assert(ans12_scale < (1u << 14));
+    const unsigned lane = threadIdx.x;
+    const unsigned lower_lanes = (1u << lane) - 1u;
+    const unsigned tile = blockIdx.x * grouped_tiles + lane;
+    unsigned stream = 0, saving = 0;
+    if (tile < count) {
+        stream = work.tiles[tile].stream_bytes();
         const unsigned legacy = lengths[tile] - record;
-        if (stream && stream < legacy) {
-            saving += legacy - stream;
-            begin = min(begin, tile);
-            end = tile + 1u;
-        }
+        if (stream && stream < legacy) saving = legacy - stream;
     }
-    if (!saving) return;
+    const unsigned selected = __ballot_sync(active, saving != 0);
+    if (!selected) return;
+    const unsigned group_saving = model_sum(saving);
 
     auto &group = work.groups[blockIdx.x];
     byte *out = group.header + shared_rans_group_header;
     unsigned present = 0, bitmaps = 0;
     for (unsigned model = 0; model < shared_rans_models; ++model) {
         const uint2 *const table = group.codes + model * alphabet;
+        unsigned frequencies[rows], occupied[rows];
         unsigned used = 0;
-        for (unsigned symbol = 0; symbol < alphabet; ++symbol) {
-            const unsigned frequency = table[symbol].x & 0xffffu;
-            used += frequency != 0;
+        #pragma unroll
+        for (unsigned row = 0; row < rows; ++row) {
+            frequencies[row] = table[row * warp + lane].x & 0xffffu;
+            occupied[row] = __ballot_sync(active, frequencies[row] != 0);
+            used += __popc(occupied[row]);
         }
         if (!used) continue;
         present |= 1u << model;
@@ -253,29 +259,40 @@ __global__ void select(unsigned count, Workspace work, unsigned *lengths, byte *
         byte *const mask = out;
         if (bitmap) {
             bitmaps |= 1u << model;
-            for (unsigned i = 0; i < 32u; ++i) *out++ = 0;
+            out += alphabet / 8u;
         } else {
-            *out++ = byte(used - 1);
+            if (!lane) *out = byte(used - 1u);
+            ++out;
         }
-        for (unsigned symbol = 0; symbol < alphabet; ++symbol) {
-            const unsigned frequency = table[symbol].x & 0xffffu;
-            if (!frequency) continue;
-            if (bitmap) mask[symbol >> 3] |= byte(1u << (symbol & 7u));
-            else *out++ = byte(symbol);
-            putvar(out, frequency);
+        // Prefix byte counts preserve the ascending symbol order of the wire format.
+        const unsigned short_bytes = bitmap ? 1u : 2u;
+        #pragma unroll
+        for (unsigned row = 0; row < rows; ++row) {
+            const unsigned frequency = frequencies[row];
+            const unsigned long_values = __ballot_sync(active, frequency >= 128u);
+            if (bitmap && !lane) put32(mask + row * 4u, occupied[row]);
+            if (frequency) {
+                const unsigned prefix = short_bytes * __popc(occupied[row] & lower_lanes) +
+                                        __popc(long_values & lower_lanes);
+                byte *value = out + prefix;
+                if (!bitmap) *value++ = byte(row * warp + lane);
+                putvar(value, frequency);
+            }
+            out += short_bytes * __popc(occupied[row]) + __popc(long_values);
         }
     }
     const unsigned header_bytes = unsigned(out - group.header);
-    if (header_bytes >= saving) return;
-    group.header[0] = byte(end - begin);
-    group.header[1] = byte(present);
-    group.header[2] = byte(bitmaps);
-    group.header_bytes = header_bytes;
-    for (unsigned tile = begin; tile < end; ++tile) {
-        const unsigned stream = work.tiles[tile].stream_bytes();
-        if (!stream || stream >= lengths[tile] - record) continue;
-        flags[tile] = byte(shared_mode | (tile == begin ? install_mode : 0u));
-        lengths[tile] = record + stream + (tile == begin ? header_bytes : 0u);
+    if (header_bytes >= group_saving) return;
+    const unsigned begin = unsigned(__ffs(selected) - 1);
+    if (!lane) {
+        group.header[0] = byte(warp - unsigned(__clz(selected)) - begin);
+        group.header[1] = byte(present);
+        group.header[2] = byte(bitmaps);
+        group.header_bytes = header_bytes;
+    }
+    if (saving) {
+        flags[tile] = byte(shared_mode | (lane == begin ? install_mode : 0u));
+        lengths[tile] = record + stream + (lane == begin ? header_bytes : 0u);
     }
 }
 } // namespace resident_rans

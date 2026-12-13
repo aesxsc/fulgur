@@ -1,9 +1,10 @@
-.TH FULGUR 1
+.TH FULGUR 1 "" "Fulgur" "User Commands"
 .SH NAME
-fulgur \- compress and restore files and directories
+fulgur \- lossless compression for files, directories and streams
 .SH SYNOPSIS
 .B fulgur
 .RI [ options ]
+.RB [ \-\- ]
 .IR file " ..."
 .br
 .B fulgur
@@ -16,13 +17,18 @@ file by default.
 A directory is stored as a
 .B .tar.fg
 archive.
-Source files are kept.
+Source files are kept. A CUDA build can choose the CPU or GPU encoder.
+Archives from either encoder restore on the CPU.
 The
 .B \-
-input reads standard input.
+input reads standard input and may appear once.
 Use
 .B \-\-
 before filenames that begin with a dash.
+Use
+.B ./\-
+to open a file named
+.B \-.
 .PP
 Named outputs are staged and published after a successful operation.
 Publication uses the operating system's normal writeback policy.
@@ -30,6 +36,8 @@ A successful exit can occur before the output reaches persistent storage.
 Existing files are protected unless
 .B \-\-force
 is given.
+On POSIX filesystems that support permission bits, named output files
+use mode 0600, subject to umask. This includes replacements.
 Compress stable files or use a filesystem snapshot.
 Fulgur aborts if it detects a named source file changing during compression.
 Extraction always requires a new directory under an existing,
@@ -119,7 +127,8 @@ for compression.
 With
 .B auto
 small jobs can use software to avoid CUDA startup.
-Eligible regular-file operations can retry on the CPU after a GPU failure.
+File and directory compression can retry on the CPU after a GPU failure
+when the input paths and output are named.
 Use
 .B cuda
 to require GPU compression.
@@ -138,9 +147,9 @@ Files named as inputs in the same batch are protected.
 Suppress verbose reporting.
 .TP
 .BR \-v ", " \-\-verbose
-Show byte counts, ratio, throughput, and elapsed time.
+Show the compression backend, byte counts, ratio, throughput, and elapsed time.
 .TP
-.B \-\-help
+.BR \-h ", " \-\-help
 Show the available options.
 .TP
 .B \-\-version
@@ -162,13 +171,20 @@ Interrupted by SIGINT.
 .B 143
 Terminated by SIGTERM.
 .SH EXAMPLES
+.SS Verify a round trip
 .nf
-fulgur \-\-stream-checksum report.bin
+fulgur \-l high report.bin
 fulgur \-\-test report.bin.fg
 fulgur \-d \-o report.restored report.bin.fg
-fulgur \-a \-o project.tar.fg project/
+cmp report.bin report.restored
+.fi
+.SS Pack a directory
+.nf
+fulgur \-\-archive \-o project.tar.fg project/
 fulgur \-\-list project.tar.fg
-fulgur \-\-test project.tar.fg
-fulgur \-x \-o restored project.tar.fg
+fulgur \-\-extract \-o restored project.tar.fg
+.fi
+.SS Restore to standard output
+.nf
 fulgur \-d \-c \- < report.bin.fg > report.streamed
 .fi

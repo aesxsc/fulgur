@@ -19,6 +19,7 @@ struct Stream {
     Clock::time_point start;
     double first_payload_ms = 0;
     size_t bytes = 0;
+    unsigned header_callbacks = 2; // Integrity envelope and inner stream header.
     size_t device_used = 0;
     bool sample = false;
 };
@@ -31,9 +32,11 @@ static fg_status read_input(void *user, void *dst, size_t capacity, size_t *byte
 
 static fg_status write_archive(void *user, const void *data, size_t bytes) {
     auto &stream = *static_cast<Stream *>(user);
-    if (stream.bytes && !stream.first_payload_ms)
+    const bool payload = stream.header_callbacks == 0;
+    if (!payload) --stream.header_callbacks;
+    if (payload && !stream.first_payload_ms)
         stream.first_payload_ms = std::chrono::duration<double, std::milli>(Clock::now() - stream.start).count();
-    if (stream.sample && stream.bytes && bytes > 8) {
+    if (stream.sample && payload) {
         size_t free = 0, total = 0;
         if (cudaMemGetInfo(&free, &total) != cudaSuccess) return FG_IO_ERROR;
         if (total - free > stream.device_used) stream.device_used = total - free;
@@ -84,7 +87,7 @@ int main(int argc, char **argv) {
         size_t free = 0, total = 0;
         if (sample && cudaMemGetInfo(&free, &total) != cudaSuccess) return 1;
         stream.sample = sample;
-        const auto status = fg_compress_stream_pipelined(encoder.get(), read_input, write_archive, &stream);
+        const auto status = fg_compress_stream_checked(encoder.get(), read_input, write_archive, &stream, 1);
         if (std::fclose(archive.release()) || status != FG_OK) return 1;
         const auto elapsed = std::chrono::duration<double, std::milli>(Clock::now() - stream.start).count();
         size_t host_bytes = 0;

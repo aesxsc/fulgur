@@ -1,29 +1,48 @@
-# Fulgur command-line guide
+# Fulgur on the command line
 
-Run `fulgur --version` to check the installed version and `fulgur --help` for
-the available options. If the executable is outside your PATH, use its full
-path.
+`fulgur FILE` writes `FILE.fg` and keeps the original. Named output is
+published after success. For a quick option list, run `fulgur --help`.
+The installed Linux reference is `man fulgur`.
 
-## Files and directories
+[Files](#compress-and-restore-files) · [Directories](#archive-a-directory) ·
+[Integrity](#verify-an-archive) · [Pipes](#streams-and-scripts) ·
+[Presets and backends](#compression-choices)
+
+## Compress and restore files
 
 ```text
-fulgur report.bin
+fulgur -l high report.bin
 fulgur --test report.bin.fg
 fulgur -d -o report.restored report.bin.fg
+cmp report.bin report.restored
+```
+
+Compression leaves source files in place. Pass multiple files to compress each
+to its own `.fg` file in one process.
+Replacing an existing output file requires `--force`.
+Files named as inputs in the same batch are protected even with `--force`.
+On POSIX filesystems that support permission bits, named output files
+start at mode `0600` and honor a more restrictive umask. This also applies
+to files replaced by `--force`. Set sharing permissions after the command
+succeeds if other users need access.
+Compress stable files or use a filesystem snapshot. Fulgur aborts if it
+detects a named source file changing during compression.
+
+## Archive a directory
+
+```text
 fulgur -a -o project.tar.fg project
 fulgur --list project.tar.fg
 fulgur --test project.tar.fg
 fulgur -x -o restored project.tar.fg
 ```
 
-Compression leaves source files in place. Pass multiple files to compress each
-to its own `.fg` file in one process. Use `-a` with `-o` to bundle multiple paths
+Use `-a` with `-o` to bundle multiple paths
 in one archive. Directory extraction requires a new destination and keeps the
 archived names. In the example, the original files appear under
-`restored/project`. Replacing an existing output file requires `--force`.
-Files named as inputs in the same batch are protected even with `--force`.
-Compress stable files or use a filesystem snapshot. Fulgur aborts if it
-detects a named source file changing during compression.
+`restored/project`.
+
+## Archive contents and metadata
 
 Directory archives accept regular files and directories. Symbolic links and
 special files cause compression to fail.
@@ -34,6 +53,8 @@ modification times to the precision available in the archive and destination
 filesystem. On POSIX filesystems, it restores regular-file permission bits
 and gives the extracting user full access to restored directories. Filesystems
 such as FAT can apply their own permission and timestamp rules.
+
+## Verify an archive
 
 `--test` decodes the stream, checks record checksums and verifies the stream
 ending without writing an output file. Builds with archive support also check
@@ -64,7 +85,7 @@ fulgur --test - < report.bin.fg
 fulgur -d -c report.bin.fg > report.restored
 ```
 
-Use `-` as the input path to read from standard input. Use `-c` or `-o -` for
+Use `-` once as an input path to read from standard input. Use `-c` or `-o -` for
 binary output on standard output. Diagnostics go to standard error. Check the
 exit status before using output from an operation. A failed stream can leave
 partial data in a pipe or shell redirection. If a downstream reader closes
@@ -88,7 +109,8 @@ programs. In older PowerShell versions, use `-o` for file output.
 
 Exit status is 0 on success, 1 when an operation fails, and 2 for invalid
 arguments. A handled interrupt returns 130. A handled SIGTERM on Linux returns
-143. Use `--` before filenames that start with a dash.
+143. Use `--` before filenames that start with a dash. To open a file named
+`-`, give its path as `./-`.
 
 ## Compression choices
 
@@ -96,8 +118,11 @@ arguments. A handled interrupt returns 130. A handled SIGTERM on Linux returns
 `-l` to trade speed and memory for compression. Use `-v` to see which backend
 handled a compression job and how many bytes were processed.
 
-With `--backend auto`, small jobs can use software to avoid CUDA startup.
-Eligible regular-file operations can retry on the CPU after a GPU failure.
+With `--backend auto`, regular-file jobs use software when their total size
+is at most 64 MiB in Fast, 32 MiB in Balanced or 4 MiB in High. Directory
+archives and stdin streams use their own backend selection.
+After a GPU failure, file and directory compression can retry on the CPU
+when the input paths and output are named.
 Use `--backend cuda` to require accelerated encoding or `--backend cpu` to
 select software explicitly. Decoding runs on the CPU for both archive types.
 

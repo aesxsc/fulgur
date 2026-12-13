@@ -79,13 +79,27 @@ inline bool inverse_groups(std::uint8_t *original, unsigned size, const unsigned
             out[lane] = part * stride;
             end[lane] = std::min(size, out[lane] + stride);
         }
-        for (unsigned i = 0; i < stride; ++i) {
-            for (unsigned lane = 0; lane < lanes; ++lane) {
-                if (out[lane] == end[lane]) continue;
-                const unsigned at = row[lane];
-                if (!at) return false;
-                original[out[lane]++] = symbols.at(at);
-                row[lane] = link[at];
+        if (lanes == width && end[width - 1] - out[width - 1] == stride) {
+            std::array<std::uint8_t *, width> target;
+            for (unsigned lane = 0; lane < width; ++lane)
+                target[lane] = original + out[lane];
+            for (unsigned i = 0; i < stride; ++i) {
+                for (unsigned lane = 0; lane < width; ++lane) {
+                    const unsigned at = row[lane];
+                    if (!at) return false;
+                    target[lane][i] = symbols.at(at);
+                    row[lane] = link[at];
+                }
+            }
+        } else {
+            for (unsigned i = 0; i < stride; ++i) {
+                for (unsigned lane = 0; lane < lanes; ++lane) {
+                    if (out[lane] == end[lane]) continue;
+                    const unsigned at = row[lane];
+                    if (!at) return false;
+                    original[out[lane]++] = symbols.at(at);
+                    row[lane] = link[at];
+                }
             }
         }
         for (unsigned lane = 0; lane < lanes; ++lane) {

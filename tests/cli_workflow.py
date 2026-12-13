@@ -1,4 +1,5 @@
 """Exercise ordinary CPU CLI workflows through the installed-style executable."""
+import contextlib
 import errno
 import hashlib
 import os
@@ -13,14 +14,48 @@ from pathlib import Path
 
 
 EXE = Path(sys.argv[1]).resolve()
+WINDOWS_TARGET = EXE.suffix.lower() == ".exe"
+POSIX_TARGET = os.name == "posix" and not WINDOWS_TARGET
 
 
-def run(*args, input_data=None, stdin=None, expected=0):
-    result = subprocess.run(
-        [EXE, *args], input=input_data, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE
-    )
+def run(*args, input_data=None, stdin=None, expected=0, cwd=None):
+    if WINDOWS_TARGET and os.name == "posix":
+        with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+            result = subprocess.run(
+                [EXE, *args], input=input_data, stdin=stdin, cwd=cwd,
+                stdout=stdout, stderr=stderr,
+            )
+            stdout.seek(0)
+            stderr.seek(0)
+            result.stdout = stdout.read()
+            result.stderr = stderr.read()
+    else:
+        result = subprocess.run(
+            [EXE, *args], input=input_data, stdin=stdin, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        )
     assert result.returncode == expected, (args, result.returncode, result.stderr)
     return result
+
+
+def check_stdout_pipe_interrupt(root):
+    source = root / "pipe-input"
+    source.write_bytes(hashlib.shake_128(b"stdout interruption").digest(10 << 20))
+    for stop, status in ((signal.SIGINT, 130), (signal.SIGTERM, 143)):
+        with subprocess.Popen([EXE, "--backend", "cpu", "-c", source],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            try:
+                wchan = Path(f"/proc/{proc.pid}/wchan")
+                deadline = time.monotonic() + 10
+                while "pipe_write" not in wchan.read_text():
+                    assert proc.poll() is None and time.monotonic() < deadline
+                    time.sleep(0.01)
+                # Keep the consumer open without draining the partially written frame.
+                proc.send_signal(stop)
+                assert proc.wait(timeout=5) == status
+                assert b"interrupted" in proc.stderr.read()
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
 
 
 def check_historical_streams(root):
@@ -80,12 +115,66 @@ def check_historical_streams(root):
         assert run("-q", "-d", "-c", "-", input_data=compressed).stdout == original, name
 
 
+def check_forced_publication(root, shim, payload, compressed):
+    source = root / "publishing"
+    target = source.with_suffix(".fg")
+    other = root / "pending"
+    with open(shim, "rb") as library:
+        fd = library.fileno()
+        env = os.environ.copy()
+        # Use the inherited descriptor to support build paths with spaces.
+        env["LD_PRELOAD"] = f"{env.get('LD_PRELOAD', '')} /proc/self/fd/{fd}".strip()
+        env["ASAN_OPTIONS"] = env.get("ASAN_OPTIONS", "") + ":verify_asan_link_order=0"
+
+        def invoke(*args, moved, hardlink=False, stdin=None):
+            fault = {**env, "FG_FAULT_LINK_FROM": str(moved), "FG_FAULT_LINK_TO": str(target)}
+            if hardlink:
+                fault["FG_FAULT_USE_HARDLINK"] = "1"
+            return subprocess.run([EXE, "-q", "-f", *args], stdin=stdin, capture_output=True,
+                                  env=fault, pass_fds=(fd,), timeout=10)
+
+        source.write_bytes(payload)
+        target.write_bytes(b"previous destination")
+        failed = invoke("--backend", "cpu", source, moved=source)
+        assert failed.returncode == 1 and not failed.stdout, failed
+        assert b"publishing.fg: destination is the input" in failed.stderr, failed.stderr
+        assert not source.exists() and target.read_bytes() == payload
+        target.unlink()
+
+        source.write_bytes(compressed)
+        failed = invoke("-d", "-o", target, source, moved=source, hardlink=True)
+        assert failed.returncode == 1 and not failed.stdout, failed
+        assert b"publishing.fg: destination is the input" in failed.stderr, failed.stderr
+        assert source.samefile(target) and target.read_bytes() == compressed
+        target.unlink()
+
+        with source.open("rb") as stdin:
+            failed = invoke("-d", "-o", target, "-", moved=source, stdin=stdin)
+        assert failed.returncode == 1 and not failed.stdout, failed
+        assert b"publishing.fg: destination is the input" in failed.stderr, failed.stderr
+        assert not source.exists() and target.read_bytes() == compressed
+
+        source.write_bytes(payload)
+        other.write_bytes(b"pending batch input")
+        failed = invoke("--backend", "cpu", source, other, moved=other)
+        assert failed.returncode == 1 and not failed.stdout, failed
+        assert b"publishing.fg: destination is another input in this batch" in failed.stderr, failed.stderr
+        assert target.read_bytes() == b"pending batch input" and not other.exists()
+
+        other.write_bytes(b"unrelated file")
+        succeeded = invoke("--backend", "cpu", source, moved=other)
+        assert succeeded.returncode == 0, succeeded.stderr
+        assert run("-d", "-c", target).stdout == payload
+        assert not list(root.glob(".fulgur-*.tmp"))
+
+
 with tempfile.TemporaryDirectory() as temporary:
     root = Path(temporary)
     help_output = run("--help").stdout.decode()
     assert "Usage: fulgur" in help_output
     assert "Examples:" in help_output
-    assert "--force" in help_output
+    assert "--force" in help_output and "--level PRESET" in help_output
+    assert "Use - once to read stdin" in help_output
     version_output = run("--version").stdout.decode().strip()
     assert version_output.startswith("fulgur ")
     invalid = run("--definitely-invalid", expected=2)
@@ -111,6 +200,15 @@ with tempfile.TemporaryDirectory() as temporary:
     encoded = run("-q", "--backend", "cpu", "-c", "-", input_data=payload).stdout
     restored = run("-q", "-d", "-c", "-", input_data=encoded).stdout
     assert restored == payload
+
+    for name, argument in (("-input", "-input"), ("-", "./-")):
+        (root / name).write_bytes(payload)
+        run("-q", "--backend", "cpu", "--level", "fast", "--", argument, cwd=root)
+        assert run("-d", "-c", "--", name + ".fg", cwd=root).stdout == payload
+
+    assert run("--test", "-", root / "empty.fg", input_data=encoded).stdout == b""
+    invalid = run("--test", "-", "-", input_data=encoded, expected=2)
+    assert not invalid.stdout and b"standard input may be specified only once" in invalid.stderr
 
     checked = run("-q", "--backend", "cpu", "--stream-checksum", "-c", "-",
                   input_data=payload).stdout
@@ -146,7 +244,11 @@ with tempfile.TemporaryDirectory() as temporary:
     output = root / "output.fg"
     restored_path = root / "restored"
     source.write_bytes(payload)
+    if POSIX_TARGET:
+        source.chmod(0o600)
     run("-q", "--backend", "cpu", "-o", output, source)
+    if POSIX_TARGET:
+        assert output.stat().st_mode & 0o077 == 0
     original_archive = output.read_bytes()
     verified = run("--test", "-v", output)
     assert verified.stdout == b"" and b"compressed bytes verified" in verified.stderr
@@ -237,6 +339,9 @@ with tempfile.TemporaryDirectory() as temporary:
     run("-q", "--backend", "cpu", "-f", "-o", output, source)
     run("-q", "-d", "-o", restored_path, output)
     assert restored_path.read_bytes() == payload
+    if POSIX_TARGET:
+        assert output.stat().st_mode & 0o077 == 0
+        assert restored_path.stat().st_mode & 0o077 == 0
 
     truncated = root / "truncated.fg"
     truncated.write_bytes(original_archive[:-1])
@@ -250,28 +355,44 @@ with tempfile.TemporaryDirectory() as temporary:
     assert not absent.exists()
 
     racing = root / "racing.fg"
-    proc = subprocess.Popen(
-        [EXE, "-q", "--backend", "cpu", "-o", racing, "-"],
-        stdin=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    try:
-        deadline = time.monotonic() + 10
-        while not list(root.glob(".fulgur-*.tmp")):
-            assert proc.poll() is None and time.monotonic() < deadline
-            time.sleep(0.01)
-        racing.write_bytes(payload)
-        _, stderr = proc.communicate(payload, timeout=10)
-        assert proc.returncode == 1, stderr
-        assert b"racing.fg: cannot publish destination:" in stderr
-        assert racing.read_bytes() == payload
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-            proc.communicate()
+    capture = tempfile.TemporaryFile() if WINDOWS_TARGET and os.name == "posix" else contextlib.nullcontext(None)
+    with capture as diagnostic:
+        proc = subprocess.Popen(
+            [EXE, "-q", "--backend", "cpu", "-o", racing, "-"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL if diagnostic else None,
+            stderr=diagnostic if diagnostic else subprocess.PIPE,
+            umask=0o022 if POSIX_TARGET else -1,
+        )
+        try:
+            deadline = time.monotonic() + 10
+            while not (staged := list(root.glob(".fulgur-*.tmp"))):
+                assert proc.poll() is None and time.monotonic() < deadline
+                time.sleep(0.01)
+            if POSIX_TARGET:
+                assert len(staged) == 1 and staged[0].stat().st_mode & 0o777 == 0o600
+            racing.write_bytes(payload)
+            _, stderr = proc.communicate(payload, timeout=10)
+            if diagnostic:
+                diagnostic.seek(0)
+                stderr = diagnostic.read()
+            assert proc.returncode == 1, stderr
+            assert b"racing.fg: cannot publish destination:" in stderr
+            assert racing.read_bytes() == payload
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
 
-    if sys.platform.startswith("linux"):
+    if sys.platform.startswith("linux") and not WINDOWS_TARGET:
         import resource
+
+        if Path("/proc/self/wchan").is_file():
+            check_stdout_pipe_interrupt(root)
+
+        file_fault = os.environ.get("FG_TEST_FILE_FAULT")
+        if file_fault and Path("/proc/self/fd").is_dir():
+            check_forced_publication(root, file_fault, payload, original_archive)
 
         def disallow_file_writes():
             signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
@@ -336,7 +457,7 @@ with tempfile.TemporaryDirectory() as temporary:
         assert dangling.read_bytes() == original_archive
 
         for args, diagnostic in (
-            (("--backend", "cpu", "-c", source), b"cannot flush output:"),
+            (("--backend", "cpu", "-c", source), b"cannot write output:"),
             (("-d", "-o", "-", large_archive), b"cannot write output:"),
         ):
             reader, writer = os.pipe()

@@ -130,7 +130,7 @@ struct DeviceBuffer {
 template<typename Manager, typename Compress, typename Decompress>
 void test_nvcomp(const char *name, const Bytes &input, const char *codec,
                  Compress compress_options, Decompress decompress_options, bool measure_memory,
-                 size_t chunk_size = 64 * 1024) {
+                 bool resident, size_t chunk_size = 64 * 1024) {
     DeviceMemorySamples memory(measure_memory);
     const auto begin = Clock::now();
     cudaStream_t stream;
@@ -145,37 +145,65 @@ void test_nvcomp(const char *name, const Bytes &input, const char *codec,
         // The archive and restored bytes cannot alias. The original device
         // copy can be reused as the decode destination after the encode.
         DeviceBuffer data(input.size()), output(config.max_compressed_buffer_size);
-        Bytes packed(config.max_compressed_buffer_size), restored(input.size());
-        const double init_ms = elapsed(begin);
-        double first_archive_ms = 0;
-        for (int iteration = 0; iteration <= 5; ++iteration) {
-            auto start = Clock::now();
-            cuda_check(cudaMemcpyAsync(data.data, input.data(), input.size(), cudaMemcpyHostToDevice, stream));
-            if (iteration == 5) cuda_check(cudaEventRecord(encode_begin, stream));
-            manager.compress(data.data, output.data, config);
-            if (iteration == 5) cuda_check(cudaEventRecord(encode_end, stream));
-            const size_t size = manager.get_compressed_output_size(output.data);
-            check("nvCOMP encode failed", *config.get_status() == nvcompSuccess &&
-                  size != 0 && size <= packed.size());
-            cuda_check(cudaMemcpyAsync(packed.data(), output.data, size, cudaMemcpyDeviceToHost, stream));
+        if (resident) {
+            DeviceBuffer decoded(input.size());
+            Bytes restored(input.size());
+            cuda_check(cudaMemcpyAsync(data.data, input.data(), input.size(),
+                                       cudaMemcpyHostToDevice, stream));
             cuda_check(cudaStreamSynchronize(stream));
-            const double encode_ms = elapsed(start);
-            if (iteration == 0) first_archive_ms = elapsed(begin);
-            memory.sample();
-            float device_ms = 0;
-            if (iteration == 5) cuda_check(cudaEventElapsedTime(&device_ms, encode_begin, encode_end));
-            start = Clock::now();
-            cuda_check(cudaMemcpyAsync(output.data, packed.data(), size, cudaMemcpyHostToDevice, stream));
-            const auto decompress = manager.configure_decompression(output.data);
-            manager.decompress(data.data, output.data, decompress);
-            cuda_check(cudaMemcpyAsync(restored.data(), data.data, input.size(), cudaMemcpyDeviceToHost, stream));
-            cuda_check(cudaStreamSynchronize(stream));
-            const double decode_ms = elapsed(start);
-            memory.sample();
-            check("nvCOMP round trip failed", *decompress.get_status() == nvcompSuccess && restored == input);
-            std::printf("%s,%s,%d,%zu,%zu,%.6f,%.6f,%.6f,%.6f,0,0,0,%zu,,,,,,,,,,,,%.6f\n",
-                        name, codec, iteration, input.size(), size, init_ms, encode_ms, decode_ms,
-                        device_ms, peak_working_set(), first_archive_ms);
+            for (int iteration = 0; iteration < 5; ++iteration) {
+                auto start = Clock::now();
+                manager.compress(data.data, output.data, config);
+                cuda_check(cudaStreamSynchronize(stream));
+                const double encode_ms = elapsed(start);
+                const size_t size = manager.get_compressed_output_size(output.data);
+                check("nvCOMP device encode failed", *config.get_status() == nvcompSuccess &&
+                      size != 0 && size <= config.max_compressed_buffer_size);
+                start = Clock::now();
+                const auto decompress = manager.configure_decompression(output.data);
+                manager.decompress(decoded.data, output.data, decompress);
+                cuda_check(cudaStreamSynchronize(stream));
+                const double decode_ms = elapsed(start);
+                cuda_check(cudaMemcpy(restored.data(), decoded.data, input.size(),
+                                      cudaMemcpyDeviceToHost));
+                check("nvCOMP device round trip failed",
+                      *decompress.get_status() == nvcompSuccess && restored == input);
+                std::printf("%s,%s,%d,%zu,%zu,%.6f,%.6f\n", name, codec, iteration,
+                            input.size(), size, encode_ms, decode_ms);
+            }
+        } else {
+            Bytes packed(config.max_compressed_buffer_size), restored(input.size());
+            const double init_ms = elapsed(begin);
+            double first_archive_ms = 0;
+            for (int iteration = 0; iteration <= 5; ++iteration) {
+                auto start = Clock::now();
+                cuda_check(cudaMemcpyAsync(data.data, input.data(), input.size(), cudaMemcpyHostToDevice, stream));
+                if (iteration == 5) cuda_check(cudaEventRecord(encode_begin, stream));
+                manager.compress(data.data, output.data, config);
+                if (iteration == 5) cuda_check(cudaEventRecord(encode_end, stream));
+                const size_t size = manager.get_compressed_output_size(output.data);
+                check("nvCOMP encode failed", *config.get_status() == nvcompSuccess &&
+                      size != 0 && size <= packed.size());
+                cuda_check(cudaMemcpyAsync(packed.data(), output.data, size, cudaMemcpyDeviceToHost, stream));
+                cuda_check(cudaStreamSynchronize(stream));
+                const double encode_ms = elapsed(start);
+                if (iteration == 0) first_archive_ms = elapsed(begin);
+                memory.sample();
+                float device_ms = 0;
+                if (iteration == 5) cuda_check(cudaEventElapsedTime(&device_ms, encode_begin, encode_end));
+                start = Clock::now();
+                cuda_check(cudaMemcpyAsync(output.data, packed.data(), size, cudaMemcpyHostToDevice, stream));
+                const auto decompress = manager.configure_decompression(output.data);
+                manager.decompress(data.data, output.data, decompress);
+                cuda_check(cudaMemcpyAsync(restored.data(), data.data, input.size(), cudaMemcpyDeviceToHost, stream));
+                cuda_check(cudaStreamSynchronize(stream));
+                const double decode_ms = elapsed(start);
+                memory.sample();
+                check("nvCOMP round trip failed", *decompress.get_status() == nvcompSuccess && restored == input);
+                std::printf("%s,%s,%d,%zu,%zu,%.6f,%.6f,%.6f,%.6f,0,0,0,%zu,,,,,,,,,,,,%.6f\n",
+                            name, codec, iteration, input.size(), size, init_ms, encode_ms, decode_ms,
+                            device_ms, peak_working_set(), first_archive_ms);
+            }
         }
     }
     memory.report(codec);
@@ -186,7 +214,7 @@ void test_nvcomp(const char *name, const Bytes &input, const char *codec,
 #endif
 
 int main(int argc, char **argv) {
-    const auto usage = "usage: fg_bench [--literal-model | --codec NAME [--memory]] FILE [FILE ...]";
+    const auto usage = "usage: fg_bench [--literal-model | --codec NAME [--memory | --resident]] FILE [FILE ...]";
     check(usage, argc > 1);
 #ifdef _WIN32
     wchar_t lease[128]{};
@@ -203,7 +231,9 @@ int main(int argc, char **argv) {
     check(usage, !select || argc > 3);
     const std::string_view codec = select ? argv[2] : "";
     const bool measure_memory = select && std::string_view(argv[3]) == "--memory";
-    const int first_file = select ? 3 + int(measure_memory) : 1 + int(probe);
+    const bool resident = select && std::string_view(argv[3]) == "--resident";
+    check(usage, !resident || codec.substr(0, 7) == "nvcomp-");
+    const int first_file = select ? 3 + int(measure_memory || resident) : 1 + int(probe);
     check(usage, first_file < argc);
     constexpr std::pair<const char *, fg_preset> presets[] = {
         {"fulgur-fast", FG_FAST}, {"fulgur-balanced", FG_BALANCED},
@@ -227,6 +257,8 @@ int main(int argc, char **argv) {
         std::puts("file,input_bytes,archive_bytes,literals,baseline_literal_estimate,tile_ctx8_gain,"
                   "group_o0_gain,group_ctx8_gain,baseline_control_estimate,split_varint_gain,"
                   "slot_gain,slot_adaptive_gain,matched_literal_adaptive_gain");
+    else if (resident)
+        std::puts("file,codec,iteration,bytes,packed,device_encode_wall_ms,device_decode_wall_ms");
     else
         std::puts("file,codec,iteration,bytes,packed,init_ms,host_encode_ms,host_decode_ms,"
               "device_encode_ms,device_compact_ms,device_allocated,pinned_allocated,process_peak_working_set,"
@@ -252,32 +284,32 @@ int main(int argc, char **argv) {
 #ifdef FG_NVCOMP
         if (!select || codec == "nvcomp-lz4")
             test_nvcomp<nvcomp::LZ4Manager>(name.c_str(), input, "nvcomp-lz4",
-                nvcompBatchedLZ4CompressDefaultOpts, nvcompBatchedLZ4DecompressDefaultOpts, measure_memory);
+                nvcompBatchedLZ4CompressDefaultOpts, nvcompBatchedLZ4DecompressDefaultOpts, measure_memory, resident);
         if (!select || codec == "nvcomp-zstd" || codec == "nvcomp-zstd-128k" ||
             codec == "nvcomp-zstd-256k") {
             const size_t chunk_kib = codec == "nvcomp-zstd-128k" ? 128 :
                                      codec == "nvcomp-zstd-256k" ? 256 : 64;
             test_nvcomp<nvcomp::ZstdManager>(name.c_str(), input, select ? argv[2] : "nvcomp-zstd",
                 nvcompBatchedZstdCompressDefaultOpts, nvcompBatchedZstdDecompressDefaultOpts,
-                measure_memory, chunk_kib * 1024);
+                measure_memory, resident, chunk_kib * 1024);
         }
         if (codec == "nvcomp-ans")
             test_nvcomp<nvcomp::ANSManager>(name.c_str(), input, argv[2],
                 nvcompBatchedANSCompressDefaultOpts, nvcompBatchedANSDecompressDefaultOpts,
-                measure_memory);
+                measure_memory, resident);
         if (codec == "nvcomp-bitcomp")
             test_nvcomp<nvcomp::BitcompManager>(name.c_str(), input, argv[2],
                 nvcompBatchedBitcompCompressDefaultOpts, nvcompBatchedBitcompDecompressDefaultOpts,
-                measure_memory);
+                measure_memory, resident);
         if (codec == "nvcomp-snappy")
             test_nvcomp<nvcomp::SnappyManager>(name.c_str(), input, "nvcomp-snappy",
                 nvcompBatchedSnappyCompressDefaultOpts, nvcompBatchedSnappyDecompressDefaultOpts,
-                measure_memory);
+                measure_memory, resident);
         if (gdeflate >= 0) {
             auto options = nvcompBatchedGdeflateCompressDefaultOpts;
             options.algorithm = gdeflate;
             test_nvcomp<nvcomp::GdeflateManager>(name.c_str(), input, argv[2], options,
-                nvcompBatchedGdeflateDecompressDefaultOpts, measure_memory);
+                nvcompBatchedGdeflateDecompressDefaultOpts, measure_memory, resident);
         }
 #endif
         if (i == first_file) {

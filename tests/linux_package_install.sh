@@ -30,6 +30,27 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 
+# Replay the first shell example as a user would, with this build's runtime name.
+download="$scratch/download"
+mkdir -- "$download"
+awk '/^```sh$/ { example = 1; next } example && /^```$/ { exit } example' \
+    "$root/docs/install.md" | sed "s/^archive=.*/archive=$archive/" > "$download/install-example.sh"
+ln -s -- "$package_dir/$archive" "$download/$archive"
+ln -s -- "$package_dir/$name-sdk.tar.gz" "$download/$name-sdk.tar.gz"
+home="$scratch/user home"
+mkdir -- "$home"
+(
+    cd -- "$download"
+    cp -- "$package_dir/$name-sdk.tar.gz.sha256" "$archive.sha256"
+    if HOME="$home" sh ./install-example.sh; then
+        fail 'The install guide accepted a checksum for a different download'
+    fi
+    [[ ! -e $name && ! -e "$home/.local/bin/fulgur" ]]
+    cp -- "$package_dir/$archive.sha256" "$archive.sha256"
+    HOME="$home" sh ./install-example.sh
+    [[ -x "$home/.local/bin/fulgur" ]]
+)
+
 for package in "$archive" "$name-sdk.tar.gz"; do
     (
         cd -- "$package_dir"
@@ -38,8 +59,9 @@ for package in "$archive" "$name-sdk.tar.gz"; do
             fail "SHA-256 checksum mismatch for $package"
         printf '%s: OK\n' "$package"
     )
-    tar -xzf "$package_dir/$package" -C "$scratch"
 done
+mv -- "$download/$name" "$scratch/$name"
+tar -xzf "$package_dir/$name-sdk.tar.gz" -C "$scratch"
 
 installed="$scratch/$name"
 sdk="$scratch/relocated sdk"
@@ -51,7 +73,7 @@ for notice in third-party.md xxhash-BSD-2-Clause.txt; do
     cmp -- "$root/licenses/$notice" "$sdk/share/doc/Fulgur/$notice"
     cmp -- "$root/licenses/$notice" "$installed/share/doc/Fulgur/$notice"
 done
-for document in CHANGELOG.md docs/usage.md docs/build.md docs/format.md; do
+for document in CHANGELOG.md docs/usage.md docs/build.md docs/install.md docs/format.md; do
     cmp -- "$root/$document" "$installed/share/doc/Fulgur/${document##*/}"
     cmp -- "$root/$document" "$sdk/share/doc/Fulgur/${document##*/}"
 done
@@ -59,7 +81,28 @@ for prefix in "$installed" "$sdk"; do
     cmp -- "$root/docs/fulgur.1" "$prefix/share/man/man1/fulgur.1"
 done
 
-exe="$installed/bin/fulgur"
+cmp -- "$root/release/install-linux.sh" "$installed/install.sh"
+cmp -- "$installed/install.sh" "$sdk/install.sh"
+custom="$scratch/custom prefix"
+"$installed/install.sh" "$custom"
+cmp -- "$installed/bin/fulgur" "$custom/bin/fulgur"
+HOME="$home" "$installed/install.sh"
+cmp -- "$installed/share/man/man1/fulgur.1" "$home/.local/share/man/man1/fulgur.1"
+diff -r --exclude=.install-sha256 -- "$installed/share/doc/Fulgur" "$home/.local/share/doc/Fulgur"
+printf '%s\n' 'Custom notes' > "$custom/share/doc/Fulgur/local-notes.txt"
+printf '%s\n' 'Edited manual' > "$custom/share/man/man1/fulgur.1"
+if "$installed/install.sh" "$custom"; then
+    fail 'Installer replaced a locally edited manual'
+fi
+"$installed/install.sh" --uninstall "$custom"
+[[ ! -e "$custom/bin/fulgur" && ! -e "$custom/share/doc/Fulgur/.install-sha256" ]]
+[[ $(cat -- "$custom/share/man/man1/fulgur.1") == 'Edited manual' ]]
+[[ $(cat -- "$custom/share/doc/Fulgur/local-notes.txt") == 'Custom notes' ]]
+if "$installed/install.sh" --uninstall "$custom"; then
+    fail 'Uninstaller accepted an unmanaged prefix'
+fi
+exe="$home/.local/bin/fulgur"
+cmp -- "$exe" "$installed/bin/fulgur"
 cmp -- "$exe" "$sdk/bin/fulgur"
 if [[ -n $max_glibc ]]; then
     requirements=$(readelf --version-info --wide "$exe")
@@ -74,6 +117,12 @@ fi
     fail "The installed CLI version does not match $archive"
 cuda=0
 [[ $name != *-cuda ]] || cuda=1
+[[ ! -e "$installed/lib/pkgconfig/fulgur.pc" ]]
+if (( cuda )); then
+    [[ ! -e "$sdk/lib/pkgconfig/fulgur.pc" ]]
+else
+    [[ -s "$sdk/lib/pkgconfig/fulgur.pc" ]]
+fi
 python3 "$root/tests/cli_workflow.py" "$exe" "$cuda"
 python3 "$root/tests/archive_cli.py" "$exe" "$exe"
 
@@ -107,4 +156,23 @@ cmake -S "$scratch/quickstart" -B "$scratch/quickstart-build" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$sdk"
 cmake --build "$scratch/quickstart-build"
 [[ $("$scratch/quickstart-build/roundtrip") == "Hello from Fulgur" ]]
+if (( !cuda )); then
+    if command -v pkg-config >/dev/null && command -v make >/dev/null; then
+        awk '
+            /^## Build with pkg-config$/ { in_pkg_config = 1; next }
+            in_pkg_config && /^## / { exit }
+            in_pkg_config && /^```make$/ { in_makefile = 1; next }
+            in_makefile && /^```$/ { exit }
+            in_makefile { print }
+        ' "$sdk/share/doc/Fulgur/build.md" > "$scratch/quickstart/Makefile"
+        (
+            export PKG_CONFIG_PATH="$sdk/lib/pkgconfig"
+            [[ $(pkg-config --modversion fulgur) == "$version" ]]
+            make -C "$scratch/quickstart" roundtrip
+            [[ $("$scratch/quickstart/roundtrip") == "Hello from Fulgur" ]]
+        )
+    else
+        printf 'Skipping pkg-config consumer check. Install pkg-config and make to run it.\n'
+    fi
+fi
 printf 'Installed CLI and relocated C SDK verified for %s\n' "$archive"

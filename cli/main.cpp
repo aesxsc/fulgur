@@ -26,16 +26,18 @@
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
 #include <fcntl.h>
 #include <io.h>
 #else
+#include <fcntl.h>
 #include <signal.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #ifdef __linux__
-#include <fcntl.h>
 #include <linux/fs.h>
 #include <sys/syscall.h>
 #endif
@@ -94,11 +96,31 @@ size_t write_stdout_pipe(const void *data, size_t size, std::error_code &error) 
     return written;
 }
 #else
+bool stdout_pipe = false;
+
 void on_interrupt(int signum) { interrupted.store(signum, std::memory_order_relaxed); }
 void on_listing_interrupt(int signum) {
     // A listing owns no staged output. Exiting here releases a blocked stdout
     // writer even if the signal arrived in a different thread.
     _exit(128 + signum);
+}
+
+size_t write_stdout_pipe(const void *data, size_t size, std::error_code &error) {
+    // A blocking write can return a partial count when interrupted. Check
+    // cancellation before writing again and leave no pending stdio buffer.
+    const auto *bytes = static_cast<const unsigned char *>(data);
+    size_t written = 0;
+    while (written < size && !interrupted) {
+        const auto count = write(STDOUT_FILENO, bytes + written, size - written);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) {
+            error = count < 0 ? std::error_code(errno, std::generic_category())
+                              : std::make_error_code(std::errc::io_error);
+            break;
+        }
+        written += static_cast<size_t>(count);
+    }
+    return written;
 }
 #endif
 
@@ -177,12 +199,9 @@ fg_status write_file(void *user, const void *src, size_t size) {
     if (interrupted) return FG_IO_ERROR;
     auto &io = *static_cast<FileIO *>(user);
     size_t count;
-#ifdef _WIN32
     if (stdout_pipe && io.output == stdout) {
         count = write_stdout_pipe(src, size, io.write_error);
-    } else
-#endif
-    {
+    } else {
         count = std::fwrite(src, 1, size, io.output);
         if (count != size) io.write_error = stdio_error();
     }
@@ -212,7 +231,7 @@ fg_backend compression_backend(const Options &opt) {
         // High uses a lower limit because CUDA can compress some inputs much better.
         uintmax_t remaining = 32u << 20;
         if (opt.preset == FG_FAST) remaining = 64u << 20;
-        if (opt.preset == FG_HIGH) remaining = 64u << 10;
+        if (opt.preset == FG_HIGH) remaining = 4u << 20;
         for (const auto &input : opt.inputs) {
             if (input == "-") return FG_BACKEND_AUTO;
             std::error_code error;
@@ -228,11 +247,28 @@ fg_backend compression_backend(const Options &opt) {
     return opt.backend;
 }
 
-FILE *open_file(const fs::path &path, bool write) {
+FILE *open_input(const fs::path &path) {
 #ifdef _WIN32
-    return _wfopen(path.c_str(), write ? L"wbx" : L"rb");
+    return _wfopen(path.c_str(), L"rb");
 #else
-    return std::fopen(path.c_str(), write ? "wbx" : "rb");
+    return std::fopen(path.c_str(), "rb");
+#endif
+}
+
+FILE *open_new_output(const fs::path &path) {
+#ifdef _WIN32
+    return _wfopen(path.c_str(), L"wbx");
+#else
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, S_IRUSR | S_IWUSR);
+    if (fd < 0) return nullptr;
+    FILE *stream = ::fdopen(fd, "wb");
+    if (!stream) {
+        const int error = errno;
+        ::close(fd);
+        ::unlink(path.c_str());
+        errno = error;
+    }
+    return stream;
 #endif
 }
 
@@ -302,9 +338,9 @@ std::optional<FileIdentity> file_identity(const fs::path &path) {
 }
 #endif
 
-bool stdin_matches_file(const fs::path &path) {
+bool input_matches_file(FILE *stream, const fs::path &path) {
 #ifdef _WIN32
-    const auto input = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(stdin)));
+    const auto input = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(stream)));
     if (GetFileType(input) != FILE_TYPE_DISK) return false;
     const HANDLE target = open_attributes(path);
     if (target == INVALID_HANDLE_VALUE) return false;
@@ -316,7 +352,7 @@ bool stdin_matches_file(const fs::path &path) {
     return equal;
 #else
     struct stat input;
-    return ::fstat(fileno(stdin), &input) == 0 && S_ISREG(input.st_mode) &&
+    return ::fstat(fileno(stream), &input) == 0 && S_ISREG(input.st_mode) &&
            file_identity(path) == FileIdentity{input.st_dev, input.st_ino};
 #endif
 }
@@ -365,7 +401,7 @@ FILE *create_staged_output(const fs::path &target, fs::path &temp) {
     for (unsigned attempt = 0; attempt < 16; ++attempt) {
         const auto sequence = next.fetch_add(1, std::memory_order_relaxed);
         temp = parent / (prefix + std::to_string(sequence) + ".tmp");
-        if (auto *file = open_file(temp, true)) return file;
+        if (auto *file = open_new_output(temp)) return file;
         if (errno != EEXIST) break;
     }
     return nullptr;
@@ -425,39 +461,51 @@ std::error_code publish_file(Staging &from, const fs::path &to, bool force) {
 }
 
 const char help[] =
-    "Usage: fulgur [options] <file ... | ->\n"
-    "  -d, --decompress  Decode to a file or stdout\n"
-    "  -t, --test        Verify compressed input without writing output\n"
+    "fulgur  /  lossless compression\n"
+    "\n"
+    "Usage: fulgur [options] [--] FILE...\n"
+    "       fulgur [options] -\n"
+    "\n"
+    "Compress to .fg and keep the original. Restore on the CPU.\n"
+    "Use - once to read stdin. Use -- before dash-prefixed paths or ./- for\n"
+    "a file named -.\n"
 #ifdef FG_ARCHIVE
-    "  -a, --archive     Archive paths together as tar/PAX with Fulgur compression\n"
-    "  -x, --extract     Extract an archive into a new directory\n"
-    "  --list            List archive members and verify the compressed stream\n"
-    "                   Passing a directory automatically creates an archive\n"
+    "Directories become .tar.fg archives. Extract into a new directory.\n"
 #endif
-    "  -c, --stdout      Write binary output to stdout\n"
-    "  -o PATH           Set the output path. Use - for binary stdout\n"
-    "  -l fast|balanced|high|max-ratio\n"
-    "                   Select compression preset (default: fast)\n"
-    "  --stream-checksum Add a whole-stream checksum when compressing\n"
-    "  --backend auto|cpu|cuda\n"
-    "                   Choose a compression backend (default: auto)\n"
-    "  --device INDEX    Require CUDA on the selected device\n"
-    "  -f, --force       Replace an existing output file\n"
-    "  -q, --quiet       Suppress verbose reporting\n"
-    "  -v, --verbose     Report bytes, ratio, throughput, and elapsed time\n"
-    "  --help            Show this help\n"
-    "  --version         Show the build version\n"
     "\n"
     "Examples:\n"
-    "  fulgur input.bin                 Write input.bin.fg\n"
-    "  fulgur -t input.bin.fg           Verify a compressed file\n"
-    "  fulgur -d -o output input.bin.fg  Restore a file\n"
+    "  fulgur -l high report.bin                Write report.bin.fg\n"
+    "  fulgur --test report.bin.fg              Check the archive\n"
+    "  fulgur -d -o report.copy report.bin.fg   Restore to a new file\n"
 #ifdef FG_ARCHIVE
-    "  fulgur -a -o backup.tar.fg dir/   Archive a directory\n"
-    "  fulgur -x -o restored backup.tar.fg  Extract into restored/\n"
+    "  fulgur --archive -o logs.tar.fg logs/    Pack a directory\n"
+    "  fulgur --extract -o restored logs.tar.fg\n"
 #endif
+    "  fulgur -d -c - < report.bin.fg          Restore stdin to stdout\n"
     "\n"
-    "Existing outputs are kept unless --force is given. Binary streams use -c.\n";
+    "Restore and verify\n"
+    "  -d, --decompress         Restore compressed input\n"
+    "  -t, --test               Verify compressed input without writing output\n"
+#ifdef FG_ARCHIVE
+    "\nDirectory archives\n"
+    "  -a, --archive            Pack files and directories into one archive\n"
+    "  -x, --extract            Extract an archive into a new directory\n"
+    "      --list               List archive members and verify the stream\n"
+#endif
+    "\nOutput\n"
+    "  -c, --stdout             Write binary output to stdout\n"
+    "  -o PATH                  Set the output path. Use - for binary stdout\n"
+    "  -f, --force              Replace an existing output file\n"
+    "\nCompression\n"
+    "  -l, --level PRESET       fast (default), balanced, high, or max-ratio\n"
+    "      --backend NAME       auto (default), cpu, or cuda\n"
+    "      --device INDEX       Require CUDA on the selected device\n"
+    "      --stream-checksum     Add a checksum covering the whole stream\n"
+    "\nReporting\n"
+    "  -q, --quiet              Suppress verbose reporting\n"
+    "  -v, --verbose            Show backend, size, ratio, speed, and time\n"
+    "  -h, --help               Show this help\n"
+    "      --version            Show the build version\n";
 
 int usage_error(const char *msg, const char *argument = nullptr) {
     std::fprintf(stderr, "fulgur: %s%s%s. See --help.\n", msg, argument ? ": " : "",
@@ -513,7 +561,7 @@ bool inspect_or_extract(const Options &opt, const std::string &name,
         io.progress_label = name.c_str();
         io.next_progress = start + std::chrono::seconds(5);
     }
-    if (!from_stdin && !input) input.reset(open_file(source, false));
+    if (!from_stdin && !input) input.reset(open_input(source));
     io.input = from_stdin ? stdin : input.get();
     if (!io.input) {
         path_error(source, opt.test ? "cannot open input" : "cannot open archive", stdio_error());
@@ -664,7 +712,7 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder, bool
     // Keep automatic extraction limited to regular files and replay the
     // bytes from this open stream to whichever decoder handles the input.
     if (opt.decode && !from_stdin && !to_stdout && fs::is_regular_file(source, error)) {
-        input.reset(open_file(source, false));
+        input.reset(open_input(source));
         if (!input) {
             path_error(source, "cannot open input", stdio_error());
             return false;
@@ -707,6 +755,11 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder, bool
 #else
     constexpr bool is_archive = false;
 #endif
+    const auto destination_is_batch_input = [&] {
+        if (batch_inputs.empty()) return false;
+        const auto id = file_identity(target);
+        return id && batch_inputs.count(*id) != 0;
+    };
     if (!to_stdout) {
         if (!opt.output.empty()) target = argument_path(opt.output);
         else if (!opt.decode) { target = source; target += is_archive ? ".tar.fg" : ".fg"; }
@@ -715,7 +768,7 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder, bool
             std::fprintf(stderr, "fulgur: %s: specify an output path with -o\n", name.c_str());
             return false;
         }
-        if (from_stdin ? opt.force && stdin_matches_file(target) : fs::equivalent(source, target, error)) {
+        if (from_stdin ? opt.force && input_matches_file(stdin, target) : fs::equivalent(source, target, error)) {
             path_error(target, "destination is the input");
             return false;
         }
@@ -733,19 +786,21 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder, bool
             path_error(target, "destination exists (use --force to replace a file)");
             return false;
         }
-        if (!batch_inputs.empty() && fs::exists(target_status)) {
-            if (const auto id = file_identity(target); id && batch_inputs.count(*id)) {
-                path_error(target, "destination is another input in this batch");
-                return false;
-            }
+        if (fs::exists(target_status) && destination_is_batch_input()) {
+            path_error(target, "destination is another input in this batch");
+            return false;
         }
 #ifdef FG_ARCHIVE
         if (is_archive) {
-            const auto absolute_target = fs::weakly_canonical(target, error);
+            // Publication replaces the final directory entry, even if it is
+            // a symlink. Resolve the parent to find where staging takes place.
+            const auto parent = target.has_parent_path() ? target.parent_path() : fs::path(".");
+            const auto absolute_parent = fs::weakly_canonical(parent, error);
             if (error) {
                 path_error(target, "cannot resolve archive destination", error);
                 return false;
             }
+            const auto absolute_target = (absolute_parent / target.filename()).lexically_normal();
             for (const auto &input : archive_inputs) {
                 const auto absolute_input = fs::weakly_canonical(input, error);
                 if (error || fg_archive::contains(absolute_input, absolute_target)) {
@@ -762,7 +817,7 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder, bool
         io.next_progress = start + std::chrono::seconds(5);
     }
     Staging staging(false);
-    if (!input && !is_archive && !from_stdin) input.reset(open_file(source, false));
+    if (!input && !is_archive && !from_stdin) input.reset(open_input(source));
     if (!is_archive) io.input = from_stdin ? stdin : input.get();
     if (!is_archive && !io.input) {
         path_error(source, "cannot open input", stdio_error());
@@ -793,12 +848,21 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder, bool
         return false;
     }
 
-    const bool pipelined = opt.preset == FG_HIGH && regular_input;
-    auto compress = [&](fg_encoder *input_encoder) {
+    const bool pipelined = opt.preset == FG_HIGH && (regular_input || is_archive);
+    auto compress_stream = [&](fg_encoder *input_encoder, fg_read_fn reader,
+                               fg_write_fn writer, void *user) {
+        bool read_ahead = pipelined;
+#ifdef FG_CUDA
+        // A one-shot file needs two full batches to use the extra slot.
+        constexpr uint64_t min_shared_input = 16ULL << 20;
+        if (regular_input && opt.inputs.size() == 1 && initial.size() < min_shared_input &&
+            fg_encoder_backend(input_encoder) == FG_BACKEND_CUDA)
+            read_ahead = false;
+#endif
         if (opt.stream_checksum)
-            return fg_compress_stream_checked(input_encoder, read_file, write_file, &io, pipelined);
-        auto encode = pipelined ? fg_compress_stream_pipelined : fg_compress_stream;
-        return encode(input_encoder, read_file, write_file, &io);
+            return fg_compress_stream_checked(input_encoder, reader, writer, user, read_ahead);
+        auto encode = read_ahead ? fg_compress_stream_pipelined : fg_compress_stream;
+        return encode(input_encoder, reader, writer, user);
     };
     std::string detail;
     fg_status status = interrupted ? FG_IO_ERROR : FG_OK;
@@ -811,33 +875,42 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder, bool
         backend_failed = status != FG_OK;
     }
     uint64_t archive_input_bytes = 0;
-    if (status == FG_OK && !interrupted) {
+    bool archive_codec_failed = false;
+    auto compress = [&]() -> fg_status {
 #ifdef FG_ARCHIVE
         if (is_archive) {
             try {
+                using CompressStream = decltype(compress_stream);
                 ArchiveSelection selection{opt, encoder, backend_failed};
                 const fg_archive::Compression compression{select_archive_encoder, &selection,
-                    archive_software_limit, opt.preset == FG_HIGH, opt.stream_checksum};
-                status = fg_archive::create(archive_inputs, compression, write_file, &io,
-                                            archive_input_bytes, detail);
+                    archive_software_limit,
+                    [](void *context, fg_encoder *archive_encoder, fg_read_fn reader,
+                       fg_write_fn writer, void *user) {
+                        return (*static_cast<CompressStream *>(context))(
+                            archive_encoder, reader, writer, user);
+                    }, &compress_stream};
+                return fg_archive::create(archive_inputs, compression, write_file, &io,
+                                          archive_input_bytes, detail, archive_codec_failed);
             } catch (const std::bad_alloc &) {
-                status = FG_NO_MEMORY;
+                return FG_NO_MEMORY;
             } catch (const std::exception &e) {
                 detail = e.what();
-                status = FG_IO_ERROR;
+                return FG_IO_ERROR;
             }
-        } else
+        }
 #endif
-            status = opt.decode ? fg_decompress_stream(read_file, write_file, &io)
-                                : compress(encoder.get());
+        return compress_stream(encoder.get(), read_file, write_file, &io);
+    };
+    if (status == FG_OK && !interrupted) {
+        status = opt.decode ? fg_decompress_stream(read_file, write_file, &io) : compress();
     }
 #ifdef FG_CUDA
     const bool cuda_failed = status == FG_GPU_ERROR || status == FG_NO_MEMORY;
-    if (cuda_failed && !interrupted && regular_input && !to_stdout && opt.backend == FG_BACKEND_AUTO &&
-        fg_encoder_backend(encoder.get()) == FG_BACKEND_CUDA) {
+    if (cuda_failed && !interrupted && (regular_input || archive_codec_failed) && !to_stdout &&
+        opt.backend == FG_BACKEND_AUTO && fg_encoder_backend(encoder.get()) == FG_BACKEND_CUDA) {
         if (!opt.quiet) std::fprintf(stderr, "fulgur: %s: CUDA failed (%s). Retrying on CPU.\n",
                                      name.c_str(), fg_status_string(status));
-        if (std::fseek(io.input, 0, SEEK_SET)) {
+        if (regular_input && std::fseek(io.input, 0, SEEK_SET)) {
             io.read_error = stdio_error();
             status = FG_IO_ERROR;
         } else if (!rewind_staged_output(io.output)) {
@@ -853,7 +926,9 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder, bool
                 io.read_error.clear();
                 io.write_error.clear();
                 io.next_progress = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-                status = compress(encoder.get());
+                archive_software_limit = 0;
+                detail.clear();
+                status = compress();
             }
         }
     }
@@ -869,14 +944,18 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder, bool
             status = FG_IO_ERROR;
         }
     }
-    input.reset();
     const int flush = to_stdout ? std::fflush(io.output) : std::fclose(output.release());
     const auto flush_error = flush ? stdio_error() : std::error_code{};
     std::error_code publish_error;
     if (interrupted && status == FG_OK) status = FG_IO_ERROR;
     if (!flush && status == FG_OK && !to_stdout) {
-        if (from_stdin && opt.force && stdin_matches_file(target)) {
+        // Compare with the open input even if its original name has moved.
+        if (opt.force && io.input && input_matches_file(io.input, target)) {
             path_error(target, "destination is the input");
+            return false;
+        }
+        if (destination_is_batch_input()) {
+            path_error(target, "destination is another input in this batch");
             return false;
         }
         publish_error = publish_file(staging, target, opt.force);
@@ -984,8 +1063,11 @@ int run(const std::vector<std::string> &args) {
         return usage_error("-c conflicts with a named output");
     if (!opt.archive && (opt.stdout_output || !opt.output.empty()) && opt.inputs.size() != 1)
         return usage_error("output options require a single input");
+    bool reads_stdin = false;
     for (const auto &input : opt.inputs) {
         if (input != "-") continue;
+        if (reads_stdin) return usage_error("standard input may be specified only once");
+        reads_stdin = true;
         if (opt.archive) return usage_error("--archive requires file or directory paths");
         if (opt.extract && opt.output.empty())
             return usage_error("extracting from standard input requires -o DIRECTORY");
@@ -999,16 +1081,17 @@ int run(const std::vector<std::string> &args) {
         if (_setmode(fd, _O_BINARY) == -1) return usage_error("cannot set binary stdout");
     }
     if (opt.stdout_output || opt.output == "-" || opt.list) stdout_pipe = pipe_handle(_fileno(stdout));
-    for (const auto &input : opt.inputs) {
-        if (input != "-") continue;
+    if (reads_stdin) {
         const int fd = _fileno(stdin);
         if (_setmode(fd, _O_BINARY) == -1) return usage_error("cannot set binary stdin");
         stdin_pipe = pipe_handle(fd);
-        break;
     }
 #else
-    if ((opt.stdout_output || opt.output == "-") && isatty(fileno(stdout)))
-        return usage_error("refusing binary output to a terminal");
+    if (opt.stdout_output || opt.output == "-") {
+        if (isatty(STDOUT_FILENO)) return usage_error("refusing binary output to a terminal");
+        struct stat info{};
+        stdout_pipe = fstat(STDOUT_FILENO, &info) == 0 && S_ISFIFO(info.st_mode);
+    }
 #endif
 #ifdef _WIN32
     if (!SetConsoleCtrlHandler(on_console_interrupt, TRUE)) {

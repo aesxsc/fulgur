@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+release_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 export LC_ALL=C
 
 if (( $# < 2 || $# > 3 )) || { (( $# == 3 )) && [[ $3 != --sdk ]]; }; then
@@ -69,6 +70,11 @@ trap 'rm -rf -- "$staging"' EXIT
 # CMake creates package directories with the process umask.
 umask 022
 cmake --install "$build_dir" --prefix "$staging/$name" --strip "${components[@]}"
+install -m 755 -- "$release_dir/install-linux.sh" "$staging/$name/install.sh"
+if [[ ${3:-} == --sdk && $flavor == cuda ]]; then
+    [[ -f "$staging/$name/include/fulgur_cuda.h" ]] ||
+        fail 'CUDA SDK packages require FULGUR_CUDA_DEVICE_API=ON so the device-buffer header is shipped.'
+fi
 tar -C "$staging" --sort=name --format=ustar --owner=0 --group=0 --numeric-owner \
     --mtime="@${SOURCE_DATE_EPOCH:-0}" -cf - "$name" |
     gzip -n > "$staging/$name.tar.gz"

@@ -1,6 +1,8 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #endif
 
 #include "tar_archive.h"
@@ -123,12 +125,69 @@ public:
     uint64_t transferred() const { return total; } // Called after the worker joins.
 };
 
+// The serial codec reader lends its destination span to the TAR producer.
+// This avoids a second bounded buffer and a copy for every TAR callback.
+class TarInput {
+    std::mutex mutex;
+    std::condition_variable change;
+    unsigned char *destination = nullptr;
+    size_t remaining = 0;
+    uint64_t total = 0;
+    fg_status result = FG_OK;
+    bool finished = false;
+
+public:
+    void finish(fg_status status) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!finished) {
+            result = status;
+            finished = true;
+        }
+        change.notify_all();
+    }
+
+    fg_status push(const void *source, size_t size) {
+        auto *src = static_cast<const unsigned char *>(source);
+        std::unique_lock<std::mutex> lock(mutex);
+        while (size) {
+            change.wait(lock, [&] { return remaining || finished; });
+            if (finished) return result == FG_OK ? FG_IO_ERROR : result;
+            const size_t count = std::min(size, remaining);
+            std::memcpy(destination, src, count);
+            destination += count;
+            remaining -= count;
+            total += count;
+            src += count;
+            size -= count;
+            if (!remaining) change.notify_one();
+        }
+        return FG_OK;
+    }
+
+    fg_status pull(void *buffer, size_t capacity, size_t *count) {
+        std::unique_lock<std::mutex> lock(mutex);
+        *count = 0;
+        if (finished || !capacity) return result;
+        destination = static_cast<unsigned char *>(buffer);
+        remaining = capacity;
+        change.notify_one();
+        change.wait(lock, [&] { return !remaining || finished; });
+        *count = result == FG_OK ? capacity - remaining : 0;
+        destination = nullptr;
+        remaining = 0;
+        return result;
+    }
+
+    uint64_t transferred() const { return total; } // Called after the worker joins.
+};
+
 struct ArchiveWriteError : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+template<class PipeType>
 class PipeWorker {
-    Pipe &pipe;
+    PipeType &pipe;
     std::exception_ptr failure;
     fg_status failed_status = FG_OK;
     std::thread worker;
@@ -141,7 +200,7 @@ class PipeWorker {
 
 public:
     template <typename Work>
-    PipeWorker(Pipe &p, fg_status status, Work work)
+    PipeWorker(PipeType &p, fg_status status, Work work)
         : pipe(p), worker([this, status, work] {
             try {
                 work();
@@ -207,7 +266,7 @@ la_ssize_t tar_read(archive *tar, void *opaque, const void **data) {
     return static_cast<la_ssize_t>(count);
 }
 la_ssize_t tar_write(archive *, void *opaque, const void *data, size_t size) {
-    return Pipe::push(opaque, data, size) == FG_OK ? static_cast<la_ssize_t>(size) : -1;
+    return static_cast<TarInput *>(opaque)->push(data, size) == FG_OK ? static_cast<la_ssize_t>(size) : -1;
 }
 
 void require(archive *file, int status) {
@@ -382,7 +441,7 @@ bool archive_path(archive *tar, const fs::path &source, const fs::path &relative
     return directory;
 }
 
-void encode_tar(Pipe &pipe, const std::vector<fs::path> &inputs) {
+void encode_tar(TarInput &pipe, const std::vector<fs::path> &inputs) {
 #ifdef __linux__
     const ArchiveLocale locale;
 #endif
@@ -669,16 +728,18 @@ bool contains(const fs::path &root, const fs::path &path) {
 }
 
 fg_status create(const std::vector<fs::path> &inputs, const Compression &compression,
-                 fg_write_fn writer, void *user, uint64_t &tar_bytes, std::string &error) {
+                 fg_write_fn writer, void *user, uint64_t &tar_bytes, std::string &error,
+                 bool &codec_failed) {
+    codec_failed = false;
     auto result = writer(user, signature, sizeof signature);
     if (result != FG_OK) return result;
-    Pipe pipe;
+    TarInput pipe;
     PipeWorker worker(pipe, FG_IO_ERROR, [&] {
         encode_tar(pipe, inputs);
         pipe.finish(FG_OK);
     });
     struct Context {
-        Pipe *pipe;
+        TarInput *pipe;
         fg_write_fn write;
         void *user;
         std::unique_ptr<unsigned char[]> prefix;
@@ -690,8 +751,8 @@ fg_status create(const std::vector<fs::path> &inputs, const Compression &compres
         state.prefix.reset(new (std::nothrow) unsigned char[capacity]);
         while (state.prefix && state.available < capacity) {
             size_t count;
-            result = Pipe::pull(&pipe, state.prefix.get() + state.available,
-                                capacity - state.available, &count);
+            result = pipe.pull(state.prefix.get() + state.available,
+                               capacity - state.available, &count);
             if (result != FG_OK) break;
             if (!count) { small = true; break; }
             state.available += count;
@@ -699,7 +760,7 @@ fg_status create(const std::vector<fs::path> &inputs, const Compression &compres
     }
     auto source = [](void *opaque, void *dst, size_t capacity, size_t *count) {
         auto &state = *static_cast<Context *>(opaque);
-        if (state.first == state.available) return Pipe::pull(state.pipe, dst, capacity, count);
+        if (state.first == state.available) return state.pipe->pull(dst, capacity, count);
         *count = std::min(capacity, state.available - state.first);
         std::memcpy(dst, state.prefix.get() + state.first, *count);
         state.first += *count;
@@ -713,16 +774,14 @@ fg_status create(const std::vector<fs::path> &inputs, const Compression &compres
     fg_encoder *encoder = nullptr;
     if (result == FG_OK) result = compression.select(compression.user, small, encoder);
     if (result == FG_OK) {
-        if (compression.stream_checksum) {
-            result = fg_compress_stream_checked(encoder, source, target, &state, compression.pipelined);
-        } else {
-            auto compress = compression.pipelined ? fg_compress_stream_pipelined : fg_compress_stream;
-            result = compress(encoder, source, target, &state);
-        }
+        result = compression.encode(compression.encode_context, encoder, source, target, &state);
+        codec_failed = result == FG_GPU_ERROR || result == FG_NO_MEMORY;
     }
     if (worker.join(result, error) &&
-        (result == FG_OK || worker.failure_status(FG_IO_ERROR) == FG_NO_MEMORY))
+        (result == FG_OK || worker.failure_status(FG_IO_ERROR) == FG_NO_MEMORY)) {
         result = worker.failure_status(FG_IO_ERROR);
+        codec_failed = false;
+    }
     tar_bytes = pipe.transferred();
     return result;
 }

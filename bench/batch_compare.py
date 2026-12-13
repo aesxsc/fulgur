@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import tempfile
 
+from real_corpus import GENERAL_TIERS
 from run import ROOT, resolve_zstd, run, same_bytes
 from scratch import verify_stdout
 from stream_compare import sha256
@@ -16,7 +17,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fulgur", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--corpus", choices=["dev", "real-dev", "real-extended", "real-specialized"],
+    parser.add_argument("--corpus", choices=["dev", "real-dev", "real-extended", "real-specialized",
+                                           *GENERAL_TIERS],
                         default="dev")
     parser.add_argument("--data-root", type=Path, default=ROOT / "data",
                         help="read the corpus from a subdirectory of this directory")
@@ -37,12 +39,12 @@ def main():
     manifest = ROOT / "bench" / f"{args.corpus}-manifest.json"
     rows = json.loads(manifest.read_bytes())
     sources = [data_root / args.corpus / row["name"] for row in rows]
-    for path, row in zip(sources, rows):
-        if sha256(path) != row["sha256"]:
+    for path, row in zip(sources, rows, strict=True):
+        if path.stat().st_size != row["bytes"] or sha256(path) != row["sha256"]:
             raise RuntimeError(f"Corpus hash mismatch: {path.name}")
 
     fulgur = args.fulgur.resolve()
-    fulgur_flags = ["-q", "-l", "high"]
+    fulgur_flags = ["-q", "-l", "high", "--stream-checksum"]
     if args.fulgur_control:
         fulgur_flags += ["--backend", "cuda"]
     settings = {

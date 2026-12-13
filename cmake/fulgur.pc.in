@@ -1,0 +1,9 @@
+libdir=${pcfiledir}/..
+includedir=@FULGUR_PC_INCLUDEDIR@
+
+Name: Fulgur
+Description: Lossless compression library
+Version: @FULGUR_VERSION@
+Libs: -L${libdir} -lfulgur
+Libs.private: @FULGUR_PC_PRIVATE_LINK_FLAGS@
+Cflags: -I${includedir}

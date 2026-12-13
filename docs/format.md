@@ -1,4 +1,16 @@
-# Fulgur formats
+# The .fg format
+
+The CLI uses `.fg` for a compressed byte stream and `.tar.fg` for a
+directory archive. A directory archive wraps a compressed tar stream.
+An optional integrity envelope covers an entire compressed stream.
+For commands and restore behavior, see the [CLI guide](usage.md).
+
+| Marker | What follows |
+| --- | --- |
+| `FGAR` | Directory archive containing a compressed tar stream |
+| `FGIC` | A compressed stream with a whole-stream checksum |
+| `FULG` | A block stream with versioned records |
+| `FBW3` or `FBW5` | A block-sort stream. See [FBW framing](#fbw-versions-51-and-53) for the full markers. |
 
 ## Directory archive envelope
 
@@ -39,7 +51,7 @@ the decoder returns success.
 
 ## FULG stream
 
-All fixed-width fields are unsigned and little-endian. The stream starts with four magic bytes `46 55 4c 47` followed by a 32-bit version number. The default encoder writes version 7. The decoder also accepts versions 1–6.
+All fixed-width fields are unsigned and little-endian. The stream starts with four magic bytes `46 55 4c 47` followed by a 32-bit version number. The Balanced preset writes version 7. The decoder also accepts versions 1–6.
 
 Every following record starts with three 32-bit fields in order: uncompressed byte count, payload byte count, Adler-32 of the reconstructed bytes. An all-zero record ends the stream. EOF must immediately follow that record. Any other zero-sized record is invalid. An empty stream is 20 bytes.
 
@@ -87,7 +99,7 @@ Slots 0 through 15 directly represent their own value. A larger slot represents 
 
 ## Version 10 contextual entropy groups
 
-Both decoder APIs read v10. The optional software High writer emits it
+Both decoder APIs read v10. The default software High writer emits it
 for an input of at most 8 MiB. Version 10 shares the ordinary v7 records
 and the independent direct rANS, structured entropy and large verbatim
 records described below for v12.
@@ -121,11 +133,11 @@ bits and bytes must be consumed, unused padding bits must be zero and all
 lanes must end at `2^23`. Counts, frequencies and lane lengths are unsigned
 base-128 integers of up to four bytes.
 
-## Version 12 decoder compatibility
+## Version 12 CUDA High records
 
 Both decoder APIs accept version 12 streams with striped shared rANS
-records, direct rANS, structured entropy and legacy records. The optional
-CUDA High writer can emit v12.
+records, direct rANS, structured entropy and legacy records. CUDA High
+writes v12 by default.
 
 Bit 21 marks a striped shared rANS record, and bit 20 marks a table
 installation on such a record. A three-byte installation header gives the

@@ -14,7 +14,7 @@ set `source_repo` to the reviewed source repository and run these commands
 from the scratch directory.
 
 ```sh
-source_revision=01ba8f714fd3638d04f6abd37cdf9662a521cd5b
+source_revision=e360bea854033e4164ab0c131d80a716abe11822
 git -C "$source_repo" archive --format=tar \
   --prefix=fulgur-0.1.0-beta.1/ "$source_revision" |
   gzip -n > fulgur-0.1.0-beta.1.tar.gz
@@ -38,7 +38,9 @@ fulgur --help
 
 The installed package provides `man fulgur`. CMake projects can use
 `find_package(Fulgur CONFIG REQUIRED)` and link `Fulgur::fulgur` with their
-usual system search paths. Run `sudo pacman -R fulgur` to remove the package.
+usual system search paths. Projects using pkg-config can query the same
+shared library with `pkg-config --cflags --libs fulgur`.
+Run `sudo pacman -R fulgur` to remove the package.
 
 ## Release source
 

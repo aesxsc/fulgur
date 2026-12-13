@@ -1,26 +1,30 @@
 param(
     [Parameter(Mandatory)][string]$Build,
     [Parameter(Mandatory)][string]$Output,
-    [switch]$Installer
+    [switch]$Installer,
+    [switch]$Sdk
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
+if ($Sdk -and $Installer) { throw 'The software SDK is distributed as a ZIP.' }
+$shared = if ($Sdk) { 'ON' } else { 'OFF' }
 $buildDir = (Resolve-Path -LiteralPath $Build).Path
 $cache = Get-Content -LiteralPath (Join-Path $buildDir 'CMakeCache.txt')
 if ($cache -notcontains 'CMAKE_BUILD_TYPE:STRING=Release' -or
     $cache -notcontains 'CMAKE_MSVC_RUNTIME_LIBRARY:UNINITIALIZED=MultiThreaded' -and
     $cache -notcontains 'CMAKE_MSVC_RUNTIME_LIBRARY:STRING=MultiThreaded' -or
-    $cache -notcontains 'BUILD_SHARED_LIBS:BOOL=OFF' -and
-    $cache -notcontains 'BUILD_SHARED_LIBS:UNINITIALIZED=OFF' -or
+    $cache -notcontains "BUILD_SHARED_LIBS:BOOL=$shared" -and
+    $cache -notcontains "BUILD_SHARED_LIBS:UNINITIALIZED=$shared" -or
     $cache -notcontains 'FULGUR_ARCHIVE:BOOL=ON') {
-    throw 'Use a single-config Release build with static MSVC runtime, static Fulgur and archive support.'
+    throw "Use a single-config Release build with static MSVC runtime, BUILD_SHARED_LIBS=$shared and archive support."
 }
 if (-not ($cache | Where-Object { $_ -match '^FULGUR_LIBARCHIVE_LIBRARY:FILEPATH=.+\.lib$' })) {
     throw 'Use a matching static libarchive for release packages.'
 }
 $flavor = 'cpu'
 if ($cache -contains 'FULGUR_CUDA:BOOL=ON') {
+    if ($Sdk) { throw 'Build the Windows software SDK with FULGUR_CUDA=OFF.' }
     if ($cache -notcontains 'FULGUR_BWT:BOOL=ON') { throw 'The CUDA package requires GPU max-ratio support.' }
     if (-not ($cache | Where-Object { $_ -match '^FULGUR_CUDA_NOTICE:FILEPATH=.+' })) {
         throw 'Set FULGUR_CUDA_NOTICE to the CUDA Toolkit license.'
@@ -39,12 +43,15 @@ $packageVersion = [regex]::Match((Get-Content -LiteralPath $config -Raw),
     'set\(CPACK_PACKAGE_VERSION "([^"\r\n]+)"\)').Groups[1].Value
 if (!$packageVersion) { throw 'Missing package version in CPack configuration.' }
 $name = "Fulgur-$packageVersion-windows-x64-$flavor"
+if ($Sdk) { $name += '-sdk' }
+$packageOptions = @()
+if (!$Sdk) { $packageOptions += @('-D', "CPACK_INSTALL_CMAKE_PROJECTS=$buildDir;Fulgur;Runtime;/") }
 $generators = @('ZIP')
 if ($Installer) { $generators += 'NSIS64' }
 foreach ($generator in $generators) {
     try {
         cpack --config $config -C Release -G $generator -B $outputDir `
-            -D "CPACK_INSTALL_CMAKE_PROJECTS=$buildDir;Fulgur;Runtime;/" -D "CPACK_PACKAGE_FILE_NAME=$name"
+            -D "CPACK_PACKAGE_FILE_NAME=$name" @packageOptions
     } catch {
         if ($generator -eq 'NSIS64') {
             $logPattern = Join-Path $outputDir '_CPack_Packages/*/NSIS64/NSISOutput.log'

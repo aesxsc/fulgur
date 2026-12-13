@@ -24,23 +24,35 @@ using namespace cpu_entropy;
 constexpr unsigned hash_bits = 16;
 constexpr unsigned hash_slots = 1u << hash_bits;
 constexpr unsigned history = 1u << 18u;
+constexpr unsigned member_bits = 20;
+constexpr unsigned member_size = 1u << member_bits;
+constexpr uint32_t hash_multiplier = 2654435761u;
+
+unsigned hash_word(uint32_t word) {
+    return (word * hash_multiplier) >> (32u - hash_bits);
+}
 
 struct MatchIndex {
     unsigned heads[hash_slots]{};
     unsigned links[history];
 
     template<bool chained>
-    unsigned add(unsigned hash, unsigned position) {
+    unsigned add(uint32_t word, unsigned position) {
+        const uint32_t mixed = word * hash_multiplier;
+        const unsigned hash = mixed >> (32u - hash_bits);
         const unsigned previous = heads[hash];
-        if constexpr (chained) links[position & (history - 1u)] = previous;
-        heads[hash] = position + 1u;
-        return previous;
+        if constexpr (chained) {
+            links[position & (history - 1u)] = previous;
+            heads[hash] = position + 1u;
+            return previous;
+        } else {
+            // Hashable positions leave at least four bytes in the member.
+            const uint32_t tag = mixed << member_bits;
+            heads[hash] = tag | (position + 1u);
+            return previous ^ tag;
+        }
     }
 };
-
-unsigned hash_word(uint32_t word) {
-    return (word * 2654435761u) >> (32u - hash_bits);
-}
 
 unsigned match_length(const byte *a, const byte *b, unsigned limit) {
     unsigned length = 4;
@@ -59,7 +71,7 @@ unsigned encode_lz(const byte *input, unsigned start, unsigned raw, unsigned siz
     byte *out = scratch;
     while (cursor + 4u <= end) {
         const uint32_t word = load<uint32_t>(input + cursor);
-        unsigned previous = index.add<chained>(hash_word(word), cursor);
+        unsigned previous = index.add<chained>(word, cursor);
         unsigned chosen_distance = 0, chosen_length = 0, gain = 0;
         const auto consider = [&](unsigned candidate) {
             if (load<uint32_t>(input + candidate) != word) return;
@@ -80,8 +92,11 @@ unsigned encode_lz(const byte *input, unsigned start, unsigned raw, unsigned siz
             }
             for (unsigned distance : {recent.first, recent.second, recent.third})
                 if (distance && chosen_length < 64u) consider(cursor - distance);
-        } else if (previous && cursor - (previous - 1u) < history) {
-            consider(previous - 1u);
+        } else {
+            // A mismatched tag places the candidate beyond the member.
+            // Widen the subtraction so it cannot wrap into the history range.
+            const uint64_t distance = uint64_t(cursor) + 1u - previous;
+            if (previous && distance < history) consider(previous - 1u);
         }
         if (!chosen_distance) {
             ++cursor;
@@ -121,7 +136,7 @@ unsigned encode_lz(const byte *input, unsigned start, unsigned raw, unsigned siz
         cursor = next;
         anchor = next;
         for (unsigned near = next - 3u; near < next && near + 4u <= size; ++near)
-            index.add<chained>(hash_word(load<uint32_t>(input + near)), near);
+            index.add<chained>(load<uint32_t>(input + near), near);
     }
     if (anchor != end) {
         const unsigned literals = end - anchor;
@@ -169,7 +184,6 @@ bool partition_lz(const byte *input, unsigned packed, unsigned raw, SplitLz &spl
     return true;
 }
 
-constexpr unsigned member_size = 1u << 20;
 constexpr unsigned max_workers = 8;
 
 struct Workspace {

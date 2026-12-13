@@ -60,11 +60,10 @@ jobs:
             cmake -S . -B sdk-build -G Ninja -C deps/fulgur-libarchive.cmake -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON $options
             cmake --build sdk-build --parallel 2
             ctest --test-dir sdk-build --output-on-failure --no-tests=error
-            cpack --config sdk-build/CPackConfig.cmake -G ZIP -B packages `
-              -D CPACK_PACKAGE_FILE_NAME=Fulgur-windows-x64-sdk
-            ./release/check-windows-package.ps1 -Package packages/Fulgur-windows-x64-sdk.zip
-            Expand-Archive -LiteralPath packages/Fulgur-windows-x64-sdk.zip -DestinationPath relocated
-            $prefix = (Get-ChildItem relocated -Directory).FullName
+            ./release/windows.ps1 -Build sdk-build -Output packages -Sdk
+            $sdk = Get-Item packages/Fulgur-*-windows-x64-cpu-sdk.zip
+            Expand-Archive -LiteralPath $sdk.FullName -DestinationPath relocated
+            $prefix = (Resolve-Path "relocated/$($sdk.BaseName)").Path
             New-Item -ItemType Directory sdk-consumer | Out-Null
             @'
           cmake_minimum_required(VERSION 3.26)
@@ -138,7 +137,7 @@ jobs:
           name: windows-x64-cpu
           path: |
             packages/Fulgur-*-windows-x64-cpu.*
-            packages/Fulgur-windows-x64-sdk.*
+            packages/Fulgur-*-windows-x64-cpu-sdk.*
           retention-days: 7
           compression-level: 0
           if-no-files-found: error
