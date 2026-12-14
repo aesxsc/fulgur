@@ -13,10 +13,10 @@ Sample host CPU and benchmark CPU counters together before GPU sensor queries. W
 ## Real-world corpus tiers
 
 The existing manifests and their historical benchmark criteria stay frozen.
-Use `real-general-v1-dev` for new general-purpose development and keep
-`real-general-v1-holdout` for fixed-configuration validation. The edition
-adds equal-category reporting and focused workload views.
-[General-purpose edition 1](GENERAL-V1.md)
+Start new work on the fixed screen in [edition 2](GENERAL-V2.md), then
+expand to `real-general-v2-dev`. Reserve `real-general-v2-holdout` for fixed
+configurations. Keep [edition 1](GENERAL-V1.md) available for direct replays.
+Do not pool editions as independent samples.
 
 Use the historical compact `real-dev` tier for compact replays. The extended
 tier combines distinct source and installation archives with genuine

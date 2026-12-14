@@ -22,7 +22,7 @@ struct GroupSplit : SplitLz {
     byte contexts[max_tile];
 };
 
-constexpr unsigned hash_bits = 16;
+constexpr unsigned hash_bits = 15;
 constexpr unsigned hash_slots = 1u << hash_bits;
 constexpr unsigned history = 1u << 18u;
 
@@ -30,22 +30,26 @@ struct MatchIndex {
     static constexpr unsigned position_mask = (1u << 24u) - 1u;
     static_assert(group_size <= position_mask);
 
-    unsigned heads[hash_slots]{};
-    unsigned links[history];
+    // Keep four recent probes in one 16-byte bucket. Newest first so
+    // equal-price matches prefer the shorter distance.
+    struct Bucket {
+        unsigned entries[4];
+    };
+    Bucket buckets[hash_slots]{};
 
     static uint32_t key(uint32_t word) { return word * 2654435761u; }
-
-    // The bucket uses the high 16 key bits. Store the next eight in the entry.
     static unsigned tag(uint32_t key) { return (key << hash_bits) & ~position_mask; }
-    static unsigned position(unsigned entry) { return (entry & position_mask) - 1u; }
+    // XOR removes a matching tag. A mismatched tag leaves the candidate
+    // beyond the batch; an empty slot underflows or fails the same bound.
+    static unsigned position(unsigned entry, unsigned tag) { return (entry ^ tag) - 1u; }
 
-    unsigned find(uint32_t key) const { return heads[key >> (32u - hash_bits)]; }
+    const Bucket &find(uint32_t key) const { return buckets[key >> (32u - hash_bits)]; }
 
-    unsigned add(uint32_t key, unsigned position) {
-        unsigned &head = heads[key >> (32u - hash_bits)];
-        const unsigned previous = head;
-        links[position & (history - 1u)] = previous;
-        head = (position + 1u) | tag(key);
+    Bucket add(uint32_t key, unsigned position) {
+        auto &bucket = buckets[key >> (32u - hash_bits)];
+        const auto previous = bucket;
+        bucket = {{(position + 1u) | tag(key), previous.entries[0],
+                   previous.entries[1], previous.entries[2]}};
         return previous;
     }
 };
@@ -89,7 +93,7 @@ unsigned encode_lz(const byte *input, unsigned start, unsigned raw, unsigned siz
         const uint32_t word = load<uint32_t>(input + cursor);
         const uint32_t key = MatchIndex::key(word);
         const unsigned tag = MatchIndex::tag(key);
-        unsigned previous = index.add(key, cursor);
+        const auto previous = index.add(key, cursor);
         unsigned chosen_distance = 0, chosen_length = 0, gain = 0;
         const auto consider = [&](unsigned candidate) {
             if (load<uint32_t>(input + candidate) != word) return;
@@ -103,11 +107,11 @@ unsigned encode_lz(const byte *input, unsigned start, unsigned raw, unsigned siz
             chosen_distance = distance;
             chosen_length = length;
         };
-        for (unsigned depth = 0; previous && depth < 8u && chosen_length < 64u; ++depth) {
-            const unsigned candidate = MatchIndex::position(previous);
-            if ((previous & ~MatchIndex::position_mask) == tag) consider(candidate);
-            if (cursor - candidate >= history) break;
-            previous = index.links[candidate & (history - 1u)];
+        for (unsigned entry : previous.entries) {
+            const unsigned candidate = MatchIndex::position(entry, tag);
+            if (candidate >= cursor) continue;
+            consider(candidate);
+            if (chosen_length >= 64u) break;
         }
         for (unsigned distance : {recent.first, recent.second, recent.third})
             if (distance && chosen_length < 64u) consider(cursor - distance);
@@ -120,13 +124,14 @@ unsigned encode_lz(const byte *input, unsigned start, unsigned raw, unsigned siz
         if (chosen_length <= 16u && cursor + 5u <= end) {
             const unsigned next = cursor + 1u;
             const uint32_t next_word = load<uint32_t>(input + next);
-            constexpr unsigned lazy_depth = 4;
-            unsigned next_candidate = index.find(MatchIndex::key(next_word));
+            const auto next_key = MatchIndex::key(next_word);
+            const auto &bucket = index.find(next_key);
             bool defer = false;
             const unsigned next_cost = literal_bits + prices.literal_run(next - anchor);
             const unsigned minimum = gain + next_cost + (prices.observed ? 0u : 4u * ParsePrices::units);
-            for (unsigned depth = 0; depth < lazy_depth && next_candidate; ++depth) {
-                const unsigned candidate = MatchIndex::position(next_candidate);
+            for (unsigned entry : bucket.entries) {
+                const unsigned candidate = MatchIndex::position(entry, MatchIndex::tag(next_key));
+                if (candidate >= next) continue;
                 const unsigned distance = next - candidate;
                 if (distance > history) break;
                 const unsigned distance_cost = prices.control(2, recent.code(distance));
@@ -140,7 +145,6 @@ unsigned encode_lz(const byte *input, unsigned start, unsigned raw, unsigned siz
                         break;
                     }
                 }
-                next_candidate = index.links[candidate & (history - 1u)];
             }
             if (defer) {
                 cursor = next;
@@ -562,7 +566,7 @@ fg_status encode_records(const byte *input, unsigned begin, unsigned size, unsig
     if (!period && size >= 4) {
         positions.reset(new (std::nothrow) MatchIndex);
         if (!positions) return FG_NO_MEMORY;
-        // Seed the local chain with one in four positions from its preceding window.
+        // Seed the local index with one in four positions from its preceding window.
         for (unsigned pos = begin - std::min(begin, history); pos + 4u <= begin; pos += 4u)
             positions->add(MatchIndex::key(load<uint32_t>(input + pos)), pos);
     }
@@ -704,9 +708,14 @@ fg_status encode_parallel(const byte *input, unsigned size, byte *output, unsign
                     chunk.status = encode_column_records(input, chunk.start, chunk.start + chunk.size,
                                                          output + chunk.offset, chunk.capacity, chunk.written);
                 } else {
-                    chunk.status = encode_records(input, chunk.start, chunk.start + chunk.size, 0u,
+                    // Group four partitions so later ones can seed their indexes
+                    // from prior bytes. Rebase the input as well as the offsets:
+                    // backward match extension must stop at the restart.
+                    const unsigned base = chunks[i & ~3u].start;
+                    const unsigned begin = chunk.start - base;
+                    chunk.status = encode_records(input + base, begin, begin + chunk.size, 0u,
                                                   output + chunk.offset, chunk.capacity, chunk.written,
-                                                  reset_history);
+                                                  reset_history || base != 0);
                 }
             } catch (const std::bad_alloc &) {
                 chunk.status = FG_NO_MEMORY;

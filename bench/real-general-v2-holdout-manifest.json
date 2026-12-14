@@ -1,0 +1,656 @@
+[
+  {
+    "name": "blender-4.5.3-linux-x64",
+    "category": "executables",
+    "family": "blender",
+    "version": "4.5.3",
+    "url": "https://download.blender.org/release/Blender4.5/blender-4.5.3-linux-x64.tar.xz",
+    "license": "GPL-3.0-or-later and bundled dependency notices",
+    "info": "https://download.blender.org/release/Blender4.5/",
+    "workloads": [
+      "small-block"
+    ],
+    "transform": "tar-member",
+    "member": "blender-4.5.3-linux-x64/blender",
+    "assignment": "real-general-v2-holdout",
+    "bytes": 163554136,
+    "sha256": "5e15447670804c855fef6033ac9b8fd82696b762095becf0df79b1c2f8034397",
+    "source_bytes": 377397328,
+    "source_sha256": "975c58fcb244273838534bba771e64ad87739216b0f9b39a888531a49a72d845",
+    "reuse": "real-general-v1-holdout"
+  },
+  {
+    "name": "supertuxkart-1.4-src.tar",
+    "category": "game_assets",
+    "family": "supertuxkart",
+    "version": "1.4",
+    "url": "https://github.com/supertuxkart/stk-code/releases/download/1.4/SuperTuxKart-1.4-src.tar.xz",
+    "license": "GPL-3.0-or-later for code; individually credited open asset licenses",
+    "info": "https://supertuxkart.github.io/stk-website/Licensing",
+    "workloads": [
+      "large-stream",
+      "mixed-entropy"
+    ],
+    "transform": "unxz",
+    "assignment": "real-general-v2-holdout",
+    "bytes": 801187840,
+    "sha256": "098c679d20190de56bb5b0b2f5e20a837cb5aec577a2d5d4f25edf67b800e99e",
+    "source_bytes": 650010456,
+    "source_sha256": "9890392419baf4715313f14d5ad60746f276eed36eb580636caf44e2532c0f03",
+    "reuse": "real-general-v1-holdout"
+  },
+  {
+    "name": "powershell-7.5.0-winx64-pe.tar",
+    "category": "executables",
+    "family": "powershell",
+    "version": "7.5.0",
+    "url": "https://github.com/PowerShell/PowerShell/releases/download/v7.5.0/PowerShell-7.5.0-win-x64.zip",
+    "license": "MIT PowerShell and bundled runtime notices",
+    "info": "https://github.com/PowerShell/PowerShell/releases/tag/v7.5.0",
+    "workloads": [
+      "mixed-entropy",
+      "small-block"
+    ],
+    "transform": "zip-collection",
+    "suffixes": [
+      ".exe",
+      ".dll"
+    ],
+    "min_member_bytes": 131072,
+    "max_member_bytes": 67108864,
+    "root_members_only": true,
+    "assignment": "real-general-v2-holdout",
+    "bytes": 228311040,
+    "sha256": "f43d9b4f6e0cfe1c0fd7cb2d754ba656f811d89c704677800ebb02482698da24",
+    "source_bytes": 115125105,
+    "source_sha256": "c270f392d63d4297d78730fbffc0fefa2aa7fb39c80307c3105d22cd7fc9040e",
+    "reuse": "real-general-v1-holdout"
+  },
+  {
+    "name": "stanford-dragon-recon.tar",
+    "category": "binary_assets",
+    "family": "stanford-dragon-scans",
+    "version": "1996-08-14",
+    "url": "https://graphics.stanford.edu/pub/3Dscanrep/dragon/dragon_recon.tar.gz",
+    "license": "Stanford 3D Scanning Repository research usage and attribution conditions",
+    "info": "https://graphics.stanford.edu/data/3Dscanrep/",
+    "workloads": [
+      "small-block"
+    ],
+    "transform": "gunzip",
+    "assignment": "real-general-v2-holdout",
+    "bytes": 43202560,
+    "sha256": "952ffbc82b7b54707512d5adc9e4bb453bdfddbd0e91dedb68e5b5aceded9134",
+    "source_bytes": 11197764,
+    "source_sha256": "74ac1d90989c9b1732edee82d57e9ce71452144cf4355f108d8c9c616d28d02f",
+    "reuse": "real-general-v1-holdout"
+  },
+  {
+    "name": "v16-beacon-nbiot-20251231.sigmf-data",
+    "category": "numerical",
+    "family": "v16-beacon-sigmf",
+    "version": "Zenodo 18202739 / 2025-12-31",
+    "url": "https://zenodo.org/records/18202739/files/V16-beacon-NB-IoT-uplink-20251231.sigmf-data?download=1",
+    "license": "CC-BY-4.0",
+    "info": "https://zenodo.org/records/18202739",
+    "workloads": [
+      "large-stream",
+      "small-block"
+    ],
+    "assignment": "real-general-v2-holdout",
+    "bytes": 438824272,
+    "sha256": "5cae5f52b0b7c4367eda2de5b780f2494ef9a39b48ab860b52f72f6ee50b398f",
+    "source_bytes": 438824272,
+    "source_sha256": "5cae5f52b0b7c4367eda2de5b780f2494ef9a39b48ab860b52f72f6ee50b398f",
+    "reuse": "real-general-v1-holdout"
+  },
+  {
+    "name": "irs-soi-p1304-2022.pdf",
+    "category": "documents",
+    "family": "irs-statistics-of-income",
+    "version": "Tax year 2022",
+    "url": "https://www.irs.gov/pub/irs-prior/p1304--2022.pdf",
+    "license": "US federal government work, public domain",
+    "info": "https://www.irs.gov/statistics/soi-tax-stats-individual-income-tax-returns-complete-report-publication-1304",
+    "workloads": [
+      "incompressible",
+      "small-block"
+    ],
+    "assignment": "real-general-v2-holdout",
+    "bytes": 13417954,
+    "sha256": "fad212ec29a9c4351c3a366e25370f75ae31fdc81c99fa7cfb28dbec2a6cecb4",
+    "source_bytes": 13417954,
+    "source_sha256": "fad212ec29a9c4351c3a366e25370f75ae31fdc81c99fa7cfb28dbec2a6cecb4",
+    "reuse": "real-general-v1-holdout"
+  },
+  {
+    "name": "world-bank-wdi-20241216.xlsx",
+    "category": "documents",
+    "family": "world-bank-wdi",
+    "version": "2024-12-16",
+    "url": "https://databank.worldbank.org/data/download/Archive/WDI_excel_2024_12_16.zip",
+    "license": "CC-BY-4.0, applicable WDI third-party terms",
+    "info": "https://datatopics.worldbank.org/world-development-indicators/wdi-archives.html",
+    "workloads": [
+      "incompressible"
+    ],
+    "transform": "zip-member",
+    "member": "WDIEXCEL.xlsx",
+    "assignment": "real-general-v2-holdout",
+    "bytes": 78580224,
+    "sha256": "9972556ff2a88b586e0b196821b3c86088aba05de4a55125aa09c25ef6e4fbfe",
+    "source_bytes": 78592354,
+    "source_sha256": "6c4bc69d159ca520e70e2c27118a5da3cf03d18c7e25be3148cf1a0e709625b1",
+    "reuse": "real-general-v1-holdout"
+  },
+  {
+    "name": "powershell-7.5.0-win-support.tar",
+    "category": "small_files",
+    "family": "powershell",
+    "version": "7.5.0",
+    "url": "https://github.com/PowerShell/PowerShell/releases/download/v7.5.0/PowerShell-7.5.0-win-x64.zip",
+    "license": "MIT PowerShell and bundled runtime notices",
+    "info": "https://github.com/PowerShell/PowerShell/releases/tag/v7.5.0",
+    "workloads": [
+      "small-file"
+    ],
+    "transform": "zip-collection",
+    "suffixes": [
+      ".ps1",
+      ".psd1",
+      ".ps1xml",
+      ".json",
+      ".txt",
+      ".xml",
+      ".md",
+      ".html"
+    ],
+    "min_member_bytes": 1,
+    "max_member_bytes": 16384,
+    "assignment": "real-general-v2-holdout",
+    "bytes": 256000,
+    "sha256": "f369da59b9b012571a2a3c31599890b925922861f8115cbbf7f8c081b5c4ec26",
+    "source_bytes": 115125105,
+    "source_sha256": "c270f392d63d4297d78730fbffc0fefa2aa7fb39c80307c3105d22cd7fc9040e",
+    "reuse": "real-general-v1-holdout"
+  },
+  {
+    "name": "twain-tom-sawyer.txt",
+    "category": "text",
+    "url": "https://www.gutenberg.org/cache/epub/74/pg74.txt",
+    "license": "Project Gutenberg public-domain edition (US); Project Gutenberg license included in file",
+    "info": "https://www.gutenberg.org/ebooks/74",
+    "assignment": "real-general-v2-holdout",
+    "bytes": 434357,
+    "sha256": "74d77384b123a6360db9ab58463cff8b38df8525fbdc6000c81ee388e1f3cf10",
+    "family": "twain",
+    "version": "snapshot 74d77384b123a636",
+    "reuse": "real-holdout",
+    "workloads": [
+      "small-block"
+    ],
+    "source_bytes": 434357,
+    "source_sha256": "74d77384b123a6360db9ab58463cff8b38df8525fbdc6000c81ee388e1f3cf10",
+    "transform": "identity"
+  },
+  {
+    "name": "hugo-les-miserables.txt",
+    "category": "text",
+    "url": "https://www.gutenberg.org/cache/epub/135/pg135.txt",
+    "license": "Project Gutenberg public-domain edition (US); Project Gutenberg license included in file",
+    "info": "https://www.gutenberg.org/ebooks/135",
+    "assignment": "real-general-v2-holdout",
+    "bytes": 3369207,
+    "sha256": "6cf3b9d6fc5e6f733737425267d3af296d7f99f9b9fd1d255a3ab7689a6346ab",
+    "family": "hugo",
+    "version": "snapshot 6cf3b9d6fc5e6f73",
+    "reuse": "real-holdout",
+    "workloads": [
+      "small-block"
+    ],
+    "source_bytes": 3369207,
+    "source_sha256": "6cf3b9d6fc5e6f733737425267d3af296d7f99f9b9fd1d255a3ab7689a6346ab",
+    "transform": "identity"
+  },
+  {
+    "name": "ruby-3.4.5.tar",
+    "category": "source",
+    "url": "https://cache.ruby-lang.org/pub/ruby/3.4/ruby-3.4.5.tar.gz",
+    "license": "Ruby or BSD-2-Clause plus bundled notices",
+    "info": "https://www.ruby-lang.org/en/news/2025/07/15/ruby-3-4-5-released/",
+    "transform": "gunzip",
+    "assignment": "real-general-v2-holdout",
+    "bytes": 129758208,
+    "sha256": "a91af03d6a1d6421b338bc435695b976fe44e3e96844e95da180dd326836470b",
+    "family": "ruby",
+    "version": "ruby-3.4.5.tar",
+    "reuse": "real-holdout",
+    "workloads": [
+      "small-block",
+      "mixed-entropy"
+    ],
+    "source_bytes": 23237143,
+    "source_sha256": "1d88d8a27b442fdde4aa06dc99e86b0bbf0b288963d8433112dd5fac798fd5ee"
+  },
+  {
+    "name": "ripgrep-linux.tar.gz",
+    "category": "already_compressed",
+    "url": "https://github.com/BurntSushi/ripgrep/releases/download/14.1.1/ripgrep-14.1.1-x86_64-unknown-linux-musl.tar.gz",
+    "license": "Unlicense or MIT",
+    "info": "https://github.com/BurntSushi/ripgrep/releases/tag/14.1.1",
+    "assignment": "real-general-v2-holdout",
+    "bytes": 2566310,
+    "sha256": "4cf9f2741e6c465ffdb7c26f38056a59e2a2544b51f7cc128ef28337eeae4d8e",
+    "family": "ripgrep",
+    "version": "snapshot 4cf9f2741e6c465f",
+    "reuse": "real-holdout",
+    "workloads": [
+      "small-block",
+      "incompressible"
+    ],
+    "source_bytes": 2566310,
+    "source_sha256": "4cf9f2741e6c465ffdb7c26f38056a59e2a2544b51f7cc128ef28337eeae4d8e",
+    "transform": "identity"
+  },
+  {
+    "name": "usgs-f41078a1.tif",
+    "category": "imagery",
+    "url": "https://download.osgeo.org/geotiff/samples/usgs/f41078a1.tif",
+    "license": "USGS public-domain source",
+    "info": "https://download.osgeo.org/geotiff/samples/usgs/README",
+    "assignment": "real-general-v2-holdout",
+    "bytes": 15476724,
+    "sha256": "2f6cd22b2050c3b48ea26af252944c0cf0a94b38900bfd868d2ae23c6e13c56c",
+    "family": "usgs",
+    "version": "usgs-f41078a1.tif",
+    "reuse": "real-holdout-media",
+    "workloads": [
+      "small-block"
+    ],
+    "source_bytes": 15476724,
+    "source_sha256": "2f6cd22b2050c3b48ea26af252944c0cf0a94b38900bfd868d2ae23c6e13c56c",
+    "transform": "identity"
+  },
+  {
+    "name": "big-buck-bunny-720p.zip",
+    "category": "already_compressed",
+    "url": "https://download.blender.org/peach/bigbuckbunny_movies/big_buck_bunny_720p_h264.mov.zip",
+    "license": "CC-BY-3.0, Blender Foundation",
+    "info": "https://peach.blender.org/about/",
+    "assignment": "real-general-v2-holdout",
+    "bytes": 416751396,
+    "sha256": "b0c9ade80b086179feee41514929de583966eec87c703575d97f051f88b33b67",
+    "family": "peach",
+    "version": "big-buck-bunny-720p.zip",
+    "reuse": "real-holdout-media",
+    "workloads": [
+      "small-block",
+      "incompressible"
+    ],
+    "source_bytes": 416751396,
+    "source_sha256": "b0c9ade80b086179feee41514929de583966eec87c703575d97f051f88b33b67",
+    "transform": "identity"
+  },
+  {
+    "name": "birds-in-mixed-forest.wav",
+    "category": "audio",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/8/8e/Birds_in_mixed_forest.wav",
+    "license": "CC-BY-SA-3.0-NL, De Auditieve Dienst",
+    "info": "https://commons.wikimedia.org/wiki/File:Birds_in_mixed_forest.wav",
+    "expected_bytes": 66038444,
+    "assignment": "real-general-v2-holdout",
+    "bytes": 66038444,
+    "sha256": "b0029d4386f479b6b32abd3d023ae7766f4009d6254283b189d107e5b46d66a3",
+    "family": "forest",
+    "version": "snapshot b0029d4386f479b6",
+    "reuse": "real-holdout-media",
+    "workloads": [
+      "small-block"
+    ],
+    "source_bytes": 66038444,
+    "source_sha256": "b0029d4386f479b6b32abd3d023ae7766f4009d6254283b189d107e5b46d66a3",
+    "transform": "identity"
+  },
+  {
+    "name": "hubble-wfpc2.fits",
+    "category": "numerical",
+    "url": "https://science.data.nasa.gov/sites/default/files/2026-06/hst-wfpc-II-800-800-4.fits",
+    "license": "NASA public astronomical data",
+    "info": "https://science.data.nasa.gov/fits/sample-files",
+    "assignment": "real-general-v2-holdout",
+    "bytes": 699840,
+    "sha256": "da7c0f1b6643850856cba100e9b3e8db76b80e91583eb088635c416a2b4161b3",
+    "family": "hubble",
+    "version": "hubble-wfpc2.fits",
+    "reuse": "real-holdout-media",
+    "workloads": [
+      "small-block"
+    ],
+    "source_bytes": 699840,
+    "source_sha256": "da7c0f1b6643850856cba100e9b3e8db76b80e91583eb088635c416a2b4161b3",
+    "transform": "identity"
+  },
+  {
+    "name": "rust-1.90.tar",
+    "category": "source",
+    "bytes": 235991040,
+    "sha256": "a73d3b4d3861f983a478178f5a6c48a91e71aa1d217954d41488472422b17e90",
+    "assignment": "real-general-v2-holdout",
+    "url": "https://codeload.github.com/rust-lang/rust/tar.gz/refs/tags/1.90.0",
+    "license": "MIT OR Apache-2.0 plus bundled notices",
+    "info": "https://github.com/rust-lang/rust",
+    "transform": "gunzip",
+    "family": "rust",
+    "version": "rust-1.90.tar",
+    "reuse": "validation-supplement",
+    "workloads": [
+      "small-block",
+      "mixed-entropy",
+      "long-range"
+    ],
+    "source_bytes": 34440842,
+    "source_sha256": "0ff08601905285ee5d1946b3ccca492b9889b0d6ac9f3d40757abbe5c1c41a25"
+  },
+  {
+    "name": "godot-demo-assets.tar",
+    "category": "game_assets",
+    "bytes": 317306880,
+    "sha256": "498285ee04d99500bf02882e6950409222cd5a3ce084e0a76c015acde95c3eb2",
+    "assignment": "real-general-v2-holdout",
+    "url": "https://codeload.github.com/godotengine/godot-demo-projects/tar.gz/281a99f02178db944bcddef39aa694e3bfbe354a",
+    "license": "MIT plus per-project asset notices",
+    "info": "https://github.com/godotengine/godot-demo-projects",
+    "transform": "gunzip",
+    "family": "godot-demos",
+    "version": "snapshot 498285ee04d99500",
+    "reuse": "validation-supplement",
+    "workloads": [
+      "small-block"
+    ],
+    "source_bytes": 250786003,
+    "source_sha256": "483c6da2f6aee6d7900d8b7e1a8b73ad3a280aadc821cdb36c49721b71e8d439"
+  },
+  {
+    "name": "Android.log",
+    "category": "logs",
+    "family": "loghub-Android",
+    "version": "Loghub v7",
+    "url": "https://zenodo.org/records/3227177/files/Android.tar.gz",
+    "license": "Loghub research/academic terms, retain notice and cite Loghub (https://github.com/logpai/loghub), see record 3227177",
+    "info": "https://zenodo.org/records/3227177",
+    "workloads": [
+      "small-block"
+    ],
+    "transform": "tar-member",
+    "member": "Android.log",
+    "source_bytes": 25697782,
+    "source_sha256": "c44360b00fed2286c079868ef8ca11c5198a6fa79aa641f05ec9e475871f6c96",
+    "bytes": 192270829,
+    "sha256": "0f35aa11b67ec07cd34950e5c518961cb841ec0925ce007f16f3eeb0a7d35a07",
+    "assignment": "real-general-v2-holdout"
+  },
+  {
+    "name": "Linux.log",
+    "category": "logs",
+    "family": "loghub-Linux",
+    "version": "Loghub v7",
+    "url": "https://zenodo.org/records/3227177/files/Linux.tar.gz",
+    "license": "Loghub research/academic terms, retain notice and cite Loghub (https://github.com/logpai/loghub), see record 3227177",
+    "info": "https://zenodo.org/records/3227177",
+    "workloads": [
+      "small-block"
+    ],
+    "transform": "tar-member",
+    "member": "Linux.log",
+    "source_bytes": 232039,
+    "source_sha256": "7e1f820d8d45ae086032e515d9ce8d079a102a9b37dcff5b41a8e60b1f857820",
+    "bytes": 2349686,
+    "sha256": "b541078328bf5402c254e7e8971a95963c464858031889ff6e15b6d1a857d490",
+    "assignment": "real-general-v2-holdout"
+  },
+  {
+    "name": "git-2.47.3.tar",
+    "category": "source",
+    "family": "git",
+    "version": "2.47.3.orig.tar.xz",
+    "url": "https://deb.debian.org/debian/pool/main/g/git/git_2.47.3.orig.tar.xz",
+    "license": "GPL-2.0 plus bundled notices",
+    "info": "https://packages.debian.org/trixie/git",
+    "workloads": [
+      "small-block",
+      "mixed-entropy"
+    ],
+    "transform": "unxz",
+    "source_bytes": 7657416,
+    "source_sha256": "9c2eb1250781b3e5bfef098572d07fdf132d67e6c065e4307332ade9819a1501",
+    "bytes": 48240640,
+    "sha256": "0b6f12b48308fe95a69881ffd34113290a4e384433036f362c0739980a9537b2",
+    "assignment": "real-general-v2-holdout"
+  },
+  {
+    "name": "cmake-3.31.6.tar",
+    "category": "executables",
+    "family": "cmake",
+    "version": "3.31.6-2",
+    "url": "https://deb.debian.org/debian/pool/main/c/cmake/cmake_3.31.6-2_amd64.deb",
+    "license": "BSD-3-Clause plus bundled notices",
+    "info": "https://packages.debian.org/trixie/cmake",
+    "workloads": [
+      "small-block",
+      "mixed-entropy"
+    ],
+    "transform": "deb-data-xz",
+    "source_bytes": 11969144,
+    "source_sha256": "dee2fc94973325240604ffbca677a3f16b462fb6520946bd81be1ecbac770a02",
+    "bytes": 41994240,
+    "sha256": "afa1800fb3e415532bd4a1c7519c0e3a4fbb46bbdb7cecabb2ebea11f6431f19",
+    "assignment": "real-general-v2-holdout"
+  },
+  {
+    "name": "postgresql-17.tar",
+    "category": "executables",
+    "family": "postgresql-17",
+    "version": "17.12-0+deb13u1",
+    "url": "https://deb.debian.org/debian/pool/main/p/postgresql-17/postgresql-17_17.12-0+deb13u1_amd64.deb",
+    "license": "PostgreSQL plus bundled notices",
+    "info": "https://packages.debian.org/trixie/postgresql-17",
+    "workloads": [
+      "small-block",
+      "mixed-entropy"
+    ],
+    "transform": "deb-data-xz",
+    "source_bytes": 16760112,
+    "source_sha256": "72443dcedfa0bdfa79dafdf414c18498b89929eeee1555e987c87154f3082fea",
+    "bytes": 60385280,
+    "sha256": "97c0344668c07f705120110eb987dce8c92b25b79b4df47589c555d6e1b397b9",
+    "assignment": "real-general-v2-holdout"
+  },
+  {
+    "name": "proj-data-9.6.tar",
+    "category": "database",
+    "family": "proj-data",
+    "version": "9.6.0-1",
+    "url": "https://deb.debian.org/debian/pool/main/p/proj/proj-data_9.6.0-1_all.deb",
+    "license": "MIT and bundled grid licenses plus bundled notices",
+    "info": "https://packages.debian.org/trixie/proj-data",
+    "workloads": [
+      "small-block"
+    ],
+    "transform": "deb-data-xz",
+    "source_bytes": 6303116,
+    "source_sha256": "1b916075d1276853018c2dfb60eb3ea504e1bf5d312ff37d3805cca5243244b5",
+    "bytes": 24371200,
+    "sha256": "82b6386c6c669cbdc3f56f2d02ad8a5c9f3eb0b922370c88fff01617e124043a",
+    "assignment": "real-general-v2-holdout"
+  },
+  {
+    "name": "openexr-images.tar",
+    "category": "imagery",
+    "family": "aswf-openexr",
+    "version": "e38ffb0790f62f05a6f083a6fa4cac150b3b7452",
+    "url": "https://codeload.github.com/AcademySoftwareFoundation/openexr-images/tar.gz/e38ffb0790f62f05a6f083a6fa4cac150b3b7452",
+    "license": "BSD-3-Clause and per-image notices",
+    "info": "https://github.com/AcademySoftwareFoundation/openexr-images",
+    "workloads": [
+      "small-block",
+      "long-range"
+    ],
+    "transform": "gunzip",
+    "source_bytes": 263238600,
+    "source_sha256": "1ced52ca032a58dc5c7dc85ed782036a26f691f3d685f1355ba34071bc5c84bb",
+    "bytes": 280012800,
+    "sha256": "82962dbd16415baba01e51fc6350ae1bff980a17688c4b47dda4e03baba29fa9",
+    "assignment": "real-general-v2-holdout"
+  },
+  {
+    "name": "fuji-gfx50s.raf",
+    "category": "imagery",
+    "family": "fuji-gfx50s",
+    "version": "file 1435",
+    "url": "https://raw.pixls.us/getfile.php/1435/nice/Fujifilm%20-%20GFX%2050S%20-%2014bit%2014bit%20compressed%20(3:2).RAF",
+    "license": "CC0-1.0",
+    "info": "https://raw.pixls.us/",
+    "workloads": [
+      "small-block"
+    ],
+    "transform": "identity",
+    "source_bytes": 50106976,
+    "source_sha256": "a7124d13910e0241a6b035154bc1fcdb7be4439371d043b1e1950a0251feb51e",
+    "bytes": 50106976,
+    "sha256": "a7124d13910e0241a6b035154bc1fcdb7be4439371d043b1e1950a0251feb51e",
+    "assignment": "real-general-v2-holdout"
+  },
+  {
+    "name": "pg36248.txt",
+    "category": "text",
+    "family": "pg-36248",
+    "version": "Project Gutenberg 36248 snapshot 2026-12-14",
+    "url": "https://www.gutenberg.org/cache/epub/36248/pg36248.txt",
+    "license": "Project Gutenberg public-domain edition (US); Project Gutenberg license included in file",
+    "info": "https://www.gutenberg.org/ebooks/36248",
+    "workloads": [
+      "small-block"
+    ],
+    "transform": "identity",
+    "source_bytes": 1213078,
+    "source_sha256": "0aa8eb56309018cb25bfe4081bad1694bc9e43d6a6e69412e93db2fc62634d42",
+    "bytes": 1213078,
+    "sha256": "0aa8eb56309018cb25bfe4081bad1694bc9e43d6a6e69412e93db2fc62634d42",
+    "assignment": "real-general-v2-holdout"
+  },
+  {
+    "name": "pg23950.txt",
+    "category": "text",
+    "family": "pg-23950",
+    "version": "Project Gutenberg 23950 snapshot 2026-12-14",
+    "url": "https://www.gutenberg.org/cache/epub/23950/pg23950.txt",
+    "license": "Project Gutenberg public-domain edition (US); Project Gutenberg license included in file",
+    "info": "https://www.gutenberg.org/ebooks/23950",
+    "workloads": [
+      "small-block"
+    ],
+    "transform": "identity",
+    "source_bytes": 1863656,
+    "source_sha256": "ed422e10c16c19af7ca7b09ca0320012e60776b3d7cb054769b8f7d9a19aea7d",
+    "bytes": 1863656,
+    "sha256": "ed422e10c16c19af7ca7b09ca0320012e60776b3d7cb054769b8f7d9a19aea7d",
+    "assignment": "real-general-v2-holdout"
+  },
+  {
+    "name": "news-popularity.csv",
+    "category": "structured",
+    "family": "uci-332",
+    "version": "UCI 332 snapshot 2026-12-14",
+    "url": "https://archive.ics.uci.edu/static/public/332/online+news+popularity.zip",
+    "license": "CC-BY-4.0",
+    "info": "https://archive.ics.uci.edu/dataset/332",
+    "workloads": [
+      "small-block"
+    ],
+    "transform": "zip-member",
+    "member": "OnlineNewsPopularity/OnlineNewsPopularity.csv",
+    "source_bytes": 7476401,
+    "source_sha256": "dba2ae526f62ccef6f2f8efb53b0268319f4d0d2719bb98d88958cfe31d58a22",
+    "bytes": 24311769,
+    "sha256": "b66d9088632308cc27fa35af847650d174a5a50503987c4e511de94a99d1c218",
+    "assignment": "real-general-v2-holdout"
+  },
+  {
+    "name": "bike-hour.csv",
+    "category": "structured",
+    "family": "uci-275",
+    "version": "UCI 275 snapshot 2026-12-14",
+    "url": "https://archive.ics.uci.edu/static/public/275/bike+sharing+dataset.zip",
+    "license": "CC-BY-4.0",
+    "info": "https://archive.ics.uci.edu/dataset/275",
+    "workloads": [
+      "small-block"
+    ],
+    "transform": "zip-member",
+    "member": "hour.csv",
+    "source_bytes": 279992,
+    "source_sha256": "b70182d0d0508e9abbb79306ce5c0cec34869000f8220175ac83d11dbe845401",
+    "bytes": 1156736,
+    "sha256": "e03de4ee4ef4dc376ac6e04bf829673c6269e8eba5c60fa121640fa2f829504f",
+    "assignment": "real-general-v2-holdout"
+  },
+  {
+    "name": "uci-har.zip",
+    "category": "already_compressed",
+    "family": "uci-240",
+    "version": "UCI 240 snapshot 2026-12-14",
+    "url": "https://archive.ics.uci.edu/static/public/240/human+activity+recognition+using+smartphones.zip",
+    "license": "CC-BY-4.0",
+    "info": "https://archive.ics.uci.edu/dataset/240",
+    "workloads": [
+      "small-block",
+      "incompressible"
+    ],
+    "transform": "zip-member",
+    "member": "UCI HAR Dataset.zip",
+    "source_bytes": 61005872,
+    "source_sha256": "c00b803081a5c797cd5e4b83700a9810b38d53d9d84e01917e090e1fdbc81031",
+    "bytes": 60999314,
+    "sha256": "2045e435c955214b38145fb5fa00776c72814f01b203fec405152dac7d5bfeb0",
+    "assignment": "real-general-v2-holdout"
+  },
+  {
+    "name": "mitdb-100.dat",
+    "category": "numerical",
+    "family": "mitdb",
+    "version": "1.0.0",
+    "url": "https://physionet.org/files/mitdb/1.0.0/100.dat",
+    "license": "Open Data Commons Attribution License v1.0",
+    "info": "https://physionet.org/content/mitdb/1.0.0/",
+    "workloads": [
+      "small-block"
+    ],
+    "transform": "identity",
+    "source_bytes": 1950000,
+    "source_sha256": "b2ea3c250e56e48f4b7b90697832b8ecd1afa1e0bb31f2dcfea4ed6e1075a639",
+    "bytes": 1950000,
+    "sha256": "b2ea3c250e56e48f4b7b90697832b8ecd1afa1e0bb31f2dcfea4ed6e1075a639",
+    "assignment": "real-general-v2-holdout"
+  },
+  {
+    "name": "natural-earth.sqlite",
+    "category": "database",
+    "family": "natural-earth",
+    "version": "5.1.2",
+    "url": "https://naciscdn.org/naturalearth/packages/natural_earth_vector.sqlite.zip",
+    "license": "Public domain",
+    "info": "https://www.naturalearthdata.com/about/terms-of-use/",
+    "workloads": [
+      "small-block",
+      "large-stream",
+      "long-range"
+    ],
+    "transform": "zip-member",
+    "member": "packages/natural_earth_vector.sqlite",
+    "source_bytes": 434210731,
+    "source_sha256": "375da61836d4779dffa8b87887bc4faa94dac77745ba0ee3914bd7cbedf40a02",
+    "bytes": 849690624,
+    "sha256": "379623670b8d327adedcb2cdf89c7805233e2ff8a8cfc79712e9f2ead9904b11",
+    "assignment": "real-general-v2-holdout"
+  }
+]

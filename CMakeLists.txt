@@ -87,6 +87,7 @@ if(FULGUR_CUDA)
     target_sources(libfulgur PRIVATE src/gpu.cu)
     target_compile_definitions(libfulgur PRIVATE FG_CUDA)
     if(FULGUR_CUDA_DEVICE_API)
+        target_sources(libfulgur PRIVATE src/cuda_decoder.cu)
         target_compile_definitions(libfulgur PRIVATE FG_CUDA_DEVICE_API)
     endif()
     if(CMAKE_CUDA_RUNTIME_LIBRARY STREQUAL "Shared")
@@ -95,7 +96,7 @@ if(FULGUR_CUDA)
         target_link_libraries(libfulgur PRIVATE CUDA::cudart_static)
     endif()
     if(FULGUR_CUDA_V12)
-        target_compile_definitions(libfulgur PRIVATE FG_FRONTIER_PARSER FG_DC7_REFINE
+        target_compile_definitions(libfulgur PRIVATE FG_FRONTIER_PARSER FG_CONTENT_ANCHORS
             FG_ADAPTIVE_ENTROPY FG_STRUCTURED_ENTROPY FG_RESIDENT_SHARED_RANS
             FG_PARALLEL_DIRECT_RANS FG_PARALLEL_DIRECT_RANS_MAX_GROUPS=4)
     elseif(FULGUR_FRONTIER_PARSER)

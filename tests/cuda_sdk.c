@@ -57,6 +57,10 @@ int main(void) {
     cudaStream_t stream = NULL;
     check_cuda(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
 
+    fg_cuda_decoder *decoder = NULL;
+    require(fg_cuda_decoder_create(NULL) == FG_INVALID_ARGUMENT, "Accepted null decoder handle");
+    fg_cuda_decoder_destroy(NULL);
+    check_fulgur(fg_cuda_decoder_create(&decoder));
     const fg_preset presets[] = {FG_FAST, FG_BALANCED, FG_HIGH};
     for (unsigned i = 0; i < sizeof(presets) / sizeof(presets[0]); ++i) {
         check_fulgur(fg_cuda_encoder_create(&encoder, presets[i], -1, 8));
@@ -81,8 +85,34 @@ int main(void) {
         check_cuda(cudaMemcpy(archive, device_archive, *archive_length, cudaMemcpyDeviceToHost));
         check_fulgur(fg_decompress(archive, *archive_length, decoded, bytes, &written));
         require(written == bytes && memcmp(input, decoded, bytes) == 0, "CUDA SDK archive differs from input");
+        fg_backend backend = FG_BACKEND_NONE;
+        memset(decoded, 0xa5, bytes);
+        check_fulgur(fg_cuda_decompress_host(decoder, archive, *archive_length, decoded, bytes,
+                                             &written, &backend));
+        require(backend != FG_BACKEND_NONE && written == bytes && !memcmp(input, decoded, bytes),
+                "Host restoration differs from input");
         fg_cuda_encoder_destroy(encoder);
     }
+    fg_encoder *balanced = NULL;
+    check_fulgur(fg_encoder_create_with_backend(&balanced, FG_BALANCED, FG_BACKEND_CUDA, -1));
+    for (size_t i = 0; i < bytes; ++i) {
+        rng = rng * 1664525u + 1013904223u;
+        input[i] = (unsigned char)(rng >> 28);
+    }
+    check_fulgur(fg_compress(balanced, input, bytes, archive, capacity, archive_length));
+    fg_encoder_destroy(balanced);
+    fg_backend backend = FG_BACKEND_CPU;
+    size_t count = 1;
+    archive[16] ^= 1;
+    require(fg_cuda_decompress_host(decoder, archive, *archive_length, decoded, bytes,
+                                    &count, &backend) == FG_BAD_DATA && !count && backend == FG_BACKEND_NONE,
+            "Damaged archive was accepted");
+    archive[16] ^= 1;
+    check_fulgur(fg_cuda_decompress_host(decoder, archive, *archive_length, decoded, bytes,
+                                         &count, &backend));
+    require(backend == FG_BACKEND_CUDA && count == bytes && !memcmp(input, decoded, bytes),
+            "CUDA decoder failed to recover");
+    fg_cuda_decoder_destroy(decoder);
     check_cuda(cudaStreamDestroy(stream));
     check_cuda(cudaFreeHost(pinned_length));
     check_cuda(cudaFreeHost(pinned_input));

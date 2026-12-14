@@ -56,10 +56,12 @@ typedef fg_status (*fg_read_fn)(void *user, void *dst, size_t capacity, size_t *
 typedef fg_status (*fg_write_fn)(void *user, const void *src, size_t size);
 FG_API fg_status fg_compress_stream(fg_encoder *encoder, fg_read_fn read,
                                    fg_write_fn write, void *user);
-/* Allows up to two batches of read-ahead for FG_HIGH. The encoder can use
+/* Allows up to two batches of read-ahead for CUDA FG_HIGH or one for
+   CPU Fast, Balanced and High and CUDA Fast and Balanced. The encoder can use
    less read-ahead if optional buffers, CUDA contexts or workers are unavailable.
-   A CUDA FG_HIGH encoder can keep up to 24 MiB of pinned upload memory
-   for reuse until fg_encoder_destroy.
+   CUDA encoders may keep pinned staging until fg_encoder_destroy. This
+   uses up to 24 MiB plus 36 KiB for High or 16 MiB plus 24 KiB for Fast
+   and Balanced, in addition to any separate buffer API allocations.
    The callback threading, error behavior and output format are the same. */
 FG_API fg_status fg_compress_stream_pipelined(fg_encoder *encoder, fg_read_fn read,
                                              fg_write_fn write, void *user);

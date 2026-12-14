@@ -183,6 +183,23 @@ with tempfile.TemporaryDirectory() as temporary:
 
     check_historical_streams(root)
 
+    # Exercise both prefix replay paths in the small regular-file window.
+    sample = bytes(b & 15 for b in hashlib.shake_128(b"partial restart").digest((1 << 20) + 73))
+    packed, restored = root / "partial.fg", root / "partial.out"
+    for level, extra in (("fast", []), ("high", []), ("high", ["--stream-checksum"])):
+        frame = run("--backend", "cpu", "-l", level, *extra, "-c", "-", input_data=sample).stdout
+        assert 256 << 10 <= len(frame) < 2 << 20
+        packed.write_bytes(frame)
+        run("--test", packed)
+        assert run("-d", "-c", packed).stdout == sample
+        run("-d", "-o", restored, packed)
+        assert restored.read_bytes() == sample
+        restored.unlink()
+        packed.write_bytes(frame[:-1])
+        run("-d", "-o", restored, packed, expected=1)
+        assert not restored.exists()
+    packed.unlink()
+
     empty = root / "empty"
     empty.write_bytes(b"")
     if sys.argv[2:] == ["0"]:

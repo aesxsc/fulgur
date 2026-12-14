@@ -148,7 +148,7 @@ __device__ __forceinline__ unsigned long long warp_sum64(unsigned long long valu
     return value;
 }
 
-#ifdef FG_DC7_REFINE
+#ifdef FG_CONTENT_ANCHORS
 #include "cover_parse.cuh"
 #else
 __device__ __forceinline__ void extend_slot(const byte *input, unsigned start, unsigned seg_stop,
@@ -629,7 +629,7 @@ __device__ __forceinline__ void emit_chunk_tokens(
     }
 }
 
-#ifdef FG_DC7_REFINE
+#ifdef FG_CONTENT_ANCHORS
 __global__ void __launch_bounds__(128, 8)
 emit_tiles(const byte *input, unsigned size, byte *scratch, unsigned *records,
            const unsigned *choices, unsigned *wf_base,
@@ -652,7 +652,7 @@ emit_tiles(const byte *input, unsigned size, byte *scratch, unsigned *records,
     uint16_t *const symbols = group_symbols + start;
 #endif
     if (raw < 4u) return;
-#ifdef FG_DC7_REFINE
+#ifdef FG_CONTENT_ANCHORS
     if (const unsigned greedy = WavefrontScratch::from(wf_base, count).tile_greedy[tile]) {
         if (tid == 0u) {
             const unsigned at = (greedy >> distance_bits) - 1u;

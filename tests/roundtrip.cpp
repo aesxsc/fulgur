@@ -123,6 +123,28 @@ static void v10_context_group() {
         malformed[change.first] = uint8_t(change.second);
         reject(malformed);
     }
+    // Frequency one for count zero. The initial state 2^23 becomes
+    // 8192, needs two zero bytes to reach 2^29, then the distance
+    // symbol (frequency 16) brings the state back to 2^23.
+    Bytes rare = packed;
+    rare[group + 4] += 4;
+    rare[payload + 23] = 0x18;
+    rare[payload + 31] = 16;
+    rare[payload + 32] = 0xf0;
+    rare.insert(rare.begin() + payload + 33, 7);
+    rare[payload + 3] = 3;
+    rare[payload + 11] = 1;
+    rare[payload + 12] = 0xff;
+    rare.insert(rare.begin() + payload + 13, 7);
+    const auto lane = first_lane + 2;
+    rare[lane] = 6;
+    rare.insert(rare.begin() + lane + 5, 2, 0);
+    CHECK(fg_decompress(rare.data(), rare.size(), decoded.data(), decoded.size(), &written) == FG_OK);
+    CHECK(written == expected.size() && decoded == expected);
+    rare[group + 4]--;
+    rare[lane]--;
+    rare.erase(rare.begin() + lane + 5);
+    reject(rare);
     for (unsigned invalid_size : {11u, 13u}) {
         malformed = with_side;
         malformed[first_lane - 1] = uint8_t(invalid_size);
@@ -169,6 +191,21 @@ static void v10_decode_ranges() {
     CHECK(pipeline.output.size() == total);
     CHECK(std::equal(pipeline.output.begin(), pipeline.output.end(), output.begin()));
 
+    // A one-MiB first range can admit the wider window. The next range
+    // exceeds a short slot, so replay must retain the staged bytes and
+    // the lookahead header, including the implicit group dependency.
+    constexpr size_t stride = tile + 12;
+    for (size_t i = 65; i < range / tile; ++i)
+        pipeline.input[8 + i * stride + 7] |= 0x40;
+    // Continue the second range through the first context group.
+    const size_t next = 8 + (packed.size() - 8 - 12) / 2;
+    pipeline.input[next + 7] |= 0x40;
+    pipeline.output.clear();
+    pipeline.offset = pipeline.writes = 0;
+    CHECK(fg_decompress_stream_pipelined(read_some, write_some, &pipeline) == FG_OK);
+    CHECK(pipeline.output.size() == total);
+    CHECK(std::equal(pipeline.output.begin(), pipeline.output.end(), output.begin()));
+
     CHECK(fg_decompress(packed.data(), packed.size(), output.data(), total - 1, &written) == FG_NO_SPACE);
     CHECK(written == 0 && output[total] == 0x7f);
     packed[checksum] ^= 1;
@@ -179,6 +216,44 @@ static void v10_decode_ranges() {
     packed[16] ^= 1; // Earlier checksum failure takes precedence over later capacity exhaustion.
     CHECK(fg_decompress(packed.data(), packed.size(), output.data(), total - 1, &written) == FG_BAD_DATA);
     CHECK(written == 0 && output[total] == 0x7f);
+}
+
+static void v12_entropy_spans() {
+    // Four streams cover 87 three-byte rows with one-bit symbols.
+    Bytes rows{'F', 'U', 'L', 'G', 12, 0, 0, 0,
+               5, 1, 0, 0, 58, 0, 64, 0, 0x83, 0, 0x28, 0x43,
+               0x40, 2, 3, 1, 0, 1, 0x11,
+               8, 0, 0, 0, 9, 0, 0, 0, 9, 0, 0, 0, 9, 0, 0, 0};
+    Bytes expected;
+    for (unsigned n : {63u, 66u, 66u, 66u}) {
+        rows.insert(rows.end(), 8, 0xaa);
+        if (n == 63) rows.back() = 0x2a;
+        else rows.push_back(2);
+        for (unsigned i = 0; i < n; ++i) expected.push_back(uint8_t(i & 1));
+    }
+    rows.insert(rows.end(), 12, 0);
+    Bytes out(512);
+    size_t written = 0;
+    CHECK(fg_decompress(rows.data(), rows.size(), out.data(), out.size(), &written) == FG_OK);
+    CHECK(written == expected.size() && std::equal(expected.begin(), expected.end(), out.begin()));
+    rows[43 + 7] |= 0x80; // Nonzero padding in the first stream.
+    CHECK(fg_decompress(rows.data(), rows.size(), out.data(), out.size(), &written) == FG_BAD_DATA);
+    CHECK(written == 0);
+
+    // Two equally likely symbols, 32 lanes, exactly one refill per lane.
+    Bytes direct{'F', 'U', 'L', 'G', 12, 0, 0, 0,
+                 0, 2, 0, 0, 232, 0, 128, 0, 1, 0, 0, 2, 0x20, 2, 3};
+    direct.insert(direct.end(), 31, 0);
+    direct.insert(direct.end(), {0x80, 16, 0x80, 16, 32, 0});
+    for (unsigned i = 0; i < 32; ++i) direct.insert(direct.end(), {0, 0, 1, 0});
+    direct.insert(direct.end(), 64 + 12, 0);
+    CHECK(fg_decompress(direct.data(), direct.size(), out.data(), out.size(), &written) == FG_OK);
+    CHECK(written == out.size() && out == Bytes(512, 0));
+    direct[12] -= 2;
+    direct[58] = 31;
+    direct.resize(direct.size() - 2);
+    CHECK(fg_decompress(direct.data(), direct.size(), out.data(), out.size(), &written) == FG_BAD_DATA);
+    CHECK(written == 0);
 }
 
 static size_t append_v12_shared_group(Bytes &packed) {
@@ -229,6 +304,37 @@ static void v12_shared_group() {
     malformed = packed;
     malformed[span + 5] = 0x81; // The first table's frequency exceeds 4096.
     reject(malformed);
+}
+
+static void v12_stripe_refill() {
+    // Five 'a' literals and a distance-one match. In both literal models
+    // 'a' has frequency 1/4096. Stripe 1 consumes two bytes then one.
+    Bytes packed{'F', 'U', 'L', 'G', 12, 0, 0, 0,
+                 64, 0, 0, 0, 55, 0, 48, 0, 0x41, 0x18, 0x8d, 0x14,
+                 1, 0x73, 0,
+                 1, 'a', 1, 'b', 0xff, 0x1f, 1, 'a', 1, 'b', 0xff, 0x1f,
+                 0, 5, 0x80, 0x20, 0, 55, 0x80, 0x20, 0, 3, 0x80, 0x20,
+                 5, 0, 7, 0, 5, 0,
+                 0, 0, 0, 8, 0,
+                 0, 0, 128, 0, 0, 0, 0,
+                 0, 0, 0, 8, 0,
+                 0, 0, 0, 8, 0};
+    packed.insert(packed.end(), 12, 0);
+    Bytes decoded(64);
+    size_t written = 0;
+    CHECK(fg_decompress(packed.data(), packed.size(), decoded.data(), decoded.size(), &written) == FG_OK);
+    CHECK(written == 64 && decoded == Bytes(64, 'a'));
+    for (unsigned missing = 1; missing <= 3; ++missing) {
+        Bytes truncated = packed;
+        truncated[12] -= missing;
+        truncated[49] -= missing;
+        truncated.erase(truncated.begin() + 65 - missing, truncated.begin() + 65);
+        CHECK(fg_decompress(truncated.data(), truncated.size(), decoded.data(), decoded.size(),
+                            &written) == FG_BAD_DATA);
+        CHECK(written == 0);
+        IO io{std::move(truncated), {}};
+        CHECK(fg_decompress_stream(read_some, write_some, &io) == FG_BAD_DATA);
+    }
 }
 
 static void v12_decode_ranges() {
@@ -687,7 +793,7 @@ static void gpu() {
     for (auto preset : {FG_FAST, FG_BALANCED, FG_HIGH}) {
         fg_encoder *encoder = nullptr;
         CHECK(fg_encoder_create(&encoder, preset, -1) == FG_OK);
-        const unsigned sizes[] = {0, 1, 3, 4, 127, 128, 8191, 8192, 8193, 16383, 16384,
+        const unsigned sizes[] = {0, 1, 2, 3, 4, 5, 6, 7, 127, 128, 8191, 8192, 8193, 16383, 16384,
                                   16385, 131133, (16u << 20) + 333};
         for (unsigned n : sizes) {
             for (unsigned pattern = 0; pattern < 3; ++pattern) {
@@ -698,7 +804,7 @@ static void gpu() {
                 CHECK(fg_compress(encoder, input.data(), n, packed.data(), packed.size(), &bytes) == FG_OK);
                 CHECK(fg_decompress(packed.data(), bytes, decoded.data(), n, &restored) == FG_OK);
                 CHECK(restored == n && decoded == input);
-                if (n == sizes[13] && pattern == 1) {
+                if (n == sizes[sizeof(sizes) / sizeof(sizes[0]) - 1] && pattern == 1) {
                     IO stream{input, {}};
                     if (preset == FG_HIGH) {
                         stream.fail_on_write = 2;
@@ -714,6 +820,50 @@ static void gpu() {
                 if (bytes > 20) {
                     CHECK(fg_compress(encoder, input.data(), n, packed.data(), bytes - 1, &restored) == FG_NO_SPACE);
                     CHECK(restored == 0);
+                }
+            }
+        }
+        if (preset != FG_HIGH) {
+            // Colliding words in both warps of an epoch. Reuse the same arena
+            // across partial tiles, then require exactly the first archive again.
+            const unsigned tile = preset == FG_FAST ? 8192 : 16384;
+            Bytes first;
+            for (unsigned tail : {65u, 3u, 33u, 65u}) {
+                Bytes input(5 * tile + tail);
+                for (size_t i = 0; i < input.size(); ++i) {
+                    // Multiplication by the inverse hash multiplier produces
+                    // distinct little-endian words with the same high hash bits.
+                    const uint32_t word = uint32_t((i / 4) % 37) * 0xe8b2f51u;
+                    input[i] = uint8_t(word >> (8 * (i % 4)));
+                }
+                Bytes packed(fg_compress_bound(input.size())), decoded(input.size());
+                size_t bytes, restored;
+                CHECK(fg_compress(encoder, input.data(), input.size(), packed.data(),
+                                  packed.size(), &bytes) == FG_OK);
+                packed.resize(bytes);
+                CHECK(fg_decompress(packed.data(), bytes, decoded.data(), decoded.size(),
+                                    &restored) == FG_OK);
+                CHECK(restored == input.size() && decoded == input);
+                if (first.empty()) first = packed;
+                else if (tail == 65) CHECK(first == packed);
+            }
+            // Final 4/5-byte candidates straddle the one-byte distance limit.
+            // Exercise partial warp scans and tails without lookahead padding.
+            for (unsigned distance : {127u, 128u, 129u}) {
+                for (unsigned length : {4u, 5u}) {
+                    for (unsigned tail : {0u, 1u, 31u}) {
+                        const unsigned pos = 256 + tail;
+                        Bytes input(pos + length, 0), decoded(input.size());
+                        for (unsigned i = 0; i < length; ++i)
+                            input[pos + i] = input[pos - distance + i] = uint8_t(11 + i);
+                        Bytes packed(fg_compress_bound(input.size()));
+                        size_t bytes, restored;
+                        CHECK(fg_compress(encoder, input.data(), input.size(), packed.data(),
+                                          packed.size(), &bytes) == FG_OK);
+                        CHECK(fg_decompress(packed.data(), bytes, decoded.data(), decoded.size(),
+                                            &restored) == FG_OK);
+                        CHECK(restored == input.size() && decoded == input);
+                    }
                 }
             }
         }
@@ -733,7 +883,7 @@ static void gpu() {
             packed[23] = 0;
             CHECK(fg_decompress(packed.data(), bytes, decoded.data(), decoded.size(), &restored) == FG_BAD_DATA);
         }
-        if (preset == FG_HIGH) {
+        {
             constexpr size_t stream_batch = 8u << 20;
             IO pipelined{Bytes(3 * stream_batch + 333), {}};
             for (size_t i = 0; i < pipelined.input.size(); ++i)
@@ -761,7 +911,7 @@ static void gpu() {
             pipelined.fail_on_write = pipelined.offset = pipelined.writes = 0;
             pipelined.output.clear();
             CHECK(fg_compress_stream_pipelined(encoder, read_some, write_some, &pipelined) == FG_OK);
-            CHECK(pipelined.first_payload_after == 3 * stream_batch);
+            CHECK(pipelined.first_payload_after == (preset == FG_HIGH ? 3 : 2) * stream_batch);
             IO ordinary{std::move(pipelined.input), {}};
             ordinary.fail_on_read = 2 * stream_batch;
             CHECK(fg_compress_stream(encoder, read_some, write_some, &ordinary) == FG_IO_ERROR);
@@ -773,7 +923,8 @@ static void gpu() {
             IO reconstructed{std::move(pipelined.output), {}};
             CHECK(fg_decompress_stream(read_some, write_some, &reconstructed) == FG_OK);
             CHECK(reconstructed.output == ordinary.input);
-
+        }
+        if (preset == FG_HIGH) {
             constexpr unsigned tile = 16384;
             Bytes low_alphabet(tile), encoded(fg_compress_bound(tile)), decoded(tile);
             for (auto &b : low_alphabet) b = uint8_t(random() % 8);
@@ -930,6 +1081,9 @@ static void v10_cpu_boundary() {
         IO restored{archive, {}};
         CHECK(fg_decompress_stream(read_some, write_some, &restored) == FG_OK);
         CHECK(restored.output == expected);
+        IO parallel{archive, {}};
+        CHECK(fg_decompress_stream_pipelined(read_some, write_some, &parallel) == FG_OK);
+        CHECK(parallel.output == expected);
         if (length == multi_batch) reference = std::move(archive);
     }
     IO broken{std::move(input), {}};
@@ -995,7 +1149,100 @@ static void v10_cpu_columns() {
 }
 #endif
 
+static void plain_lz_runs() {
+    // Alternate short fields with legal exceptions. A malformed distance
+    // must not consume any bytes through the short-token path.
+    for (unsigned literals : {0u, 1u, 15u, 16u, 17u, 126u, 127u, 128u}) {
+        for (unsigned distance : {15u, 16u, 127u, 128u, 143u}) {
+            Bytes payload, expected;
+            const auto field = [&](unsigned v) {
+                if (v >= 128) payload.push_back(uint8_t(v | 128));
+                payload.push_back(uint8_t(v >= 128 ? v >> 7 : v));
+            };
+            const auto run = [&](unsigned n, unsigned length, unsigned d) {
+                field(n);
+                for (unsigned i = 0; i < n; ++i) {
+                    payload.push_back(uint8_t(expected.size() * 71));
+                    expected.push_back(payload.back());
+                }
+                field(length - 4);
+                field(d);
+                for (unsigned i = 0; i < length; ++i)
+                    expected.push_back(expected[expected.size() - d]);
+            };
+            run(127, 16, 16);
+            for (unsigned length : {4u, 16u, 17u}) run(literals, length, distance);
+            for (unsigned i = 0; i < 50; ++i) run(0, 8, 16);
+            unsigned a = 1, b = 0;
+            for (auto v : expected) {
+                a = (a + v) % 65521;
+                b = (b + a) % 65521;
+            }
+            const auto check = [&](Bytes body, fg_status status) {
+                Bytes archive{'F', 'U', 'L', 'G', 7, 0, 0, 0};
+                for (unsigned v : {unsigned(expected.size()), unsigned(body.size()), a | (b << 16)})
+                    for (unsigned j = 0; j < 32; j += 8) archive.push_back(uint8_t(v >> j));
+                archive.insert(archive.end(), body.begin(), body.end());
+                archive.resize(archive.size() + 12);
+                Bytes output(expected.size());
+                size_t size = 1;
+                CHECK(fg_decompress(archive.data(), archive.size(), output.data(), output.size(), &size) == status);
+                if (status == FG_OK) CHECK(size == expected.size() && output == expected);
+                else CHECK(size == 0);
+            };
+            check(payload, FG_OK);
+            payload[129] = 0;
+            check(payload, FG_BAD_DATA);
+            payload[129] = 128;
+            payload.insert(payload.begin() + 130, 1); // 128 with only 127 bytes of history.
+            check(payload, FG_BAD_DATA);
+            payload[129] = 144;
+            payload[130] = 0; // Noncanonical encoding of the original distance.
+            check(payload, FG_BAD_DATA);
+        }
+    }
+}
+
+static void linked_lz_runs() {
+    // The first match reaches the beginning of the preceding raw record.
+    // Follow it with overlapping copies, including a two-byte length.
+    Bytes payload{0, 127, 128, 128, 1, 0, 128, 1, 16};
+    for (unsigned i = 0; i < 50; ++i) payload.insert(payload.end(), {0, 127, 16});
+    constexpr unsigned history = 16384, raw = 51 * 131 + 132;
+    const auto check = [](const Bytes &body, fg_status status) {
+        Bytes archive{'F', 'U', 'L', 'G', 7, 0, 0, 0};
+        const auto header = [&](unsigned count, unsigned packed) {
+            for (unsigned v : {count, packed, (count << 16) | 1u})
+                for (unsigned j = 0; j < 32; j += 8) archive.push_back(uint8_t(v >> j));
+        };
+        header(history, history);
+        archive.resize(archive.size() + history);
+        header(raw, unsigned(body.size()) | (1u << 30));
+        archive.insert(archive.end(), body.begin(), body.end());
+        archive.resize(archive.size() + 12);
+        Bytes output(history + raw, 0xff);
+        size_t size = 1;
+        CHECK(fg_decompress(archive.data(), archive.size(), output.data(), output.size(), &size) == status);
+        IO stream{std::move(archive), {}};
+        CHECK(fg_decompress_stream(read_some, write_some, &stream) == status);
+        if (status == FG_OK) {
+            CHECK(size == output.size() && output == Bytes(size) && stream.output == output);
+        } else CHECK(size == 0);
+    };
+    check(payload, FG_OK);
+    payload[2] = 129; // One byte before history.
+    check(payload, FG_BAD_DATA);
+    payload[2] = 144;
+    payload[4] = 0; // Noncanonical three-byte encoding of 16.
+    check(payload, FG_BAD_DATA);
+    payload[4] = 128;
+    payload.insert(payload.begin() + 5, 1); // Canonical but too far.
+    check(payload, FG_BAD_DATA);
+}
+
 static void cpu() {
+    linked_lz_runs();
+    plain_lz_runs();
     CHECK(fg_encoder_backend(nullptr) == FG_BACKEND_NONE);
     fg_encoder *invalid = nullptr;
     CHECK(fg_encoder_create_with_backend(&invalid, FG_FAST, FG_BACKEND_CPU, 0) == FG_INVALID_ARGUMENT);
@@ -1030,6 +1277,52 @@ static void cpu() {
             CHECK(decode.output == input);
             compressed.pop_back();
             CHECK(fg_decompress(compressed.data(), compressed.size(), restored.data(), restored.size(), &decoded) == FG_BAD_DATA);
+        }
+        if (preset == FG_FAST || preset == FG_BALANCED) {
+            // Repeated high-entropy tiles must remain discoverable after
+            // skipping a parser. Follow them with low-alphabet literals
+            // and a short tail at the sampling threshold.
+            constexpr size_t tile = 16384;
+            Bytes mixed(3 * tile + 4097);
+            std::mt19937 gen(1729);
+            for (size_t i = 0; i < tile; ++i) mixed[i] = uint8_t(gen());
+            std::copy_n(mixed.begin(), tile, mixed.begin() + tile);
+            for (size_t i = 2 * tile; i < mixed.size(); ++i) mixed[i] = uint8_t(gen() % 4);
+            IO encoded{mixed, {}};
+            CHECK(fg_compress_stream(encoder, read_some, write_some, &encoded) == FG_OK);
+            CHECK(encoded.output.size() < 2 * tile);
+            IO decoded{std::move(encoded.output), {}};
+            CHECK(fg_decompress_stream(read_some, write_some, &decoded) == FG_OK);
+            CHECK(decoded.output == mixed);
+        }
+        if (preset == FG_FAST || preset == FG_BALANCED || preset == FG_HIGH) {
+            constexpr size_t batch = 8u << 20;
+            IO stream{Bytes(2 * batch + 17), {}};
+            for (size_t i = 0; i < stream.input.size(); ++i)
+                stream.input[i] = i < batch ? uint8_t(random()) : uint8_t(i % 117);
+            if (preset == FG_HIGH) {
+                // Reuse both slots with distinct, non-periodic full batches.
+                stream.input.resize(4 * batch + 17);
+                for (size_t i = batch; i < stream.input.size(); ++i)
+                    stream.input[i] = uint8_t((i / 71 + i % 257) ^ (i >> 17));
+            }
+            // Fail with the second slot in flight on overlapping High streams.
+            stream.fail_on_read = preset == FG_HIGH ? 2 * batch : batch;
+            CHECK(fg_compress_stream_pipelined(encoder, read_some, write_some, &stream) == FG_IO_ERROR);
+            stream.fail_on_read = stream.offset = stream.writes = 0;
+            stream.output.clear();
+            stream.fail_on_write = preset == FG_HIGH ? 3 : 2;
+            CHECK(fg_compress_stream_pipelined(encoder, read_some, write_some, &stream) == FG_IO_ERROR);
+            stream.fail_on_write = stream.offset = stream.writes = 0;
+            stream.output.clear();
+            CHECK(fg_compress_stream_pipelined(encoder, read_some, write_some, &stream) == FG_OK);
+            CHECK(stream.first_payload_after == 2 * batch);
+            IO serial{std::move(stream.input), {}};
+            CHECK(fg_compress_stream(encoder, read_some, write_some, &serial) == FG_OK);
+            CHECK(serial.first_payload_after == batch && serial.output == stream.output);
+            IO restore{std::move(stream.output), {}};
+            CHECK(fg_decompress_stream_pipelined(read_some, write_some, &restore) == FG_OK);
+            CHECK(restore.output == serial.input);
         }
         fg_encoder_destroy(encoder);
     }
@@ -1071,7 +1364,9 @@ int main(int argc, char **argv) {
         decoder();
         v10_context_group();
         v10_decode_ranges();
+        v12_entropy_spans();
         v12_shared_group();
+        v12_stripe_refill();
         v12_decode_ranges();
         v7_decode_ranges();
         fbw_sampled((1u << 18) + 3);

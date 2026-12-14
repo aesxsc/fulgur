@@ -119,7 +119,9 @@ arguments. A handled interrupt returns 130. A handled SIGTERM on Linux returns
 handled a compression job and how many bytes were processed.
 
 With `--backend auto`, regular-file jobs use software when their total size
-is at most 64 MiB in Fast, 32 MiB in Balanced or 4 MiB in High. Directory
+is at most 1 GiB in Fast or Balanced and 96 MiB in High on systems reporting
+at least 16 hardware threads. With fewer threads the limits are 64 MiB in
+Fast, 32 MiB in Balanced and 4 MiB in High. Directory
 archives and stdin streams use their own backend selection.
 After a GPU failure, file and directory compression can retry on the CPU
 when the input paths and output are named.

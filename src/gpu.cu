@@ -36,9 +36,10 @@ struct GpuEncoder {
     size_t arena_bytes = 0;
     byte *input = nullptr, *scratch = nullptr, *packed = nullptr, *host = nullptr;
     byte *entropy = nullptr, *flags = nullptr, *split = nullptr;
+    uint16_t *local = nullptr;
     unsigned *lengths = nullptr, *offsets = nullptr;
     unsigned *keys[2]{}, *positions[2]{};
-#ifdef FG_DC7_REFINE
+#ifdef FG_CONTENT_ANCHORS
     uint2 *prepared = nullptr;
 #else
     PreparedMatches *prepared = nullptr;
@@ -60,6 +61,7 @@ struct GpuEncoder {
         arena = host = nullptr;
         arena_bytes = 0;
         input = scratch = packed = entropy = flags = split = nullptr;
+        local = nullptr;
         lengths = offsets = nullptr;
         keys[0] = keys[1] = positions[0] = positions[1] = nullptr;
         prepared = nullptr;
@@ -150,7 +152,7 @@ __device__ unsigned match(const byte *src, unsigned at, unsigned prev, unsigned 
 constexpr unsigned key_bits = 24;
 constexpr unsigned key_mask = (1u << key_bits) - 1;
 
-#ifndef FG_DC7_REFINE
+#ifndef FG_CONTENT_ANCHORS
 __global__ void build_keys(const byte *input, unsigned size, unsigned *keys, unsigned *positions) {
     const unsigned pos = blockIdx.x * blockDim.x + threadIdx.x;
     if (pos >= size) return;
@@ -186,7 +188,7 @@ __device__ Match verify_candidate(const byte *input, unsigned current, unsigned 
     return extend_key(input, current, candidate - 1, end);
 }
 
-#ifndef FG_DC7_REFINE
+#ifndef FG_CONTENT_ANCHORS
 __device__ unsigned pack_match(Match m) {
     return (m.length << distance_bits) | m.distance;
 }
@@ -346,34 +348,24 @@ __device__ Match find_prepared(const byte *input, unsigned start, unsigned raw, 
     return best;
 }
 
-template<bool Linked>
 __device__ void emit(const byte *input, unsigned start, unsigned raw, byte *scratch,
-                     unsigned &record_bytes, const uint16_t *candidates,
+                     unsigned &record_bytes,
                      const PreparedMatches *prepared) {
     const byte *src = input + start;
     byte *dst = scratch + start, *out = dst;
     unsigned anchor = 0, at = 0;
-    [[maybe_unused]] recent_distances recent;
+    recent_distances recent;
     record_bytes = raw + record;
     while (at + 4 <= raw) {
-        Match best;
-        if constexpr (Linked) {
-            best = find_prepared(input, start, raw, at, prepared[start + at], recent);
-            if (best.savings() > 0 && best.length <= 32 && at + 5 <= raw) {
-                const auto next = find_prepared(input, start, raw, at + 1, prepared[start + at + 1],
-                                                recent);
-                const unsigned literals = at - anchor;
-                const unsigned literal_cost = 1 + varsize(literals + 1) - varsize(literals);
-                if (next.savings() > best.savings() + int(literal_cost)) {
-                    ++at;
-                    best = next;
-                }
-            }
-        } else {
-            const unsigned nearest = candidates[at];
-            if (nearest) {
-                const unsigned distance = at - nearest + 1;
-                best = {match(src, at, nearest - 1, raw), distance, distance};
+        Match best = find_prepared(input, start, raw, at, prepared[start + at], recent);
+        if (best.savings() > 0 && best.length <= 32 && at + 5 <= raw) {
+            const auto next = find_prepared(input, start, raw, at + 1, prepared[start + at + 1],
+                                            recent);
+            const unsigned literals = at - anchor;
+            const unsigned literal_cost = 1 + varsize(literals + 1) - varsize(literals);
+            if (next.savings() > best.savings() + int(literal_cost)) {
+                ++at;
+                best = next;
             }
         }
         if (best.savings() <= 0) {
@@ -388,7 +380,7 @@ __device__ void emit(const byte *input, unsigned start, unsigned raw, byte *scra
         while (anchor < at) *out++ = src[anchor++];
         putvar(out, len - 4);
         putvar(out, distance);
-        if constexpr (Linked) recent.use(best.distance);
+        recent.use(best.distance);
         at += len;
         anchor = at;
     }
@@ -401,12 +393,69 @@ __device__ void emit(const byte *input, unsigned start, unsigned raw, byte *scra
     record_bytes = unsigned(out - dst) + record;
 }
 
+// Use one warp to find the first profitable match, preserving greedy order.
+// Within a 16 KiB tile a distance costs one or two bytes. Four matching
+// bytes therefore suffice for near offsets, five for all others.
+__device__ void emit_warp(const byte *src, unsigned raw, byte *dst,
+                          unsigned &bytes, const uint16_t *candidates) {
+    const unsigned lane = threadIdx.x & 31u;
+    constexpr unsigned mask = 0xffffffff;
+    if (!lane) bytes = raw + record;
+    unsigned at = 0, anchor = 0, used = 0;
+    while (at + 4 <= raw) {
+        const unsigned pos = at + lane;
+        const unsigned prior = pos + 4 <= raw ? candidates[pos] : 0;
+        unsigned distance = pos + 1 - prior;
+        bool hit = prior && load4(src + pos) == load4(src + prior - 1);
+        if (hit && distance >= 128)
+            hit = pos + 4 < raw && src[pos + 4] == src[prior + 3];
+        const unsigned hits = __ballot_sync(mask, hit);
+        if (!hits) {
+            at += 32;
+            continue;
+        }
+        const unsigned first = __ffs(hits) - 1;
+        at += first;
+        distance = __shfl_sync(mask, distance, first);
+        unsigned length = 0;
+        if (!lane) length = 4 + match(src, at + 4, at + 4 - distance, raw);
+        length = __shfl_sync(mask, length, 0);
+        const unsigned literals = at - anchor;
+        const unsigned body = used + varsize(literals);
+        const unsigned end = body + literals + varsize(length - 4) + varsize(distance);
+        if (end >= raw) return;
+        if (!lane) {
+            byte *out = dst + used;
+            putvar(out, literals);
+            out += literals;
+            putvar(out, length - 4);
+            putvar(out, distance);
+        }
+        for (unsigned i = lane; i < literals; i += 32) dst[body + i] = src[anchor + i];
+        used = end;
+        at += length;
+        anchor = at;
+    }
+    if (anchor != raw) {
+        const unsigned literals = raw - anchor;
+        const unsigned body = used + varsize(literals);
+        if (body + literals >= raw) return;
+        if (!lane) {
+            byte *out = dst + used;
+            putvar(out, literals);
+        }
+        for (unsigned i = lane; i < literals; i += 32) dst[body + i] = src[anchor + i];
+        used = body + literals;
+    }
+    if (!lane) bytes = used + record;
+}
+
 template<unsigned Log, unsigned Tile>
-__global__ void encode(const byte *input, unsigned size, byte *scratch, unsigned *records) {
+__global__ void find_local(const byte *input, unsigned size, uint16_t *output) {
     const unsigned tile = blockIdx.x, start = tile * Tile;
     constexpr unsigned slots = 1 << Log;
     __shared__ unsigned table[slots];
-    __shared__ uint16_t candidates[Tile];
+    auto *candidates = output + start;
     for (unsigned i = threadIdx.x; i < slots; i += blockDim.x) table[i] = 0;
     __syncthreads();
     const byte *src = input + start;
@@ -433,7 +482,15 @@ __global__ void encode(const byte *input, unsigned size, byte *scratch, unsigned
             atomicMax(&table[hash], pos + 1);
         __syncthreads();
     }
-    if (threadIdx.x == 0) emit<false>(input, start, raw, scratch, records[tile], candidates, nullptr);
+    static_assert(Tile <= 16384, "Warp prefix test assumes at most two distance bytes");
+}
+
+template<unsigned Tile>
+__global__ void emit_local(const byte *input, unsigned size, byte *scratch,
+                           unsigned *records, const uint16_t *candidates) {
+    const unsigned tile = blockIdx.x, start = tile * Tile;
+    if (start < size)
+        emit_warp(input + start, min(Tile, size - start), scratch + start, records[tile], candidates + start);
 }
 
 __device__ unsigned read_control(const byte *&in) {
@@ -526,7 +583,7 @@ struct SplitInfo {
 };
 
 #ifdef FG_FRONTIER_PARSER
-#ifdef FG_DC7_REFINE
+#ifdef FG_CONTENT_ANCHORS
 __device__ unsigned cover_warp_or(unsigned value) {
 #if __CUDA_ARCH__ >= 800
     return __reduce_or_sync(0xffffffffu, value);
@@ -570,7 +627,7 @@ __global__ void encode_priced(const byte *input, unsigned size, byte *scratch, u
     }
     __syncthreads();
     if (use_greedy) {
-        if (lane == 0) emit<true>(input, start, raw, scratch, records[tile], nullptr, prepared);
+        if (lane == 0) emit(input, start, raw, scratch, records[tile], prepared);
         return;
     }
     bool has_match = false;
@@ -1138,7 +1195,7 @@ __global__ void scan_record_offsets(const unsigned *lengths, unsigned *offsets, 
 }
 
 cudaError_t sort_workspace_size(GpuEncoder &enc, unsigned input) {
-#ifdef FG_DC7_REFINE
+#ifdef FG_CONTENT_ANCHORS
     const unsigned sort_items = cover_count(input);
 #else
     const unsigned sort_items = input;
@@ -1172,22 +1229,22 @@ cudaError_t sort_workspace_size(GpuEncoder &enc, unsigned input) {
 }
 
 cudaError_t find_sorted_matches(GpuEncoder &enc, const byte *input, unsigned size) {
-#ifdef FG_DC7_REFINE
-    const unsigned slots = cover_count(size);
-    if (size < 4u) {
-        auto err = slots ? cudaMemsetAsync(enc.prepared, 0, size_t(slots) * sizeof(uint2), enc.stream)
-                         : cudaSuccess;
+#ifdef FG_CONTENT_ANCHORS
+    const unsigned num_keys = cover_count(size);
+    if (!num_keys) {
 #ifdef FG_BENCHMARK
-        if (err == cudaSuccess) err = mark(enc, sort_begin);
-        if (err == cudaSuccess) err = mark(enc, verify_begin);
+        const auto err = mark(enc, sort_begin);
+        return err == cudaSuccess ? mark(enc, verify_begin) : err;
+#else
+        return cudaSuccess;
 #endif
-        return err;
     }
-    const unsigned num_keys = cover_count(size - 3u);
+    // Keep the selected offsets beyond both possible radix outputs through pricing.
+    auto *offsets = reinterpret_cast<byte *>(enc.positions[1] + num_keys);
     constexpr unsigned threads = 256u;
     const unsigned blocks = (num_keys + threads - 1u) / threads;
     build_keys_cover<<<blocks, threads, 0, enc.stream>>>(input, size, num_keys,
-                                                         enc.keys[0], enc.positions[0]);
+                                                         enc.keys[0], enc.positions[0], offsets);
     auto err = cudaGetLastError();
     if (err != cudaSuccess) return err;
 #ifdef FG_BENCHMARK
@@ -1202,7 +1259,7 @@ cudaError_t find_sorted_matches(GpuEncoder &enc, const byte *input, unsigned siz
 #ifdef FG_BENCHMARK
     if ((err = mark(enc, verify_begin)) != cudaSuccess) return err;
 #endif
-    err = cudaMemsetAsync(enc.prepared, 0, size_t(slots) * sizeof(uint2), enc.stream);
+    err = cudaMemsetAsync(enc.prepared, 0, size_t(num_keys) * sizeof(uint2), enc.stream);
     if (err != cudaSuccess) return err;
     sorted_matches_staged_cover<<<(num_keys + verify_ranks - 1u) / verify_ranks, verify_threads,
                                   0, enc.stream>>>(
@@ -1250,18 +1307,24 @@ size_t layout_buffers(GpuEncoder &enc, unsigned count) {
     };
     if (!enc.device_only) enc.input = take(input);
     enc.scratch = take(input);
-#if defined(FG_RESIDENT_SHARED_RANS) && defined(FG_DC7_REFINE)
-    const bool reuse_packed = enc.preset == FG_HIGH;
-#else
-    constexpr bool reuse_packed = false;
+    if (enc.preset != FG_HIGH) {
+        // The stream finishes reading positions before entropy coding and packing.
+        // Those two outputs must coexist, but can share the dead position storage.
+        const unsigned entropy = enc.preset == FG_BALANCED ? input : 0u;
+        const unsigned packed = enc.device_only ? 0u : output;
+        auto *workspace = take(std::max(size_t(input) * sizeof(uint16_t), size_t(entropy) + packed));
+        enc.local = reinterpret_cast<uint16_t *>(workspace);
+        if (entropy) enc.entropy = workspace;
+        if (packed && workspace) enc.packed = workspace + entropy;
+    } else {
+#if !defined(FG_RESIDENT_SHARED_RANS) || !defined(FG_CONTENT_ANCHORS)
+        if (!enc.device_only) enc.packed = take(output);
 #endif
-    if (!enc.device_only && !reuse_packed) enc.packed = take(output);
-    if (enc.preset != FG_FAST) {
         enc.entropy = take(input);
-        enc.flags = take(count);
     }
+    if (enc.preset != FG_FAST) enc.flags = take(count);
     if (enc.preset == FG_HIGH) {
-#if defined(FG_RESIDENT_SHARED_RANS) && defined(FG_DC7_REFINE)
+#if defined(FG_RESIDENT_SHARED_RANS) && defined(FG_CONTENT_ANCHORS)
         const size_t full = size_t(input) * sizeof(unsigned);
         const size_t sorted = size_t(cover_count(input)) * sizeof(unsigned);
         const size_t prices = size_t(count) * WavefrontScratch::words_per_tile * sizeof(unsigned);
@@ -1280,7 +1343,9 @@ size_t layout_buffers(GpuEncoder &enc, unsigned count) {
 #ifdef FG_STRUCTURED_ENTROPY
         stage = std::max(stage, sppe::stage_buffer_bytes(input));
 #endif
-        enc.positions[1] = reinterpret_cast<unsigned *>(take(std::max({sorted, anchor_list, stage})));
+        const size_t positions_and_offsets = sorted + cover_count(input);
+        enc.positions[1] = reinterpret_cast<unsigned *>(
+            take(std::max({positions_and_offsets, anchor_list, stage})));
         // Ranked batches use this range for radix sort, then predecessors
         // through pricing, then split streams through entropy coding.
         // The adaptive route uses it through hot-local entropy coding.
@@ -1297,7 +1362,7 @@ size_t layout_buffers(GpuEncoder &enc, unsigned count) {
             enc.keys[i] = reinterpret_cast<unsigned *>(take(size_t(input) * sizeof(unsigned)));
             enc.positions[i] = reinterpret_cast<unsigned *>(take(size_t(input) * sizeof(unsigned)));
         }
-#ifdef FG_DC7_REFINE
+#ifdef FG_CONTENT_ANCHORS
         enc.prepared = reinterpret_cast<uint2 *>(take(size_t(cover_count(input)) * sizeof(uint2)));
 #else
         enc.prepared = reinterpret_cast<PreparedMatches *>(take(size_t(input) * sizeof(PreparedMatches)));
@@ -1395,10 +1460,10 @@ void fg::gpu_destroy(GpuEncoder *encoder) {
 }
 
 fg_status fg::gpu_create_peer(GpuEncoder **peer, const GpuEncoder &encoder, bool shared_staging) {
-    if (encoder.preset != FG_HIGH) return FG_UNSUPPORTED;
+    if (encoder.preset != FG_HIGH && !shared_staging) return FG_UNSUPPORTED;
     auto result = gpu_create(peer, encoder.preset, encoder.device);
     if (result != FG_OK) return result;
-    const auto err = reserve(**peer, batch / max_tile, shared_staging);
+    const auto err = reserve(**peer, batch / tile_size(encoder.preset), shared_staging);
     if (err != cudaSuccess) {
         gpu_destroy(*peer);
         *peer = nullptr;
@@ -1420,7 +1485,7 @@ GpuEncoder *fg::gpu_create_buffer_peer(GpuEncoder &encoder) {
 #endif
 
 byte *fg::gpu_allocate_upload_slab(const GpuEncoder &encoder, size_t bytes) {
-    if (encoder.preset != FG_HIGH) return nullptr;
+    if (encoder.preset == FG_MAX_RATIO) return nullptr;
     byte *buffer = nullptr;
     if (cudaHostAlloc(&buffer, bytes, cudaHostAllocPortable) != cudaSuccess) {
         cudaGetLastError();
@@ -1664,7 +1729,7 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
 #endif
             if (has_hot_tiles) {
                 // The ranked predecessor arena is idle on this route.
-                static_assert(3u * (max_tile / 7u) * sizeof(uint2) >=
+                static_assert(((max_tile - 1u) / 3u) * sizeof(uint2) >=
                               max_tile * sizeof(uint16_t) + ae::hot_match_masks * sizeof(unsigned));
                 auto *const candidates = reinterpret_cast<uint16_t *>(enc.prepared);
                 if (device_output && (route_word & ae::route_dense_hot_flag)) {
@@ -1681,9 +1746,9 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
                 }
                 if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
 
-                // The smallest prepared layout is DC7, with three uint2s per full seven bytes.
+                // The sparse directory reserves one uint2 per triple of valid starts.
                 static_assert(tile_size(FG_HIGH) == max_tile);
-                static_assert(3u * (max_tile / 7u) * sizeof(uint2) >= ae::hot_local_stream_bytes);
+                static_assert(((max_tile - 1u) / 3u) * sizeof(uint2) >= ae::hot_local_stream_bytes);
                 // This route skips ranked matches. Reuse their arena after the local matcher.
                 ae::entropy_hot_local<<<count, 128, 0, enc.stream>>>(
                     enc.scratch, enc.lengths, enc.entropy, ws.rec_desc,
@@ -1729,20 +1794,21 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
     if ((err = mark(enc, lz_begin)) != cudaSuccess) return fail(err);
 #endif
     if (enc.preset == FG_HIGH) {
-#ifdef FG_DC7_REFINE
+#ifdef FG_CONTENT_ANCHORS
         const auto wf = WavefrontScratch::from(enc.keys[0], count);
         auto *const split_info = reinterpret_cast<SplitInfo *>(enc.positions[0]);
         auto *const local_near = reinterpret_cast<uint16_t *>(split_info + count);
         auto *const side_buffer = reinterpret_cast<byte *>(enc.positions[1]);
+        const auto *offsets = reinterpret_cast<const byte *>(enc.positions[1] + cover_count(size));
         prep_tiles_cover<<<count, 256, 0, enc.stream>>>(
-            input, size, enc.lengths, enc.prepared,
+            input, size, enc.lengths, enc.prepared, offsets,
             wf.literal_prices, wf.tile_seg_mask, wf.tile_greedy, split_info, local_near);
         if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
 #ifdef FG_BENCHMARK
         if ((err = mark(enc, price_begin)) != cudaSuccess) return fail(err);
 #endif
         price_segments_cover<<<count * 8u, 128, 0, enc.stream>>>(
-            input, size, enc.prepared, local_near, enc.keys[0], enc.keys[1]);
+            input, size, enc.prepared, offsets, local_near, enc.keys[0], enc.keys[1]);
         if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
 #ifdef FG_BENCHMARK
         if ((err = mark(enc, emit_begin)) != cudaSuccess) return fail(err);
@@ -1782,11 +1848,15 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
             reinterpret_cast<SplitInfo *>(enc.positions[0]));
 #endif
     } else if (enc.preset == FG_FAST) {
-        encode<10, min_tile><<<count, 128, 0, enc.stream>>>(
-            input, size, enc.scratch, enc.lengths);
+        find_local<13, min_tile><<<count, 64, 0, enc.stream>>>(input, size, enc.local);
+        if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+        emit_local<min_tile><<<count, 32, 0, enc.stream>>>(
+            input, size, enc.scratch, enc.lengths, enc.local);
     } else {
-        encode<12, max_tile><<<count, 128, 0, enc.stream>>>(
-            input, size, enc.scratch, enc.lengths);
+        find_local<13, max_tile><<<count, 64, 0, enc.stream>>>(input, size, enc.local);
+        if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+        emit_local<max_tile><<<count, 32, 0, enc.stream>>>(
+            input, size, enc.scratch, enc.lengths, enc.local);
     }
     if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
 #ifdef FG_BENCHMARK

@@ -40,7 +40,13 @@ with tempfile.TemporaryDirectory() as directory:
 
     fast_limit = 64 << 20
     balanced_limit = 32 << 20
-    high_limit = 4 << 20
+    # Use the CLI's own hardware-concurrency result. Processor counts
+    # reported by Python can differ under affinity and processor groups.
+    with source.open("wb") as stream:
+        stream.truncate(fast_limit + 1)
+    probe = call("-v", "-c", source)
+    wide = b" [cpu]:" in probe.stderr
+    high_limit = (96 if wide else 4) << 20
     for preset, limit in (("fast", fast_limit), ("balanced", balanced_limit), ("high", high_limit)):
         expected = bytes(limit)
         with source.open("wb") as stream:
@@ -68,12 +74,13 @@ with tempfile.TemporaryDirectory() as directory:
                 assert call("-q", "-d", "-c", archive).stdout == original.read_bytes()
 
         # Fast's cutoff also applies when no preset is given.
+        route = b"cpu" if wide else b"cuda"
         with source.open("wb") as stream:
             stream.truncate(fast_limit + 1)
-        check_stream(call("-v", "-c", source), b"cuda", bytes(fast_limit + 1))
+        check_stream(call("-v", "-c", source), route, bytes(fast_limit + 1))
         with source.open("wb") as stream:
             stream.truncate(balanced_limit + 1)
-        check_stream(call("-v", "-l", "balanced", "-c", source), b"cuda", bytes(balanced_limit + 1))
+        check_stream(call("-v", "-l", "balanced", "-c", source), route, bytes(balanced_limit + 1))
 
     if sys.platform == "linux":
         # Automatic mode must keep working when a CUDA build runs without an

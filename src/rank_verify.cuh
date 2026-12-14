@@ -1,5 +1,5 @@
 // Included by gpu.cu after the common ranked-match helpers.
-#ifndef FG_DC7_REFINE
+#ifndef FG_CONTENT_ANCHORS
 struct RankVerifyTile {
     unsigned keys[staged_ranks], positions[staged_ranks];
     unsigned bytes[3][staged_ranks];
@@ -85,7 +85,7 @@ __device__ __forceinline__ void load16_fast(const byte *input, unsigned start, u
     v3 = load4_aligned(input, start + 12, size);
 }
 
-#ifndef FG_DC7_REFINE
+#ifndef FG_CONTENT_ANCHORS
 __device__ __forceinline__ unsigned prefix_cached(unsigned cur0, unsigned cur1, unsigned cur2,
                                                   unsigned previous,
                                                   const RankVerifyTile &tile,
@@ -139,7 +139,7 @@ __device__ __forceinline__ unsigned match_ext_cached(const byte *input, unsigned
     return matched;
 }
 
-#ifdef FG_DC7_REFINE
+#ifdef FG_CONTENT_ANCHORS
 #include "cover_verify.cuh"
 #else
 __device__ Match long_predecessor_exact(const byte *input, unsigned size, unsigned pos,

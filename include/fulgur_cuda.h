@@ -8,6 +8,24 @@ extern "C" {
 #endif
 
 /* Experimental device-buffer SDK, available with FULGUR_CUDA_DEVICE_API. */
+typedef struct fg_cuda_decoder fg_cuda_decoder;
+
+/* Reusable synchronous host-buffer decoder. Create, call and destroy on
+   the same current CUDA device, one operation at a time per context.
+   Reserves about 48 MiB device and 32 MiB pinned host memory. Failed
+   creation sets *decoder to NULL. Destroy accepts NULL. */
+FG_API fg_status fg_cuda_decoder_create(fg_cuda_decoder **decoder);
+FG_API void fg_cuda_decoder_destroy(fg_cuda_decoder *decoder);
+
+/* Same nonoverlapping host buffers and failure semantics as fg_decompress.
+   Accelerates eligible independent v7 entropy records. Other archives
+   use portable decoding. Optional backend reports CUDA when GPU work
+   contributed, CPU for portable execution and NONE on failure. Recreate
+   after FG_GPU_ERROR or FG_NO_MEMORY. */
+FG_API fg_status fg_cuda_decompress_host(fg_cuda_decoder *decoder, const void *src,
+                                         size_t size, void *dst, size_t capacity,
+                                         size_t *written, fg_backend *backend);
+
 typedef struct fg_cuda_encoder fg_cuda_encoder;
 struct CUstream_st;
 

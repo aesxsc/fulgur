@@ -1,5 +1,6 @@
 """Acquire real-world Fulgur tiers and verify or freeze their byte manifests."""
 import argparse
+import bz2
 import gzip
 import hashlib
 import json
@@ -14,7 +15,9 @@ from urllib.request import Request, urlopen
 from exclusive import entrypoint
 
 ROOT = Path(__file__).resolve().parents[1]
-GENERAL_TIERS = ("real-general-v1-dev", "real-general-v1-holdout")
+V2 = ("real-general-v2-dev", "real-general-v2-holdout")
+V1 = ("real-general-v1-dev", "real-general-v1-holdout")
+GENERAL_TIERS = V1 + V2
 TIERS = ("real-dev", "real-extended", "real-specialized", "real-holdout", "real-holdout-media",
          "real-sustained", *GENERAL_TIERS)
 
@@ -34,6 +37,7 @@ def zip_collection(archive, output, row):
         for member in sorted(archive.infolist(), key=lambda item: item.filename):
             path = PurePosixPath(member.filename)
             if (member.is_dir() or (row.get("root_members_only") and len(path.parts) != 1)
+                    or not member.filename.startswith(row.get("prefix", ""))
                     or path.suffix.lower() not in suffixes
                     or not minimum <= member.file_size <= maximum):
                 continue
@@ -100,7 +104,7 @@ def materialize(source, output, row):
     elif transform == "deb-data-xz":
         unpack_deb_data(source, output)
     else:
-        opener = {"identity": open, "gunzip": gzip.open, "unxz": lzma.open}.get(transform)
+        opener = {"identity": open, "gunzip": gzip.open, "bunzip2": bz2.open, "unxz": lzma.open}.get(transform)
         if opener is None:
             raise ValueError(f"Unknown transformation: {transform}")
         with opener(source, "rb") as contents:
@@ -109,7 +113,7 @@ def materialize(source, output, row):
 
 def verify_edition_families():
     families = {}
-    for tier in GENERAL_TIERS:
+    for tier in V1:
         for row in general_recipe(tier):
             for kind in ("family", "url"):
                 key = kind, row[kind]
@@ -122,6 +126,75 @@ def general_recipe(tier):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def verify_v2():
+    """Edition 2 is a view over same-side frozen inputs plus new families."""
+    history = {}
+    seen = {}
+    for path in (ROOT / "bench").glob("*-manifest.json"):
+        tier = path.name.removesuffix("-manifest.json")
+        if tier in V2:
+            continue
+        side = "holdout" if "holdout" in tier or tier.startswith("validation") else "dev"
+        for row in json.loads(path.read_bytes()):
+            history[tier, row["name"]] = row
+            for field in ("sha256", "source_sha256", "family", "url"):
+                if field in row:
+                    seen.setdefault(row[field], set()).add(side)
+            for url in row.get("sources", []):
+                seen.setdefault(url, set()).add(side)
+    editions = {}
+    for tier in V2:
+        side = tier.rsplit("-", 1)[1]
+        rows = json.loads((ROOT / "bench" / f"{tier}-manifest.json").read_bytes())
+        names, hashes = set(), set()
+        for row in rows:
+            name = row["name"]
+            if (name in names or row["sha256"] in hashes or row["assignment"] != tier
+                    or not name or Path(name).name != name or name in (".", "..") or "\\" in name):
+                raise ValueError(f"Invalid or duplicate input in {tier}: {name}")
+            names.add(name)
+            hashes.add(row["sha256"])
+            if "reuse" in row:
+                original = history[row["reuse"], name]
+                if any(row[k] != original[k] for k in ("bytes", "sha256", "url", "family", "source_sha256")
+                       if k in original):
+                    raise ValueError(f"Invalid historical reference: {name}")
+            for field in ("family", "url", "sha256", "source_sha256"):
+                if seen.setdefault(row[field], {side}) != {side}:
+                    raise ValueError(f"{field} crosses development and validation: {name}")
+        editions[tier] = rows
+    return editions
+
+
+def acquire_v2(tier, data_root, reuse_roots, screen):
+    rows = verify_v2()[tier]
+    output = data_root / tier
+    output.mkdir(parents=True, exist_ok=True)
+    selected = []
+    for row in rows:
+        if screen and "screen" not in row["workloads"]:
+            continue
+        target = output / row["name"]
+        if "reuse" in row and not target.exists() and not target.is_symlink():
+            originals = (root / row["reuse"] / row["name"] for root in (data_root, *reuse_roots))
+            original = next((path for path in originals if path.is_file()), None)
+            if original:
+                if fingerprint(original) != (row["bytes"], row["sha256"]):
+                    raise ValueError(f"Historical input changed: {original}")
+                try:
+                    target.symlink_to(original.resolve(strict=True))
+                except OSError:
+                    target.hardlink_to(original)
+                print(f"{target.name}  {row['bytes']:,} bytes (reused)", flush=True)
+                continue
+        selected.append(row)
+    recipes = [{k: v for k, v in row.items() if k not in OBSERVED} for row in selected]
+    acquire_general(tier, data_root, recipes, selected)
+
+
+OBSERVED = ("assignment", "bytes", "sha256", "source_bytes", "source_sha256")
+
+
 def acquire_general(tier, data_root, rows, expected):
     verify_edition_families()
     output = data_root / tier
@@ -131,7 +204,7 @@ def acquire_general(tier, data_root, rows, expected):
     verified_sources = {}
     if expected is not None:
         recipes = [{k: v for k, v in row.items()
-                    if k not in ("assignment", "bytes", "sha256", "source_bytes", "source_sha256")}
+                    if k not in OBSERVED}
                    for row in expected]
         if rows != recipes:
             raise ValueError(f"Frozen source recipes changed: {tier}")
@@ -141,7 +214,7 @@ def acquire_general(tier, data_root, rows, expected):
         if target.parent != output or target.name != row["name"]:
             raise ValueError(f"Invalid output name: {row['name']}")
         frozen = expected[index] if expected is not None else None
-        if frozen is not None and target.exists():
+        if frozen is not None and (target.exists() or target.is_symlink()):
             size, digest = fingerprint(target)
             if (size, digest) != (frozen["bytes"], frozen["sha256"]):
                 raise ValueError(f"Frozen input changed: {target}")
@@ -160,6 +233,13 @@ def acquire_general(tier, data_root, rows, expected):
             if frozen is not None and (source_size, source_digest) != (
                     frozen["source_bytes"], frozen["source_sha256"]):
                 raise ValueError(f"Source object changed: {row['url']}")
+            if tier in V2 and row.get("transform", "identity") == "identity":
+                if (source_size, source_digest) != (frozen["bytes"], frozen["sha256"]):
+                    raise ValueError(f"Invalid identity transformation: {target}")
+                target.hardlink_to(source)
+                print(f"{target.name}  {source_size:,} bytes", flush=True)
+                observed.append(frozen)
+                continue
             temporary = output / (target.name + ".part")
             try:
                 with temporary.open("wb") as contents:
@@ -231,7 +311,9 @@ def download(row, destination):
         temporary.unlink(missing_ok=True)
 
 
-def acquire(tier, allow_freeze, data_root):
+def acquire(tier, allow_freeze, data_root, reuse_roots=(), screen=False):
+    if tier in V2:
+        return acquire_v2(tier, data_root, reuse_roots, screen)
     rows = (general_recipe(tier) if tier in GENERAL_TIERS else
             json.loads((ROOT / "bench/real-sources.json").read_text(encoding="utf-8"))[tier])
     frozen = ROOT / "bench" / f"{tier}-manifest.json"
@@ -244,7 +326,7 @@ def acquire(tier, allow_freeze, data_root):
         other_edition_sources = set()
         for other_manifest in (ROOT / "bench").glob("*-manifest.json"):
             other = other_manifest.name.removesuffix("-manifest.json")
-            if other != tier:
+            if other != tier and other not in V2:
                 entries = json.loads(other_manifest.read_text(encoding="utf-8"))
                 historical.update(row["sha256"] for row in entries)
                 if other in GENERAL_TIERS:
@@ -260,7 +342,7 @@ def acquire(tier, allow_freeze, data_root):
     identities = set()
     for other in TIERS:
         other_manifest = ROOT / "bench" / f"{other}-manifest.json"
-        if other != tier and other_manifest.exists():
+        if other != tier and other not in V2 and other_manifest.exists():
             identities.update(row["sha256"] for row in json.loads(other_manifest.read_text(encoding="utf-8")))
     observed = []
     for row in rows:
@@ -301,8 +383,15 @@ def main():
     parser.add_argument("--freeze", action="store_true", help="write a manifest only if it does not exist")
     parser.add_argument("--data-root", type=Path, default=ROOT / "data",
                         help="parent directory for downloaded tiers")
+    parser.add_argument("--reuse-root", type=Path, action="append", default=[],
+                        help="also look for existing immutable historical tiers here (edition 2)")
+    parser.add_argument("--screen", action="store_true", help="only acquire edition 2 screening inputs")
     args = parser.parse_args()
-    acquire(args.tier, args.freeze, args.data_root)
+    if args.screen and args.tier != V2[0]:
+        parser.error("--screen requires real-general-v2-dev")
+    if args.reuse_root and args.tier not in V2:
+        parser.error("--reuse-root requires edition 2")
+    acquire(args.tier, args.freeze, args.data_root, args.reuse_root, args.screen)
 
 
 if __name__ == "__main__":

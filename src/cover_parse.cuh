@@ -1,30 +1,5 @@
-// Included by wavefront_parse.cuh when FG_DC7_REFINE is enabled.
+// Included by wavefront_parse.cuh when FG_CONTENT_ANCHORS is enabled.
 // Combines short warp-local matches with the ranked sparse cover.
-
-// Shift LUTs indexed by (pos % 7) * 4 for {0, 1, 3} mod 7:
-//   r = 0: (0, 1, 3)   r = 1: (0, 2, 6)   r = 2: (1, 5, 6)   r = 3: (0, 4, 5)
-//   r = 4: (3, 4, 6)   r = 5: (2, 3, 5)   r = 6: (1, 2, 4)
-constexpr unsigned cover_k0_lut = 0x01230100u;
-constexpr unsigned cover_k1_lut = 0x02344521u;
-constexpr unsigned cover_k2_lut = 0x04565663u;
-constexpr unsigned cover_window_span = 38u; // 32 + max_back(6) -> at most 17 anchors
-constexpr unsigned cover_seg_extra = 3u;    // at = seg_stop - 4 needs anchor <= seg_stop + 2
-
-// Exact floor(u / cover_mod) for small window offsets u <= 45.
-__device__ __forceinline__ unsigned cover_small_div(unsigned u) {
-    return (u * 37u) >> 8; // exact for u <= 55
-}
-
-__device__ __forceinline__ void cover_step_down32(unsigned &q, unsigned &mod) {
-    // 32 = 4 * 7 + 4
-    if (mod >= 4u) {
-        mod -= 4u;
-        q -= 4u;
-    } else {
-        mod += 3u;
-        q -= 5u;
-    }
-}
 
 __device__ __forceinline__ void load_warp32_words(const byte *src, unsigned base, unsigned raw,
                                                   unsigned lane, unsigned &word0, unsigned &word1) {
@@ -48,22 +23,13 @@ __device__ __forceinline__ void load_warp32_words(const byte *src, unsigned base
 }
 
 __device__ unsigned check_greedy_cover(const byte *input, unsigned start, unsigned raw,
-                                       unsigned at, const uint2 *prepared) {
+                                       unsigned at, const uint2 *prepared, const byte *offsets) {
     const unsigned pos = start + at;
-    const unsigned q = cover_div_mod(pos);
-    const unsigned r = pos - q * cover_mod;
-    const unsigned idx0 = q * 3u + cover_rem_cnt(r);
-    const unsigned shift4 = r * 4u;
-    const unsigned ks[3] = {
-        (cover_k0_lut >> shift4) & 7u,
-        (cover_k1_lut >> shift4) & 7u,
-        (cover_k2_lut >> shift4) & 7u,
-    };
     const unsigned needed = raw - at;
-    for (unsigned m = 0u; m < 3u; ++m) {
-        const unsigned k = ks[m];
-        if (at + k + 4u > raw) break;
-        const uint2 p = prepared[idx0 + m];
+    for (unsigned i = pos / 3u; i < cover_count(start + raw) && 3u * i <= pos + 6u; ++i) {
+        const unsigned k = 3u * i + offsets[i] - pos;
+        if (k > 6u || k + 4u > needed) continue;
+        const uint2 p = prepared[i];
         const unsigned pair[2] = {shift_cand_cover(p.x, k), shift_cand_cover(p.y, k)};
         for (unsigned j = 0u; j < 2u; ++j) {
             const unsigned packed = pair[j];
@@ -83,7 +49,7 @@ __device__ unsigned check_greedy_cover(const byte *input, unsigned start, unsign
 // Exact short matches within each warp stripe. The ranked cover still
 // supplies longer matches and every eligible cross-tile predecessor.
 __global__ void prep_tiles_cover(const byte *input, unsigned size, unsigned *records,
-                                 const uint2 *prepared, unsigned *literal_prices,
+                                 const uint2 *prepared, const byte *offsets, unsigned *literal_prices,
                                  unsigned *tile_seg_mask, unsigned *tile_greedy,
                                  SplitInfo *split_info, uint16_t *local_near) {
     const unsigned tile = blockIdx.x;
@@ -103,7 +69,7 @@ __global__ void prep_tiles_cover(const byte *input, unsigned size, unsigned *rec
         unsigned greedy = 0u;
         if (raw >= quick_limit) {
             for (unsigned at = 0u; at < 2u && raw - at >= quick_limit && !greedy; ++at)
-                greedy = check_greedy_cover(input, start, raw, at, prepared);
+                greedy = check_greedy_cover(input, start, raw, at, prepared, offsets);
         }
         tile_greedy[tile] = greedy;
         greedy_flag = greedy;
@@ -259,7 +225,7 @@ __device__ __forceinline__ void extend_slot_capped_cover(const byte *input, unsi
 }
 
 __global__ void __launch_bounds__(128, 10)
-price_segments_cover(const byte *input, unsigned size, const uint2 *prepared,
+price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, const byte *offsets,
                      const uint16_t *local_near, unsigned *wf_base,
                      unsigned *choices) {
     constexpr unsigned segments = 32u;
@@ -298,13 +264,6 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared,
     unsigned *const carry_dist = smem_carry_dist[warp_id];
     const unsigned seg_len = seg_stop - seg_begin;
     const unsigned num_windows = (seg_len + 31u) >> 5;
-    const unsigned valid_pos_end = start + raw - 3u;
-    const unsigned seg_anchor_end = min(valid_pos_end, start + seg_stop + cover_seg_extra);
-
-    const unsigned first_g_base = start + seg_begin + (num_windows - 1u) * 32u;
-    unsigned g_q = cover_div_mod(first_g_base);
-    unsigned g_mod = first_g_base - g_q * cover_mod;
-
     if (lane < 3u) {
         carry_len[lane] = 0u;
         carry_dist[lane] = 0u;
@@ -320,31 +279,18 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared,
         const unsigned pos = start + at;
         const unsigned g_base = start + w_base;
 
-        // Compute cover anchor gather span first so all 3 global loads issue together.
-        const unsigned cur_mod = g_mod;
-        const unsigned cur_rem = cover_rem_cnt(cur_mod);
-        const unsigned idx_first = g_q * 3u + cur_rem;
-        const unsigned pos_end_excl = min(seg_anchor_end, g_base + cover_window_span);
-        const unsigned span = (pos_end_excl > g_base) ? (pos_end_excl - g_base) : 0u;
-        const unsigned u_end = cur_mod + span;
-        const unsigned end_q = cover_small_div(u_end);
-        const unsigned end_r = u_end - end_q * cover_mod;
-        const unsigned anchor_cnt = end_q * 3u + cover_rem_cnt(end_r) - cur_rem;
-
+        // 32 starts plus six bytes of backward reach span at most
+        // 14 triples. Each start consults its own triple and the next two.
+        const unsigned idx = g_base / 3u + lane;
+        const bool have = lane < 14u && idx < cover_count(size);
+        const uint2 anch = have ? prepared[idx] : make_uint2(0u, 0u);
+        const unsigned offset = have ? offsets[idx] : 0u;
         const bool can_match = active && (at + 4u <= seg_stop);
         const unsigned raw_byte = active ? unsigned(src[at]) : 0u;
         const unsigned near16 = can_match ? unsigned(local_near[pos]) : 0u;
-        const uint2 anch = (lane < anchor_cnt) ? prepared[idx_first + lane] : make_uint2(0u, 0u);
-
-        // Execute address math & shared read in the shadow of the global loads.
-        if (w > 0) cover_step_down32(g_q, g_mod);
         const unsigned right_price =
             (w_base + w_cnt == seg_stop) ? 0u : (seg_price[w_base + w_cnt - seg_begin] & 0xfffffu);
-        const unsigned u = cur_mod + lane;
-        const unsigned u_q = cover_small_div(u);
-        const unsigned r = u - u_q * cover_mod;
-        const int rel = int(u_q * 3u + cover_rem_cnt(r) - cur_rem);
-        const unsigned shift4 = r * 4u;
+        const int rel = int(pos / 3u - g_base / 3u);
 
         // Compute S suffix sum before consuming local_near/prepared to hide global load latency.
         const unsigned lit_c = active ? unsigned(literal[raw_byte]) : 0u;
@@ -378,10 +324,11 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared,
                 a2y = __shfl_sync(0xffffffffu, anch.y, rel + 2);
             }
 
+            // Backward reach rejects offsets before this lane by unsigned wrap.
+            const unsigned k0 = __shfl_sync(0xffffffffu, offset, rel) - (pos % 3u);
+            const unsigned k1 = __shfl_sync(0xffffffffu, offset, rel + 1) + 3u - (pos % 3u);
+            const unsigned k2 = __shfl_sync(0xffffffffu, offset, rel + 2) + 6u - (pos % 3u);
             if (can_match) {
-                const unsigned k0 = (cover_k0_lut >> shift4) & 7u;
-                const unsigned k1 = (cover_k1_lut >> shift4) & 7u;
-                const unsigned k2 = (cover_k2_lut >> shift4) & 7u;
                 consider_single_cover(a0x, k0, c0, best_rank);
                 if (any_y) consider_single_cover(a0y, k0, c0, best_rank);
                 consider_single_cover(a1x, k1, c0, best_rank);

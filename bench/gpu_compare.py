@@ -6,7 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
-from statistics import median
+from statistics import geometric_mean, mean, median
 import subprocess
 
 from exclusive import entrypoint
@@ -90,16 +90,42 @@ def summarize(inputs, rows, codecs, repeats, *, independent=False):
     return result
 
 
+def balanced_summary(inputs, trials, codecs, repeats):
+    """Supplement byte-weighted warm results with comparable per-input rates."""
+    files = {}
+    categories = {}
+    for item in inputs:
+        name = item["name"]
+        values = summarize([item], trials, codecs, repeats)["overall"]
+        files[name] = {
+            codec: dict(share=v["archive_fraction"], encode_MB_s=v["encode_mb_s"]["median"],
+                        decode_MB_s=v["decode_mb_s"]["median"])
+            for codec, v in values.items()}
+        categories.setdefault(item["category"], []).append(files[name])
+
+    def equal(group):
+        return {codec: dict(share=mean(x[codec]["share"] for x in group),
+                            encode_MB_s=geometric_mean(x[codec]["encode_MB_s"] for x in group),
+                            decode_MB_s=geometric_mean(x[codec]["decode_MB_s"] for x in group))
+                for codec in codecs}
+
+    by_category = {k: equal(v) for k, v in categories.items()}
+    return dict(files=files, categories=by_category, overall=equal(by_category.values()))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--corpus",
-                        choices=("real-dev", "real-extended", "real-specialized", "real-general-v1-dev"),
+                        choices=("real-dev", "real-extended", "real-specialized", "real-general-v1-dev", "real-general-v2-dev"),
                         default="real-extended")
     parser.add_argument("--data-root", type=Path, default=ROOT / "data",
                         help="directory containing the verified corpus subdirectories")
     parser.add_argument("--codec", choices=(*CODECS, *EXTRA_CODECS), action="append")
+    parser.add_argument("--reference", type=Path,
+                        help="alternate with a reference binary for one --codec")
+    parser.add_argument("--screen", action="store_true", help="fixed edition 2 subset")
     parser.add_argument("--case", metavar="MEMBER", action="append",
                         help="retest a named manifest member (repeat to select several)")
     parser.add_argument("--repeats", type=int, choices=(1, 3), default=3)
@@ -110,8 +136,19 @@ def main():
     args = parser.parse_args()
     codecs = list(dict.fromkeys(args.codec or CODECS))
     binary = args.binary.resolve(strict=True)
+    binaries = {codec: (binary, codec) for codec in codecs}
+    if args.reference:
+        if len(codecs) != 1 or args.memory_sample:
+            parser.error("--reference requires one codec and no separate memory sample")
+        name = codecs[0] + "-reference"
+        binaries[name] = (args.reference.resolve(strict=True), codecs[0])
+        codecs.append(name)
     manifest = ROOT / "bench" / f"{args.corpus}-manifest.json"
     inputs = json.loads(manifest.read_bytes())
+    if args.screen:
+        if args.case or args.corpus != "real-general-v2-dev":
+            parser.error("--screen requires real-general-v2-dev without --case")
+        inputs = [row for row in inputs if "screen" in row["workloads"]]
     if args.case:
         for name in dict.fromkeys(args.case):
             if sum(item["name"] == name for item in inputs) != 1:
@@ -129,6 +166,8 @@ def main():
                   order_offset=args.order_offset,
                   inputs=[{k: row[k] for k in ("name", "bytes", "category")} for row in inputs],
                   codecs=codecs, repeats=args.repeats, trials=[], memory_samples=[])
+    if args.reference:
+        report["reference_sha256"] = sha256(binaries[codecs[-1]][0])
     for repeat in range(args.repeats):
         for index, item in enumerate(inputs):
             source = data / item["name"]
@@ -137,7 +176,7 @@ def main():
             if repeat % 2 and len(codecs) > 2:
                 ordered.reverse()
             for codec in ordered:
-                rows, hardware = run(binary, codec, source)
+                rows, hardware = run(*binaries[codec], source)
                 row, profile = rows[0], rows[-1]
                 if any(int(x["bytes"]) != item["bytes"] for x in rows):
                     raise RuntimeError(f"Input length changed: {source.name} {codec}")
@@ -159,6 +198,8 @@ def main():
                 report["trials"].append(trial)
         print(f"{args.corpus} repetition {repeat + 1}/{args.repeats} verified", flush=True)
     report["summary"] = summarize(inputs, report["trials"], codecs, args.repeats)
+    if args.corpus == "real-general-v2-dev":
+        report["balanced"] = balanced_summary(inputs, report["trials"], codecs, args.repeats)
     if args.memory_sample:
         largest = data / max(inputs, key=lambda item: item["bytes"])["name"]
         for codec in codecs:

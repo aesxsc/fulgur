@@ -54,7 +54,7 @@ def main():
     parser.add_argument("candidate", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--corpus", choices=["dev", "real-dev", "real-extended", "real-specialized",
-                                              "real-general-v1-dev"],
+                                              "real-general-v1-dev", "real-general-v2-dev"],
                         default="dev")
     parser.add_argument("--data-root", type=Path, help="base directory for corpus files (default: data)")
     parser.add_argument("--case", metavar="MEMBER", help="compare one manifest member directly")

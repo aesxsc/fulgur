@@ -64,16 +64,38 @@ public:
         for (unsigned i = 0; i < 4; ++i) state_ |= unsigned(wire[i]) << (8u * i);
     }
 
+    // Check once at lane admission. The update never increases the state
+    // and each refill shifts only a state below ans_lower.
+    bool valid() const { return state_ >= ans_lower && state_ < 256u * ans_lower; }
+
     template<class Model>
     bool pop(const Model &model, unsigned &symbol) {
-        if (state_ < ans_lower || state_ >= 256u * ans_lower) return false;
         const unsigned slot = state_ & ((1u << Bits) - 1u);
         const unsigned entry = model.entries[slot];
         if (!entry) return false;
         symbol = entry & 255u;
         const unsigned frequency = (entry >> 8u) & ((2u << Bits) - 1u);
-        const unsigned start = entry >> (9u + Bits);
-        state_ = frequency * (state_ >> Bits) + slot - start;
+        const unsigned offset = entry >> (9u + Bits);
+        state_ = frequency * (state_ >> Bits) + offset;
+        // The updated state is at least ans_lower >> Bits. One byte
+        // suffices for literals, two for controls. Never read past a lane.
+        static_assert(Bits <= 16);
+        if constexpr (Bits <= 8) {
+            if (next_ != end_) {
+                const unsigned refill = state_ < ans_lower;
+                state_ = (state_ << (refill * 8u)) | (*next_ & (0u - refill));
+                next_ += refill;
+                return true;
+            }
+            return state_ >= ans_lower;
+        }
+        if (size_t(end_ - next_) >= 2) {
+            const unsigned bytes = (state_ < ans_lower) + (state_ < (ans_lower >> 8u));
+            const unsigned pair = (unsigned(next_[0]) << 8u) | next_[1];
+            state_ = unsigned(((uint64_t(state_) << 16u) | pair) >> (16u - 8u * bytes));
+            next_ += bytes;
+            return true;
+        }
         while (state_ < ans_lower) {
             if (next_ == end_) return false;
             state_ = (state_ << 8u) | *next_++;
@@ -145,7 +167,7 @@ template<unsigned Bits, size_t Size>
 struct DecodeModel {
     static constexpr unsigned scale = 1u << Bits;
     static_assert(Bits <= 11 && Size <= 256);
-    // Low to high: symbol, nonzero frequency, cumulative start.
+    // Low to high: symbol, nonzero frequency, offset within symbol range.
     std::array<unsigned, scale> entries;
 
     bool read(Cursor &cursor) {
@@ -156,8 +178,8 @@ struct DecodeModel {
             if (!(bitmap[i / 8u] & (1u << (i % 8u)))) continue;
             unsigned freq;
             if (!cursor.read(freq) || !freq || freq > scale - sum) return false;
-            const unsigned entry = unsigned(i) | (freq << 8u) | (sum << (9u + Bits));
-            std::fill_n(entries.data() + sum, freq, entry);
+            const unsigned entry = unsigned(i) | (freq << 8u);
+            for (unsigned k = 0; k < freq; ++k) entries[sum + k] = entry | (k << (9u + Bits));
             sum += freq;
         }
         if (!sum) entries.fill(0);
@@ -218,7 +240,7 @@ inline bool read_lane(Reader<Bits> &lane, Cursor &cursor) {
     const byte *coded = cursor.take(size);
     if (!coded) return false;
     lane = Reader<Bits>(coded, size);
-    return true;
+    return lane.valid();
 }
 
 inline bool decode_tile(const DecodeGroup &models, Reader<ans_bits> controls[2],
@@ -226,8 +248,8 @@ inline bool decode_tile(const DecodeGroup &models, Reader<ans_bits> controls[2],
                         byte *dst, unsigned history, unsigned start, unsigned raw) {
     unsigned field = 0, side_remaining = side_bits, side_available = 0;
     uint64_t side_buffer = 0;
-    const auto value = [&](unsigned &result) {
-        const bool ok = controls[field & 1u].pop(models.control[field % 3u], result);
+    const auto value = [&](unsigned model, unsigned &result) {
+        const bool ok = controls[field & 1u].pop(models.control[model], result);
         ++field;
         if (!ok || result < 16u) return ok;
         const unsigned tail = 3u + (result - 16u) / 2u;
@@ -250,19 +272,34 @@ inline bool decode_tile(const DecodeGroup &models, Reader<ans_bits> controls[2],
     unsigned out = 0, ordinal = 0;
     while (out < raw) {
         unsigned count;
-        if (!value(count) || count > raw - out) return false;
-        for (unsigned i = 0; i < count; ++i) {
-            auto &lane = literals[ordinal++ & 1u];
-            const unsigned prev = (out ? body[out - 1u] : 0u) >> 4u;
-            unsigned upper, lower;
-            if (!lane.pop(models.high[prev], upper) || !lane.pop(models.low[upper], lower))
-                return false;
-            body[out++] = byte((upper << 4u) | lower);
+        if (!value(0, count) || count > raw - out) return false;
+        if (count) {
+            unsigned prev = out ? body[out - 1u] >> 4u : 0u;
+            auto &a = literals[ordinal & 1u];
+            auto &b = literals[(ordinal + 1u) & 1u];
+            ordinal += count;
+            // The next context depends only on the preceding high nibble.
+            // Start the other lane before resolving either low nibble.
+            while (count >= 2) {
+                unsigned hi0, hi1, lo0, lo1;
+                if (!a.pop(models.high[prev], hi0) || !b.pop(models.high[hi0], hi1) ||
+                    !a.pop(models.low[hi0], lo0) || !b.pop(models.low[hi1], lo1))
+                    return false;
+                body[out++] = byte((hi0 << 4u) | lo0);
+                body[out++] = byte((hi1 << 4u) | lo1);
+                prev = hi1;
+                count -= 2;
+            }
+            if (count) {
+                unsigned hi, lo;
+                if (!a.pop(models.high[prev], hi) || !a.pop(models.low[hi], lo)) return false;
+                body[out++] = byte((hi << 4u) | lo);
+            }
         }
         if (out == raw) break;
 
         unsigned length, code;
-        if (!value(length) || !value(code) || raw - out < 4u || length > raw - out - 4u)
+        if (!value(1, length) || !value(2, code) || raw - out < 4u || length > raw - out - 4u)
             return false;
         const unsigned distance = recent.resolve(code);
         if (!distance || distance > history + start + out) return false;

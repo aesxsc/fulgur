@@ -106,7 +106,7 @@ def main():
                                            "real-dev", "real-extended", "real-specialized", "real-holdout",
                                            "real-holdout-media", "real-sustained", *GENERAL_TIERS],
                         default="dev")
-    parser.add_argument("--workload", choices=["small-block", "small-file", "large-stream", "mixed-entropy", "incompressible"],
+    parser.add_argument("--workload", choices=["screen", "long-range", "small-block", "small-file", "large-stream", "mixed-entropy", "incompressible"],
                         help="select a workload in a versioned manifest")
     parser.add_argument("--pipe-diagnostics", action="store_true",
                         help="record time to first pipe output and process peak host memory")

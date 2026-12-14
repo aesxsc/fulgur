@@ -1,57 +1,8 @@
-// Included by rank_verify.cuh when FG_DC6_REFINE or FG_DC7_REFINE is enabled.
-// Implements a 3-residue sparse difference cover rank-sorted directory:
-//   - FG_DC6_REFINE: {0, 1, 3} mod 6 (50.0% density, max shift 5, 32.0 MiB prepared / 8 MiB)
-//   - FG_DC7_REFINE: {0, 1, 3} mod 7 (42.9% density, max shift 6, 27.4 MiB prepared / 8 MiB)
-// Uses 9-bit lookahead tags, 5- or 6-byte backward-match verification,
-// back-aware alternate scoring, and 64-bit aligned two-slot compact storage.
-
-__host__ __device__ __forceinline__ unsigned cover_div3_fast(unsigned x) {
-#ifdef __CUDA_ARCH__
-    // Exact for all x < 2^31.
-    return __umulhi(x, 0x55555556u);
-#else
-    return x / 3u;
-#endif
-}
-
-__host__ __device__ __forceinline__ unsigned cover_div7_fast(unsigned x) {
-#ifdef __CUDA_ARCH__
-    // Exact for all x < 10^9 (batch <= 8 MiB < 10^7).
-    return __umulhi(x, 0x24924925u);
-#else
-    return x / 7u;
-#endif
-}
-
-constexpr unsigned cover_mod = 7u;
+// Select one four-byte word per triple of possible starts. Truncate the
+// last triple so even its final candidate has four accessible bytes.
 constexpr unsigned cover_max_back = 6u;
-constexpr unsigned cover_rem_lut = 0x03332210u; // count of {0,1,3} < r for r = 0..6
-
-__host__ __device__ __forceinline__ unsigned cover_div_mod(unsigned x) {
-    return cover_div7_fast(x);
-}
-
-__host__ __device__ __forceinline__ unsigned cover_rem_cnt(unsigned r) {
-    return (cover_rem_lut >> (r * 4u)) & 3u;
-}
-
-// Count of cover anchors in [0, n), which also equals both the compact index of
-// any cover anchor at n and the index of the first cover anchor >= n.
-__host__ __device__ __forceinline__ unsigned cover_count(unsigned n) {
-    const unsigned q = cover_div_mod(n);
-    const unsigned r = n - q * cover_mod;
-    return q * 3u + cover_rem_cnt(r);
-}
-
-__host__ __device__ __forceinline__ unsigned cover_pos(unsigned idx) {
-    const unsigned q = cover_div3_fast(idx);
-    const unsigned r = idx - q * 3u;
-    // Residue map: 0 -> 0, 1 -> 1, 2 -> 3.
-    return q * cover_mod + r + (r >> 1);
-}
-
-__host__ __device__ __forceinline__ unsigned cover_index(unsigned pos) {
-    return cover_count(pos);
+__host__ __device__ constexpr unsigned cover_count(unsigned n) {
+    return n ? (n - 1u) / 3u : 0u;
 }
 
 // Bit layout of each 32-bit packed cover match word in prepared[]:
@@ -123,14 +74,25 @@ __device__ __forceinline__ unsigned back_match_cover(unsigned cur_b4, uint16_t c
 }
 
 __global__ void build_keys_cover(const byte *input, unsigned size, unsigned num_keys,
-                                 unsigned *keys, unsigned *positions) {
+                                 unsigned *keys, unsigned *positions, byte *offsets) {
     const unsigned idx = blockIdx.x * blockDim.x + threadIdx.x;
     if (idx >= num_keys) return;
     static_assert(batch == group_size);
-    const unsigned pos = cover_pos(idx);
-    // Caller guarantees num_keys == cover_count(size - 3), so pos + 4 <= size.
-    const unsigned word = load4_aligned(input, pos, size);
-    const unsigned digest = word * 2654435761u;
+    // Prefer the same word even when the repeated region changes alignment.
+    const unsigned base = idx * 3u;
+    const unsigned lo = load4_aligned(input, base, size);
+    const unsigned hi = load4_aligned(input, base + 4u, size);
+    unsigned digest = lo * 2654435761u;
+    unsigned pos = base;
+    #pragma unroll
+    for (unsigned k = 1; k < 3; ++k) {
+        const unsigned h = __funnelshift_r(lo, hi, k * 8u) * 2654435761u;
+        if (base + k + 4u <= size && h < digest) {
+            pos = base + k;
+            digest = h;
+        }
+    }
+    offsets[idx] = byte(pos - base);
     keys[idx] = (digest >> (32u - key_bits)) | (digest << key_bits);
 
     // Pack a 9-bit tag of input[pos+4..pos+7] into the unused upper 9 bits of positions.
@@ -304,7 +266,7 @@ __device__ void verify_rank_cover(const byte *input, unsigned size, unsigned slo
                              : (alt.length == quick_limit && pos + quick_limit < end);
     const unsigned p0 = pack_cover_match(nearest, nearest_back, nearest_ext);
     const unsigned p1 = pack_cover_match(alt, alt_back, alt_ext);
-    prepared[cover_index(pos)] = make_uint2(p0, p1);
+    prepared[pos / 3u] = make_uint2(p0, p1);
 }
 
 __global__ void sorted_matches_staged_cover(const byte *input, unsigned size, unsigned num_keys,

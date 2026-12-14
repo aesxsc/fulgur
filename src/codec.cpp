@@ -16,6 +16,10 @@
 #include <optional>
 #include <system_error>
 #include <thread>
+#include <type_traits>
+#if defined(__linux__)
+#include <sched.h>
+#endif
 
 #if defined(FG_CUDA) && defined(FG_RESIDENT_SHARED_RANS)
 static constexpr unsigned max_buffer_queues = 4;
@@ -482,7 +486,11 @@ public:
         const auto size = endp - src;
         if (size < header + 4u * stripes || size >= info.raw) return FG_BAD_DATA;
         const byte *stripe = src + header;
-        Rans12Lane lanes[stripes]{};
+        struct Stripe {
+            const byte *next, *end;
+            unsigned state;
+        };
+        Stripe lanes[stripes];
         for (unsigned i = 0; i < stripes; ++i) {
             const unsigned available = unsigned(endp - stripe);
             const unsigned length = i + 1u == stripes ? available :
@@ -490,15 +498,33 @@ public:
             if (length < 4u || length > available) return FG_BAD_DATA;
             const unsigned initial = get32(stripe);
             if (initial < ans12_lower || initial >= (ans12_lower << 8)) return FG_BAD_DATA;
-            lanes[i] = {stripe + 4, stripe + length, nullptr, nullptr, initial};
+            lanes[i] = {stripe + 4, stripe + length, initial};
             stripe += length;
         }
         unsigned ordinal = 0;
         const auto read_symbol = [&](unsigned model, byte *symbol) {
             if (!(present_ & (1u << model))) return false;
             auto &lane = lanes[ordinal++ % stripes];
-            lane.output = symbol;
-            return lane.step(tables_->entry[model]);
+            const unsigned entry = tables_->entry[model][lane.state & (ans12_scale - 1)];
+            *symbol = byte(entry);
+            const unsigned state = (((entry >> 8) & (ans12_scale - 1)) + 1u) *
+                                   (lane.state >> ans12_bits) + (entry >> 20);
+            // A normalized state divided by at most 4096 needs at most two bytes.
+            // Read ahead only inside the stripe. At the tail the exact remaining
+            // length is also the maximum legal refill.
+            static_assert(ans12_bits <= 16);
+            const unsigned count = unsigned(state < ans12_lower) +
+                                   unsigned(state < (ans12_lower >> 8));
+            const auto *p = lane.next;
+            if (lane.end - p >= 2) {
+                const unsigned suffix = (unsigned(p[0]) << 8) | p[1];
+                lane.state = unsigned(((uint64_t(state) << 16) | suffix) >> (16 - count * 8));
+            } else {
+                if (count > unsigned(lane.end - p)) return false;
+                lane.state = count ? (state << 8) | *p : state;
+            }
+            lane.next += count;
+            return true;
         };
         const auto read_field = [&](unsigned model, unsigned limit, unsigned &value) {
             value = 0;
@@ -564,7 +590,7 @@ static bool decode_direct_lanes(Rans12Lane (&lanes)[direct_rans_max_lanes], unsi
     }
     for (unsigned lane = 0; lane < lanes_count; ++lane) {
         auto &cursor = lanes[lane];
-        if (cursor.output + Stride <= cursor.limit) {
+        if (size_t(cursor.limit - cursor.output) >= Stride) {
             for (unsigned k = 0; k < Stride; ++k)
                 if (!cursor.step(tables[k])) return false;
         }
@@ -615,17 +641,19 @@ static bool decode_interleaved_group(uint32_t (&states)[direct_rans_warp_lanes],
                 s1 = (((e1 >> 8) & (ans12_scale - 1u)) + 1u) * (s1 >> ans12_bits) + (e1 >> 20);
                 s2 = (((e2 >> 8) & (ans12_scale - 1u)) + 1u) * (s2 >> ans12_bits) + (e2 >> 20);
                 s3 = (((e3 >> 8) & (ans12_scale - 1u)) + 1u) * (s3 >> ans12_bits) + (e3 >> 20);
+                // At least 64 bytes remain, so even unconditional word loads
+                // for all 32 lanes are safe. Consume only the required words.
                 const unsigned n0 = s0 < ans16_lower;
-                s0 = n0 ? ((s0 << 16) | get16(wp)) : s0;
+                s0 = (s0 << (16u * n0)) | (get16(wp) & (0u - n0));
                 wp += size_t(n0) * 2u;
                 const unsigned n1 = s1 < ans16_lower;
-                s1 = n1 ? ((s1 << 16) | get16(wp)) : s1;
+                s1 = (s1 << (16u * n1)) | (get16(wp) & (0u - n1));
                 wp += size_t(n1) * 2u;
                 const unsigned n2 = s2 < ans16_lower;
-                s2 = n2 ? ((s2 << 16) | get16(wp)) : s2;
+                s2 = (s2 << (16u * n2)) | (get16(wp) & (0u - n2));
                 wp += size_t(n2) * 2u;
                 const unsigned n3 = s3 < ans16_lower;
-                s3 = n3 ? ((s3 << 16) | get16(wp)) : s3;
+                s3 = (s3 << (16u * n3)) | (get16(wp) & (0u - n3));
                 wp += size_t(n3) * 2u;
                 states[l] = s0;
                 states[l + 1u] = s1;
@@ -1127,6 +1155,27 @@ static bool decode_structured_entropy(const byte *src, unsigned packed, byte *ds
                     bp[q] = bypass_base + size_t(r_cur[q]) * bypass_cols;
                     out[q] = dst + prefix + size_t(r_cur[q]) * P;
                 }
+                // Rows have no padding between them. With a single coded
+                // run, decode across row boundaries directly into each span.
+                if (num_runs == 1u) {
+                    const auto &tab = lut[runs[0].param];
+                    unsigned left = common * P;
+                    while (left >= 4u && br[0].can_fast4() && br[1].can_fast4() &&
+                           br[2].can_fast4() && br[3].can_fast4()) {
+                        for (unsigned q = 0; q < 4; ++q) {
+                            br[q].decode4_fast(tab, out[q]);
+                            out[q] += 4;
+                        }
+                        left -= 4;
+                    }
+                    for (unsigned q = 0; q < 4; ++q) {
+                        const unsigned remaining = left + (r_end[q] - r_cur[q] - common) * P;
+                        for (unsigned k = 0; k < remaining; ++k)
+                            if (!br[q].decode_sym(tab, out[q][k])) return false;
+                        if (!br[q].verify_end()) return false;
+                    }
+                    continue;
+                }
                 for (unsigned step = 0u; step < common; ++step) {
                     for (unsigned ri = 0u; ri < num_runs; ++ri) {
                         const auto &run = runs[ri];
@@ -1254,7 +1303,52 @@ static fg_status decode(const byte *src, byte *dst, const Record &info, unsigned
         unsigned out = 0, previous_distance = 0;
         recent_distances recent;
         const unsigned code_limit = info.history_limit + (info.repeat_list ? 2 : 0);
+        const auto runs = [&](auto linked) {
+            // A rounded literal copy needs 128 bytes, a rounded
+            // match at most 144. Fall back at either record boundary.
+            while (endp - src >= 133 && raw - out >= 272 && *src < 128) {
+                const unsigned n = *src;
+                const byte *fields = src + 1 + n;
+                const unsigned len = fields[0] + 4u;
+                const unsigned lo = fields[1], hi = fields[2];
+                const unsigned wide = lo >> 7;
+                unsigned width = 2 + wide;
+                unsigned dist = (lo & 127u) + ((hi << 7) & (0u - wide));
+                unsigned invalid = wide & unsigned(hi - 1u >= 127u);
+                if constexpr (decltype(linked)::value) {
+                    const unsigned third = wide & (hi >> 7);
+                    const unsigned top = fields[3];
+                    // A third byte replaces the continuation bit already
+                    // included in dist (worth 1 << 14). Zero is invalid.
+                    dist += (((top - 1u) << 14) & (0u - third));
+                    invalid = (wide & unsigned(hi == 0)) | (third & unsigned(top - 1u >= 127u));
+                    width += third;
+                }
+                if (invalid | unsigned(len > 131) | unsigned(dist < 16) |
+                    unsigned(dist > history + out + n)) break;
+                observer.control(0, n);
+                std::memcpy(dst + out, src + 1, 16);
+                for (unsigned i = 16; i < n; i += 16)
+                    std::memcpy(dst + out + i, src + 1 + i, 16);
+                observer.literals(dst, out, n, history);
+                observer.control(1, len - 4);
+                observer.control(2, dist);
+                observer.matched(dist);
+                out += n;
+                // Even when the full match overlaps, distance >= 16
+                // keeps each individual copy disjoint and ordered.
+                std::memcpy(dst + out, dst + out - dist, 16);
+                for (unsigned i = 16; i < len; i += 16)
+                    std::memcpy(dst + out + i, dst + out + i - dist, 16);
+                out += len;
+                src = fields + width;
+            }
+        };
         while (out < raw) {
+            if (!info.split && !info.repeats) {
+                if (history) runs(std::true_type{});
+                else runs(std::false_type{});
+            }
             unsigned literals;
             if (!count(literals, info.record_limit) || literals > raw - out ||
                 literals > unsigned(literal_end - src)) return FG_BAD_DATA;
@@ -1850,9 +1944,9 @@ static fg_status compress_gpu_stream(fg_encoder &context, fg_read_fn reader,
     auto *encoder = context.gpu;
     const auto preset = context.preset;
     const bool fbw = preset == FG_MAX_RATIO;
-    // High can use independent encoders. Other presets keep separate output
+    // High and pipelined CUDA file jobs can borrow output. Others keep separate output
     // slots so a single encoder can run while the writer drains its last batch.
-    const bool borrow = preset == FG_HIGH;
+    const bool borrow = preset == FG_HIGH || (extra_read_ahead && !fbw);
     const auto *header = fbw ? fbw_magic : fulg_encoding_magic(preset, true);
     const size_t header_size = fbw ? sizeof(fbw_magic) : sizeof(magic);
     const size_t end_size = fbw ? 4 : record;
@@ -1880,10 +1974,11 @@ static fg_status compress_gpu_stream(fg_encoder &context, fg_read_fn reader,
     };
     if (first.size < chunk_size) return serial();
 
-    // Keep the three-slot upload slab across regular-file calls. A first
+    // Keep the upload slab across regular-file calls. A first
     // partial batch still avoids allocating it, and pageable input is valid.
     if (reusable && !pinned) {
-        pinned = context.stream_upload = gpu_allocate_upload_slab(*encoder, 3 * shared_stride);
+        const unsigned slots = preset == FG_HIGH ? 3 : 2;
+        pinned = context.stream_upload = gpu_allocate_upload_slab(*encoder, slots * shared_stride);
         if (pinned) {
             std::memcpy(pinned, first.input, first.size);
             first.input = pinned;
@@ -1927,7 +2022,7 @@ static fg_status compress_gpu_stream(fg_encoder &context, fg_read_fn reader,
                     peer.reset(context);
                     if (start_stream_worker(peer_worker, context)) ahead_worker = &*peer_worker;
                     else peer.reset();
-                    if (peer_worker && share_staging) {
+                    if (peer_worker && share_staging && preset == FG_HIGH) {
                         third.emplace(chunk_size, borrow, pinned + 2 * shared_stride, true);
                         return compress_three_pinned_slots(*current, *ahead, *third, *current_worker,
                                                            *ahead_worker, reader, writer, user);
@@ -1959,35 +2054,61 @@ static fg_status compress_gpu_stream(fg_encoder &context, fg_read_fn reader,
 struct CpuStreamBatch {
     byte *input, *output;
     size_t capacity, size;
-    bool reset_history;
+    bool reset_history, use_v10;
     unsigned packed = 0;
     fg_status status = FG_OK;
 
     void encode(CpuEncoder *encoder) {
         status = cpu_compress(encoder, input, unsigned(size), output, capacity,
-                              &packed, true, reset_history);
+                              &packed, use_v10, reset_history);
     }
 };
 
-static fg_status compress_v10_pipelined(StreamWorkerFor<CpuEncoder, CpuStreamBatch> &worker,
+// A full High batch uses up to 16 independent partitions. Overlap two
+// batches only when there is room for both sets of compression workers.
+static bool can_overlap_high() {
+#if defined(__linux__)
+    cpu_set_t mask;
+    return sched_getaffinity(0, sizeof(mask), &mask) == 0 && CPU_COUNT(&mask) >= 32;
+#else
+    return std::thread::hardware_concurrency() >= 32u;
+#endif
+}
+
+static fg_status compress_cpu_pipelined(StreamWorkerFor<CpuEncoder, CpuStreamBatch> &worker,
                                          CpuStreamBatch &first, CpuStreamBatch &second,
                                          fg_read_fn reader, fg_write_fn writer, void *user) {
     auto *current = &first, *ahead = &second;
-    worker.submit(*current);
+    using Worker = StreamWorkerFor<CpuEncoder, CpuStreamBatch>;
+    // Both workers join before their contexts and the caller's buffers
+    // are destroyed, including on early returns from either callback.
+    std::unique_ptr<CpuEncoder, decltype(&cpu_destroy)> context(nullptr, cpu_destroy);
+    std::optional<Worker> peer;
+    Worker *active = &worker, *next = &worker;
+    active->submit(*current);
     for (;;) {
         ahead->size = 0;
         if (current->size == batch) {
             const auto status = fill(reader, user, ahead->input, batch, ahead->size);
             if (status != FG_OK) return status;
         }
-        worker.wait();
+        if (!current->reset_history && current->use_v10 && ahead->size == batch && can_overlap_high()) {
+            CpuEncoder *cpu = nullptr;
+            if (cpu_create(&cpu, FG_HIGH) == FG_OK) {
+                context.reset(cpu);
+                if (start_stream_worker(peer, cpu)) next = &*peer;
+            }
+        }
+        if (ahead->size && next != active) next->submit(*ahead);
+        active->wait();
         if (current->status != FG_OK) return current->status;
-        if (ahead->size) worker.submit(*ahead);
+        if (ahead->size && next == active) next->submit(*ahead);
         const auto status = writer(user, current->output, current->packed);
         if (status != FG_OK) return status;
         if (!ahead->size) return writer(user, end, record);
         current->reset_history = true;
         std::swap(current, ahead);
+        std::swap(active, next);
     }
 }
 
@@ -2032,15 +2153,15 @@ static fg_status compress_stream(fg_encoder *encoder, fg_read_fn reader,
     const size_t capacity = fg_compress_bound(size);
     std::unique_ptr<byte[]> output(new (std::nothrow) byte[capacity]);
     if (!output) return FG_NO_MEMORY;
-    if (extra_read_ahead && use_v10 && size == batch) {
+    if (extra_read_ahead && !fbw && size == batch) {
         std::unique_ptr<byte[]> next_input(new (std::nothrow) byte[batch]);
         std::unique_ptr<byte[]> next_output(new (std::nothrow) byte[capacity]);
         if (next_input && next_output) {
-            CpuStreamBatch first{input, output.get(), capacity, size, false};
-            CpuStreamBatch second{next_input.get(), next_output.get(), capacity, 0, true};
+            CpuStreamBatch first{input, output.get(), capacity, size, false, use_v10};
+            CpuStreamBatch second{next_input.get(), next_output.get(), capacity, 0, true, use_v10};
             std::optional<StreamWorkerFor<CpuEncoder, CpuStreamBatch>> worker;
             if (start_stream_worker(worker, encoder->cpu))
-                return compress_v10_pipelined(*worker, first, second, reader, writer, user);
+                return compress_cpu_pipelined(*worker, first, second, reader, writer, user);
         }
     }
     bool reset_history = false;
@@ -2142,9 +2263,9 @@ static fg_status decompress_stream_serial(fg_read_fn reader, fg_write_fn writer,
 namespace {
 // Keep a bounded working set even for many tiny records or long linked chains.
 // If a range would exceed either limit, replay it through the serial decoder.
-constexpr unsigned stream_decode_workers = 4;
+constexpr unsigned stream_decode_workers = 8;
 constexpr size_t stream_decode_raw = group_size;
-constexpr size_t stream_decode_packed = group_size + (group_size >> 4);
+constexpr size_t short_range = 1u << 20;
 
 struct StreamDecodeSlot {
     std::unique_ptr<byte[]> input, output;
@@ -2152,9 +2273,9 @@ struct StreamDecodeSlot {
     unsigned version = 0;
     fg_status status = FG_OK;
 
-    bool prepare() {
-        if (!input) input.reset(new (std::nothrow) byte[stream_decode_packed]);
-        if (input && !output) output.reset(new (std::nothrow) byte[stream_decode_raw]);
+    bool prepare(size_t limit) {
+        if (!input) input.reset(new (std::nothrow) byte[limit + (limit >> 4)]);
+        if (input && !output) output.reset(new (std::nothrow) byte[limit]);
         return input && output;
     }
 
@@ -2176,7 +2297,7 @@ struct StreamDecodeScan {
     fg_status read_status = FG_OK;
     bool eof = false;
 
-    DecodeRangeEnd stage(StreamDecodeSlot &slot) {
+    DecodeRangeEnd stage(StreamDecodeSlot &slot, size_t limit) {
         unsigned history = 0;
         bool prepared = false;
         slot.version = version;
@@ -2199,14 +2320,15 @@ struct StreamDecodeScan {
                 return eof ? DecodeRangeEnd::terminal : DecodeRangeEnd::serial;
             }
             const size_t bytes = record + info.packed;
-            const bool over_limit = info.raw > stream_decode_raw - slot.raw ||
-                                    bytes > stream_decode_packed - slot.packed;
+            const bool over_limit = info.raw > limit - slot.raw ||
+                                    bytes > limit + (limit >> 4) - slot.packed;
             const bool carries_history = info.linked || info.context_group;
-            if (!carries_history && (slot.raw >= min_decode_range || over_limit))
+            const auto target = version == contextual_group_version ? short_range / 2 : min_decode_range;
+            if (!carries_history && (slot.raw >= target || over_limit))
                 return DecodeRangeEnd::next;
             if (over_limit) return DecodeRangeEnd::serial;
             if (!prepared) {
-                if (!slot.prepare()) return DecodeRangeEnd::serial;
+                if (!slot.prepare(limit)) return DecodeRangeEnd::serial;
                 prepared = true;
             }
             std::memcpy(slot.input.get() + slot.packed, header, record);
@@ -2274,6 +2396,7 @@ static fg_status decompress_stream_parallel(fg_read_fn reader, fg_write_fn write
     unsigned first = 0, count = 0;
     bool start_workers = true;
     bool has_workers = false;
+    unsigned window = std::min(4u, workers);
 
     const auto publish = [&]() {
         auto &slot = slots[first];
@@ -2282,22 +2405,28 @@ static fg_status decompress_stream_parallel(fg_read_fn reader, fg_write_fn write
             const auto status = writer(user, slot.output.get(), slot.written);
             if (status != FG_OK) return status;
         }
-        first = (first + 1) % workers;
+        first = (first + 1) % window;
         --count;
         return slot.status;
     };
 
     auto end = DecodeRangeEnd::next;
     while (end == DecodeRangeEnd::next) {
-        if (count == workers) {
+        if (count == window) {
             const auto status = publish();
             if (status != FG_OK) return status;
         }
-        const unsigned index = (first + count) % workers;
+        const unsigned index = (first + count) % window;
         auto &slot = slots[index];
         auto &decoder = decoders[index];
-        end = scan.stage(slot);
+        // The initial slot admits legacy 8 MiB chains. With a wider
+        // window, seven smaller slots keep the same 32 MiB raw budget.
+        // Longer chains in a later slot use the serial replay path.
+        const auto limit = window > 4 && index ? 3 * short_range : stream_decode_raw;
+        end = scan.stage(slot, limit);
         if (end == DecodeRangeEnd::serial || slot.raw == 0) break;
+        if (!has_workers && version == contextual_group_version && slot.raw <= 2 * short_range)
+            window = workers;
         if (!decoder && start_workers && (has_workers || end == DecodeRangeEnd::next)) {
             if (start_stream_worker(decoder, &StreamDecodeSlot::run)) {
                 has_workers = true;

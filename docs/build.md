@@ -71,7 +71,7 @@ The static CUDA SDK needs a compatible toolkit at link time.
 
 The Linux shared library exports the functions declared in `fulgur.h`.
 CUDA builds with `FULGUR_CUDA_DEVICE_API=ON` also install
-`fulgur_cuda.h` and export its device-buffer functions.
+`fulgur_cuda.h` and export its CUDA functions.
 
 On Windows, verify the software SDK ZIP against its SHA-256 file, extract it,
 and use the directory containing `include/fulgur.h` as the SDK prefix.
@@ -171,8 +171,10 @@ After a callback aborts compression, reset the input and output to retry with
 the same encoder. Publish decoded output only after the decoder returns
 `FG_OK`, which includes verification of the stream ending.
 Use `fg_compress_stream_checked` to add a whole-stream checksum. Pass zero
-to use the standard streaming path or one to enable extra read-ahead for
-`FG_HIGH`. Both decoder APIs
+to use the standard streaming path or one to let CPU Fast, Balanced and
+High overlap encoding with callbacks using one extra batch (about 16 MiB
+of input and output buffers). CUDA High can read two batches ahead.
+Both decoder APIs
 verify checked streams automatically.
 
 ## Restore a stream with an output limit
@@ -214,8 +216,9 @@ fg_status restore_stream(FILE *input, FILE *staging, size_t limit) {
 
 For regular files or memory sources, use `fg_decompress_stream_pipelined`
 in place of `fg_decompress_stream` to decode independent ranges concurrently.
-The decoder can stage four ranges of up to 8 MiB of output and 8.5 MiB of
-encoded data each. It delivers output in order on the calling thread.
+The decoder stages up to four ranges, or up to eight for short v10 ranges,
+with a combined limit of 32 MiB of output and 34 MiB of encoded data.
+It delivers output in order on the calling thread.
 Keep the ordinary decoder for interactive pipes and low-memory readers.
 
 `FG_NO_SPACE` here means the output exceeded the application limit.
@@ -301,6 +304,14 @@ buffer, and can order work on the caller's CUDA stream. The caller chooses one
 to eight reusable queues. Each active queue uses its own device workspace.
 The header describes buffer alignment, ownership and completion. The ordinary
 `fulgur.h` API remains available in both software and CUDA builds.
+
+For repeated host-buffer restoration, create a decoder with
+`fg_cuda_decoder_create`, call `fg_cuda_decompress_host` once per archive,
+then call `fg_cuda_decoder_destroy`. Keep the same device current throughout.
+Each context reserves about 48 MiB of device memory and 32 MiB of pinned
+host memory. It accelerates eligible independent v7 records and uses the
+portable decoder for other archives. The optional backend output tells
+you which path ran. For occasional restores, `fg_decompress` avoids GPU setup.
 
 ## Release validation
 

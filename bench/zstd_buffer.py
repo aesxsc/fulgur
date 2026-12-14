@@ -57,7 +57,7 @@ def main():
     parser.add_argument("--dll", type=Path, default=ROOT / "build/deps/zstd-mt/lib/zstd.dll",
                         help="multithreaded Zstandard DLL")
     parser.add_argument("--corpus", choices=["dev", "real-dev", "real-extended", "real-specialized",
-                                             "real-general-v1-dev"],
+                                             "real-general-v1-dev", "real-general-v2-dev"],
                         default="dev")
     parser.add_argument("--workers", type=int, action="append", choices=[0, 1, 16, 32])
     parser.add_argument("--data-root", type=Path)

@@ -25,7 +25,7 @@ with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
     source, other, output = (root / name for name in ("input", "other", "archive.fg"))
     # Stay above the named High software cutoff while keeping the archive small.
-    original = b"GPU retry must restart from the beginning\n" * (128 << 10)
+    original = b"GPU retry must restart from the beginning\n" * (2500 << 10)
     source.write_bytes(original)
     other.write_bytes(original[::-1])
     args = ("-l", "high", "-v")

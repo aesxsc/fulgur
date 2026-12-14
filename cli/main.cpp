@@ -22,6 +22,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -138,10 +139,9 @@ struct Options {
 struct FileIO {
     FILE *input = nullptr, *output = nullptr;
     size_t input_bytes = 0, output_bytes = 0;
-#ifdef FG_ARCHIVE
-    std::array<unsigned char, fg_archive::magic_size> prefix{};
+    // Optional checksum envelope followed by stream header and first raw length.
+    std::array<unsigned char, 8 + 8 + 4> prefix{};
     size_t prefix_offset = 0, prefix_size = 0;
-#endif
     const char *progress_label = nullptr;
     std::chrono::steady_clock::time_point next_progress;
     std::error_code read_error, write_error;
@@ -160,30 +160,7 @@ bool interactive_stderr() {
 #endif
 }
 
-auto stream_decoder(FILE *input) {
-    if (!input || input == stdin) return fg_decompress_stream;
-#ifdef _WIN32
-    const auto handle = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(input)));
-    if (handle == INVALID_HANDLE_VALUE || GetFileType(handle) != FILE_TYPE_DISK)
-        return fg_decompress_stream;
-#else
-    const auto handle = fileno(input);
-#endif
-    fg_cli::SourceFileInfo info;
-    return !info.query(handle) && info.regular() && info.size() >= (2u << 20)
-        ? fg_decompress_stream_pipelined : fg_decompress_stream;
-}
-
-fg_status read_file(void *user, void *dst, size_t capacity, size_t *count) {
-    auto &io = *static_cast<FileIO *>(user);
-#ifdef FG_ARCHIVE
-    if (io.prefix_offset < io.prefix_size && !interrupted) {
-        *count = std::min(capacity, io.prefix_size - io.prefix_offset);
-        std::memcpy(dst, io.prefix.data() + io.prefix_offset, *count);
-        io.prefix_offset += *count;
-        return FG_OK;
-    }
-#endif
+fg_status read_input(FileIO &io, void *dst, size_t capacity, size_t *count) {
 #ifdef _WIN32
     const bool pipe = stdin_pipe && io.input == stdin;
     // The handler must see the pipe if interruption races with starting the read.
@@ -207,6 +184,53 @@ fg_status read_file(void *user, void *dst, size_t capacity, size_t *count) {
         }
     }
     return interrupted || io.read_error ? FG_IO_ERROR : FG_OK;
+}
+
+fg_status read_file(void *user, void *dst, size_t capacity, size_t *count) {
+    auto &io = *static_cast<FileIO *>(user);
+    if (io.read_error) return FG_IO_ERROR;
+    if (io.prefix_offset < io.prefix_size && !interrupted) {
+        *count = std::min(capacity, io.prefix_size - io.prefix_offset);
+        std::memcpy(dst, io.prefix.data() + io.prefix_offset, *count);
+        io.prefix_offset += *count;
+        return FG_OK;
+    }
+    return read_input(io, dst, capacity, count);
+}
+
+auto stream_decoder(FileIO &io) {
+    FILE *input = io.input;
+    if (!input || input == stdin) return fg_decompress_stream;
+#ifdef _WIN32
+    const auto handle = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(input)));
+    if (handle == INVALID_HANDLE_VALUE || GetFileType(handle) != FILE_TYPE_DISK)
+        return fg_decompress_stream;
+#else
+    const auto handle = fileno(input);
+#endif
+    fg_cli::SourceFileInfo info;
+    if (info.query(handle) || !info.regular() || info.size() < (256u << 10))
+        return fg_decompress_stream;
+    if (info.size() >= (2u << 20)) return fg_decompress_stream_pipelined;
+
+    // Only v10 has sufficiently short restart ranges to justify early
+    // worker allocation. Extend any archive probe without seeking. The
+    // decoder still validates the entire header through read_file.
+    size_t got;
+    if (read_input(io, io.prefix.data() + io.prefix_size,
+                   io.prefix.size() - io.prefix_size, &got) != FG_OK)
+        return fg_decompress_stream;
+    io.prefix_size += got;
+    const auto *p = io.prefix.data();
+    const size_t offset = io.prefix_size >= 4 && !std::memcmp(p, "FGIC", 4) ? 8 : 0;
+    if (io.prefix_size < offset + 12 || std::memcmp(p + offset, "FULG", 4) ||
+        p[offset + 4] != 10) return fg_decompress_stream;
+
+    // A large first record signals grouped coding. Small literal tiles
+    // usually cost less to restore serially than to stage for workers.
+    const auto *raw = p + offset + 8;
+    const bool grouped = raw[2] || raw[3]; // little-endian length >= 64 KiB
+    return grouped ? fg_decompress_stream_pipelined : fg_decompress_stream;
 }
 
 fg_status write_file(void *user, const void *src, size_t size) {
@@ -241,11 +265,13 @@ fs::path argument_path(const std::string &name) {
 fg_backend compression_backend(const Options &opt) {
 #ifdef FG_CUDA
     if (opt.backend == FG_BACKEND_AUTO && !opt.archive && opt.preset != FG_MAX_RATIO) {
-        // Software Fast avoids GPU startup and has a substantial margin on mid-size jobs.
-        // High uses a lower limit because CUDA can compress some inputs much better.
-        uintmax_t remaining = 32u << 20;
-        if (opt.preset == FG_FAST) remaining = 64u << 20;
-        if (opt.preset == FG_HIGH) remaining = 4u << 20;
+        // Regular-file jobs pay for a fresh CUDA context. On hosts with
+        // enough CPU workers to fill a batch, Fast and Balanced stay
+        // competitive much longer. High amortizes startup sooner.
+        const bool wide = std::thread::hardware_concurrency() >= 16;
+        uintmax_t remaining = wide ? 1024u << 20 : 32u << 20;
+        if (opt.preset == FG_FAST && !wide) remaining = 64u << 20;
+        if (opt.preset == FG_HIGH) remaining = wide ? 96u << 20 : 4u << 20;
         for (const auto &input : opt.inputs) {
             if (input == "-") return FG_BACKEND_AUTO;
             std::error_code error;
@@ -583,7 +609,7 @@ bool inspect_or_extract(const Options &opt, const std::string &name,
         path_error(source, opt.test ? "cannot open input" : "cannot open archive", stdio_error());
         return false;
     }
-    const auto decompress = stream_decoder(io.input);
+    const auto decompress = stream_decoder(io);
     const fg_write_fn discard = [](void *, const void *, size_t) {
         return interrupted ? FG_IO_ERROR : FG_OK;
     };
@@ -736,7 +762,7 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder, bool
         }
         io.input = input.get();
         size_t count;
-        if (read_file(&io, io.prefix.data(), io.prefix.size(), &count) != FG_OK) {
+        if (read_file(&io, io.prefix.data(), fg_archive::magic_size, &count) != FG_OK) {
             if (interrupted) path_error(source, "interrupted");
             else path_error(source, "cannot read input", io.read_error);
             return false;
@@ -868,7 +894,8 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder, bool
     const bool pipelined = opt.preset == FG_HIGH && (regular_input || is_archive);
     auto compress_stream = [&](fg_encoder *input_encoder, fg_read_fn reader,
                                fg_write_fn writer, void *user) {
-        bool read_ahead = pipelined;
+        bool read_ahead = pipelined || (regular_input && initial.size() >= (16ULL << 20) &&
+            opt.preset != FG_MAX_RATIO);
 #ifdef FG_CUDA
         // A one-shot file needs two full batches to use the extra slot.
         constexpr uint64_t min_shared_input = 16ULL << 20;
@@ -919,7 +946,7 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder, bool
         return compress_stream(encoder.get(), read_file, write_file, &io);
     };
     if (status == FG_OK && !interrupted) {
-        status = opt.decode ? stream_decoder(io.input)(read_file, write_file, &io) : compress();
+        status = opt.decode ? stream_decoder(io)(read_file, write_file, &io) : compress();
     }
 #ifdef FG_CUDA
     const bool cuda_failed = status == FG_GPU_ERROR || status == FG_NO_MEMORY;

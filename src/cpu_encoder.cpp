@@ -1,4 +1,5 @@
 #include "cpu_encoder.h"
+#include "adler32.h"
 #include "cpu_entropy.h"
 
 #define BWT_TILE_LOG 18
@@ -36,20 +37,35 @@ struct MatchIndex {
     unsigned heads[hash_slots]{};
     unsigned links[history];
 
-    template<bool chained>
-    unsigned add(uint32_t word, unsigned position) {
+    // Balanced inspects just two candidates. Keep both together in the
+    // otherwise idle chain storage, avoiding a dependent history lookup.
+    static_assert(2 * hash_slots <= history);
+    template<fg_preset preset>
+    uint64_t add(uint32_t word, unsigned position) {
         const uint32_t mixed = word * hash_multiplier;
         const unsigned hash = mixed >> (32u - hash_bits);
-        const unsigned previous = heads[hash];
-        if constexpr (chained) {
+        if constexpr (preset == FG_HIGH) {
+            const unsigned previous = heads[hash];
             links[position & (history - 1u)] = previous;
             heads[hash] = position + 1u;
             return previous;
         } else {
             // Hashable positions leave at least four bytes in the member.
-            const uint32_t tag = mixed << member_bits;
-            heads[hash] = tag | (position + 1u);
-            return previous ^ tag;
+            // XOR cancels matching tags and leaves misses outside the member.
+            const unsigned tag = mixed << member_bits;
+            const unsigned entry = tag | (position + 1u);
+            if constexpr (preset == FG_BALANCED) {
+                auto *bucket = links + 2 * hash;
+                const unsigned second = bucket[1];
+                const unsigned first = bucket[0];
+                bucket[1] = first;
+                bucket[0] = entry;
+                return (uint64_t(second ^ tag) << 32) | (first ^ tag);
+            } else {
+                const unsigned previous = heads[hash];
+                heads[hash] = entry;
+                return previous ^ tag;
+            }
         }
     }
 };
@@ -62,16 +78,16 @@ unsigned match_length(const byte *a, const byte *b, unsigned limit) {
     return length;
 }
 
-template<bool chained>
+template<fg_preset preset>
 unsigned encode_lz(const byte *input, unsigned start, unsigned raw, unsigned size,
-                   MatchIndex &index, byte *scratch, unsigned search_depth) {
+                   MatchIndex &index, byte *scratch) {
     const unsigned end = start + raw;
     unsigned cursor = start, anchor = start;
     recent_distances recent;
     byte *out = scratch;
     while (cursor + 4u <= end) {
         const uint32_t word = load<uint32_t>(input + cursor);
-        unsigned previous = index.add<chained>(word, cursor);
+        auto previous = index.add<preset>(word, cursor);
         unsigned chosen_distance = 0, chosen_length = 0, gain = 0;
         const auto consider = [&](unsigned candidate) {
             if (load<uint32_t>(input + candidate) != word) return;
@@ -83,26 +99,30 @@ unsigned encode_lz(const byte *input, unsigned start, unsigned raw, unsigned siz
             chosen_distance = distance;
             chosen_length = length;
         };
-        if constexpr (chained) {
-            for (unsigned depth = 0; previous && depth < search_depth && chosen_length < 64u; ++depth) {
-                const unsigned candidate = previous - 1u;
+        if constexpr (preset == FG_HIGH) {
+            for (unsigned depth = 0; previous && depth < 8 && chosen_length < 64u; ++depth) {
+                const unsigned candidate = unsigned(previous) - 1u;
                 if (cursor - candidate >= history) break;
                 consider(candidate);
                 previous = index.links[candidate & (history - 1u)];
             }
+        } else {
+            const auto probe = [&](unsigned entry) {
+                if (entry && uint64_t(cursor) + 1u - entry < history) consider(entry - 1u);
+            };
+            probe(unsigned(previous));
+            if constexpr (preset == FG_BALANCED)
+                if (chosen_length < 64u) probe(unsigned(previous >> 32));
+        }
+        if constexpr (preset != FG_FAST) {
             for (unsigned distance : {recent.first, recent.second, recent.third})
                 if (distance && chosen_length < 64u) consider(cursor - distance);
-        } else {
-            // A mismatched tag places the candidate beyond the member.
-            // Widen the subtraction so it cannot wrap into the history range.
-            const uint64_t distance = uint64_t(cursor) + 1u - previous;
-            if (previous && distance < history) consider(previous - 1u);
         }
         if (!chosen_distance) {
             ++cursor;
             continue;
         }
-        if (chained && search_depth > 2 && chosen_length <= 16u && cursor + 5u <= end) {
+        if (preset == FG_HIGH && chosen_length <= 16u && cursor + 5u <= end) {
             const unsigned next = cursor + 1u;
             const uint32_t next_word = load<uint32_t>(input + next);
             const unsigned head = index.heads[hash_word(next_word)];
@@ -136,7 +156,7 @@ unsigned encode_lz(const byte *input, unsigned start, unsigned raw, unsigned siz
         cursor = next;
         anchor = next;
         for (unsigned near = next - 3u; near < next && near + 4u <= size; ++near)
-            index.add<chained>(load<uint32_t>(input + near), near);
+            index.add<preset>(load<uint32_t>(input + near), near);
     }
     if (anchor != end) {
         const unsigned literals = end - anchor;
@@ -184,7 +204,67 @@ bool partition_lz(const byte *input, unsigned packed, unsigned raw, SplitLz &spl
     return true;
 }
 
-constexpr unsigned max_workers = 8;
+constexpr unsigned max_workers = 16;
+
+// Sample four-byte repeats at several offsets throughout a tile. Low
+// collision rates suggest little local LZ structure. A small byte alphabet
+// can still be profitable for entropy coding without parsing.
+enum class TileMode { parse, literals, raw };
+TileMode sample_tile(const byte *src, unsigned size) {
+    if (size < 4096) return TileMode::parse;
+    uint32_t tags[512]{};
+    unsigned histogram[256]{};
+    unsigned hits = 0, pairs = 0, distinct = 0, top = 0;
+    for (unsigned region = 0; region != 16; ++region) {
+        const byte *p = src + (region * size >> 4);
+        for (unsigned i = 0; i != 32; ++i) {
+            const unsigned word = load<uint32_t>(p + i);
+            auto &tag = tags[hash_word(word) >> 7];
+            hits += tag == word;
+            tag = word;
+            auto &count = histogram[p[i]];
+            distinct += count == 0;
+            pairs += count++;
+            top = std::max(top, count);
+        }
+        if (hits > 2 && (distinct > 16 || top > (region + 1) * 20)) return TileMode::parse;
+    }
+    // 512 uniform random bytes give about 511 equal pairs. A small
+    // alphabet with many short collisions can cost less as direct rANS
+    // literals than as a stream of short matches and distances.
+    if (hits > 2)
+        return distinct <= 16 && hits < 350 && pairs > 12000 ? TileMode::literals : TileMode::parse;
+    return pairs > 565 ? TileMode::parse : TileMode::raw;
+}
+
+// A repeated tile of incompressible data looks just like noise in
+// isolation. Check the previous index before deciding to skip the parser.
+// Sparse anchors also let later tiles find copies of a skipped tile.
+TileMode select_tile(const byte *input, unsigned start, unsigned size,
+                     MatchIndex &index, fg_preset preset) {
+    if (preset == FG_HIGH) return TileMode::parse;
+    const auto mode = sample_tile(input + start, size);
+    if (mode == TileMode::parse) return mode;
+    const auto end = start + size;
+    for (unsigned pos = start; pos + 32 <= end; pos += 32) {
+        const auto word = load<uint32_t>(input + pos);
+        const auto hash = hash_word(word);
+        const auto last = preset == FG_FAST ? index.heads[hash] : index.links[2 * hash];
+        const auto previous = last ^ ((word * hash_multiplier) << member_bits);
+        if (previous && pos + 1u - previous < history &&
+            !std::memcmp(input + pos, input + previous - 1u, 32))
+            return TileMode::parse;
+        if (word == load<uint32_t>(input + pos + 4) &&
+            !std::memcmp(input + pos, input + pos + 8, 16))
+            return TileMode::parse;
+    }
+    for (unsigned pos = start; pos + 4 <= end; pos += 32) {
+        const auto word = load<uint32_t>(input + pos);
+        if (preset == FG_FAST) index.add<FG_FAST>(word, pos);
+        else index.add<FG_BALANCED>(word, pos);
+    }
+    return mode;
+}
 
 struct Workspace {
     MatchIndex index;
@@ -195,21 +275,24 @@ struct Workspace {
 
     fg_status fulg(const byte *input, unsigned size, byte *output, size_t capacity,
                    unsigned &written, fg_preset preset) {
-        std::fill(std::begin(index.heads), std::end(index.heads), 0u);
-        const unsigned tile = tile_size(preset);
-        const unsigned depth = preset == FG_BALANCED ? 2u : 8u;
+        if (preset == FG_BALANCED) std::fill_n(index.links, 2 * hash_slots, 0u);
+        else std::fill(std::begin(index.heads), std::end(index.heads), 0u);
+        constexpr unsigned tile = max_tile;
         written = 0;
         for (unsigned start = 0; start < size;) {
             const unsigned raw = std::min(tile, size - start);
             const byte *const body = input + start;
-            unsigned packed = preset == FG_FAST
-                ? encode_lz<false>(input, start, raw, size, index, lz, 1u)
-                : encode_lz<true>(input, start, raw, size, index, lz, depth);
+            const auto mode = select_tile(input, start, raw, index, preset);
+            unsigned packed = mode != TileMode::parse ? raw : preset == FG_FAST
+                ? encode_lz<FG_FAST>(input, start, raw, size, index, lz)
+                : preset == FG_BALANCED
+                ? encode_lz<FG_BALANCED>(input, start, raw, size, index, lz)
+                : encode_lz<FG_HIGH>(input, start, raw, size, index, lz);
             const byte *payload = packed < raw ? lz : body;
             unsigned flags = start ? linked_flag : 0;
-            if (preset != FG_FAST) {
+            if (mode == TileMode::literals || (preset != FG_FAST && mode == TileMode::parse)) {
                 unsigned slotted = packed;
-                if (depth > 2 && packed < raw && packed > min_split_header &&
+                if (preset == FG_HIGH && packed < raw && packed > min_split_header &&
                     partition_lz(lz, packed, raw, split))
                     slotted = encode_rans<true>(split.symbols, split.count, split_rans, packed, &split);
                 const unsigned limit = slotted < packed ? slotted + 1 : packed;
@@ -228,7 +311,7 @@ struct Workspace {
             byte *header = output + written;
             put32(header, raw);
             put32(header + 4, packed | flags);
-            put32(header + 8, fbw::checksum(body, raw));
+            put32(header + 8, adler32(body, raw));
             std::memcpy(header + record, payload, packed);
             written += record + packed;
             start += raw;
@@ -435,16 +518,20 @@ fg_status cpu_compress(CpuEncoder *encoder, const byte *src, unsigned size, byte
     const auto preset = encoder->preset;
     if (size > (preset == FG_MAX_RATIO ? fbw_block_size : batch)) return FG_INVALID_ARGUMENT;
     if (!capacity) return FG_NO_SPACE;
-    const unsigned count = 1 + (size - 1) / member_size;
+    // Balanced benefits from more parallel parsers. Preserve the wider
+    // dictionary for Fast and the original FBW member boundaries.
+    const unsigned block = preset == FG_BALANCED ? member_size / 2 : member_size;
+    const unsigned count = 1 + (size - 1) / block;
     // Each parallel member owns an independent slice. These slices are
     // compacted in input order after all workers have finished.
+    static_assert(fbw_block_size >= 2 * batch);
     std::array<Chunk, fbw_block_size / member_size> chunks{};
     size_t needed = 0;
     for (unsigned i = 0; i < count; ++i) {
         auto &chunk = chunks[i];
-        chunk.start = i * member_size;
-        chunk.raw = std::min(member_size, size - chunk.start);
-        const unsigned tile = tile_size(preset);
+        chunk.start = i * block;
+        chunk.raw = std::min(block, size - chunk.start);
+        constexpr unsigned tile = max_tile;
         chunk.room = chunk.raw + (preset == FG_MAX_RATIO ? 12 : record * (1 + (chunk.raw - 1) / tile));
         chunk.offset = needed;
         needed += chunk.room;
