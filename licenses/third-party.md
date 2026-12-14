@@ -26,6 +26,8 @@ layer in the CLI. Its source distribution includes BSD-style and other
 component notices and the build installs its `COPYING` file. The compression
 library itself does not link libarchive. [libarchive release](https://github.com/libarchive/libarchive/releases/tag/v3.8.11)
 
-The standalone static Linux CLI includes musl 1.2.5. See the
-[musl copyright and license](musl-COPYRIGHT.txt). Keep the accompanying
-Linux notices file with redistributions of the standalone executables.
+The standalone CPU executable includes GNU libc 2.41 (LGPL-2.1 or later).
+The Linux notices file includes its license and the GCC runtime notices.
+The matching Linux relink archive contains the glibc source, Debian changes,
+relinkable objects and instructions. Keep both files with redistributions
+of the static executable.

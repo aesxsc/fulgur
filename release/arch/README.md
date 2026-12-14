@@ -2,8 +2,8 @@
 
 | Local recipe | Includes | Input |
 | --- | --- | --- |
-| [fulgur](PKGBUILD) | CPU CLI, shared library, C header, CMake and pkg-config files | `fulgur-0.1.0-beta.1.tar.gz` |
-| [fulgur-cuda-bin](fulgur-cuda-bin/PKGBUILD) | CLI with CUDA encoding and CPU fallback | `Fulgur-0.1.0-beta.1-linux-x86_64-cuda.tar.gz` |
+| [fulgur](PKGBUILD) | CPU CLI, shared library, C header, CMake and pkg-config files | `fulgur-0.1.0-beta.2.tar.gz` |
+| [fulgur-cuda-bin](fulgur-cuda-bin/PKGBUILD) | CLI with CUDA encoding and CPU fallback | `Fulgur-0.1.0-beta.2-linux-x86_64-cuda.tar.gz` |
 
 Both install `/usr/bin/fulgur` and `man fulgur` on x86-64. Choose one.
 The CUDA package preserves the prebuilt executable. GPU encoding needs
@@ -35,15 +35,15 @@ package, and Python runs the archive tests.
 
 ## Prepare AUR submissions
 
-Keep the recipes outside the source tarball they pin. CPU release 19
+Keep the recipes outside the source tarball they pin. CPU release 1
 uses the reviewed source archive from sanitized commit
-`4eb5c358f5396d7841f560a51e8b59a1dc299b6d`. To reproduce those bytes,
+`a695f952b13b1d79fad3fa56c701c5c49b311fe4`. To reproduce those bytes,
 run in Bash with `pipefail` enabled.
 
 ```sh
-git -C "$source_repo" archive --format=tar --prefix=fulgur-0.1.0-beta.1/ \
-  4eb5c358f5396d7841f560a51e8b59a1dc299b6d |
-  gzip -n > fulgur-0.1.0-beta.1.tar.gz
+git -C "$source_repo" archive --format=tar --prefix=fulgur-0.1.0-beta.2/ \
+  a695f952b13b1d79fad3fa56c701c5c49b311fe4 |
+  gzip -n > fulgur-0.1.0-beta.2.tar.gz
 ```
 
 Run `release/arch/stage-aur.sh "$project_url" "$assets" "$new_directory"`

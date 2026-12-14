@@ -70,6 +70,9 @@ FG_API fg_status fg_compress_stream_checked(fg_encoder *encoder, fg_read_fn read
 /* Accepts both ordinary and checksummed streams. Until the call succeeds,
    output callbacks may receive unverified data. */
 FG_API fg_status fg_decompress_stream(fg_read_fn read, fg_write_fn write, void *user);
+/* Enable bounded read-ahead and parallel decoding for regular-file sources.
+   Writes stay ordered, and both callbacks run on the caller's thread. */
+FG_API fg_status fg_decompress_stream_pipelined(fg_read_fn read, fg_write_fn write, void *user);
 FG_API const char *fg_status_string(fg_status status);
 
 #ifdef __cplusplus

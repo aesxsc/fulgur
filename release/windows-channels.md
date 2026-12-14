@@ -17,7 +17,7 @@ its SHA-256 file. Sign the final NSIS installer and regenerate its
 checksum after signing. Confirm the expected signer before proceeding.
 
 ```powershell
-$version = '0.1.0-beta.1'
+$version = '0.1.0-beta.2'
 $name = "Fulgur-$version-windows-x64-cpu"
 $base = "https://github.com/$repo/releases/download/v$version"
 $zip = "out/packages/$name.zip"

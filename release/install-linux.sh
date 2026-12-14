@@ -20,7 +20,7 @@ package=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 doc=share/doc/Fulgur
 manifest=$prefix/$doc/.install-sha256
 runtime_files="bin/fulgur share/man/man1/fulgur.1 $doc/CHANGELOG.md $doc/build.md $doc/install.md
-$doc/format.md $doc/usage.md $doc/LICENSE $doc/third-party.md $doc/xxhash-BSD-2-Clause.txt"
+$doc/format.md $doc/usage.md $doc/benchmark.md $doc/LICENSE $doc/third-party.md $doc/xxhash-BSD-2-Clause.txt"
 optional_files="$doc/libarchive-COPYING $doc/NVIDIA-CUDA-LICENSE $doc/Apache-2.0.txt
 $doc/libsais-Apache-2.0-LLVM.txt $doc/libcubwt/AUTHORS $doc/libcubwt/LICENSE"
 

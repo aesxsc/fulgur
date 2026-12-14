@@ -35,9 +35,9 @@ fi
 fulgur --version
 if [[ -d /previous ]]; then
     if [[ $dev == libfulgur-dev ]]; then
-        dpkg-query -W fulgur | grep -F -- '-2'
+        [[ $(dpkg-query -W -f='${Version}' fulgur) == "$(dpkg-deb -f "${localfile[0]}" Version)" ]]
     else
-        rpm -q fulgur | grep -F -- '-2.'
+        [[ $(rpm -q fulgur) == "$(rpm -qp "${localfile[0]}")" ]]
     fi
 fi
 mkdir photos

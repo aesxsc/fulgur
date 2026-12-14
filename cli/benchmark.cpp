@@ -299,7 +299,7 @@ struct Runner {
         t = Clock::now();
         if (path == Checked) {
             Stream io{archive.data(), s.bytes, restored, stop};
-            check(fg_decompress_stream(Stream::read, Stream::write, &io));
+            check(fg_decompress_stream_pipelined(Stream::read, Stream::write, &io));
             if (io.remaining) throw std::runtime_error("trailing stream input");
             written = io.written;
         } else {
@@ -379,10 +379,15 @@ void execute(Report &r, const std::atomic<int> &stop, Time start) {
     const double target = o.duration * 0.965;
     // Reserve most of the extended budget for the slower block-sort preset.
     const bool mixed = o.extended && !o.level;
+    double buffer_cost[2][5]{};
     for (size_t i = 0; i < jobs.size(); ++i) {
         auto job = jobs[i];
         poll(stop);
-        if (since(start) >= target && !r.results.empty()) {
+        // A checked run needs at least a warm-up and one measured pass.
+        // Use the matching buffer run as a lower-cost proxy before starting.
+        auto &cost = buffer_cost[job.backend == FG_BACKEND_CUDA][job.level];
+        const double reserve = job.path == Checked ? 2 * cost : 0;
+        if (since(start) + reserve >= target && !r.results.empty()) {
             r.skipped.push_back(describe(job) + ": time budget");
             continue;
         }
@@ -400,6 +405,7 @@ void execute(Report &r, const std::atomic<int> &stop, Time start) {
             const double begin = since(start);
             result.warmup = pass();
             double estimate = since(start) - begin;
+            if (job.path == Buffer) cost = estimate;
             const auto remaining = jobs.size() - i;
             const bool slow = job.level == FG_MAX_RATIO;
             const auto ordinary = std::count_if(jobs.begin() + i, jobs.end(),
@@ -697,8 +703,8 @@ void present(const Report &r) {
             }
     }
     for (auto &reason : r.skipped) std::printf("Skipped  %s\n", reason.c_str());
-    if (g.buffers) std::printf("\nDevice buffers %.1f MiB   observed free VRAM drop %.1f MiB\n",
-                               double(g.buffers) / MiB, double(g.largest_drop) / MiB);
+    if (g.buffers) std::printf("\nDevice buffers %.1f MiB   ", double(g.buffers) / MiB);
+    if (g.initial_free) std::printf("Observed free VRAM drop %.1f MiB\n", double(g.largest_drop) / MiB);
     std::printf("%sVerified%s   %.2f s", accent, reset, r.elapsed);
     if (r.rss) std::printf("   peak RSS %.1f MiB", double(r.rss) / MiB);
     std::puts("");

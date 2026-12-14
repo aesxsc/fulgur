@@ -166,6 +166,19 @@ static int retry_large_checked_stream(fg_backend backend) {
     decode.read = decode.written = decode.writes = decode.reject_write = 0;
     if (fg_decompress_stream(read_large, write_large, &decode) != FG_OK ||
         decode.written != size || memcmp(restored, input, size) != 0) goto cleanup;
+    // Reuse the same checked archive. Both callbacks must stay on the caller.
+    decode.read = decode.written = decode.writes = 0;
+    decode.reject_write = 2;
+    if (fg_decompress_stream_pipelined(read_large, write_large, &decode) != FG_NO_SPACE ||
+        decode.writes != 2 || !decode.written) goto cleanup;
+    decode.read = decode.written = decode.writes = decode.reject_write = 0;
+    memset(restored, 0, size);
+    if (fg_decompress_stream_pipelined(read_large, write_large, &decode) != FG_OK ||
+        decode.written != size || memcmp(restored, input, size) != 0) goto cleanup;
+    archive[io.written - 1] ^= 1;
+    decode.read = decode.written = decode.writes = 0;
+    if (fg_decompress_stream_pipelined(read_large, write_large, &decode) != FG_BAD_DATA)
+        goto cleanup;
     result = 0;
 
 cleanup:

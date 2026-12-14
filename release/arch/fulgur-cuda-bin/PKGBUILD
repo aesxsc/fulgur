@@ -1,5 +1,5 @@
 pkgname=fulgur-cuda-bin
-pkgver=0.1.0beta.1
+pkgver=0.1.0beta.2
 pkgrel=1
 pkgdesc='Lossless compression CLI with CUDA encoding and portable CPU decoding'
 arch=('x86_64')
@@ -9,9 +9,9 @@ optdepends=('nvidia-utils: GPU compression')
 provides=("fulgur=$pkgver")
 conflicts=('fulgur')
 options=('!strip' '!debug')
-_source_dir="Fulgur-0.1.0-beta.1-linux-x86_64-cuda"
+_source_dir="Fulgur-0.1.0-beta.2-linux-x86_64-cuda"
 source=("${_source_dir}.tar.gz")
-sha256sums=('468e74488b97dea5c9facb3b516684f3e1046b8de34fa90fd22ee4262e45dfbf')
+sha256sums=('55e3eea27b9a7e8a13e7ae2b6b4b3f642c62d3783f3b2bcbf4a3f776f74ef566')
 
 check() {
     cd "$srcdir/$_source_dir"

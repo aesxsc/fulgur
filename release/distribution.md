@@ -17,10 +17,13 @@ They do not measure GPU performance. Windows validation is independent.
 
 ## Standalone Linux builds
 
-Run [standalone.sh](standalone.sh) with Bash in an empty Alpine 3.23 x86-64
+Run [standalone.sh](standalone.sh) with Bash in an empty Ubuntu 22.04 x86-64
 directory. Pass the directory containing the release source and CUDA runtime
-tarballs, then a directory containing `libarchive-3.8.11.tar.gz`. The script
-checks the pinned inputs and writes both executables, notices and checksums
+tarballs, then a directory containing `libarchive-3.8.11.tar.gz` and the
+four glibc files named in the script from the [Debian package pool](https://deb.debian.org/debian/pool/main/g/glibc/).
+Use GCC 11.4.0 and libc6-dev 2.35-0ubuntu3.19 for compilation. The final link uses
+Debian glibc 2.41-12+deb13u5. The script
+checks the pinned inputs and writes both executables, notices, a relink archive and checksums
 to `standalone/`. Use the release source asset, as GitHub generates its own
 source snapshots with different checksums.
 
@@ -31,8 +34,8 @@ verified runtime and CPU SDK archives in `assets/`. Export
 `MAINTAINER_EMAIL` with the public package contact. Run from the source root.
 
 ```sh
-REVISION=2 bash release/native.sh assets packages
-REVISION=2 bash release/native.sh assets repeat
+bash release/native.sh assets packages
+bash release/native.sh assets repeat
 cmp packages/SHA256SUMS repeat/SHA256SUMS
 ```
 
@@ -58,7 +61,7 @@ dates vary. Keep the unsigned build manifest separate from signed files.
 To test, mount `packages` at `/packages`, `snapshot` at `/repo` and
 [the smoke test](../tests/native-packages.sh) at `/check`, all read-only
 in a disposable container. Run `bash /check` as container root with
-networking disabled. Mount revision 1 at `/previous` for upgrade checks.
+networking disabled. Mount the previous release at `/previous` for upgrade checks.
 Run `bash /check sdk` in an image with a C and C++ toolchain, CMake,
 make and pkg-config for downstream integration.
 

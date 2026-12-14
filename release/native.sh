@@ -8,16 +8,16 @@ mkdir -- "${2:?missing output directory}"
 output=$(realpath "$2")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-version=0.1.0~beta.1
-revision=${REVISION:-2}
+version=0.1.0~beta.2
+revision=${REVISION:-1}
 [[ ${MAINTAINER_EMAIL:?set a public packaging contact} =~ ^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9.-]+$ ]]
 [[ $revision =~ ^[1-9][0-9]*$ ]]
-base=Fulgur-0.1.0-beta.1-linux-x86_64
+base=Fulgur-0.1.0-beta.2-linux-x86_64
 cd "$assets"
 sha256sum -c - <<CHECK
-d25308f3cc141f1b27678f64b3b23b35309bba4cfdea5de9704be35f6edb5c99  $base-cpu.tar.gz
-468e74488b97dea5c9facb3b516684f3e1046b8de34fa90fd22ee4262e45dfbf  $base-cuda.tar.gz
-a447a11114b6046a1319d0c8c2bd5aa293409c9b3e2fc51f3db2954b928f6783  $base-cpu-sdk.tar.gz
+437ccdd0fb3b28c20201e11465af841bc471db552e6c9cf9f71a2cebf7b50eb4  $base-cpu.tar.gz
+55e3eea27b9a7e8a13e7ae2b6b4b3f642c62d3783f3b2bcbf4a3f776f74ef566  $base-cuda.tar.gz
+acbfe868cac0490fce3e6c19b52a0a2cdcf62a05cb604621105082811863484f  $base-cpu-sdk.tar.gz
 CHECK
 for flavor in cpu cuda cpu-sdk; do
     tar -C "$work" -xzf "$base-$flavor.tar.gz"

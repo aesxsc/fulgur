@@ -36,7 +36,6 @@
 #else
 #include <fcntl.h>
 #include <signal.h>
-#include <sys/stat.h>
 #include <unistd.h>
 #ifdef __linux__
 #include <linux/fs.h>
@@ -159,6 +158,20 @@ bool interactive_stderr() {
 #else
     return isatty(fileno(stderr)) != 0;
 #endif
+}
+
+auto stream_decoder(FILE *input) {
+    if (!input || input == stdin) return fg_decompress_stream;
+#ifdef _WIN32
+    const auto handle = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(input)));
+    if (handle == INVALID_HANDLE_VALUE || GetFileType(handle) != FILE_TYPE_DISK)
+        return fg_decompress_stream;
+#else
+    const auto handle = fileno(input);
+#endif
+    fg_cli::SourceFileInfo info;
+    return !info.query(handle) && info.regular() && info.size() >= (2u << 20)
+        ? fg_decompress_stream_pipelined : fg_decompress_stream;
 }
 
 fg_status read_file(void *user, void *dst, size_t capacity, size_t *count) {
@@ -570,6 +583,7 @@ bool inspect_or_extract(const Options &opt, const std::string &name,
         path_error(source, opt.test ? "cannot open input" : "cannot open archive", stdio_error());
         return false;
     }
+    const auto decompress = stream_decoder(io.input);
     const fg_write_fn discard = [](void *, const void *, size_t) {
         return interrupted ? FG_IO_ERROR : FG_OK;
     };
@@ -588,7 +602,7 @@ bool inspect_or_extract(const Options &opt, const std::string &name,
     std::string detail;
     fg_status status;
     try {
-        status = fg_archive::read(read_file, &io, action, staging.path, detail,
+        status = fg_archive::read(decompress, read_file, &io, action, staging.path, detail,
                                   opt.list ? write_file : discard, &listing);
     } catch (const std::bad_alloc &) {
         status = FG_NO_MEMORY;
@@ -606,7 +620,7 @@ bool inspect_or_extract(const Options &opt, const std::string &name,
         else staging.owned = false;
     }
 #else
-    auto status = fg_decompress_stream(read_file, discard, &io);
+    auto status = decompress(read_file, discard, &io);
     if (interrupted) status = FG_IO_ERROR;
 #endif
     if (status != FG_OK) {
@@ -905,7 +919,7 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder, bool
         return compress_stream(encoder.get(), read_file, write_file, &io);
     };
     if (status == FG_OK && !interrupted) {
-        status = opt.decode ? fg_decompress_stream(read_file, write_file, &io) : compress();
+        status = opt.decode ? stream_decoder(io.input)(read_file, write_file, &io) : compress();
     }
 #ifdef FG_CUDA
     const bool cuda_failed = status == FG_GPU_ERROR || status == FG_NO_MEMORY;

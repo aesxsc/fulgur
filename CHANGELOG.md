@@ -1,10 +1,13 @@
 # Changelog
 
-## 0.1.0-beta.1 (unreleased)
+## 0.1.0-beta.2 (unreleased)
 
 First Linux beta. This release provides a CPU-only runtime, a CUDA
 runtime and a C SDK for each. Archives produced by either runtime
 restore on the CPU.
+
+Run `fulgur bench` for verified buffer, checked stream and GPU device measurements.
+Use `--json` to retain individual samples.
 
 ### Packages and C interface
 

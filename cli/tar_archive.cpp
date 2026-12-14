@@ -786,7 +786,8 @@ fg_status create(const std::vector<fs::path> &inputs, const Compression &compres
     return result;
 }
 
-fg_status read(fg_read_fn reader, void *user, Action action,
+fg_status read(decltype(&fg_decompress_stream) decompress, fg_read_fn reader, void *user,
+               Action action,
                const fs::path &staging, std::string &error,
                fg_write_fn writer, void *output) {
     unsigned char header[sizeof signature];
@@ -826,7 +827,7 @@ fg_status read(fg_read_fn reader, void *user, Action action,
             auto &prefix = *static_cast<Prefix *>(opaque);
             return prefix.write(prefix.output, data, size);
         };
-        return fg_decompress_stream(replay, discard, &state);
+        return decompress(replay, discard, &state);
     }
     Pipe pipe;
     PipeWorker worker(pipe, FG_BAD_DATA, [&] { decode_tar(pipe, action, staging, writer, output); });
@@ -838,7 +839,7 @@ fg_status read(fg_read_fn reader, void *user, Action action,
     auto target = [](void *opaque, const void *data, size_t size) {
         return Pipe::push(static_cast<Context *>(opaque)->pipe, data, size);
     };
-    auto result = fg_decompress_stream(source, target, &state);
+    auto result = decompress(source, target, &state);
     const bool failed = worker.join(result, error);
     return failed && (result == FG_OK || worker.failure_status(FG_BAD_DATA) == FG_NO_MEMORY)
         ? worker.failure_status(FG_BAD_DATA)

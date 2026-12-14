@@ -9,6 +9,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <exception>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -1300,9 +1301,9 @@ static fg_status fill(fg_read_fn reader, void *user, byte *buf, size_t size, siz
     return FG_OK;
 }
 
-template<class Encoder, class Buffer>
-class StreamWorkerFor {
-    Encoder *encoder;
+template<class Buffer, class Task>
+class StreamJobWorker {
+    Task task;
     std::mutex mutex;
     std::condition_variable changed;
     Buffer *pending = nullptr;
@@ -1316,7 +1317,7 @@ class StreamWorkerFor {
             auto *job = pending;
             if (!job) return;
             lock.unlock();
-            job->encode(encoder);
+            std::invoke(task, *job);
             lock.lock();
             pending = nullptr;
             changed.notify_one();
@@ -1324,8 +1325,8 @@ class StreamWorkerFor {
     }
 
 public:
-    explicit StreamWorkerFor(Encoder *context) : encoder(context), worker([this] { run(); }) {}
-    ~StreamWorkerFor() {
+    explicit StreamJobWorker(Task task) : task(task), worker([this] { run(); }) {}
+    ~StreamJobWorker() {
         {
             std::lock_guard<std::mutex> lock(mutex);
             closing = true;
@@ -1346,10 +1347,23 @@ public:
     }
 };
 
+template<class Encoder>
+struct StreamEncodeTask {
+    Encoder *encoder;
+
+    StreamEncodeTask(Encoder *encoder) : encoder(encoder) {}
+
+    template<class Buffer>
+    void operator()(Buffer &job) const { job.encode(encoder); }
+};
+
 template<class Encoder, class Buffer>
-static bool start_stream_worker(std::optional<StreamWorkerFor<Encoder, Buffer>> &worker, Encoder *encoder) {
+using StreamWorkerFor = StreamJobWorker<Buffer, StreamEncodeTask<Encoder>>;
+
+template<class Worker, class Task>
+static bool start_stream_worker(std::optional<Worker> &worker, Task task) {
     try {
-        worker.emplace(encoder);
+        worker.emplace(task);
         return true;
     } catch (const std::system_error &) {
         return false;
@@ -1637,7 +1651,7 @@ fg_status fg_compress(fg_encoder *encoder, const void *src, size_t size,
     return FG_OK;
 }
 
-template<typename Observer>
+template<bool ReportProgress = false, typename Observer>
 static fg_status decompress_records(const byte *input, size_t size, byte *output, size_t capacity,
                                     size_t *written, unsigned version, bool expect_end,
                                     Observer observer) {
@@ -1661,6 +1675,7 @@ static fg_status decompress_records(const byte *input, size_t size, byte *output
         if (status != FG_OK) return status;
         shared.finish_record();
         offset += info.raw;
+        if constexpr (ReportProgress) *written = offset;
         history += info.raw;
         input += info.packed;
         size -= info.packed;
@@ -2080,18 +2095,11 @@ fg_status fg_compress_stream_checked(fg_encoder *encoder, fg_read_fn reader,
     return writer(user, footer.digest, fg_checksum::footer_size);
 }
 
-static fg_status decode_stream(byte (&header)[record], fg_read_fn reader,
-                               fg_write_fn writer, void *user) {
-    if (std::memcmp(header, fbw_magic, 3) == 0)
-        return fbw_decompress_stream(header, reader, writer, user);
+static fg_status decompress_stream_serial(fg_read_fn reader, fg_write_fn writer, void *user,
+                                          unsigned version) {
+    byte header[record];
     size_t got;
-    auto status = fill(reader, user, header + sizeof(fbw_magic),
-                       sizeof(magic) - sizeof(fbw_magic), got);
-    if (status != FG_OK) return status;
-    if (got != sizeof(magic) - sizeof(fbw_magic)) return FG_BAD_DATA;
-    status = read_magic(header);
-    if (status != FG_OK) return status;
-    const unsigned version = header[4];
+    fg_status status;
     SharedRansGroup shared;
     const unsigned capacity = history_capacity(version);
     std::unique_ptr<byte[]> input, output;
@@ -2131,14 +2139,221 @@ static fg_status decode_stream(byte (&header)[record], fg_read_fn reader,
     }
 }
 
-fg_status fg_decompress_stream(fg_read_fn reader, fg_write_fn writer, void *user) {
+namespace {
+// Keep a bounded working set even for many tiny records or long linked chains.
+// If a range would exceed either limit, replay it through the serial decoder.
+constexpr unsigned stream_decode_workers = 4;
+constexpr size_t stream_decode_raw = group_size;
+constexpr size_t stream_decode_packed = group_size + (group_size >> 4);
+
+struct StreamDecodeSlot {
+    std::unique_ptr<byte[]> input, output;
+    size_t packed = 0, raw = 0, written = 0;
+    unsigned version = 0;
+    fg_status status = FG_OK;
+
+    bool prepare() {
+        if (!input) input.reset(new (std::nothrow) byte[stream_decode_packed]);
+        if (input && !output) output.reset(new (std::nothrow) byte[stream_decode_raw]);
+        return input && output;
+    }
+
+    void run() {
+        status = decompress_records<true>(input.get(), packed, output.get(), raw, &written,
+                                         version, false, ignore_literals{});
+    }
+};
+
+using StreamDecodeWorker = StreamJobWorker<StreamDecodeSlot, decltype(&StreamDecodeSlot::run)>;
+
+struct StreamDecodeScan {
+    fg_read_fn reader;
+    fg_write_fn writer;
+    void *user;
+    unsigned version;
+    byte header[record + 1];
+    size_t header_bytes = 0;
+    fg_status read_status = FG_OK;
+    bool eof = false;
+
+    DecodeRangeEnd stage(StreamDecodeSlot &slot) {
+        unsigned history = 0;
+        bool prepared = false;
+        slot.version = version;
+        slot.packed = slot.raw = slot.written = 0;
+        for (;;) {
+            if (header_bytes == 0) {
+                read_status = fill(reader, user, header, record, header_bytes);
+                if (read_status != FG_OK || header_bytes != record) {
+                    eof = read_status == FG_OK;
+                    return DecodeRangeEnd::serial;
+                }
+            }
+            const Record info(header, version);
+            if (!info.valid(history)) return DecodeRangeEnd::serial;
+            if (info.raw == 0) {
+                size_t tail;
+                read_status = fill(reader, user, header + record, 1, tail);
+                header_bytes += tail;
+                eof = read_status == FG_OK && tail == 0;
+                return eof ? DecodeRangeEnd::terminal : DecodeRangeEnd::serial;
+            }
+            const size_t bytes = record + info.packed;
+            const bool over_limit = info.raw > stream_decode_raw - slot.raw ||
+                                    bytes > stream_decode_packed - slot.packed;
+            const bool carries_history = info.linked || info.context_group;
+            if (!carries_history && (slot.raw >= min_decode_range || over_limit))
+                return DecodeRangeEnd::next;
+            if (over_limit) return DecodeRangeEnd::serial;
+            if (!prepared) {
+                if (!slot.prepare()) return DecodeRangeEnd::serial;
+                prepared = true;
+            }
+            std::memcpy(slot.input.get() + slot.packed, header, record);
+            header_bytes = 0;
+            size_t got;
+            read_status = fill(reader, user, slot.input.get() + slot.packed + record,
+                               info.packed, got);
+            slot.packed += record + got;
+            if (read_status != FG_OK || got != info.packed) {
+                eof = read_status == FG_OK;
+                return DecodeRangeEnd::serial;
+            }
+            slot.raw += info.raw;
+            history = (carries_history ? history : 0) + info.raw;
+        }
+    }
+
+    fg_status replay(const StreamDecodeSlot &slot) {
+        // A staged range always begins unlinked. Preserve any bytes that the
+        // reader has already delivered and defer a read failure to its position.
+        struct Replay {
+            StreamDecodeScan &scan;
+            const byte *input;
+            size_t packed;
+            size_t header_offset = 0;
+
+            static fg_status read(void *user, void *dst, size_t capacity, size_t *count) {
+                auto &state = *static_cast<Replay *>(user);
+                auto &scan = state.scan;
+                if (state.packed) {
+                    *count = std::min(capacity, state.packed);
+                    std::memcpy(dst, state.input, *count);
+                    state.input += *count;
+                    state.packed -= *count;
+                    return FG_OK;
+                }
+                if (state.header_offset != scan.header_bytes) {
+                    *count = std::min(capacity, scan.header_bytes - state.header_offset);
+                    std::memcpy(dst, scan.header + state.header_offset, *count);
+                    state.header_offset += *count;
+                    return FG_OK;
+                }
+                if (scan.eof || scan.read_status != FG_OK) {
+                    *count = 0;
+                    return scan.read_status;
+                }
+                return scan.reader(scan.user, dst, capacity, count);
+            }
+
+            static fg_status write(void *user, const void *src, size_t size) {
+                auto &scan = static_cast<Replay *>(user)->scan;
+                return scan.writer(scan.user, src, size);
+            }
+        } state{*this, slot.input.get(), slot.packed};
+        return decompress_stream_serial(Replay::read, Replay::write, &state, version);
+    }
+};
+} // namespace
+
+static fg_status decompress_stream_parallel(fg_read_fn reader, fg_write_fn writer, void *user,
+                                            unsigned workers, unsigned version) {
+    std::array<StreamDecodeSlot, stream_decode_workers> slots;
+    std::array<std::optional<StreamDecodeWorker>, stream_decode_workers> decoders;
+    StreamDecodeScan scan{reader, writer, user, version, {}};
+    unsigned first = 0, count = 0;
+    bool start_workers = true;
+    bool has_workers = false;
+
+    const auto publish = [&]() {
+        auto &slot = slots[first];
+        if (decoders[first]) decoders[first]->wait();
+        if (slot.written) {
+            const auto status = writer(user, slot.output.get(), slot.written);
+            if (status != FG_OK) return status;
+        }
+        first = (first + 1) % workers;
+        --count;
+        return slot.status;
+    };
+
+    auto end = DecodeRangeEnd::next;
+    while (end == DecodeRangeEnd::next) {
+        if (count == workers) {
+            const auto status = publish();
+            if (status != FG_OK) return status;
+        }
+        const unsigned index = (first + count) % workers;
+        auto &slot = slots[index];
+        auto &decoder = decoders[index];
+        end = scan.stage(slot);
+        if (end == DecodeRangeEnd::serial || slot.raw == 0) break;
+        if (!decoder && start_workers && (has_workers || end == DecodeRangeEnd::next)) {
+            if (start_stream_worker(decoder, &StreamDecodeSlot::run)) {
+                has_workers = true;
+            } else {
+                start_workers = false;
+                if (!has_workers) {
+                    end = DecodeRangeEnd::serial;
+                    break;
+                }
+            }
+        }
+        if (decoder) decoder->submit(slot);
+        else slot.run();
+        ++count;
+    }
+    while (count) {
+        const auto status = publish();
+        if (status != FG_OK) return status;
+    }
+    if (end == DecodeRangeEnd::terminal) return FG_OK;
+    for (unsigned i = 0; i < slots.size(); ++i) {
+        decoders[i].reset();
+        slots[i].output.reset();
+        if (i != first || slots[i].packed == 0) slots[i].input.reset();
+    }
+    return scan.replay(slots[first]);
+}
+
+static fg_status decode_stream(byte (&header)[record], fg_read_fn reader,
+                               fg_write_fn writer, void *user, bool pipeline) {
+    if (std::memcmp(header, fbw_magic, 3) == 0)
+        return fbw_decompress_stream(header, reader, writer, user);
+    size_t got;
+    auto status = fill(reader, user, header + sizeof(fbw_magic),
+                       sizeof(magic) - sizeof(fbw_magic), got);
+    if (status != FG_OK) return status;
+    if (got != sizeof(magic) - sizeof(fbw_magic)) return FG_BAD_DATA;
+    status = read_magic(header);
+    if (status != FG_OK) return status;
+    const unsigned version = header[4];
+    if (pipeline && (version == v7_version || version == contextual_group_version ||
+                     version == striped_rans_version)) {
+        const auto workers = std::min(stream_decode_workers, std::thread::hardware_concurrency());
+        if (workers > 1) return decompress_stream_parallel(reader, writer, user, workers, version);
+    }
+    return decompress_stream_serial(reader, writer, user, version);
+}
+
+static fg_status decompress_stream(fg_read_fn reader, fg_write_fn writer, void *user, bool pipeline) {
     if (!reader || !writer) return FG_INVALID_ARGUMENT;
     byte header[record];
     size_t got;
     auto status = fill(reader, user, header, sizeof(fbw_magic), got);
     if (status != FG_OK) return status;
     if (got != sizeof(fbw_magic)) return FG_BAD_DATA;
-    if (!fg_checksum::has_magic(header, got)) return decode_stream(header, reader, writer, user);
+    if (!fg_checksum::has_magic(header, got)) return decode_stream(header, reader, writer, user, pipeline);
 
     constexpr size_t suffix = sizeof(fg_checksum::header) - sizeof(fbw_magic);
     status = fill(reader, user, header + sizeof(fbw_magic), suffix, got);
@@ -2153,6 +2368,14 @@ fg_status fg_decompress_stream(fg_read_fn reader, fg_write_fn writer, void *user
     status = fill(checked.read, &checked, header, sizeof(fbw_magic), got);
     if (status != FG_OK) return status;
     if (got != sizeof(fbw_magic)) return FG_BAD_DATA;
-    status = decode_stream(header, checked.read, checked.write, &checked);
+    status = decode_stream(header, checked.read, checked.write, &checked, pipeline);
     return status == FG_OK && !checked.verified() ? FG_BAD_DATA : status;
+}
+
+fg_status fg_decompress_stream(fg_read_fn reader, fg_write_fn writer, void *user) {
+    return decompress_stream(reader, writer, user, false);
+}
+
+fg_status fg_decompress_stream_pipelined(fg_read_fn reader, fg_write_fn writer, void *user) {
+    return decompress_stream(reader, writer, user, true);
 }

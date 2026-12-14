@@ -1,7 +1,7 @@
 pkgbase = fulgur
 	pkgdesc = Lossless compression CLI and C library with a software encoder and decoder
-	pkgver = 0.1.0beta.1
-	pkgrel = 19
+	pkgver = 0.1.0beta.2
+	pkgrel = 1
 	arch = x86_64
 	license = BSD-3-Clause
 	license = BSD-2-Clause
@@ -13,7 +13,7 @@ pkgbase = fulgur
 	depends = libgcc
 	depends = libstdc++
 	provides = libfulgur.so
-	source = fulgur-0.1.0-beta.1.tar.gz
-	sha256sums = a898bb4eab7f835e8c41410dee6e21013e75dee59ee6da5c18d1997480cce3a3
+	source = fulgur-0.1.0-beta.2.tar.gz
+	sha256sums = 376e5f1a251653b365520519f7d463a991e02250a9158451e9dea678fe04af30
 
 pkgname = fulgur

@@ -73,7 +73,7 @@ for notice in third-party.md xxhash-BSD-2-Clause.txt; do
     cmp -- "$root/licenses/$notice" "$sdk/share/doc/Fulgur/$notice"
     cmp -- "$root/licenses/$notice" "$installed/share/doc/Fulgur/$notice"
 done
-for document in CHANGELOG.md docs/usage.md docs/build.md docs/install.md docs/format.md; do
+for document in CHANGELOG.md docs/usage.md docs/benchmark.md docs/build.md docs/install.md docs/format.md; do
     cmp -- "$root/$document" "$installed/share/doc/Fulgur/${document##*/}"
     cmp -- "$root/$document" "$sdk/share/doc/Fulgur/${document##*/}"
 done

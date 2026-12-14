@@ -19,7 +19,7 @@ stage() (
     awk -v url="$project" -v archive="$archive" '
         /^pkgrel=/ { print "pkgrel=" substr($0, 8) + 1; next }
         /^pkgdesc=/ { print; print "url=\"" url "\""; next }
-        /^source=/ { print "source=(\"$url/releases/download/v0.1.0-beta.1/" archive "\")"; next }
+        /^source=/ { print "source=(\"$url/releases/download/v0.1.0-beta.2/" archive "\")"; next }
         { print }
     ' "$recipe" > PKGBUILD
     makepkg --printsrcinfo > .SRCINFO
@@ -27,5 +27,5 @@ stage() (
     # Only use the preverified asset, never fetch an unpublished URL.
     sha256sum -c <<< "$(awk '/sha256sums = / {print $3}' .SRCINFO)  $assets/$archive"
 )
-stage fulgur "$root/PKGBUILD" fulgur-0.1.0-beta.1.tar.gz
-stage fulgur-cuda-bin "$root/fulgur-cuda-bin/PKGBUILD" Fulgur-0.1.0-beta.1-linux-x86_64-cuda.tar.gz
+stage fulgur "$root/PKGBUILD" fulgur-0.1.0-beta.2.tar.gz
+stage fulgur-cuda-bin "$root/fulgur-cuda-bin/PKGBUILD" Fulgur-0.1.0-beta.2-linux-x86_64-cuda.tar.gz

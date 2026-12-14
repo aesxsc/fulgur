@@ -9,11 +9,11 @@
 
 stdenv.mkDerivation (finalAttrs: {
   pname = "fulgur";
-  version = "0.1.0-beta.1";
+  version = "0.1.0-beta.2";
 
   src = fetchurl {
     url = "${releaseBase}/fulgur-${finalAttrs.version}.tar.gz";
-    hash = "sha256-qJi7Tqt/g16MQUEN7m4hAT513uWe5tpcGNGZdIDM46M=";
+    hash = "sha256-N25fGiUWU7NlUgUZ99RjqZHgIlCpFYRR6d6meP4ErzA=";
   };
 
   nativeBuildInputs = [ cmake ];

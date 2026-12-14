@@ -37,7 +37,7 @@ nixpkgs channel. Import the exact archive into the store first so a
 sandboxed build does not need access to the download directory.
 
 ```sh
-nix-store --add-fixed sha256 "$ASSETS/fulgur-0.1.0-beta.1.tar.gz"
+nix-store --add-fixed sha256 "$ASSETS/fulgur-0.1.0-beta.2.tar.gz"
 nix-build --argstr releaseBase "file:$ASSETS" -E '
   { releaseBase }: (import <nixpkgs> {}).callPackage ./release/channels/package.nix {
     inherit releaseBase;
@@ -51,6 +51,6 @@ Removing the `result` symlink releases this build’s garbage collection root.
 For NixOS, copy `package.nix` beside the system configuration and add
 `(pkgs.callPackage ./package.nix { inherit releaseBase; })` to
 `environment.systemPackages`. Define `releaseBase` in the module as the
-approved HTTPS release directory ending in `/releases/download/v0.1.0-beta.1`.
+approved HTTPS release directory ending in `/releases/download/v0.1.0-beta.2`.
 Update the version, hash and directory together on upgrades. Remove the list
 entry to uninstall and apply the configuration with `nixos-rebuild switch`.

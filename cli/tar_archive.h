@@ -24,7 +24,8 @@ bool has_magic(const unsigned char *header, size_t size);
 fg_status create(const std::vector<std::filesystem::path> &inputs, const Compression &compression,
                  fg_write_fn writer, void *user, uint64_t &tar_bytes, std::string &error,
                  bool &codec_failed);
-fg_status read(fg_read_fn reader, void *user, Action action,
+fg_status read(decltype(&fg_decompress_stream) decompress, fg_read_fn reader, void *user,
+               Action action,
                const std::filesystem::path &staging, std::string &error,
                fg_write_fn writer, void *output);
 bool safe_ancestors(const std::filesystem::path &path, std::error_code &error);

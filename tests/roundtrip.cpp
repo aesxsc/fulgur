@@ -162,6 +162,13 @@ static void v10_decode_ranges() {
     CHECK(written == total && output[total] == 0x7f);
     CHECK(std::all_of(output.begin(), output.end() - 1, [](uint8_t b) { return b == 'a'; }));
 
+    // A v10 context group just past the scheduling threshold still needs
+    // history from the preceding records.
+    IO pipeline{packed, {}};
+    CHECK(fg_decompress_stream_pipelined(read_some, write_some, &pipeline) == FG_OK);
+    CHECK(pipeline.output.size() == total);
+    CHECK(std::equal(pipeline.output.begin(), pipeline.output.end(), output.begin()));
+
     CHECK(fg_decompress(packed.data(), packed.size(), output.data(), total - 1, &written) == FG_NO_SPACE);
     CHECK(written == 0 && output[total] == 0x7f);
     packed[checksum] ^= 1;
@@ -234,17 +241,20 @@ static void v12_decode_ranges() {
         for (unsigned shift = 0; shift < 32; shift += 8)
             packed.push_back(uint8_t(value >> shift));
     };
+    const auto verbatim = [&](uint8_t value, unsigned length, unsigned flags = 0) {
+        const unsigned a = (1u + length * value) % 65521u;
+        const unsigned b = unsigned((length + uint64_t(length) * (length + 1u) / 2 * value) % 65521u);
+        word(length);
+        word(length | flags);
+        word(b << 16 | a);
+        packed.insert(packed.end(), length, value);
+        expected.insert(expected.end(), length, value);
+    };
     size_t first_span = 0;
     for (uint8_t value : {'b', 'c'}) {
         for (unsigned remaining = range - shared_bytes; remaining != 0;) {
             const unsigned length = std::min(remaining, max_verbatim);
-            const unsigned a = (1u + length * value) % 65521u;
-            const unsigned b = unsigned((length + uint64_t(length) * (length + 1u) / 2 * value) % 65521u);
-            word(length);
-            word(length);
-            word(b << 16 | a);
-            packed.insert(packed.end(), length, value);
-            expected.insert(expected.end(), length, value);
+            verbatim(value, length);
             remaining -= length;
         }
         if (first_span == 0) first_span = packed.size() + 12;
@@ -278,6 +288,29 @@ static void v12_decode_ranges() {
     first.get();
     second.get();
 
+    const auto compare_streams = [&](size_t input_size, fg_status status, size_t read_failure = 0) {
+        IO serial{Bytes(packed.begin(), packed.begin() + input_size), {}};
+        IO parallel{serial.input, {}};
+        serial.fail_on_read = parallel.fail_on_read = read_failure;
+        CHECK(fg_decompress_stream(read_some, write_some, &serial) == status);
+        CHECK(fg_decompress_stream_pipelined(read_some, write_some, &parallel) == status);
+        CHECK(parallel.output == serial.output);
+        if (status == FG_OK) CHECK(parallel.output == expected);
+    };
+    compare_streams(packed.size(), FG_OK);
+    compare_streams(packed.size() - 1, FG_BAD_DATA);
+    compare_streams(last_span - 3, FG_BAD_DATA);
+    compare_streams(packed.size(), FG_IO_ERROR, 8 + 12 + 512);
+    compare_streams(packed.size(), FG_IO_ERROR, last_span + 6);
+    compare_streams(packed.size(), FG_IO_ERROR, packed.size());
+    {
+        IO failed_write{packed, {}};
+        failed_write.fail_on_write = 2;
+        CHECK(fg_decompress_stream_pipelined(read_some, write_some, &failed_write) == FG_IO_ERROR);
+        CHECK(!failed_write.output.empty() && failed_write.output.size() < expected.size());
+        CHECK(std::equal(failed_write.output.begin(), failed_write.output.end(), expected.begin()));
+    }
+
     const auto expect_error = [&](size_t input_size, size_t capacity, fg_status status) {
         written = total;
         output[capacity] = 0x7f;
@@ -292,9 +325,56 @@ static void v12_decode_ranges() {
     packed[first_span] = 3; // The next range starts before this group ends.
     expect_error(packed.size(), total, FG_BAD_DATA);
     expect_error(packed.size(), total - 1, FG_BAD_DATA);
+    compare_streams(packed.size(), FG_BAD_DATA);
     packed[first_span] = 2;
     packed[last_span] = 3; // The terminal follows an incomplete group.
     expect_error(packed.size(), total, FG_BAD_DATA);
+    compare_streams(packed.size(), FG_BAD_DATA);
+    packed[last_span] = 2;
+    packed[8 + 8] ^= 1; // The first worker must suppress later verified ranges.
+    compare_streams(packed.size(), FG_BAD_DATA);
+    packed[8 + 8] ^= 1;
+    packed.push_back(1);
+    compare_streams(packed.size(), FG_BAD_DATA);
+
+    // The linked group begins before the staged range reaches its target,
+    // then crosses the total output limit while still linked.
+    packed.resize(8);
+    expected.clear();
+    for (unsigned i = 0; i < 15; ++i) verbatim('a', max_verbatim);
+    constexpr unsigned tile = 16u << 10;
+    verbatim('b', tile);
+    for (unsigned i = 1; i < (8u << 20) / tile; ++i) verbatim('c', tile, 1u << 30);
+    verbatim('d', max_verbatim);
+    packed.insert(packed.end(), 12, 0);
+    compare_streams(packed.size(), FG_OK);
+
+    // Many one-byte linked records reach the packed limit while the raw
+    // history is well below its own limit.
+    packed.resize(8);
+    expected.clear();
+    verbatim('a', 1);
+    for (unsigned i = 0; i < (9u << 20) / 13; ++i) verbatim('b', 1, 1u << 30);
+    packed.insert(packed.end(), 12, 0);
+    compare_streams(packed.size(), FG_OK);
+
+    // More than four ranges force a slot to be recycled. A failure in that
+    // slot must take precedence over a later read failure.
+    packed.resize(8);
+    expected.clear();
+    size_t recycled_checksum = 0;
+    for (uint8_t value : {'a', 'b', 'c', 'd', 'e'}) {
+        if (value == 'e') recycled_checksum = packed.size() + 8;
+        for (unsigned remaining = range; remaining != 0; remaining -= max_verbatim)
+            verbatim(value, max_verbatim);
+    }
+    const size_t last_group = append_v12_shared_group(packed);
+    expected.insert(expected.end(), shared_bytes, 'a');
+    packed.insert(packed.end(), 12, 0);
+    compare_streams(packed.size(), FG_OK);
+    compare_streams(packed.size() - 20, FG_BAD_DATA);
+    packed[recycled_checksum] ^= 1;
+    compare_streams(packed.size(), FG_BAD_DATA, last_group + 12);
 }
 
 static void v7_decode_ranges() {

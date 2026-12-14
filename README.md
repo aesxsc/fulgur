@@ -16,17 +16,17 @@ nvCOMP decoded faster on the GPU. Zstandard led in batch decoding and
 
 | | CPU | NVIDIA GPU |
 | --- | --- | --- |
-| **Standalone** | [**Static executable**](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.1/fulgur-linux-x86_64-static) | [**CUDA executable**](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.1/fulgur-linux-x86_64-cuda) |
-| Debian · Ubuntu | [CPU .deb](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.1/fulgur_0.1.0-beta.1-2_amd64.deb) | [CUDA .deb](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.1/fulgur-cuda_0.1.0-beta.1-2_amd64.deb) |
-| Fedora · Rocky | [CPU .rpm](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.1/fulgur-0.1.0-beta.1-2.x86_64.rpm) | [CUDA .rpm](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.1/fulgur-cuda-0.1.0-beta.1-2.x86_64.rpm) |
-| Arch Linux | [CPU package](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.1/fulgur-0.1.0beta.1-19-x86_64.pkg.tar.zst) | [CUDA package](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.1/fulgur-cuda-bin-0.1.0beta.1-1-x86_64.pkg.tar.zst) |
-| C SDK | [CPU SDK](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.1/Fulgur-0.1.0-beta.1-linux-x86_64-cpu-sdk.tar.gz) | [CUDA SDK](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.1/Fulgur-0.1.0-beta.1-linux-x86_64-cuda-sdk.tar.gz) |
+| **Standalone** | [**Static executable**](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.2/fulgur-linux-x86_64-static) | [**CUDA executable**](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.2/fulgur-linux-x86_64-cuda) |
+| Debian · Ubuntu | [CPU .deb](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.2/fulgur_0.1.0-beta.2-1_amd64.deb) | [CUDA .deb](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.2/fulgur-cuda_0.1.0-beta.2-1_amd64.deb) |
+| Fedora · Rocky | [CPU .rpm](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.2/fulgur-0.1.0-beta.2-1.x86_64.rpm) | [CUDA .rpm](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.2/fulgur-cuda-0.1.0-beta.2-1.x86_64.rpm) |
+| Arch Linux | [CPU package](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.2/fulgur-0.1.0beta.2-1-x86_64.pkg.tar.zst) | [CUDA package](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.2/fulgur-cuda-bin-0.1.0beta.2-1-x86_64.pkg.tar.zst) |
+| C SDK | [CPU SDK](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.2/Fulgur-0.1.0-beta.2-linux-x86_64-cpu-sdk.tar.gz) | [CUDA SDK](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.2/Fulgur-0.1.0-beta.2-linux-x86_64-cuda-sdk.tar.gz) |
 
 The static executable runs without shared libraries. The CUDA executable needs
 glibc 2.34+ and a compatible NVIDIA driver for GPU compression.
 
-[Install](docs/install.md#standalone-executables) · [Checksums](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.1/SHA256SUMS) ·
-[Notices](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.1/Fulgur-0.1.0-beta.1-linux-NOTICES.txt) · [All release assets](https://github.com/aesxsc/fulgur/releases/tag/v0.1.0-beta.1) · [Build from source](docs/build.md)
+[Install](docs/install.md#standalone-executables) · [Checksums](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.2/SHA256SUMS) ·
+[Notices](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.2/Fulgur-0.1.0-beta.2-linux-NOTICES.txt) · [All release assets](https://github.com/aesxsc/fulgur/releases/tag/v0.1.0-beta.2) · [Build from source](docs/build.md)
 
 ## Quick start
 
@@ -71,7 +71,7 @@ and streaming callbacks. [`fulgur_cuda.h`](include/fulgur_cuda.h) writes
 compressed data directly to device memory on your CUDA stream.
 
 [Complete C example](docs/build.md#sdk-quick-start) · [Archive format](docs/format.md) ·
-[Benchmarks](docs/performance.md) · [Release notes](release/notes/v0.1.0-beta.1.md)
+[Benchmarks](docs/performance.md) · [Release notes](release/notes/v0.1.0-beta.2.md)
 
 ---
 

@@ -212,6 +212,12 @@ fg_status restore_stream(FILE *input, FILE *staging, size_t limit) {
 }
 ```
 
+For regular files or memory sources, use `fg_decompress_stream_pipelined`
+in place of `fg_decompress_stream` to decode independent ranges concurrently.
+The decoder can stage four ranges of up to 8 MiB of output and 8.5 MiB of
+encoded data each. It delivers output in order on the calling thread.
+Keep the ordinary decoder for interactive pipes and low-memory readers.
+
 `FG_NO_SPACE` here means the output exceeded the application limit.
 `FG_IO_ERROR` reports a failed read or write. The decoder propagates these
 callback statuses. Even if `restore_stream` returns `FG_OK`, check
@@ -426,7 +432,7 @@ alongside it. Run the check on the oldest supported distribution. Use
 
 ```bash
 bash tests/linux_package_install.sh \
-    "$native/packages/Fulgur-0.1.0-beta.1-linux-x86_64-cpu.tar.gz" --max-glibc 2.34
+    "$native/packages/Fulgur-0.1.0-beta.2-linux-x86_64-cpu.tar.gz" --max-glibc 2.34
 ```
 
 ## Decoder checks
