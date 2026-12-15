@@ -485,10 +485,10 @@ __device__ __forceinline__ void emit_shared_control(uint16_t *out, unsigned valu
 
 __device__ __forceinline__ void emit_shared_literals(uint16_t *out, const byte *input,
                                                      unsigned offset, unsigned length,
-                                                     unsigned lane, unsigned stride) {
+                                                     unsigned lane, unsigned stride, bool replay) {
     for (unsigned i = lane; i < length; i += stride) {
         const unsigned at = offset + i;
-        const unsigned model = at ? input[at - 1u] >> 6 : 0u;
+        const unsigned model = replay && !i ? 2u : at ? input[at - 1u] >> 6 : 0u;
         out[i] = uint16_t((model << 8) | input[at]);
     }
 }
@@ -501,7 +501,7 @@ __device__ __forceinline__ void emit_chunk_tokens(
     unsigned len, unsigned anchor, unsigned literals, unsigned code,
     unsigned &out_cur, unsigned &lit_cur, unsigned &ctrl_cur, unsigned &side_cur
 #ifdef FG_RESIDENT_SHARED_RANS
-    , uint16_t *symbols
+    , uint16_t *symbols, bool replay
 #endif
     ) {
     const unsigned lit_vs = active ? varsize(literals) : 0u;
@@ -544,7 +544,7 @@ __device__ __forceinline__ void emit_chunk_tokens(
                 flat[my_lit + i] = v;
 #ifdef FG_RESIDENT_SHARED_RANS
                 const unsigned at = anchor + i;
-                const unsigned model = at ? src[at - 1u] >> 6 : 0u;
+                const unsigned model = replay && !i ? 2u : at ? src[at - 1u] >> 6 : 0u;
                 symbols[lit_dst_out + i] = uint16_t((model << 8) | v);
 #endif
             }
@@ -558,7 +558,7 @@ __device__ __forceinline__ void emit_chunk_tokens(
             const unsigned r_flt = __shfl_sync(0xffffffffu, my_lit, owner);
             copy_literals(dst + r_out, flat + r_flt, src + r_src, r_len, lane);
 #ifdef FG_RESIDENT_SHARED_RANS
-            emit_shared_literals(symbols + r_out, src, r_src, r_len, lane, 32u);
+            emit_shared_literals(symbols + r_out, src, r_src, r_len, lane, 32u, replay);
 #endif
         }
     }
@@ -635,7 +635,7 @@ emit_tiles(const byte *input, unsigned size, byte *scratch, unsigned *records,
            const unsigned *choices, unsigned *wf_base,
            byte *partitioned, byte *side_buffer, SplitInfo *split_info
 #ifdef FG_RESIDENT_SHARED_RANS
-           , uint16_t *group_symbols
+           , uint16_t *group_symbols, bool replay
 #endif
            ) {
 #else
@@ -671,7 +671,7 @@ emit_tiles(const byte *input, unsigned size, byte *scratch, unsigned *records,
                 const unsigned len_vs = varsize(len - 4u);
                 const unsigned match_at = lit_vs + at;
                 emit_shared_control(symbols, at, 4u);
-                emit_shared_literals(symbols + lit_vs, input + start, 0u, at, 0u, 1u);
+                emit_shared_literals(symbols + lit_vs, input + start, 0u, at, 0u, 1u, replay);
                 emit_shared_control(symbols + match_at, len - 4u, 5u);
                 emit_shared_control(symbols + match_at + len_vs, code, 6u);
 #endif
@@ -954,7 +954,7 @@ emit_tiles(const byte *input, unsigned size, byte *scratch, unsigned *records,
                                   chunk_cnt, lane, active, len, anchor, literals, code,
                                   out_cur, lit_cur, ctrl_cur, side_cur
 #ifdef FG_RESIDENT_SHARED_RANS
-                                  , symbols
+                                  , symbols, replay
 #endif
                                   );
             }
@@ -987,7 +987,7 @@ emit_tiles(const byte *input, unsigned size, byte *scratch, unsigned *records,
                           input + start + final_anchor, tail_lit, lane);
 #ifdef FG_RESIDENT_SHARED_RANS
             emit_shared_literals(symbols + out_cur + tail_vs, input + start,
-                                 final_anchor, tail_lit, lane, 32u);
+                                 final_anchor, tail_lit, lane, 32u, replay);
 #endif
         }
     }

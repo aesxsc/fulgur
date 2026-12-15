@@ -398,9 +398,30 @@ bool input_matches_file(FILE *stream, const fs::path &path) {
 }
 
 struct CloseFile {
+#ifndef _WIN32
+    // A caller-supplied stdio buffer must live through fclose, even when
+    // archive detection transfers ownership to the extraction path.
+    std::unique_ptr<char[]> buffer;
+#endif
     void operator()(FILE *file) const noexcept { std::fclose(file); }
 };
 using OpenFile = std::unique_ptr<FILE, CloseFile>;
+
+OpenFile open_decode_input(const fs::path &path) {
+    OpenFile input(open_input(path));
+#ifndef _WIN32
+    // Coalesce short record reads before any prefix probing. Keep default
+    // buffering for pipes, small files and allocation failures.
+    fg_cli::SourceFileInfo info;
+    if (input && !info.query(fileno(input.get())) && info.regular() && info.size() >= (2u << 20)) {
+        constexpr size_t size = 128u << 10;
+        auto &buffer = input.get_deleter().buffer;
+        buffer.reset(new (std::nothrow) char[size]);
+        if (buffer) std::setvbuf(input.get(), buffer.get(), _IOFBF, size);
+    }
+#endif
+    return input;
+}
 
 class Staging {
     const bool directory;
@@ -603,7 +624,7 @@ bool inspect_or_extract(const Options &opt, const std::string &name,
         io.progress_label = name.c_str();
         io.next_progress = start + std::chrono::seconds(5);
     }
-    if (!from_stdin && !input) input.reset(open_input(source));
+    if (!from_stdin && !input) input = open_decode_input(source);
     io.input = from_stdin ? stdin : input.get();
     if (!io.input) {
         path_error(source, opt.test ? "cannot open input" : "cannot open archive", stdio_error());
@@ -755,7 +776,7 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder, bool
     // Keep automatic extraction limited to regular files and replay the
     // bytes from this open stream to whichever decoder handles the input.
     if (opt.decode && !from_stdin && !to_stdout && fs::is_regular_file(source, error)) {
-        input.reset(open_input(source));
+        input = open_decode_input(source);
         if (!input) {
             path_error(source, "cannot open input", stdio_error());
             return false;
@@ -860,7 +881,8 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder, bool
         io.next_progress = start + std::chrono::seconds(5);
     }
     Staging staging(false);
-    if (!input && !is_archive && !from_stdin) input.reset(open_input(source));
+    if (!input && !is_archive && !from_stdin)
+        input = opt.decode ? open_decode_input(source) : OpenFile(open_input(source));
     if (!is_archive) io.input = from_stdin ? stdin : input.get();
     if (!is_archive && !io.input) {
         path_error(source, "cannot open input", stdio_error());

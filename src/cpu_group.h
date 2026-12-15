@@ -1,4 +1,5 @@
 #pragma once
+#include "cpu_entropy.h"
 #include "adler32.h"
 
 #include <array>
@@ -83,7 +84,8 @@ public:
         if constexpr (Bits <= 8) {
             if (next_ != end_) {
                 const unsigned refill = state_ < ans_lower;
-                state_ = (state_ << (refill * 8u)) | (*next_ & (0u - refill));
+                const uint64_t extended = (uint64_t(state_) << 8u) | *next_;
+                state_ = unsigned(extended >> (8u - 8u * refill));
                 next_ += refill;
                 return true;
             }
@@ -137,13 +139,13 @@ struct Cursor {
 
 template<unsigned Bits, size_t Size>
 struct Model : std::array<Range, Size> {
-    void serialize(std::vector<byte> &wire, const unsigned (&counts)[Size]) {
+    uint64_t serialize(std::vector<byte> &wire, const unsigned (&counts)[Size]) {
         const unsigned total = std::accumulate(counts, counts + Size, 0u);
         const unsigned occupied = unsigned(std::count_if(counts, counts + Size,
                                                          [](unsigned n) { return n != 0; }));
         const size_t bitmap = wire.size();
         wire.resize(bitmap + Size / 8u);
-        if (!total) return;
+        if (!total) return 0;
         const size_t largest = std::max_element(counts, counts + Size) - counts;
         constexpr unsigned scale = 1u << Bits;
         unsigned freq[Size]{}, mass = 0;
@@ -153,13 +155,22 @@ struct Model : std::array<Range, Size> {
             mass += freq[i];
         }
         freq[largest] += scale - mass;
+        // Reuse the conservative Q12 cost table at a common 10-bit scale.
+        // Each rANS update can lose at most 2*scale/ans_lower bits to
+        // rounding. Deduct one Q12 unit per nonconstant symbol.
+        static_assert(scale <= ans_scale && 2u * scale * cpu_entropy::log_scale <= ans_lower);
+        static constexpr auto prices = cpu_entropy::rans_costs();
+        uint64_t price = 0;
         for (size_t i = 0, sum = 0; i < Size; ++i) {
             (*this)[i] = {unsigned(sum), freq[i]};
             if (!freq[i]) continue;
             wire[bitmap + i / 8u] |= byte(1u << (i % 8u));
             put(wire, freq[i]);
             sum += freq[i];
+            const unsigned cost = prices[freq[i] * (ans_scale / scale)];
+            if (cost) price += uint64_t(counts[i]) * (cost - 1u);
         }
+        return price;
     }
 };
 
@@ -246,25 +257,27 @@ inline bool read_lane(Reader<Bits> &lane, Cursor &cursor) {
 inline bool decode_tile(const DecodeGroup &models, Reader<ans_bits> controls[2],
                         Reader<8> literals[2], const byte *side, unsigned side_bits,
                         byte *dst, unsigned history, unsigned start, unsigned raw) {
-    unsigned field = 0, side_remaining = side_bits, side_available = 0;
-    uint64_t side_buffer = 0;
+    unsigned field = 0, bit = 0;
     const auto value = [&](unsigned model, unsigned &result) {
         const bool ok = controls[field & 1u].pop(models.control[model], result);
         ++field;
         if (!ok || result < 16u) return ok;
         const unsigned tail = 3u + (result - 16u) / 2u;
-        if (tail > side_remaining) return false;
-        // Refill only enough bytes for this field. The final byte may
-        // include padding already checked by the caller.
-        while (side_available < tail) {
-            side_buffer |= uint64_t(*side++) << side_available;
-            side_available += 8u;
+        if (tail > side_bits - bit) return false;
+        // Control symbols are at most 63, so the field spans at most
+        // 26 bits plus seven bits of initial offset. Keep the last
+        // partial word inside the declared side stream.
+        const byte *p = side + (bit >> 3u);
+        const unsigned available = ((side_bits + 7u) >> 3u) - (bit >> 3u);
+        uint64_t word = 0;
+        if (available >= 8) {
+            for (unsigned i = 0; i < 8; ++i) word |= uint64_t(p[i]) << (8u * i);
+        } else {
+            for (unsigned i = 0; i < available; ++i) word |= uint64_t(p[i]) << (8u * i);
         }
         result = ((2u + (result & 1u)) << tail) |
-                 (unsigned(side_buffer) & ((1u << tail) - 1u));
-        side_buffer >>= tail;
-        side_available -= tail;
-        side_remaining -= tail;
+                 (unsigned(word >> (bit & 7u)) & ((1u << tail) - 1u));
+        bit += tail;
         return true;
     };
     byte *const body = dst + start;
@@ -273,6 +286,19 @@ inline bool decode_tile(const DecodeGroup &models, Reader<ans_bits> controls[2],
     while (out < raw) {
         unsigned count;
         if (!value(0, count) || count > raw - out) return false;
+        // The match controls are independent of the literal lanes. Check
+        // their bounds against the position after the pending literal run.
+        const unsigned after = out + count;
+        unsigned length = 0, distance = 0;
+        if (after != raw) {
+            unsigned code;
+            if (!value(1, length) || !value(2, code) ||
+                raw - after < 4u || length > raw - after - 4u) return false;
+            distance = recent.resolve(code);
+            if (!distance || distance > history + start + after) return false;
+            recent.use(distance);
+            length += 4u;
+        }
         if (count) {
             unsigned prev = out ? body[out - 1u] >> 4u : 0u;
             auto &a = literals[ordinal & 1u];
@@ -298,20 +324,17 @@ inline bool decode_tile(const DecodeGroup &models, Reader<ans_bits> controls[2],
         }
         if (out == raw) break;
 
-        unsigned length, code;
-        if (!value(1, length) || !value(2, code) || raw - out < 4u || length > raw - out - 4u)
-            return false;
-        const unsigned distance = recent.resolve(code);
-        if (!distance || distance > history + start + out) return false;
-        recent.use(distance);
-        length += 4u;
         byte *const at = dst + start + out;
         byte *const from = at - distance;
-        if (distance >= length) std::memcpy(at, from, length);
+        // Copy a full vector only within this tile, from initialized,
+        // disjoint history. Later commands overwrite the excess bytes.
+        if (length <= 16 && distance >= 16 && raw - out >= 16)
+            std::memcpy(at, from, 16);
+        else if (distance >= length) std::memcpy(at, from, length);
         else for (unsigned i = 0; i < length; ++i) at[i] = from[i];
         out += length;
     }
-    return side_remaining == 0 && controls[0].finished() && controls[1].finished() &&
+    return bit == side_bits && controls[0].finished() && controls[1].finished() &&
            literals[0].finished() && literals[1].finished();
 }
 

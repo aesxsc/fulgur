@@ -8,6 +8,13 @@ struct CUstream_st;
 
 namespace fg {
 using byte = uint8_t;
+// Optional two-slot accelerator, owned by the thread driving stream I/O.
+struct StreamAccelerator {
+    virtual fg_status submit(unsigned index, const byte *src, size_t size, byte *dst,
+                             size_t raw, bool &accepted) = 0;
+    virtual fg_status finish(unsigned index, byte *dst) = 0;
+};
+fg_status accelerated_stream(fg_read_fn, fg_write_fn, void *, StreamAccelerator &);
 constexpr unsigned min_tile = 8192;
 constexpr unsigned max_tile = 16384;
 constexpr unsigned batch = 8 << 20;
@@ -24,7 +31,7 @@ constexpr byte end[record] = {};
 fg_status fbw_decompress(const void *src, size_t size, void *dst, size_t capacity,
                          size_t *written);
 fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_fn writer,
-                              void *user);
+                              void *user, bool pipeline);
 constexpr unsigned entropy_flag = 1u << 31;
 constexpr unsigned linked_flag = 1u << 30;
 constexpr unsigned repeat_flag = 1u << 29;
@@ -37,6 +44,8 @@ constexpr unsigned contextual_group_version = 10;
 constexpr byte magic_v10[] = {'F', 'U', 'L', 'G', contextual_group_version, 0, 0, 0};
 constexpr unsigned striped_rans_version = 12;
 constexpr byte magic_v12[] = {'F', 'U', 'L', 'G', striped_rans_version, 0, 0, 0};
+constexpr unsigned run_version = 64;
+constexpr byte magic_v64[] = {'F', 'U', 'L', 'G', run_version, 0, 0, 0};
 constexpr unsigned superblock_tiles = largest_record / max_tile;
 constexpr unsigned superblock_size = superblock_tiles * max_tile;
 constexpr unsigned direct_rans_flag = 1u << 23;
@@ -121,7 +130,7 @@ void gpu_free_upload_slab(byte *buffer);
 void gpu_destroy(GpuEncoder *encoder);
 fg_status gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
                        byte *dst, size_t capacity, unsigned *written, const byte **borrowed = nullptr,
-                       byte *shared_staging = nullptr);
+                       byte *shared_staging = nullptr, bool replay = false);
 #ifdef FG_BWT
 // Optional FBW v53 max-ratio driver, defined in fbw.cu. Builds without it
 // reject FG_MAX_RATIO in gpu_create.
@@ -140,8 +149,10 @@ struct gpu_metrics {
     double keys_ms = 0, sort_ms = 0, verify_ms = 0;
     double prep_ms = 0, price_ms = 0, emit_ms = 0;
     size_t device_bytes = 0, pinned_bytes = 0;
+    size_t batches = 0, queues = 0;
 };
-fg_status gpu_measure_context(GpuEncoder *encoder, gpu_metrics *metrics);
+// A null result starts a fresh interval. Finish only after all workers join.
+fg_status gpu_measure_context(GpuEncoder *encoder, gpu_metrics *result);
 fg_status gpu_measure(fg_encoder *encoder, gpu_metrics *metrics);
 #endif
 #if defined(FG_BENCHMARK) || defined(FG_CUDA_DEVICE_API)

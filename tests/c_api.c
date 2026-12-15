@@ -131,6 +131,52 @@ static fg_status write_large(void *user, const void *src, size_t size) {
     return FG_OK;
 }
 
+struct fragmented_stream {
+    struct large_stream io;
+    size_t limit;
+    int large_request;
+};
+
+static fg_status split_read(void *user, void *dst, size_t capacity, size_t *count) {
+    struct fragmented_stream *stream = user;
+    if (capacity > 4096) {
+        stream->large_request = 1;
+        if (!stream->limit) return overread(user, dst, capacity, count);
+    }
+    if (stream->limit && capacity > stream->limit) capacity = stream->limit;
+    return read_large(&stream->io, dst, capacity, count);
+}
+
+static int fragmented_checked_stream(fg_encoder *encoder) {
+    unsigned char input[8193], archive[9216], output[sizeof input];
+    uint32_t rng = 73;
+    for (size_t i = 0; i < sizeof input; ++i) {
+        rng = rng * 1664525u + 1013904223u;
+        input[i] = (unsigned char)(rng >> 24);
+    }
+    struct large_stream encode = {input, sizeof input, 0, archive, sizeof archive, 0, 0, 0};
+    if (fg_compress_stream_checked(encoder, read_large, write_large, &encode, 1) != FG_OK)
+        return 0;
+    const size_t limits[] = {0, 1, 15, 16, 17, 239, 240, 241, 255, 256, 257, 4093, 4096, 4111, 4112, 4113, 8192};
+    for (size_t i = 0; i < sizeof limits / sizeof limits[0]; ++i) {
+        struct fragmented_stream stream = {
+            {archive, encode.written, 0, output, sizeof output, 0, 0, 0}, limits[i], 0
+        };
+        memset(output, 0, sizeof output);
+        fg_status status = fg_decompress_stream_pipelined(split_read, write_large, &stream);
+        if (!stream.large_request || status != (limits[i] ? FG_OK : FG_IO_ERROR)) return 0;
+        if (limits[i] && (stream.io.written != sizeof input || memcmp(output, input, sizeof input)))
+            return 0;
+    }
+    for (size_t cut = 1; cut <= 17; ++cut) {
+        struct fragmented_stream stream = {
+            {archive, encode.written - cut, 0, output, sizeof output, 0, 0, 0}, 257, 0
+        };
+        if (fg_decompress_stream(split_read, write_large, &stream) != FG_BAD_DATA) return 0;
+    }
+    return 1;
+}
+
 static int retry_large_checked_stream(fg_backend backend) {
     const size_t batch = 8u << 20;
     const size_t size = 4 * batch + 333;
@@ -245,7 +291,10 @@ int main(int argc, char **argv) {
         fg_encoder_destroy(encoder);
         return 9;
     }
-    if (!checked_stream(encoder, input, sizeof(input))) {
+    calling_thread = 1;
+    const int fragmented_ok = fragmented_checked_stream(encoder);
+    calling_thread = 0;
+    if (!fragmented_ok || !checked_stream(encoder, input, sizeof(input))) {
         fg_encoder_destroy(encoder);
         return 12;
     }

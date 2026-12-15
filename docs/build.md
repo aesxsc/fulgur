@@ -313,6 +313,13 @@ host memory. It accelerates eligible independent v7 records and uses the
 portable decoder for other archives. The optional backend output tells
 you which path ran. For occasional restores, `fg_decompress` avoids GPU setup.
 
+Use `fg_cuda_decompress_stream` with the same decoder for callback-based
+input and output. It accepts ordinary and checked streams, overlaps two
+ranges on the GPU and keeps callbacks on the calling thread. The backend
+reports CUDA if any range ran on the GPU. Keep the device current during
+callbacks and discard all output if the call fails. A checksum error can
+arrive after the writer has received data.
+
 ## Release validation
 
 Run native build and test checks locally during development. Hosted checks

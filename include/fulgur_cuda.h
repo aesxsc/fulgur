@@ -26,6 +26,13 @@ FG_API fg_status fg_cuda_decompress_host(fg_cuda_decoder *decoder, const void *s
                                          size_t size, void *dst, size_t capacity,
                                          size_t *written, fg_backend *backend);
 
+/* Same callback contract and checked-stream validation as
+   fg_decompress_stream_pipelined. Keep the decoder device current during
+   callbacks. CUDA indicates at least one range used the GPU. On failure,
+   discard all output, including bytes already delivered to the writer. */
+FG_API fg_status fg_cuda_decompress_stream(fg_cuda_decoder *decoder, fg_read_fn reader,
+                                           fg_write_fn writer, void *user, fg_backend *backend);
+
 typedef struct fg_cuda_encoder fg_cuda_encoder;
 struct CUstream_st;
 

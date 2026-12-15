@@ -285,6 +285,10 @@ def run_corpus(args, configurations, fulgur_labels, zstd, zip7, lz4, libdeflate,
         settings["workload"] = args.workload
         settings["workload_sha256"] = hashlib.sha256(
             json.dumps(rows, sort_keys=True).encode("utf-8")).hexdigest()
+        if args.corpus == "real-general-v2-dev" and args.workload in ("small-block", "small-file"):
+            from real_workloads import check_selection
+            check_selection(args.workload, [r["bytes"] for r in rows],
+                            settings["workload_sha256"])
     if args.pipe_diagnostics:
         settings["pipe_diagnostics"] = ("GNU Time child peak RSS" if args.gnu_time
                                         else "Windows process peak working set")

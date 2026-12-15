@@ -3,6 +3,7 @@
 import argparse
 import csv
 import json
+from math import isfinite
 import os
 from pathlib import Path
 import re
@@ -40,6 +41,24 @@ def run(binary, codec, source, measure_memory=False):
                 int(row["packed"]) <= 0 for row in rows)):
         raise RuntimeError(f"Incomplete verified trials for {codec} on {source.name}")
     return rows, result.stderr
+
+
+def validate_trials(report, path):
+    expected = {(item["name"], codec, rep) for item in report["inputs"]
+                for codec in report["codecs"] for rep in range(report["repeats"])}
+    observed = {(row["file"], row["codec"], row["repeat"]) for row in report["trials"]
+                if row["verified"] is True}
+    if observed != expected or len(report["trials"]) != len(expected):
+        raise ValueError(f"Incomplete or duplicate verified trials: {path}")
+    if (not expected or len(expected) != len(report["inputs"]) * len(report["codecs"]) * report["repeats"]):
+        raise ValueError(f"Empty or duplicate benchmark inputs or codecs: {path}")
+    if any(codec.endswith("-reference") for codec in report["codecs"]) and not report.get("reference_sha256"):
+        raise ValueError(f"Missing reference executable hash: {path}")
+    for row in report["trials"]:
+        for metric in ("archive_bytes", "encode_ms", "decode_ms"):
+            samples = row[metric]
+            if len(samples) != 5 or any(not isfinite(x) or x <= 0 for x in samples):
+                raise ValueError(f"Invalid {metric} for {row['file']} in {path}")
 
 
 def summarize(inputs, rows, codecs, repeats, *, independent=False):
@@ -193,6 +212,10 @@ def main():
                     process_peak_working_set=int(profile["process_peak_working_set"]),
                     tracked_device_bytes=int(profile["device_allocated"]),
                     tracked_pinned_bytes=int(profile["pinned_allocated"]))
+                if profile.get("profile_batches") and int(profile["profile_batches"]):
+                    trial.update(profile_scope="sum-of-queue-intervals",
+                                 profile_batches=int(profile["profile_batches"]),
+                                 profile_queues=int(profile["profile_queues"]))
                 if row.get("first_archive_ms"):
                     trial["first_archive_ms"] = float(row["first_archive_ms"])
                 report["trials"].append(trial)

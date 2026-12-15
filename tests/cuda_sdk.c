@@ -19,6 +19,64 @@ static void check_fulgur(fg_status status) {
     require(status == FG_OK, fg_status_string(status));
 }
 
+struct transfer {
+    const unsigned char *src;
+    unsigned char *dst;
+    size_t left, capacity, written;
+};
+
+static fg_status read_chunk(void *user, void *dst, size_t cap, size_t *n) {
+    struct transfer *t = user;
+    if (cap > 4093) cap = 4093;
+    *n = t->left < cap ? t->left : cap;
+    memcpy(dst, t->src, *n);
+    t->src += *n;
+    t->left -= *n;
+    return FG_OK;
+}
+
+static fg_status write_chunk(void *user, const void *src, size_t n) {
+    struct transfer *t = user;
+    if (n > t->capacity - t->written) return FG_IO_ERROR;
+    memcpy(t->dst + t->written, src, n);
+    t->written += n;
+    return FG_OK;
+}
+
+static void check_stream(fg_cuda_decoder *decoder, fg_encoder *encoder, unsigned char *input,
+                         size_t bytes, unsigned char *decoded, unsigned char *archive, size_t capacity) {
+    struct transfer encode = {input, archive, bytes, capacity, 0};
+    check_fulgur(fg_compress_stream_checked(encoder, read_chunk, write_chunk, &encode, 1));
+    for (unsigned trial = 0; trial < 5; ++trial) {
+        struct transfer decode = {archive, decoded, encode.written, bytes, 0};
+        fg_backend backend = FG_BACKEND_CPU;
+        fg_status expected = FG_OK;
+        if (trial == 0) {
+            decode.capacity = 0;
+            expected = FG_IO_ERROR;
+        } else if (trial == 1) {
+            archive[24] ^= 1;
+            expected = FG_BAD_DATA;
+        } else if (trial == 2) {
+            archive[encode.written - 1] ^= 1;
+            expected = FG_BAD_DATA;
+        } else if (trial == 3) {
+            decode.left -= 7;
+            expected = FG_BAD_DATA;
+        }
+        memset(decoded, 0xa5, bytes);
+        require(fg_cuda_decompress_stream(decoder, read_chunk, write_chunk, &decode, &backend)
+                    == expected, "Unexpected checked CUDA stream status");
+        if (trial == 1) archive[24] ^= 1;
+        if (trial == 2) archive[encode.written - 1] ^= 1;
+        if (expected == FG_OK) {
+            require(!decode.left && decode.written == bytes && !memcmp(input, decoded, bytes),
+                    "Checked CUDA stream recovery failed");
+            require(backend == FG_BACKEND_CUDA || backend == FG_BACKEND_CPU, "Missing stream backend");
+        } else require(backend == FG_BACKEND_NONE, "Failed stream reported success");
+    }
+}
+
 int main(void) {
     int devices = 0;
     const cudaError_t availability = cudaGetDeviceCount(&devices);
@@ -100,7 +158,7 @@ int main(void) {
         input[i] = (unsigned char)(rng >> 28);
     }
     check_fulgur(fg_compress(balanced, input, bytes, archive, capacity, archive_length));
-    fg_encoder_destroy(balanced);
+
     fg_backend backend = FG_BACKEND_CPU;
     size_t count = 1;
     archive[16] ^= 1;
@@ -112,6 +170,27 @@ int main(void) {
                                          &count, &backend));
     require(backend == FG_BACKEND_CUDA && count == bytes && !memcmp(input, decoded, bytes),
             "CUDA decoder failed to recover");
+    // Alternate raw and entropy-coded regions in a single batch. Exercise
+    // unaligned pageable input, pinned output and recovery after bad data.
+    const size_t single = (8u << 20) - 7;
+    for (size_t i = 0; i < single; ++i) {
+        rng = rng * 1664525u + 1013904223u;
+        if ((i >> 14) & 1) input[i] = (unsigned char)(rng >> 24);
+    }
+    memcpy(decoded, input, single);
+    check_fulgur(fg_compress(balanced, input, single, archive + 1, capacity - 1, archive_length));
+    memset(input, 0xcc, single);
+    archive[17] ^= 1;
+    require(fg_cuda_decompress_host(decoder, archive + 1, *archive_length, input, single,
+                                    &count, &backend) == FG_BAD_DATA && !count && backend == FG_BACKEND_NONE,
+            "Single-batch checksum mismatch was ignored");
+    archive[17] ^= 1;
+    check_fulgur(fg_cuda_decompress_host(decoder, archive + 1, *archive_length, input, single,
+                                         &count, &backend));
+    require(backend == FG_BACKEND_CUDA && count == single && !memcmp(input, decoded, single),
+            "Single-batch recovery failed");
+    check_stream(decoder, balanced, input, bytes, decoded, archive, capacity);
+    fg_encoder_destroy(balanced);
     fg_cuda_decoder_destroy(decoder);
     check_cuda(cudaStreamDestroy(stream));
     check_cuda(cudaFreeHost(pinned_length));

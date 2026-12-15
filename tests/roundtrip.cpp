@@ -89,6 +89,28 @@ static void v10_context_group() {
     CHECK(fg_decompress_stream(read_some, write_some, &side_input) == FG_OK);
     CHECK(side_input.output == Bytes(266, 'a'));
 
+    // Eleven distance-one matches of length 132 consume 66 side bits.
+    // The first two fields have a full word available. The last field
+    // crosses into the ninth byte, with six unused padding bits.
+    Bytes wide = with_side;
+    wide[group] = wide[payload + 1] = 0xac;
+    wide[group + 1] = wide[payload + 2] = 5;
+    wide[group + 4] += 7;
+    const Bytes wide_checksum{0x4b, 0x26, 0x01, 0xb5};
+    std::copy(wide_checksum.begin(), wide_checksum.end(), wide.begin() + group + 8);
+    wide[first_lane - 1] = 66;
+    wide[side_start] = 0;
+    wide.insert(wide.begin() + side_start, 7, 0);
+    IO wide_input{wide, {}};
+    CHECK(fg_decompress_stream(read_some, write_some, &wide_input) == FG_OK);
+    CHECK(wide_input.output == Bytes(1453, 'a'));
+    for (unsigned bits : {65u, 67u}) {
+        wide[first_lane - 1] = uint8_t(bits);
+        IO malformed_side{wide, {}};
+        CHECK(fg_decompress_stream(read_some, write_some, &malformed_side) == FG_BAD_DATA);
+        CHECK(malformed_side.output == Bytes(1, 'a'));
+    }
+
     const Bytes expected(5, 'a');
     Bytes decoded(expected.size());
     size_t written = 0;
@@ -162,9 +184,9 @@ static void v10_context_group() {
     reject(malformed);
 }
 
+template<size_t range>
 static void v10_decode_ranges() {
     constexpr size_t tile = 16u << 10;
-    constexpr size_t range = 4u << 20;
     constexpr size_t total = 2 * range + 8;
     Bytes packed{'F', 'U', 'L', 'G', 10, 0, 0, 0};
     size_t checksum = 0;
@@ -191,20 +213,22 @@ static void v10_decode_ranges() {
     CHECK(pipeline.output.size() == total);
     CHECK(std::equal(pipeline.output.begin(), pipeline.output.end(), output.begin()));
 
-    // A one-MiB first range can admit the wider window. The next range
-    // exceeds a short slot, so replay must retain the staged bytes and
-    // the lookahead header, including the implicit group dependency.
-    constexpr size_t stride = tile + 12;
-    for (size_t i = 65; i < range / tile; ++i)
-        pipeline.input[8 + i * stride + 7] |= 0x40;
-    // Continue the second range through the first context group.
-    const size_t next = 8 + (packed.size() - 8 - 12) / 2;
-    pipeline.input[next + 7] |= 0x40;
-    pipeline.output.clear();
-    pipeline.offset = pipeline.writes = 0;
-    CHECK(fg_decompress_stream_pipelined(read_some, write_some, &pipeline) == FG_OK);
-    CHECK(pipeline.output.size() == total);
-    CHECK(std::equal(pipeline.output.begin(), pipeline.output.end(), output.begin()));
+    if constexpr (range > (1u << 20)) {
+        // A one-MiB first range can admit the wider window. The next range
+        // exceeds a short slot, so replay must retain the staged bytes and
+        // the lookahead header, including the implicit group dependency.
+        constexpr size_t stride = tile + 12;
+        for (size_t i = 65; i < range / tile; ++i)
+            pipeline.input[8 + i * stride + 7] |= 0x40;
+        // Continue the second range through the first context group.
+        const size_t next = 8 + (packed.size() - 8 - 12) / 2;
+        pipeline.input[next + 7] |= 0x40;
+        pipeline.output.clear();
+        pipeline.offset = pipeline.writes = 0;
+        CHECK(fg_decompress_stream_pipelined(read_some, write_some, &pipeline) == FG_OK);
+        CHECK(pipeline.output.size() == total);
+        CHECK(std::equal(pipeline.output.begin(), pipeline.output.end(), output.begin()));
+    }
 
     CHECK(fg_decompress(packed.data(), packed.size(), output.data(), total - 1, &written) == FG_NO_SPACE);
     CHECK(written == 0 && output[total] == 0x7f);
@@ -216,6 +240,35 @@ static void v10_decode_ranges() {
     packed[16] ^= 1; // Earlier checksum failure takes precedence over later capacity exhaustion.
     CHECK(fg_decompress(packed.data(), packed.size(), output.data(), total - 1, &written) == FG_BAD_DATA);
     CHECK(written == 0 && output[total] == 0x7f);
+}
+
+static void v10_decode_windows() {
+    // More than one 64-range window. Each 512 KiB range ends with a
+    // context group that must see the preceding tile's output.
+    constexpr size_t ranges = 66, tile = 16384, tiles = 32;
+    constexpr size_t total = ranges * (tiles * tile + 4);
+    Bytes packed{'F', 'U', 'L', 'G', 10, 0, 0, 0};
+    size_t checksum = 0;
+    for (size_t i = 0; i < ranges; ++i) {
+        for (size_t j = 0; j < tiles; ++j) {
+            // One literal, followed by a distance-one match of 16383 bytes.
+            packed.insert(packed.end(), {0, 64, 0, 0, 5, 0, 0, 0, 0x69, 0x41, 0x57, 0xdb,
+                                         1, 'a', 0xfb, 0x7f, 1});
+        }
+        if (i == ranges - 2) checksum = packed.size() + 8;
+        append_v10_context_group(packed);
+    }
+    packed.insert(packed.end(), 12, 0);
+    Bytes output(total + 1, 0x7f);
+    size_t written = 0;
+    CHECK(fg_decompress(packed.data(), packed.size(), output.data(), total, &written) == FG_OK);
+    CHECK(written == total && output.back() == 0x7f);
+    CHECK(std::all_of(output.begin(), output.end() - 1, [](uint8_t b) { return b == 'a'; }));
+    CHECK(fg_decompress(packed.data(), packed.size(), output.data(), total - 1, &written) == FG_NO_SPACE);
+    CHECK(written == 0);
+    packed[checksum] ^= 1;
+    CHECK(fg_decompress(packed.data(), packed.size(), output.data(), total - 1, &written) == FG_BAD_DATA);
+    CHECK(written == 0 && output.back() == 0x7f);
 }
 
 static void v12_entropy_spans() {
@@ -295,6 +348,30 @@ static void v12_shared_group() {
         IO input{std::move(malformed), {}};
         CHECK(fg_decompress_stream(read_some, write_some, &input) == FG_BAD_DATA);
     };
+    // Single-symbol models reproduce the right bytes even if a stripe
+    // ends in the wrong state. Check each terminal state independently.
+    for (size_t lane = 0; lane < 4; ++lane) {
+        auto wrong_state = packed;
+        wrong_state[second - 16 + 4 * lane] = 1;
+        reject(std::move(wrong_state));
+    }
+    // The first literal uses model 2 in v64. A v12 decoder expects model 0.
+    auto runs = packed;
+    runs[4] = 64;
+    reject(runs);
+    runs[span + 1] = 0x74;
+    CHECK(fg_decompress(runs.data(), runs.size(), decoded.data(), decoded.size(), &written) == FG_OK);
+    CHECK(written == expected.size() && decoded == expected);
+    IO stream{runs, {}};
+    CHECK(fg_decompress_stream(read_some, write_some, &stream) == FG_OK);
+    CHECK(stream.output == expected);
+    runs[4] = 12;
+    reject(runs);
+    runs = packed;
+    runs[span] |= 128;
+    reject(runs);
+    runs[4] = 64;
+    reject(runs);
     Bytes malformed(packed.begin(), packed.begin() + second);
     malformed.insert(malformed.end(), 12, 0);
     reject(malformed);
@@ -437,6 +514,12 @@ static void v12_decode_ranges() {
     expect_error(packed.size(), total, FG_BAD_DATA);
     compare_streams(packed.size(), FG_BAD_DATA);
     packed[last_span] = 2;
+    // A failure after several publishable records must expose precisely
+    // the serial prefix, even when a later range has already finished.
+    const size_t late_checksum = 8 + 11 * (12 + max_verbatim) + 8;
+    packed[late_checksum] ^= 1;
+    compare_streams(packed.size(), FG_BAD_DATA);
+    packed[late_checksum] ^= 1;
     packed[8 + 8] ^= 1; // The first worker must suppress later verified ranges.
     compare_streams(packed.size(), FG_BAD_DATA);
     packed[8 + 8] ^= 1;
@@ -779,6 +862,41 @@ static void fbw_sampled(unsigned size) {
         CHECK(fg_decompress_stream(read_some, write_some, &multiple_stream) == FG_OK);
         CHECK(multiple_stream.output == expected);
 
+        if (size == tile + 3) {
+            // Cross a full read-ahead window, then flush before a short member.
+            Bytes batch(archive.begin(), archive.begin() + 6), plain;
+            const size_t member = archive.size() - 10;
+            for (unsigned i = 0; i < 11; ++i) {
+                batch.insert(batch.end(), archive.begin() + 6, archive.end() - 4);
+                plain.insert(plain.end(), original.begin(), original.end());
+            }
+            batch.insert(batch.end(), multiple_stream.input.end() - short_size - 20,
+                         multiple_stream.input.end());
+            plain.insert(plain.end(), short_size, 'a');
+            IO parallel{batch, {}};
+            CHECK(fg_decompress_stream_pipelined(read_some, write_some, &parallel) == FG_OK);
+            CHECK(parallel.output == plain && parallel.writes == 12);
+            CHECK(parallel.first_payload_after == 6 + 9 * member);
+
+            IO stopped{batch, {}};
+            stopped.fail_on_write = 1;
+            CHECK(fg_decompress_stream_pipelined(read_some, write_some, &stopped) == FG_IO_ERROR);
+            CHECK(stopped.offset == 6 + member && stopped.writes == 1);
+            IO failed_read{batch, {}};
+            failed_read.fail_on_read = 6 + 3 * member;
+            CHECK(fg_decompress_stream_pipelined(read_some, write_some, &failed_read) == FG_IO_ERROR);
+            CHECK(failed_read.writes == 3);
+
+            ++batch[checkpoint + 3 * member];
+            IO damaged{batch, {}};
+            CHECK(fg_decompress_stream_pipelined(read_some, write_some, &damaged) == FG_BAD_DATA);
+            CHECK(damaged.writes == 3 && damaged.output.size() == 3 * size);
+            IO failed_write{batch, {}};
+            failed_write.fail_on_write = 2;
+            CHECK(fg_decompress_stream_pipelined(read_some, write_some, &failed_write) == FG_IO_ERROR);
+            CHECK(failed_write.writes == 2);
+        }
+
         // An in-range but incorrect checkpoint must fail after tile verification.
         ++archive[checkpoint];
         CHECK(fg_decompress(archive.data(), archive.size(), output.data(), size, &written) == FG_BAD_DATA);
@@ -926,6 +1044,29 @@ static void gpu() {
         }
         if (preset == FG_HIGH) {
             constexpr unsigned tile = 16384;
+            // Identical 16-byte anchors followed by different words whose
+            // nine-bit continuation tags collide. A tag must never prove a match.
+            static_assert((233u * 2654435761u >> 23) == 0);
+            {
+                constexpr size_t stride = 33;
+                Bytes records(8 * tile + 19), packed(fg_compress_bound(records.size()));
+                Bytes restored(records.size());
+                std::mt19937 words(614);
+                for (size_t at = 0; at + 20 <= records.size(); at += stride) {
+                    // A zero first word wins anchor selection at this alignment.
+                    for (size_t j = 4; j < 16; ++j) records[at + j] = uint8_t(j);
+                    records[at + 16] = (words() & 1) ? 233 : 0;
+                    for (size_t j = 20; j < stride && at + j < records.size(); ++j)
+                        records[at + j] = uint8_t(words());
+                }
+                size_t size, written;
+                CHECK(fg_compress(encoder, records.data(), records.size(), packed.data(),
+                                  packed.size(), &size) == FG_OK);
+                CHECK(size < records.size());
+                CHECK(fg_decompress(packed.data(), size, restored.data(), restored.size(),
+                                    &written) == FG_OK);
+                CHECK(written == records.size() && restored == records);
+            }
             Bytes low_alphabet(tile), encoded(fg_compress_bound(tile)), decoded(tile);
             for (auto &b : low_alphabet) b = uint8_t(random() % 8);
             size_t count, written;
@@ -1345,7 +1486,20 @@ static void concurrent_encoders(fg_backend backend) {
         size_t written = 0;
         CHECK(fg_compress(encoder, input.data(), input.size(), archive.data(), archive.size(), &written) == FG_OK);
         archive.resize(written);
-        CHECK(archive == stream.output);
+#ifdef FG_TEST_CUDA_V12
+        if (backend == FG_BACKEND_CUDA) {
+            CHECK(stream.output.at(4) == 12 && archive.at(4) == 64);
+            IO legacy{std::move(stream.output), {}};
+            CHECK(fg_decompress_stream(read_some, write_some, &legacy) == FG_OK);
+            CHECK(legacy.output == input);
+            Bytes restored(input.size());
+            CHECK(fg_decompress(archive.data(), archive.size(), restored.data(), restored.size(), &written) == FG_OK);
+            CHECK(written == input.size() && restored == input);
+        } else
+#endif
+        {
+            CHECK(archive == stream.output);
+        }
         fg_encoder_destroy(encoder);
 
         IO decoded{std::move(archive), {}};
@@ -1363,7 +1517,9 @@ int main(int argc, char **argv) {
     if (argc == 1) {
         decoder();
         v10_context_group();
-        v10_decode_ranges();
+        v10_decode_ranges<512u << 10>();
+        v10_decode_ranges<4u << 20>();
+        v10_decode_windows();
         v12_entropy_spans();
         v12_shared_group();
         v12_stripe_refill();

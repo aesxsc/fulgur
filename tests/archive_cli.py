@@ -1,4 +1,5 @@
 """Exercise tar/PAX archives and atomic directory extraction."""
+import hashlib
 import io
 import ctypes
 import os
@@ -324,7 +325,11 @@ def main(root):
         assert not list(root.glob(".fulgur-*.tmp"))
 
     checked = root / "checked.tar.fg"
-    call("--stream-checksum", "-a", "-o", checked, tree, extra)
+    # Exercise buffered input through the handoff from -d to extraction.
+    large = root / "large.bin"
+    large.write_bytes(hashlib.shake_128(b"archive handoff").digest((2 << 20) + 37))
+    call("--stream-checksum", "-a", "-o", checked, tree, extra, large)
+    assert checked.stat().st_size > 2 << 20
     checked_data = checked.read_bytes()
     assert checked_data[:12] == b"FGAR\x01\0\0\0FGIC"
     call("--test", checked, exe=EXE)
@@ -332,6 +337,7 @@ def main(root):
     checked_output = root / "checked-output"
     call("-d", "-o", checked_output, checked, exe=EXE)
     assert (checked_output / tree.name / source.name).read_bytes() == body
+    assert (checked_output / large.name).read_bytes() == large.read_bytes()
     checked.write_bytes(checked_data[:-1] + bytes([checked_data[-1] ^ 1]))
     for operation in ("--list", "--test"):
         call(operation, checked, exe=EXE, ok=False)

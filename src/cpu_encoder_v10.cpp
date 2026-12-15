@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -479,7 +480,7 @@ struct GroupPool {
         return true;
     }
 
-    size_t serialize() {
+    size_t serialize(size_t baseline) {
         if (tiles.empty()) return 0;
         wire.clear();
         group_codec::put(wire, unsigned(tiles.size()));
@@ -488,11 +489,26 @@ struct GroupPool {
             wire.push_back(byte(tile.raw >> 8u));
         }
         group_codec::Group group;
-        for (unsigned i = 0; i < 3; ++i) group.control[i].serialize(wire, control[i]);
+        uint64_t price = 0;
+        for (unsigned i = 0; i < 3; ++i) price += group.control[i].serialize(wire, control[i]);
         for (unsigned i = 0; i < 16; ++i) {
-            group.high[i].serialize(wire, model.high[i]);
-            group.low[i].serialize(wire, model.low[i]);
+            price += group.high[i].serialize(wire, model.high[i]);
+            price += group.low[i].serialize(wire, model.low[i]);
         }
+        // A final lane state holds less than eight bits of growth above its
+        // initial state. Allow one byte per lane before charging emitted bytes.
+        const size_t priced_bytes = size_t(price / (log_scale * 8u));
+        const size_t lanes = 4u * tiles.size();
+        // Each lane has a four-byte state and at least one length byte.
+        size_t minimum = record + wire.size() + side.size() + 4u * lanes +
+                         std::max(lanes, priced_bytes);
+        for (const auto &tile : tiles) minimum += varsize(tile.side_bits);
+#ifdef NDEBUG
+        if (minimum >= baseline) return 0;
+#else
+        // Exercise even rejected groups against the real emitter in debug tests.
+        (void)baseline;
+#endif
         for (const auto &tile : tiles) {
             const group_codec::TileView view{
                 tile.literals, tile.count, tile.side_bits,
@@ -504,6 +520,7 @@ struct GroupPool {
                 return 0;
             }
         }
+        assert(minimum <= record + wire.size());
         return wire.size();
     }
 
@@ -582,7 +599,7 @@ fg_status encode_records(const byte *input, unsigned begin, unsigned size, unsig
     const auto flush_group = [&]() {
         if (!pooled.tiles.empty()) {
             const size_t baseline = offset - group_start;
-            const size_t bytes = pooled.serialize();
+            const size_t bytes = pooled.serialize(baseline);
             if (bytes && record + bytes < baseline) {
                 put32(output + group_start, pooled.raw_total);
                 put32(output + group_start + 4, unsigned(bytes) | group_codec::flag);

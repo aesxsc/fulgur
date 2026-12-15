@@ -6,6 +6,17 @@ import tarfile
 BLOCK_BYTES = (4096, 65536)
 SMALL_FILES = 32
 
+# SHA-256 of ordered, sorted-key JSON rows as emitted by run.py.
+DEVELOPMENT_V2 = {
+    "small-file": (84, 402016, "921b08a74ef270d43539d6a67456727ef7a499ec7a9163a2349f1ed373cc4245"),
+    "small-block": (77, 2650112, "aa81b57ddfdc5fa60be0bd4d82a9d9f0614439dfceddde99af838efa66e9bc49"),
+}
+
+
+def check_selection(workload, sizes, digest):
+    if (len(sizes), sum(sizes), digest) != DEVELOPMENT_V2[workload]:
+        raise ValueError(f"Derived development workload changed: {workload}")
+
 
 def prepare(rows, corpus, output, workload):
     result = []

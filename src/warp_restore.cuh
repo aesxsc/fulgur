@@ -156,12 +156,9 @@ inline fg_status gpu_status(cudaError_t e) {
 
 // Only independent v7 records with no flags other than entropy. Everything
 // else, including ambiguous errors, goes through the portable parser.
-inline bool eligible(const byte *data, size_t size, size_t capacity, size_t &total) {
-    if (size < sizeof(magic) + record || std::memcmp(data, magic, sizeof(magic))) return false;
+inline bool eligible_records(const byte *data, size_t size, size_t capacity, size_t &total) {
     size_t coded = 0;
     total = 0;
-    data += sizeof(magic);
-    size -= sizeof(magic);
     while (size > record) {
         unsigned raw = word(data), field = word(data + 4), packed = field & ~entropy_flag;
         if (!raw || raw > max_tile || raw > capacity - total || !packed ||
@@ -174,11 +171,17 @@ inline bool eligible(const byte *data, size_t size, size_t capacity, size_t &tot
         data += record + packed;
         size -= record + packed;
     }
-    return size == record && !std::memcmp(data, fg::end, record) &&
+    return size == 0 &&
            total >= (512u << 10) && coded >= total / 4;
 }
 
-class Decoder {
+inline bool eligible(const byte *data, size_t size, size_t capacity, size_t &total) {
+    return size >= sizeof(magic) + record && !std::memcmp(data, magic, sizeof(magic)) &&
+           !std::memcmp(data + size - record, fg::end, record) &&
+           eligible_records(data + sizeof(magic), size - sizeof(magic) - record, capacity, total);
+}
+
+class Decoder : public StreamAccelerator {
     struct Slot {
         static constexpr unsigned records = 1024;
         cudaStream_t stream{};
@@ -218,19 +221,25 @@ class Decoder {
             return cudaSuccess;
         }
 
-        fg_status submit(unsigned packed, unsigned bytes) {
+        fg_status submit(unsigned packed, unsigned bytes, const byte *src = nullptr, byte *dst = nullptr) {
             if (!count) return FG_OK;
             pending = true;
             cudaError_t e;
-            if ((e = cudaMemcpyAsync(input, host, packed, cudaMemcpyHostToDevice, stream)) != cudaSuccess ||
+            if ((e = cudaMemcpyAsync(input, src ? src : host, packed, cudaMemcpyHostToDevice, stream)) != cudaSuccess ||
                 (e = cudaMemcpyAsync(meta, rows, count * sizeof(Span), cudaMemcpyHostToDevice, stream)) != cudaSuccess ||
                 (e = cudaMemsetAsync(error, 0, sizeof(unsigned), stream)) != cudaSuccess) return gpu_status(e);
             restore<<<(count+3)/4, 128, 0, stream>>>(input, meta, count, scratch, output, error);
             if ((e = cudaGetLastError()) != cudaSuccess ||
-                (e = cudaMemcpyAsync(status, error, sizeof(unsigned), cudaMemcpyDeviceToHost, stream)) != cudaSuccess ||
-                (e = cudaMemcpyAsync(restored, output, bytes, cudaMemcpyDeviceToHost, stream)) != cudaSuccess)
+                (e = cudaMemcpyAsync(status, error, sizeof(unsigned), cudaMemcpyDeviceToHost, stream)) != cudaSuccess)
                 return gpu_status(e);
-            return FG_OK;
+            if (dst) {
+                // Never expose incomplete device output on malformed input.
+                if (cudaStreamSynchronize(stream) != cudaSuccess) return FG_GPU_ERROR;
+                if (*status) return FG_BAD_DATA;
+            }
+            e = cudaMemcpyAsync(dst ? dst : restored, output, bytes, cudaMemcpyDeviceToHost, stream);
+            if (dst) count = 0; // finish() still drains the transfer, without a second copy.
+            return gpu_status(e);
         }
 
         fg_status finish(byte *dst) {
@@ -252,40 +261,87 @@ class Decoder {
     int device = -1;
     bool ready = false;
 
-    fg_status run(const byte *p, byte *dst, size_t total) {
+    fg_status run(const byte *p, size_t size, byte *dst, size_t total) {
+        // A single batch cannot overlap transfer with the next batch.
+        // Send the validated records intact, including headers and raw tiles.
+        // Keep staging for streams, larger buffers and unusually small tiles.
+        // For small payloads pinned staging still wins over pageable DMA.
+        if (total <= batch && size <= batch && size >= total / 4) {
+            auto &slot = slots[0];
+            slot.count = 0;
+            unsigned pos = 0, off = 0;
+            while (pos < total && slot.count < Slot::records) {
+                unsigned raw = word(p + off), field = word(p + off + 4);
+                slot.rows[slot.count++] = {off + unsigned(record), field, pos, raw, word(p + off + 8)};
+                pos += raw;
+                off += record + (field & ~entropy_flag);
+            }
+            if (pos == total) return slot.submit(off, pos, p, dst);
+        }
         unsigned next = 0;
         size_t offset = 0;
         while (offset < total) {
             Slot &slot = slots[next++ % 2];
             auto result = slot.finish(dst);
             if (result != FG_OK) return result;
-            unsigned bytes = 0, packed = 0;
-            slot.count = 0;
-            while (offset < total && slot.count < Slot::records) {
-                unsigned raw = word(p), field = word(p + 4), checksum = word(p + 8);
-                if (raw > batch - bytes) break;
-                unsigned n = field & ~entropy_flag;
-                p += record;
-                if (field == raw) {
-                    if (adler32(p, raw) != checksum) return FG_BAD_DATA;
-                    std::memcpy(dst + offset, p, raw);
-                } else {
-                    std::memcpy(slot.host + packed, p, n);
-                    slot.positions[slot.count] = offset;
-                    slot.rows[slot.count++] = {packed, field, bytes, raw, checksum};
-                    packed += n;
-                    bytes += raw;
-                }
-                offset += raw;
-                p += n;
-            }
-            result = slot.submit(packed, bytes);
+            result = enqueue(slot, p, dst, total, offset);
             if (result != FG_OK) return result;
         }
         return FG_OK;
     }
 
+    static fg_status enqueue(Slot &slot, const byte *&p, byte *dst, size_t total, size_t &offset) {
+        unsigned bytes = 0, packed = 0;
+        slot.count = 0;
+        while (offset < total && slot.count < Slot::records) {
+            unsigned raw = word(p), field = word(p + 4), checksum = word(p + 8);
+            if (raw > batch - bytes) break;
+            unsigned n = field & ~entropy_flag;
+            p += record;
+            if (field == raw) {
+                if (adler32(p, raw) != checksum) return FG_BAD_DATA;
+                std::memcpy(dst + offset, p, raw);
+            } else {
+                std::memcpy(slot.host + packed, p, n);
+                slot.positions[slot.count] = offset;
+                slot.rows[slot.count++] = {packed, field, bytes, raw, checksum};
+                packed += n;
+                bytes += raw;
+            }
+            offset += raw;
+            p += n;
+        }
+        return slot.submit(packed, bytes);
+    }
+
 public:
+    bool used = false;
+
+    fg_status submit(unsigned index, const byte *src, size_t size, byte *dst,
+                     size_t raw, bool &accepted) override {
+        size_t total;
+        accepted = false;
+        if (raw > batch || !eligible_records(src, size, raw, total) || total != raw)
+            return FG_OK;
+        // Guard the metadata array even for archives with unusually small tiles.
+        unsigned count = 0;
+        for (auto p = src; p < src + size; p += record + (word(p + 4) & ~entropy_flag))
+            if (++count > Slot::records) return FG_OK;
+        int current;
+        if (!ready || cudaGetDevice(&current) != cudaSuccess || current != device) return FG_GPU_ERROR;
+        accepted = used = true;
+        size_t offset = 0;
+        auto result = enqueue(slots[index], src, dst, raw, offset);
+        if (result == FG_GPU_ERROR || result == FG_NO_MEMORY) ready = false;
+        return result;
+    }
+
+    fg_status finish(unsigned index, byte *dst) override {
+        auto status = slots[index].finish(dst);
+        if (status == FG_GPU_ERROR || status == FG_NO_MEMORY) ready = false;
+        return status;
+    }
+
     Decoder() = default;
     Decoder(const Decoder &) = delete;
     Decoder &operator=(const Decoder &) = delete;
@@ -314,7 +370,7 @@ public:
         int current;
         if (!ready || cudaGetDevice(&current) != cudaSuccess || current != device) return FG_GPU_ERROR;
         used = true;
-        auto result = run(src + sizeof(magic), dst, total);
+        auto result = run(src + sizeof(magic), size - sizeof(magic) - record, dst, total);
         // Drain both streams even on partial submission. Never read stale
         // status/output or retain an application pointer after an error.
         for (auto &slot : slots) {

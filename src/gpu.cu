@@ -51,7 +51,8 @@ struct GpuEncoder {
     fbw::Encoder *hybrid = nullptr;
 #endif
 #ifdef FG_BENCHMARK
-    gpu_metrics *metrics = nullptr;
+    gpu_metrics metrics{};
+    bool measuring = false;
     cudaEvent_t marks[timing_points]{};
 #endif
 
@@ -1500,7 +1501,7 @@ void fg::gpu_free_upload_slab(byte *buffer) {
 
 #ifdef FG_BENCHMARK
 static cudaError_t mark(GpuEncoder &enc, TimingPoint point) {
-    return enc.metrics ? cudaEventRecord(enc.marks[point], enc.stream) : cudaSuccess;
+    return enc.measuring ? cudaEventRecord(enc.marks[point], enc.stream) : cudaSuccess;
 }
 
 static cudaError_t accumulate(GpuEncoder &enc, TimingPoint first, TimingPoint last, double &sum) {
@@ -1510,24 +1511,47 @@ static cudaError_t accumulate(GpuEncoder &enc, TimingPoint first, TimingPoint la
     return result;
 }
 
-fg_status fg::gpu_measure_context(GpuEncoder *enc, gpu_metrics *metrics) {
-    auto err = cudaSetDevice(enc->device);
-    if (err != cudaSuccess) return status(err);
-    if (metrics) {
+fg_status fg::gpu_measure_context(GpuEncoder *enc, gpu_metrics *result) {
+    if (!result) {
+        auto err = cudaSetDevice(enc->device);
+        if (err != cudaSuccess) return status(err);
         for (auto &event : enc->marks)
             if (!event && (err = cudaEventCreate(&event)) != cudaSuccess) return status(err);
+        enc->metrics = {};
+        enc->measuring = true;
+        return FG_OK;
     }
-    enc->metrics = metrics;
+    // Queue intervals can overlap. Their sum is never a host latency.
+    enc->measuring = false;
+    const auto &m = enc->metrics;
+    result->encode_ms += m.encode_ms;
+    result->compact_ms += m.compact_ms;
+    result->upload_ms += m.upload_ms;
+    result->directory_ms += m.directory_ms;
+    result->lz_ms += m.lz_ms;
+    result->entropy_ms += m.entropy_ms;
+    result->download_ms += m.download_ms;
+    result->keys_ms += m.keys_ms;
+    result->sort_ms += m.sort_ms;
+    result->verify_ms += m.verify_ms;
+    result->prep_ms += m.prep_ms;
+    result->price_ms += m.price_ms;
+    result->emit_ms += m.emit_ms;
+    result->batches += m.batches;
+    result->queues += m.batches != 0;
+    result->device_bytes += enc->arena_bytes;
+    if (enc->host) result->pinned_bytes += size_t(enc->tiles) * (tile_size(enc->preset) + record);
     return FG_OK;
 }
 #endif
 
 namespace {
-constexpr unsigned encoding_version(fg_preset preset) {
+constexpr unsigned encoding_version(fg_preset preset, bool replay = false) {
 #ifdef FG_RESIDENT_SHARED_RANS
-    if (preset == FG_HIGH) return striped_rans_version;
+    if (preset == FG_HIGH) return replay ? run_version : striped_rans_version;
 #else
     (void)preset;
+    (void)replay;
 #endif
     return magic[4];
 }
@@ -1560,7 +1584,7 @@ template<bool device_output>
 static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned size,
                                 byte *dst, size_t capacity, unsigned *written,
                                 const byte **borrowed, const DeviceArchiveBatch *device = nullptr,
-                                byte *shared_staging = nullptr) {
+                                byte *shared_staging = nullptr, bool replay = false) {
     auto &enc = *encoder;
     auto err = cudaSetDevice(enc.device);
     if (err != cudaSuccess) return status(err);
@@ -1570,7 +1594,7 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
     if constexpr (device_output) {
         if (!size) {
             advance_device_archive<device_output><<<1, 1, 0, enc.stream>>>(
-                dst, device->written, nullptr, 0, encoding_version(enc.preset),
+                dst, device->written, nullptr, 0, encoding_version(enc.preset, replay),
                 device->first, device->last);
             return status(cudaGetLastError());
         }
@@ -1817,7 +1841,7 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
             input, size, enc.scratch, enc.lengths,
             enc.keys[1], enc.keys[0], enc.split, side_buffer, split_info
 #ifdef FG_RESIDENT_SHARED_RANS
-            , shared.symbols
+            , shared.symbols, replay
 #endif
             );
 #elif defined(FG_FRONTIER_PARSER)
@@ -1918,7 +1942,7 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
     }
     if constexpr (device_output) {
         advance_device_archive<device_output><<<1, 1, 0, enc.stream>>>(dst, device->written,
-            known_total ? nullptr : enc.offsets + count, total, encoding_version(enc.preset),
+            known_total ? nullptr : enc.offsets + count, total, encoding_version(enc.preset, replay),
             device->first, device->last);
         err = cudaGetLastError();
         return err == cudaSuccess ? FG_OK : fail(err);
@@ -1950,8 +1974,8 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
 #endif
     if ((err = cudaStreamSynchronize(enc.stream)) != cudaSuccess) return fail(err);
 #ifdef FG_BENCHMARK
-    if (enc.metrics) {
-        auto &m = *enc.metrics;
+    if (enc.measuring) {
+        auto &m = enc.metrics;
         if ((err = accumulate(enc, directory_begin, compact_begin, m.encode_ms)) != cudaSuccess ||
             (err = accumulate(enc, compact_begin, size_begin, m.compact_ms)) != cudaSuccess ||
             (err = accumulate(enc, upload_begin, directory_begin, m.upload_ms)) != cudaSuccess ||
@@ -1973,10 +1997,7 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
              (err = accumulate(enc, emit_begin, entropy_begin, m.emit_ms)) != cudaSuccess))
             return fail(err);
 #endif
-        const size_t records = enc.tiles * record;
-        const size_t input = enc.tiles * tile;
-        enc.metrics->pinned_bytes = enc.host ? (input + records) : 0;
-        enc.metrics->device_bytes = enc.arena_bytes;
+        ++m.batches;
     }
 #endif
     if (borrowed) {
@@ -1991,9 +2012,9 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
 
 fg_status fg::gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
                            byte *dst, size_t capacity, unsigned *written,
-                           const byte **borrowed, byte *shared_staging) {
+                           const byte **borrowed, byte *shared_staging, bool replay) {
     if (encoder->device_only) return FG_INVALID_ARGUMENT;
-    return compress_batch<false>(encoder, src, size, dst, capacity, written, borrowed, nullptr, shared_staging);
+    return compress_batch<false>(encoder, src, size, dst, capacity, written, borrowed, nullptr, shared_staging, replay);
 }
 
 #if defined(FG_BENCHMARK) || defined(FG_CUDA_DEVICE_API)
@@ -2057,8 +2078,9 @@ fg_status fg::gpu_compress_device(GpuEncoder *const *queues, unsigned count,
         const unsigned bytes = remaining < batch ? static_cast<unsigned>(remaining) : batch;
         const DeviceArchiveBatch device{written, previous, offset == 0, remaining <= batch};
         auto &enc = *queues[index];
+        const bool replay = enc.preset == FG_HIGH && size >= (1u << 20);
         const auto result = compress_batch<true>(&enc, input ? input + offset : nullptr, bytes,
-            archive, capacity, nullptr, nullptr, &device);
+            archive, capacity, nullptr, nullptr, &device, nullptr, replay);
         if (result != FG_OK) return fail(result);
         if (device.last && caller_stream) {
             auto error = cudaEventRecord(enc.archive_ready, enc.stream);

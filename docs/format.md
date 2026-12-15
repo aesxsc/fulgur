@@ -164,6 +164,19 @@ Both record types are independent and can represent up to 256 KiB.
 Verbatim independent records can also represent up to 256 KiB. All
 records retain the ordinary Adler-32 check and the stream terminator.
 
+## Version 64 CUDA High records
+
+Version 64 uses the version 12 layout. In shared rANS records, the first
+literal of **each** nonempty literal run uses model 2, including at offset
+zero. Subsequent literals use the previous byte shifted right by six.
+This lets readers decode literals before resolving earlier matches.
+Group spans still range from 1 to 32. Both decoder APIs support this rule.
+
+CUDA High buffer compression selects version 64 for inputs from 1 MiB
+up to but excluding 16 MiB when at least one shared table is installed.
+Streaming and device encoders continue to write version 12. Older readers
+without version 64 support return `FG_UNSUPPORTED`.
+
 ## Adaptive FULG records in versions 35, 36, 49, and 50
 
 The decoder also accepts experimental adaptive LZ records with up to 64 MiB of linked history. With the repeated-distance flag, versions 35 and 49 allow up to 128 KiB of raw data per record and versions 36 and 50 up to 256 KiB. Other records keep the 16 KiB bound. Bit 25 of the stored length selects the adaptive range coder. Versions 49 and 50 can use bit 26 to encode recent-distance codes before the length and allow two-byte recent matches. When that flag is set, bit 24 enables the one-byte rep0 literal prediction. The encoder still writes FULG version 7 by default.

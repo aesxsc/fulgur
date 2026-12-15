@@ -4,6 +4,7 @@ from collections import defaultdict
 import gzip
 import hashlib
 import json
+from math import isfinite
 from statistics import geometric_mean, mean, median
 from pathlib import Path
 
@@ -91,6 +92,97 @@ def workload_report(data, trials, scopes, device_peaks, *, equal_members=False):
               f"{geometric_mean(decodes):.1f} | — | — | — |")
 
 
+def validate_cpu_v2(result):
+    """Check the selected workload and every repetition before combining reports."""
+    tier = result["corpus"]
+    if tier not in ("real-general-v2-dev", "real-general-v2-holdout"):
+        raise ValueError("Unknown edition 2 corpus")
+    manifest = Path(__file__).with_name(tier + "-manifest.json").read_bytes()
+    if hashlib.sha256(manifest).hexdigest() != result["manifest_sha256"]:
+        raise ValueError("CPU corpus manifest changed")
+    frontier = "schema" in result
+    workload = result.get("workload")
+    derived = workload in ("small-block", "small-file")
+    names = {row["file"] for row in result["files"]}
+    if not derived:
+        selected = json.loads(manifest)
+        if frontier:
+            selected = [row for row in selected if row["name"] in names]
+        elif workload:
+            selected = [row for row in selected if workload in row["workloads"]]
+        members = {row["name"]: (row["bytes"], row["category"]) for row in selected}
+        if members.keys() != names:
+            raise ValueError("Incomplete CPU workload selection")
+        if frontier or workload:
+            digest = hashlib.sha256(json.dumps(selected, sort_keys=True).encode()).hexdigest()
+            if digest != result["workload_sha256"]:
+                raise ValueError("CPU workload digest mismatch")
+    else:
+        # Derived blocks and tar members have their own names and sizes.
+        members = {row["file"]: (row["input"], row["category"]) for row in result["files"]}
+        if tier == "real-general-v2-dev":
+            from real_workloads import check_selection
+            check_selection(workload, [size for size, _ in members.values()], result["workload_sha256"])
+    expected = {(codec, name) for codec in result["configurations"] for name in names}
+    groups = defaultdict(dict)
+    for trial in result["trials"]:
+        key = trial["codec"], trial["file"]
+        repeat = trial["repeat"]
+        if (key not in expected or repeat in groups[key] or
+                trial.get("verified", not frontier) is not True or
+                any(not isfinite(trial[k]) or trial[k] <= 0
+                    for k in ("output", "compress_s", "decompress_s"))):
+            raise ValueError(f"Invalid or duplicate CPU trial for {key}")
+        groups[key][repeat] = trial
+    repeats = set(range(result["repeats"]))
+    if not expected or not repeats or groups.keys() != expected or len(result["files"]) != len(expected):
+        raise ValueError("Incomplete CPU results")
+    for row in result["files"]:
+        key = row["codec"], row["file"]
+        if key not in expected or groups[key].keys() != repeats:
+            raise ValueError(f"Missing CPU repetitions or duplicate summary for {key}")
+        expected.remove(key)
+        samples = groups[key].values()
+        if (row["input"] <= 0 or members[row["file"]] != (row["input"], row["category"]) or
+                any((t["input"], t["category"]) != members[row["file"]] for t in samples if not frontier) or
+                any(t["output"] != row["output"] for t in samples) or
+                len({t.get("archive_sha256") for t in samples}) != 1 or
+                any(row[k] != median(t[k] for t in samples) for k in ("compress_s", "decompress_s"))):
+            raise ValueError(f"Inconsistent CPU summary for {key}")
+
+
+def gpu_results(result, workload=None):
+    """Recompute rates from the raw trials, including unpaired cached screens."""
+    from gpu_compare import balanced_summary, summarize, validate_trials
+
+    manifest = Path(__file__).with_name("real-general-v2-dev-manifest.json")
+    if (result["corpus"] != "real-general-v2-dev" or
+            hashlib.sha256(manifest.read_bytes()).hexdigest() != result["manifest_sha256"]):
+        raise ValueError("Unknown GPU development manifest")
+    validate_trials(result, result["corpus"])
+    members = {item["name"]: item for item in load(manifest)}
+    for item in result["inputs"]:
+        original = members.get(item["name"])
+        if not original or any(original[k] != item[k] for k in ("bytes", "category")):
+            raise ValueError(f"GPU input differs from manifest: {item['name']}")
+    inputs = result["inputs"]
+    if workload:
+        names = {name for name, item in members.items() if workload in item["workloads"]}
+        inputs = [item for item in inputs if item["name"] in names]
+        if not names or len(inputs) != len(names):
+            raise ValueError("Incomplete GPU workload selection")
+    args = inputs, result["trials"], result["codecs"], result["repeats"]
+    totals = summarize(*args)["overall"]
+    balanced = balanced_summary(*args)
+    yield f"All ({len(inputs)} files)", {
+        codec: dict(share=row["archive_fraction"], encode_MB_s=row["encode_mb_s"]["median"],
+                    decode_MB_s=row["decode_mb_s"]["median"]) for codec, row in totals.items()}
+    yield "Equal categories", balanced["overall"]
+    yield from sorted(balanced["categories"].items())
+    for name, rates in balanced["files"].items():
+        yield f"`{name}`", rates
+
+
 def paired_restore(result):
     """Summarize restore_pair.py trials without reading the original inputs."""
     manifest = Path(__file__).with_name("real-general-v2-dev-manifest.json")
@@ -139,6 +231,24 @@ def main():
                         help="manifest-matched Nsight allocation diagnostics (repeat for separate runs)")
     args = parser.parse_args()
     cpu_file = load(args.cpu)
+    if cpu_file.get("boundary") == "warm-host-to-host":
+        if args.fulgur or args.extra or args.device_memory:
+            parser.error("use gpu_merge.py to combine GPU results before reporting")
+        try:
+            rows = list(gpu_results(cpu_file, args.workload))
+        except ValueError as error:
+            parser.error(str(error))
+        print("Warm host buffers. Fulgur restores on CPU, nvCOMP on GPU. "
+              "All uses byte totals. Categories weight members equally with geometric mean rates.")
+        if cpu_file.get("comparison") == "unpaired-cached-screen":
+            print("Unpaired screen with cached nvCOMP measurements.")
+        print("\n| Scope | Configuration | Stored / input | Encode MB/s | Decode MB/s |")
+        print("|---|---|---:|---:|---:|")
+        for scope, rates in rows:
+            for codec, row in rates.items():
+                print(f"| {scope} | {codec} | {row['share']:.3%} | "
+                      f"{row['encode_MB_s']:.1f} | {row['decode_MB_s']:.1f} |")
+        return
     if "warmups_per_arm" in cpu_file:
         if args.fulgur or args.extra or args.workload or args.device_memory:
             parser.error("paired restoration takes a single result file")
@@ -157,6 +267,13 @@ def main():
     data, trials = defaultdict(dict), defaultdict(list)
     configurations = {}
     for result in (cpu_file, *map(load, args.extra), *separate_gpu):
+        if cpu_file.get("corpus", "").startswith("real-general-v2-"):
+            if result.get("corpus") != cpu_file["corpus"]:
+                parser.error("CPU corpus mismatch")
+            try:
+                validate_cpu_v2(result)
+            except (KeyError, ValueError, TypeError) as error:
+                parser.error(f"Invalid CPU report: {error}")
         if result.get("encode_boundary", "file-to-file") != encode_boundary:
             raise SystemExit("Cannot compare encoder timings from different measurement boundaries")
         if result.get("decode_boundary", "file-to-file") != decode_boundary:
@@ -192,13 +309,18 @@ def main():
         if set(rows) != set(files):
             raise SystemExit(f"mismatched corpus for {codec}")
     equal_members = cpu_file.get("corpus", "").startswith("real-general-v2-")
-    families = [("zstd3-auto", "zstd3-t32"), ("lzma2-on", "lzma2-32"),
-                ("lz4-1-auto",), ("lz4-9-auto",)]
-    primary = [max(variants, key=lambda c: measure(data[c].values())[1])
-               for variants in families if all(codec in data for codec in variants)]
-    if not primary and not equal_members:
-        raise SystemExit("No complete primary baseline family in the result files")
-    baselines = {codec for variants in families for codec in variants}
+    if equal_members:
+        # Each point in a frontier sweep can be selected independently.
+        primary = sorted(c for c in data if c.startswith(("zstd", "lz4-", "lzma2-", "xz")))
+        baselines = set(primary)
+    else:
+        families = [("zstd3-auto", "zstd3-t32"), ("lzma2-on", "lzma2-32"),
+                    ("lz4-1-auto",), ("lz4-9-auto",)]
+        primary = [max(variants, key=lambda c: measure(data[c].values())[1])
+                   for variants in families if all(codec in data for codec in variants)]
+        if not primary:
+            raise SystemExit("No complete primary baseline family in the result files")
+        baselines = {codec for variants in families for codec in variants}
     presets = sorted(data.keys() - baselines)
     if not presets and not equal_members:
         raise SystemExit("No candidate codecs in the result files")
@@ -212,7 +334,7 @@ def main():
         print(f"| {codec} | {size:,} | {speed:.1f} | {decode:.1f} |")
 
     memory_rows = [row for rows in trials.values() for row in rows
-                   if "compress_peak_working_set" in row]
+                   if row["file"] in files and "compress_peak_working_set" in row]
     if memory_rows:
         print("\n| Configuration | Peak encode working set MiB | Peak decode working set MiB |")
         print("|---|---:|---:|")

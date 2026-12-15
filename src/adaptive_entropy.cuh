@@ -761,7 +761,12 @@ __global__ void decide_batch_route_final(unsigned size, BatchProbeStats *stats,
     const bool rich_lz = (nonlocal_m12_bytes >= max(8192.0f, 0.012f * float(size)) ||
                           any_m12_bytes >= 0.035f * float(size) || m8_rate >= 0.045f) &&
                          (dense_bytes > fast_advantage_bytes);
-    const bool use_ranked = pure_long_copy || rich_lz;
+    // Stride entropy savings and match savings overlap. When both
+    // local repeats and distant anchors are dense, comparing their
+    // byte estimates one-for-one can suppress long matches entirely.
+    const bool mixed_copies = nonlocal_m12_bytes >= 0.03125f * float(size) &&
+                              m8_rate >= 0.0625f && dense_bytes > 0.75f * fast_advantage_bytes;
+    const bool use_ranked = pure_long_copy || rich_lz || mixed_copies;
 
     unsigned decision;
     if (use_ranked) {

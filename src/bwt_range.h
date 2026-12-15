@@ -180,17 +180,28 @@ BWT_BOTH unsigned fixed(Coder &coder, unsigned value, unsigned bits) {
     return result;
 }
 
+BWT_BOTH inline unsigned exponent_probability(unsigned local, unsigned prior, unsigned trend) {
+    const unsigned mixed = (2u * local + prior + trend + 2u) / 4;
+    return mixed < 32 ? 32 : mixed > 4064 ? 4064 : mixed;
+}
+
+BWT_BOTH inline void train_exponent(std::uint16_t &local, std::uint16_t &prior,
+                                   std::uint16_t &trend, unsigned digit) {
+    train(local, digit, 4);
+    train(prior, digit, 5);
+    train(trend, digit, 5);
+}
+
 // Truncated gamma code. A learned linear mixer combines three experts for
 // every exponent bit: the per-byte counts, the shared prior keyed on the
 // byte's own previous magnitude bucket, and a tile-wide trend prior keyed on
 // the previous value's magnitude bucket. The mantissa probabilities remain
 // shared by the top three bits of the byte.
 template <bool Learned = true, typename Coder>
-BWT_BOTH unsigned integer(Coder &coder, unsigned value, unsigned limit, std::uint16_t *local,
+BWT_BOTH unsigned integer_body(Coder &coder, unsigned value, unsigned limit, std::uint16_t *local,
                           std::uint16_t *prior, std::uint16_t *trend, std::uint16_t *tail,
                           Byte &history, Byte &trend_state, std::int32_t (*mix)[3],
-                          std::uint16_t *chain) {
-    unsigned exp = 0;
+                          std::uint16_t *chain, unsigned exp) {
     while (2u << exp <= limit) {
         unsigned digit;
         if constexpr (Learned) {
@@ -229,13 +240,10 @@ BWT_BOTH unsigned integer(Coder &coder, unsigned value, unsigned limit, std::uin
                 w[i] = updated;
             }
         } else {
-            const unsigned mixed = (2u * local[exp] + prior[exp] + trend[exp] + 2u) / 4;
-            const unsigned probability = mixed < 32 ? 32 : mixed > 4064 ? 4064 : mixed;
+            const unsigned probability = exponent_probability(local[exp], prior[exp], trend[exp]);
             digit = transfer(coder, (2u << exp) <= value, probability);
         }
-        train(local[exp], digit, 4);
-        train(prior[exp], digit, 5);
-        train(trend[exp], digit, 5);
+        train_exponent(local[exp], prior[exp], trend[exp], digit);
         if (!digit) break;
         ++exp;
     }
@@ -256,6 +264,29 @@ BWT_BOTH unsigned integer(Coder &coder, unsigned value, unsigned limit, std::uin
         } else context = 1;
     }
     return result;
+}
+
+template <bool Learned = true, typename Coder>
+BWT_BOTH inline unsigned integer(Coder &coder, unsigned value, unsigned limit, std::uint16_t *local,
+                                 std::uint16_t *prior, std::uint16_t *trend, std::uint16_t *tail,
+                                 Byte &history, Byte &trend_state, std::int32_t (*mix)[3],
+                                 std::uint16_t *chain) {
+    if constexpr (!Learned && std::is_same_v<Coder, RangeReader>) {
+        // Keep the common unit-length run on the caller's hot path.
+        unsigned digit = 0;
+        if (limit >= 2) {
+            digit = coder.bit(exponent_probability(local[0], prior[0], trend[0]));
+            train_exponent(local[0], prior[0], trend[0], digit);
+        }
+        if (!digit) {
+            history = trend_state = 0;
+            return 1;
+        }
+        return integer_body<false>(coder, value, limit, local, prior, trend, tail,
+                                   history, trend_state, mix, chain, 1);
+    }
+    return integer_body<Learned>(coder, value, limit, local, prior, trend, tail,
+                                 history, trend_state, mix, chain, 0);
 }
 
 // Reverse MTF records how far the head should move back after each run.
