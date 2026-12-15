@@ -2558,7 +2558,7 @@ __global__ void pack_fast_parallel(const byte *input, unsigned size, unsigned nu
     if (sb_desc.payload_kind == 3u) {
         const SppeSBInfo si = sppe_info[sb];
         const unsigned G = 1u << si.stream_log;
-        const unsigned hdr_total = si.header_bytes + (si.coded_cols ? G * 4u : 0u);
+        const unsigned hdr_total = si.header_bytes + G * 2u;
         if (local_tile == 0u) {
             if (tid == 0u) {
                 put32(dst, sb_raw);
@@ -2567,38 +2567,49 @@ __global__ void pack_fast_parallel(const byte *input, unsigned size, unsigned nu
             }
             copy_bytes_fast(dst + record, entropy + sb_start_off, hdr_total, tid, blockDim.x);
         }
-        const byte *const sb_stage = sppe_stage + sppe::sb_stage_base_off(sb);
+        const byte *const sb_plain = sppe_stage + size_t(sb) * superblock_size;
         if (si.raw_sec_bytes) {
             const unsigned r_beg = (local_tile * si.raw_sec_bytes) / nt;
             const unsigned r_end = ((local_tile + 1u) * si.raw_sec_bytes) / nt;
             if (r_end > r_beg) {
                 copy_bytes_fast(dst + record + hdr_total + r_beg,
-                                sb_stage + r_beg, r_end - r_beg, tid, blockDim.x);
+                                sb_plain + r_beg, r_end - r_beg, tid, blockDim.x);
             }
         }
-        if (si.coded_cols) {
-            const bool split = sppe::split_coded_runs(sb_raw, G, si.coded_cols);
-            const size_t raw_aligned = (size_t(si.raw_sec_bytes) + 15u) & ~size_t(15u);
-            const size_t cstride = sppe::chunk_coded_stride(sb_raw, split ? 2u * G : G);
-            for (unsigned g = local_tile % G; g < G; g += nt) {
-                const unsigned run = split ? 2u * g : g;
-                const unsigned run_idx = sb * sppe_max_runs + run;
-                const unsigned first_bits = sppe_run_bits[run_idx];
-                const unsigned second_bits = split ? sppe_run_bits[run_idx + 1u] : 0u;
-                const unsigned bytes = (first_bits + second_bits + 7u) >> 3;
-                const unsigned slice = local_tile / G;
-                const unsigned slices = nt >= G ? (nt - 1u - g) / G + 1u : 1u;
-                const unsigned begin = (slice * bytes) / slices;
-                const unsigned end = ((slice + 1u) * bytes) / slices;
-                if (begin == end) continue;
-                const unsigned g_off = sppe_stream_dst_off[sb * sppe_max_streams + g];
+        const unsigned prefix = si.transform ? si.period : 0u;
+        const unsigned rows = (sb_raw - prefix) / si.period;
+        const unsigned total_coded = rows * si.coded_cols;
+        const unsigned blocks32 = total_coded >> 5;
+        const unsigned gbase = sb * par_max_groups;
+        if (nt >= G) {
+            const unsigned g = local_tile % G;
+            const unsigned slice = local_tile / G;
+            const unsigned slices = (nt - 1u - g) / G + 1u;
+            const unsigned gidx = gbase + g;
+            const unsigned g_off = group_dst_off[gidx];
+            const unsigned g_bytes = group_words[gidx] * 2u;
+            const unsigned g_last = (g + 1u == G) ? total_coded : ((g + 1u) * blocks32 / G) * 32u;
+            const byte *const g_src = stage_base + group_stage_end_off(sb, sb_start_off, g, g_last) - g_bytes;
+            byte *const g_dst = dst + record + g_off;
+            if (slice == 0u && tid < 32u) {
+                put32(g_dst + tid * 4u, group_states[gidx * 32u + tid]);
+            }
+            const unsigned s_begin = (slice * g_bytes) / slices;
+            const unsigned s_end = ((slice + 1u) * g_bytes) / slices;
+            if (s_end > s_begin) {
+                copy_bytes_fast(g_dst + 128u + s_begin, g_src + s_begin, s_end - s_begin,
+                                tid, blockDim.x);
+            }
+        } else {
+            for (unsigned g = local_tile; g < G; g += nt) {
+                const unsigned gidx = gbase + g;
+                const unsigned g_off = group_dst_off[gidx];
+                const unsigned g_bytes = group_words[gidx] * 2u;
+                const unsigned g_last = (g + 1u == G) ? total_coded : ((g + 1u) * blocks32 / G) * 32u;
+                const byte *const g_src = stage_base + group_stage_end_off(sb, sb_start_off, g, g_last) - g_bytes;
                 byte *const g_dst = dst + record + g_off;
-                const byte *const g_src = sb_stage + raw_aligned + size_t(run) * cstride;
-                if (second_bits)
-                    pack_sppe_runs(g_dst, g_src, g_src + cstride, first_bits, second_bits,
-                                   begin, end, tid, blockDim.x);
-                else
-                    copy_bytes_fast(g_dst + begin, g_src + begin, end - begin, tid, blockDim.x);
+                if (tid < 32u) put32(g_dst + tid * 4u, group_states[gidx * 32u + tid]);
+                if (g_bytes) copy_bytes_fast(g_dst + 128u, g_src, g_bytes, tid, blockDim.x);
             }
         }
         return;

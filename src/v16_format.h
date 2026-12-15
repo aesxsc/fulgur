@@ -9,9 +9,20 @@ namespace fg::v16 {
 #define FG_HD inline
 #endif
 
-// Wire-format constants (frozen for FULG v16; never change with encoder tuning).
+// Wire-format constants (frozen for FULG v16; v17 extends v16 with WPPE and optional 64K BCJ).
 constexpr unsigned version = 16u;
+constexpr unsigned version_v17 = 17u;
 constexpr byte magic_v16[] = {'F', 'U', 'L', 'G', version, 0, 0, 0};
+constexpr byte magic_v17[] = {'F', 'U', 'L', 'G', version_v17, 0, 0, 0};
+
+FG_HD bool is_v16_like(unsigned v) { return v == version || v == version_v17; }
+FG_HD bool is_v17(unsigned v) { return v == version_v17; }
+
+// FULG v17 extension flags:
+constexpr unsigned sb_flag_bcj_x86 = 1u;     // bit 0 of v16 SB header reserved byte p[15]
+constexpr unsigned wppe_flag = 1u << 7;      // bit 7 of direct_rans mode byte
+constexpr unsigned wppe_max_period = 64u;
+constexpr unsigned wppe_max_models = 4u;
 
 constexpr unsigned wire_tile_bytes = 16384u;
 constexpr unsigned sb_tiles = 16u;

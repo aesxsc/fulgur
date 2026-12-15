@@ -1,5 +1,6 @@
 """Exercise the CUDA CLI's auto routing and explicit overrides."""
 
+import argparse
 import os
 from pathlib import Path
 import subprocess
@@ -7,7 +8,15 @@ import sys
 import tempfile
 
 
-EXE = Path(sys.argv[1]).resolve()
+if not __debug__:
+    sys.exit("Backend validation requires Python assertions. Disable -O and PYTHONOPTIMIZE.")
+
+parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+parser.add_argument("exe", type=Path)
+parser.add_argument("device_api", nargs="?", choices=("0", "1"), default="1")
+parser.add_argument("--require-gpu", action="store_true")
+args = parser.parse_args()
+EXE = args.exe.resolve()
 
 
 def call(*args, data=None, check=True, env=None):
@@ -57,6 +66,8 @@ with tempfile.TemporaryDirectory() as directory:
 
     expected = source.read_bytes()
     forced = call("-v", "--backend", "cuda", "-l", "high", "-c", source, check=False)
+    if args.require_gpu and forced.returncode:
+        sys.exit(f"Required CUDA compression failed: {forced.stderr.decode(errors='replace').strip()}")
     if forced.returncode == 0:
         check_stream(forced, b"cuda", expected)
         check_stream(call("-v", "-l", "high", "-c", "-", data=expected), b"cuda", expected)
@@ -89,7 +100,7 @@ with tempfile.TemporaryDirectory() as directory:
         gpu_out = root / "gpu-decode-out.bin"
         gpu_src.write_bytes(gpu_sample)
         call("--backend", "cuda", "-l", "high", "-o", gpu_fg, gpu_src)
-        if sys.argv[2:] == ["0"]:
+        if args.device_api == "0":
             result = call("-d", "--backend", "cuda", "-c", gpu_fg, check=False)
             assert result.returncode == 2 and b"no CUDA decoder" in result.stderr
             assert call("-d", "-c", gpu_fg).stdout == gpu_sample

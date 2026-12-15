@@ -12,13 +12,21 @@ The installed Linux reference is `man fulgur`.
 
 ```text
 fulgur -l high report.bin
+fulgur --info report.bin.fg
 fulgur --test report.bin.fg
 fulgur -d -o report.restored report.bin.fg
 cmp report.bin report.restored
 ```
 
-Compression leaves source files in place. Pass multiple files to compress each
-to its own `.fg` file in one process.
+Compression leaves source files in place (`-k`/`--keep`, the default). Pass
+`--rm` to remove regular source files only after the destination has been
+flushed, verified, and atomically published. Pass `-r`/`--recursive` to
+compress, inspect, test, or restore regular files inside directory trees
+individually instead of bundling them into a `.tar.fg` archive. Pass multiple
+files to process each in one invocation. Use `--info` to inspect archive
+metadata without decompressing, and `--json` for machine-readable output across
+`--info`, `--list`, `--test`, compression, decompression, archiving, and
+extraction.
 Replacing an existing output file requires `--force`.
 Files named as inputs in the same batch are protected even with `--force`.
 On POSIX filesystems that support permission bits, named output files
@@ -46,20 +54,29 @@ bytes per second divided by one million.
 
 ```text
 fulgur -a -o project.tar.fg project
-fulgur --list project.tar.fg
+fulgur --list -v project.tar.fg
 fulgur --test project.tar.fg
 fulgur -x -o restored project.tar.fg
+fulgur -x --include '**/*.c' --strip-components 1 -o subset project.tar.fg
+fulgur -x -O --include 'README.md' project.tar.fg > README.md
 ```
 
-Use `-a` with `-o` to bundle multiple paths
-in one archive. Directory extraction requires a new destination and keeps the
-archived names. In the example, the original files appear under
-`restored/project`.
+Use `-a` with `-o` to bundle multiple paths in one archive. Filter members on
+creation, listing, or extraction with repeatable `--include GLOB` and
+`--exclude GLOB` patterns (`*`, `?`, `**`). Use `--strip-components N` to drop
+leading directory prefixes during extraction or listing, and `-O`/`--to-stdout`
+to stream selected regular members directly to standard output. Directory
+extraction requires a new destination and keeps the archived names. In the
+example, the original files appear under `restored/project`.
 
 ## Archive contents and metadata
 
-Directory archives accept regular files and directories. Symbolic links and
-special files cause compression to fail.
+Directory archives accept regular files and directories by default; symbolic
+links and special files cause compression and extraction to fail. Pass
+`--symlinks` to store and restore safe relative intra-archive symbolic links
+(absolute or root-escaping targets and symlink traversals are always rejected),
+or `-L`/`--dereference` during archive creation to follow symbolic links with
+directory cycle detection.
 Hard-linked files are archived as independent copies, and sparse files are
 read as ordinary byte streams.
 Archives omit ownership, ACLs and extended attributes. Restore preserves

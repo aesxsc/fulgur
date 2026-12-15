@@ -191,13 +191,17 @@ void cuda_check(cudaError_t status) {
 }
 struct Resident {
     fg_cuda_encoder *encoder = nullptr;
+    fg_cuda_decoder *decoder = nullptr;
+    fg_cuda_decode_result *result = nullptr;
     void *input = nullptr, *output = nullptr;
     size_t *length = nullptr;
     cudaStream_t stream = nullptr;
     cudaEvent_t start = nullptr, finish = nullptr;
     ~Resident() {
         if (stream) cudaStreamSynchronize(stream);
+        fg_cuda_decoder_destroy(decoder);
         fg_cuda_encoder_destroy(encoder);
+        if (result) cudaFree(result);
         if (start) cudaEventDestroy(start);
         if (finish) cudaEventDestroy(finish);
         if (stream) cudaStreamDestroy(stream);
@@ -212,7 +216,8 @@ struct Resident {
         cuda_check(cudaMalloc(&input, size));
         cuda_check(cudaMalloc(&output, capacity));
         cuda_check(cudaMalloc(reinterpret_cast<void **>(&length), sizeof(size_t)));
-        gpu.buffers = size + capacity + sizeof(size_t);
+        cuda_check(cudaMalloc(reinterpret_cast<void **>(&result), sizeof(*result)));
+        gpu.buffers = size + capacity + sizeof(*length) + sizeof(*result);
     }
     size_t compress(const Bytes &data, Bytes &archive, double &elapsed, double &event) {
         cuda_check(cudaMemcpy(input, data.data(), data.size(), cudaMemcpyHostToDevice));
@@ -232,17 +237,41 @@ struct Resident {
         cuda_check(cudaMemcpy(archive.data(), output, bytes, cudaMemcpyDeviceToHost));
         return bytes;
     }
+    double restore(size_t bytes, Bytes &restored, double &event) {
+        // Reuse the upload allocation, clearing the reference and stale status
+        // before timing so a missing write cannot pass as a successful decode.
+        cuda_check(cudaMemsetAsync(input, 0, restored.size(), stream));
+        cuda_check(cudaMemsetAsync(result, 0xff, sizeof(*result), stream));
+        cuda_check(cudaStreamSynchronize(stream));
+        auto t = Clock::now();
+        cuda_check(cudaEventRecord(start, stream));
+        check(fg_cuda_decompress(decoder, output, bytes, input, restored.size(), result, stream));
+        cuda_check(cudaEventRecord(finish, stream));
+        cuda_check(cudaStreamSynchronize(stream));
+        const double elapsed = since(t);
+        float ms;
+        cuda_check(cudaEventElapsedTime(&ms, start, finish));
+        event = ms / 1000.;
+        fg_cuda_decode_result decoded{};
+        cuda_check(cudaMemcpy(&decoded, result, sizeof(decoded), cudaMemcpyDeviceToHost));
+        if (decoded.status < FG_OK || decoded.status > FG_IO_ERROR)
+            throw std::runtime_error("invalid CUDA restore status");
+        check(static_cast<fg_status>(decoded.status));
+        if (decoded.written != restored.size()) throw std::runtime_error("invalid CUDA restore length");
+        cuda_check(cudaMemcpy(restored.data(), input, restored.size(), cudaMemcpyDeviceToHost));
+        return elapsed;
+    }
 };
 #endif
 
 struct Sample {
     size_t bytes = 0;
-    double encode = 0, decode = 0, event = 0;
+    double encode = 0, decode = 0, event = 0, device_decode = 0, decode_event = 0;
 };
 using Pass = std::array<Sample, 3>;
 struct Result {
     Job job;
-    double creation = 0;
+    double creation = 0, decoder_creation = 0;
     Pass warmup{};
     std::vector<Pass> samples;
 };
@@ -317,6 +346,15 @@ struct Runner {
         if (written != input.size() || std::memcmp(input.data(), restored.data(), input.size()))
             throw std::runtime_error("restored bytes do not match");
         if (!(s.encode > 0 && s.decode > 0)) throw std::runtime_error("timer resolution too low");
+#ifdef FG_CUDA_DEVICE_API
+        if (path == Device) {
+            poll(stop);
+            s.device_decode = resident.restore(s.bytes, restored, s.decode_event);
+            if (!(s.device_decode > 0)) throw std::runtime_error("timer resolution too low");
+            if (std::memcmp(input.data(), restored.data(), input.size()))
+                throw std::runtime_error("CUDA restored bytes do not match");
+        }
+#endif
         return s;
     }
 };
@@ -404,6 +442,13 @@ void execute(Report &r, const std::atomic<int> &stop, Time start) {
             Runner runner{stop, std::move(archive), std::move(restored)};
             Result result{job};
             result.creation = runner.open(job, r.gpu);
+#ifdef FG_CUDA_DEVICE_API
+            if (job.path == Device) {
+                const auto t = Clock::now();
+                check(fg_cuda_decoder_create(&runner.resident.decoder));
+                result.decoder_creation = since(t);
+            }
+#endif
             auto pass = [&] {
                 Pass p;
                 for (size_t k = 0; k < p.size(); ++k)
@@ -448,6 +493,8 @@ void execute(Report &r, const std::atomic<int> &stop, Time start) {
 struct Totals {
     uint64_t raw = 0, stored = 0;
     double enc = 0, dec = 0, enc_mad = 0, dec_mad = 0;
+    double gpu_dec = 0, gpu_mad = 0;
+    double gpu_decode() const { return raw / gpu_dec / 1e6; }
     double encode() const { return raw / enc / 1e6; }
     double decode() const { return raw / dec / 1e6; }
 };
@@ -464,23 +511,27 @@ double relative_mad(std::vector<double> &values) {
 
 Totals totals(const Report &r, const Result &row, int workload = -1) {
     Totals t;
-    std::vector<double> enc, dec;
+    std::vector<double> enc, dec, gpu;
     for (auto &pass : row.samples) {
-        double a = 0, b = 0;
+        double a = 0, b = 0, c = 0;
         for (int i = 0; i < int(pass.size()); ++i) {
             if (workload >= 0 && i != workload) continue;
             t.raw += r.corpus[i].data.size();
             t.stored += pass[i].bytes;
             a += pass[i].encode;
             b += pass[i].decode;
+            c += pass[i].device_decode;
         }
         enc.push_back(a);
         dec.push_back(b);
+        if (c) gpu.push_back(c);
+        t.gpu_dec += c;
         t.enc += a;
         t.dec += b;
     }
     t.enc_mad = relative_mad(enc);
     t.dec_mad = relative_mad(dec);
+    if (!gpu.empty()) t.gpu_mad = relative_mad(gpu);
     return t;
 }
 
@@ -592,6 +643,9 @@ void json(const Report &r) {
             if (&v != &p.front()) out << ',';
             out << "{\"stored_bytes\":" << v.bytes << ",\"encode_s\":" << v.encode
                 << ",\"decode_s\":" << v.decode;
+            if (v.device_decode)
+                out << ",\"device_decode_s\":" << v.device_decode
+                    << ",\"device_decode_event_s\":" << v.decode_event;
             if (v.event) out << ",\"cuda_event_s\":" << v.event;
             out << ",\"verified\":true}";
         }
@@ -608,7 +662,11 @@ void json(const Report &r) {
             << ",\"stored_bytes\":" << t.stored << ",\"ratio\":" << double(t.raw) / t.stored
             << ",\"stored_pct\":" << 100. * t.stored / t.raw << ",\"encode_mb_s\":" << t.encode()
             << ",\"decode_mb_s\":" << t.decode();
-        if (j.path == Device) out << ",\"queues\":2";
+        if (j.path == Device) {
+            out << ",\"queues\":2,\"device_decoder_create_s\":" << row.decoder_creation
+                << ",\"device_decode_mb_s\":" << t.gpu_decode();
+            if (row.samples.size() >= 3) out << ",\"device_decode_mad_pct\":" << t.gpu_mad;
+        }
         if (row.samples.size() >= 3)
             out << ",\"encode_mad_pct\":" << t.enc_mad << ",\"decode_mad_pct\":" << t.dec_mad;
         if (auto x = speedup(r, row, t)) out << ",\"encode_vs_cpu\":" << x;
@@ -684,13 +742,23 @@ void present(const Report &r) {
             else std::printf("  low count");
             if (auto x = speedup(r, row, t)) std::printf("  %6.2fx", x);
             std::puts("");
+            if (j.path == Device) {
+                std::printf("  GPU decode   %.0f MB/s", t.gpu_decode());
+                if (row.samples.size() >= 3) std::printf("   MAD %.1f%%", t.gpu_mad);
+                std::puts("");
+                if (r.opt.verbose)
+                    std::printf("  decoder create %.3f ms   first GPU decode %.2f ms\n",
+                                row.decoder_creation * 1000, row.warmup[0].device_decode * 1000);
+            }
             if (r.opt.verbose) {
                 std::printf("  create %.3f ms   first encode %.2f ms   decode %.2f ms\n",
                             row.creation * 1000, row.warmup[0].encode * 1000, row.warmup[0].decode * 1000);
                 for (int k = 0; k < 3; ++k) {
                     auto a = totals(r, row, k);
-                    std::printf("  %-8s %zu -> %zu bytes   %.0f / %.0f MB/s\n", r.corpus[k].name,
+                    std::printf("  %-8s %zu -> %zu bytes   %.0f / %.0f MB/s", r.corpus[k].name,
                                 r.corpus[k].data.size(), row.samples[0][k].bytes, a.encode(), a.decode());
+                    if (j.path == Device) std::printf("   GPU decode %.0f MB/s", a.gpu_decode());
+                    std::puts("");
                 }
             }
         }

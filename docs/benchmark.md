@@ -28,7 +28,8 @@ Stored is the inverse expressed as a percentage. N counts measured passes.
 MAD is median absolute deviation of whole-pass times as a percentage of
 the median, reported from three passes onward. Treat low counts as
 preliminary. CUDA speedup divides encoding rates for the same preset and
-host path. All decoding uses the portable CPU decoder.
+host path. The Decode column always measures portable CPU restoration.
+Device rows also report GPU decode separately in builds after beta.3.
 
 - **buffer** measures synchronous memory calls including CUDA transfers.
 - **checked** uses pipelined checked streams and bounded memory callbacks.
@@ -37,7 +38,10 @@ host path. All decoding uses the portable CPU decoder.
 - **device** uses two CUDA queues. Wall time includes submission and stream
   completion, excluding input upload and verification downloads. The CUDA
   API supports Fast, Balanced and High. Buffer and device archives use the
-  ordinary framing without the stream checksum.
+  ordinary framing without the stream checksum. The GPU decoder reads the
+  same resident archive and writes into the cleared upload buffer. Its timer
+  includes submission and stream completion. Both decoders must reproduce
+  the full input independently, including on warm-up.
 
 Each row times encoder creation separately. The first pass warms the encoder
 and estimates the time for further passes, including verification. First
@@ -48,7 +52,7 @@ timers. A failed operation aborts the report. Use `-v` for all first-use
 times, per-input rates and first measured archive lengths.
 
 Peak RSS covers the process. Device buffers count only explicit input,
-archive and length allocations. Free VRAM drop samples device-wide usage
+archive, length and decode result allocations. Free VRAM drop samples device-wide usage
 after rows relative to initialization, including other applications.
 Neither is the encoder's peak allocation.
 
@@ -77,6 +81,11 @@ integer encoding. `workloads` gives the order, seeds, lengths and FNV-1a
 64-bit fingerprints. Each row has one `warmup` and an array of `samples`.
 Each pass is an array in workload order with stored bytes, encode and
 decode seconds, verification and optional CUDA event seconds. Row byte
-totals exclude warm-up. `skipped` lists omissions. `elapsed_s` includes
+totals exclude warm-up. Device rows add `device_decoder_create_s`,
+`device_decode_mb_s` and, from three passes, `device_decode_mad_pct`.
+Their samples include `device_decode_s` (wall time) and
+`device_decode_event_s` (CUDA events). The original `decode_s` remains
+CPU time and `cuda_event_s` remains the encoder event interval.
+`skipped` lists omissions. `elapsed_s` includes
 generation, discovery, setup, measurement, verification and encoder teardown
 up to report formatting. Exit status 2 means invalid options, 1 a runtime error.

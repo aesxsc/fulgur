@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 export LC_ALL=C
+unset PYTHONOPTIMIZE  # The CLI integration tests use assertions.
 
 usage() {
     printf 'Usage: %s RUNTIME_TAR_GZ [--max-glibc VERSION] [--portable-cuda] [--require-gpu]\n' "$0" >&2
@@ -157,9 +158,19 @@ fi
 if (( portable_cuda )); then
     python3 "$root/tests/linux_cuda_images.py" "$exe" "$sdk/lib/libfulgur.a"
 fi
+if (( require_gpu )); then
+    python3 "$root/tests/cli_backend.py" "$exe" --require-gpu
+    python3 "$root/tests/cli_benchmark.py" "$exe" --expect-build cuda --require-gpu
+else
+    python3 "$root/tests/cli_benchmark.py" "$exe" --expect-build "${name##*-}"
+fi
 [[ ! -e "$installed/lib/pkgconfig/fulgur.pc" ]]
 if (( cuda )); then
     [[ ! -e "$sdk/lib/pkgconfig/fulgur.pc" ]]
+    readelf -Ws "$sdk/lib/libfulgur.a" > "$scratch/sdk-symbols"
+    if grep -E 'FILE[[:space:]]+LOCAL.*tmpxft_.*[.]cudafe1[.]cpp$' "$scratch/sdk-symbols"; then
+        fail 'CUDA SDK contains process-specific NVCC file symbols'
+    fi
 else
     [[ -s "$sdk/lib/pkgconfig/fulgur.pc" ]]
 fi
@@ -168,6 +179,10 @@ python3 "$root/tests/archive_cli.py" "$exe" "$exe"
 
 mkdir -- "$scratch/consumer"
 cp -- "$root/tests/c_api.c" "$scratch/consumer/"
+cat > "$scratch/consumer/driver.c" <<'C'
+int run_consumer(int argc, char **argv);
+int main(int argc, char **argv) { return run_consumer(argc, argv); }
+C
 cat > "$scratch/consumer/CMakeLists.txt" <<'CMAKE'
 cmake_minimum_required(VERSION 3.26)
 project(FulgurConsumer LANGUAGES C)
@@ -183,14 +198,23 @@ if(EXPECT_CUDA)
 elseif(Fulgur_CUDA_FOUND OR Fulgur_CUDADevice_FOUND)
     message(FATAL_ERROR "CPU SDK advertised CUDA support")
 endif()
-add_executable(consumer c_api.c)
-target_compile_features(consumer PRIVATE c_std_11)
-target_link_libraries(consumer PRIVATE Fulgur::fulgur)
+# Exercise the static SDK from a shared object, as a language binding would.
+# The quick start below separately links an executable directly to the SDK.
+add_library(binding SHARED c_api.c)
+target_compile_features(binding PRIVATE c_std_11)
+target_compile_definitions(binding PRIVATE main=run_consumer)
+target_link_libraries(binding PRIVATE Fulgur::fulgur)
+target_link_options(binding PRIVATE LINKER:-z,defs)
+add_executable(consumer driver.c)
+target_link_libraries(consumer PRIVATE binding)
 CMAKE
 cmake -S "$scratch/consumer" -B "$scratch/consumer-build" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release "-DFULGUR_SDK_PREFIX=$sdk" "-DEXPECT_CUDA=$cuda" "-DEXPECT_VERSION=$version"
 cmake --build "$scratch/consumer-build"
 "$scratch/consumer-build/consumer"
+if (( require_gpu )); then
+    "$scratch/consumer-build/consumer" --cuda
+fi
 if (( cuda )); then
     for file in CMakeLists.txt roundtrip.c; do
         cmp -- "$root/examples/cuda/$file" "$sdk/examples/cuda/$file"
@@ -223,6 +247,36 @@ cmake -S "$scratch/quickstart" -B "$scratch/quickstart-build" -G Ninja \
 cmake --build "$scratch/quickstart-build"
 [[ $("$scratch/quickstart-build/roundtrip") == "Hello from Fulgur" ]]
 if (( !cuda )); then
+    # A Clang application using libc++ can consume the GCC-built C ABI.
+    if command -v clang++ >/dev/null && clang++ -stdlib=libc++ -x c++ - -o "$scratch/probe" \
+        >/dev/null 2>&1 <<< '#include <iostream>
+int main() { std::cout << 1; }'; then
+        mkdir "$scratch/cxx"
+        cp "$scratch/quickstart/roundtrip.c" "$scratch/cxx/"
+        cat > "$scratch/cxx/main.cpp" <<'CPP'
+#include <fulgur.h>
+#include <iostream>
+extern "C" int check_roundtrip(void);
+int main() {
+    std::cout << fg_compress_bound(4096) << std::endl;
+    return check_roundtrip();
+}
+CPP
+        cat > "$scratch/cxx/CMakeLists.txt" <<'CMAKE'
+cmake_minimum_required(VERSION 3.22)
+project(Consumer LANGUAGES C CXX)
+find_package(Fulgur CONFIG REQUIRED PATHS "${FULGUR_SDK_PREFIX}" NO_DEFAULT_PATH)
+add_executable(consumer main.cpp roundtrip.c)
+set_source_files_properties(roundtrip.c PROPERTIES COMPILE_DEFINITIONS main=check_roundtrip)
+target_link_libraries(consumer PRIVATE Fulgur::fulgur)
+CMAKE
+        cmake -S "$scratch/cxx" -B "$scratch/cxx-build" -G Ninja "-DFULGUR_SDK_PREFIX=$sdk" \
+            -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_CXX_FLAGS=-stdlib=libc++
+        cmake --build "$scratch/cxx-build"
+        "$scratch/cxx-build/consumer"
+    else
+        printf 'Skipping mixed-runtime consumer check. Install Clang and libc++ to run it.\n'
+    fi
     if command -v pkg-config >/dev/null && command -v make >/dev/null; then
         awk '
             /^## Build with pkg-config$/ { in_pkg_config = 1; next }

@@ -1,4 +1,5 @@
-"""Exercise the installed CLI protocol without needing a GPU."""
+"""Exercise the installed diagnostic, optionally requiring CUDA execution."""
+import argparse
 import json
 import math
 import os
@@ -9,7 +10,18 @@ import sys
 import tempfile
 import time
 
-exe = str(Path(sys.argv[1]).resolve())
+if not __debug__:
+    sys.exit("Benchmark validation requires Python assertions. Disable -O and PYTHONOPTIMIZE.")
+
+parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+parser.add_argument("exe", type=Path)
+parser.add_argument("--require-gpu", action="store_true")
+parser.add_argument("--expect-build", choices=("cpu", "cuda"))
+args = parser.parse_args()
+if args.require_gpu and args.expect_build == "cpu":
+    parser.error("--require-gpu needs a CUDA build")
+exe = str(args.exe.resolve())
+require_gpu = args.require_gpu
 env = dict(os.environ, CUDA_VISIBLE_DEVICES="", NO_COLOR="1")
 
 
@@ -24,28 +36,56 @@ for name in ("bench", "-b", "--benchmark"):
 for arg in ("--duration 0", "--duration 3s", "--level other", "--backend bad",
             "--backend cpu --device 0", "--device -1", "extra", "--json -o file"):
     assert not run("bench", *arg.split(), status=2).stdout
-for args in (["--backend", "cuda"], ["--device", "0"]):
-    p = run("-b", *args, "--json", status=1)
+for unavailable in (["--backend", "cuda"], ["--device", "0"]):
+    p = run("-b", *unavailable, "--json", status=1)
     assert not p.stdout and b"CUDA" in p.stderr
-p = run("--benchmark", "--duration", "2", "-l", "fast", "--json")
+if require_gpu:
+    env = dict(os.environ, NO_COLOR="1")
+    p = run("bench", "--backend", "cuda", "--duration", "4", "-l", "fast", "--json")
+else:
+    p = run("--benchmark", "--duration", "2", "-l", "fast", "--json")
 assert not p.stderr and b"\x1b" not in p.stdout
 doc = json.loads(p.stdout)
 assert doc["schema"] == doc["corpus_version"] == 1 and doc["verified"]
-assert any("CUDA" in s for s in doc["skipped"])
+if args.expect_build:
+    cuda = args.expect_build == "cuda"
+    expected = dict(cpu=True, cpu_v10=True, cuda=cuda, cuda_v12=cuda,
+                    device_api=cuda, cuda_max_ratio=cuda)
+    for feature, enabled in expected.items():
+        assert doc["build"][feature] is enabled, (feature, doc["build"])
+if require_gpu:
+    assert doc["build"]["cuda"] and doc["build"]["device_api"]
+    assert [r["path"] for r in doc["rows"]] == ["buffer", "checked", "device"], doc["skipped"]
+else:
+    assert any("CUDA" in s for s in doc["skipped"])
 assert [w["fnv1a64"] for w in doc["workloads"]] == [
     "cea8a93a09aeee29", "bd08028496a3e273", "8259beb783446f34"]
 assert doc["rows"]
 for row in doc["rows"]:
-    assert row["backend"] == row["decoder"] == "CPU" and row["preset"] == "fast"
+    assert row["backend"] == ("CUDA" if require_gpu else "CPU")
+    assert row["decoder"] == "CPU" and row["preset"] == "fast"
     assert row["checked"] == (row["path"] == "checked")
     assert len(row["samples"]) == row["count"] > 0
+    assert all(len(group) == len(doc["workloads"]) for group in [row["warmup"], *row["samples"]])
     samples = [v for group in row["samples"] for v in group]
     assert all(v["verified"] and v["stored_bytes"] > 0 for v in samples + row["warmup"])
     assert row["stored_bytes"] == sum(v["stored_bytes"] for v in samples)
     assert row["input_bytes"] == row["count"] * 75498423
-    for field in ("encode", "decode"):
+    fields = ["encode", "decode"]
+    if row["path"] == "device":
+        fields.append("device_decode")
+        assert row["device_decoder_create_s"] >= 0
+        assert all(v["device_decode_event_s"] >= 0 and v["device_decode_s"] > 0
+                   for v in samples + row["warmup"])
+        assert ("device_decode_mad_pct" in row) == (row["count"] >= 3)
+    else:
+        assert "device_decode_mb_s" not in row
+    for field in fields:
         rate = row["input_bytes"] / sum(v[field + "_s"] for v in samples) / 1e6
         assert math.isclose(row[field + "_mb_s"], rate, rel_tol=1e-8)
+if require_gpu:
+    sys.exit(0)
+
 with tempfile.TemporaryDirectory() as tmp:
     Path(tmp, "bench").write_bytes(b"original")
     run("--", "bench", cwd=tmp)

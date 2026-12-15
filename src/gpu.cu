@@ -350,7 +350,7 @@ __device__ Match find_prepared(const byte *input, unsigned start, unsigned raw, 
     return best;
 }
 
-__device__ void emit(const byte *input, unsigned start, unsigned raw, byte *scratch,
+[[maybe_unused]] __device__ void emit(const byte *input, unsigned start, unsigned raw, byte *scratch,
                      unsigned &record_bytes,
                      const PreparedMatches *prepared) {
     const byte *src = input + start;
@@ -1574,7 +1574,7 @@ namespace {
 constexpr unsigned encoding_version(fg_preset preset, bool replay = false) {
 #if defined(FG_RESIDENT_SHARED_RANS) && defined(FG_CONTENT_ANCHORS)
     (void)replay;
-    if (preset == FG_HIGH || preset == FG_BALANCED) return v16::version;
+    if (preset == FG_HIGH || preset == FG_BALANCED) return v16::version_v17;
 #elif defined(FG_RESIDENT_SHARED_RANS)
     if (preset == FG_HIGH) return replay ? run_version : striped_rans_version;
 #else
@@ -1735,16 +1735,18 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
                 ws.rec_desc, enc.lengths, enc.entropy,
                 ws.sb_freq, ws.sb_start, ws.sb_recip, ws.sppe_lut);
             if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
-            sppe::sppe_encode<<<num_sb * sppe::ctas_per_sb, sppe::warps_per_cta * 32u,
-                                0, enc.stream>>>(
-                input, size, ws.sb_info, ws.sppe_info, ws.sppe_lut,
+            sppe::wppe_encode_parallel<<<num_sb * ae::par_ctas_per_sb,
+                                         ae::par_warps_per_cta * 32u, 0, enc.stream>>>(
+                input, size, ws.sb_info, ws.sppe_info,
+                ws.sb_freq, ws.sb_start, ws.sb_recip,
                 reinterpret_cast<byte *>(enc.positions[1]),
-                ws.sppe_run_bits, ws.sppe_adler_a, ws.sppe_adler_b);
+                reinterpret_cast<byte *>(enc.keys[1]),
+                ws.group_words, ws.group_states, ws.group_adler_a, ws.group_adler_b);
             if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
-            sppe::sppe_finalize<<<num_sb, 32, 0, enc.stream>>>(
-                size, count, ws.sb_info, ws.sppe_info, ws.sppe_run_bits,
-                ws.sppe_adler_a, ws.sppe_adler_b, ws.sppe_stream_dst_off,
-                ws.sb_adler, enc.entropy, ws.rec_desc, enc.lengths);
+            sppe::wppe_finalize<<<num_sb, 32, 0, enc.stream>>>(
+                size, count, ws.sb_info, ws.sppe_info,
+                ws.group_words, ws.group_adler_a, ws.group_adler_b,
+                ws.group_dst_off, ws.sb_adler, enc.entropy, ws.rec_desc, enc.lengths);
             if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
             ae::direct_rans_encode_parallel<<<num_sb * ae::par_ctas_per_sb,
                                               ae::par_warps_per_cta * 32u, 0, enc.stream>>>(

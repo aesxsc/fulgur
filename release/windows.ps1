@@ -11,21 +11,43 @@ if ($Sdk -and $Installer) { throw 'The software SDK is distributed as a ZIP.' }
 $shared = if ($Sdk) { 'ON' } else { 'OFF' }
 $buildDir = (Resolve-Path -LiteralPath $Build).Path
 $cache = Get-Content -LiteralPath (Join-Path $buildDir 'CMakeCache.txt')
+function Get-CacheBool([string]$Key) {
+    $entries = @($cache -cmatch "^${Key}:[A-Z]+=")
+    if ($entries.Count -ne 1) { throw "Expected one $Key entry in CMakeCache.txt. Reconfigure and rebuild." }
+    switch -Regex (($entries[0] -split '=', 2)[1]) {
+        '^(ON|TRUE|YES|Y|1)$' { return 'ON' }
+        '^(OFF|FALSE|NO|N|0)$' { return 'OFF' }
+        default { throw "Invalid $Key in CMakeCache.txt. Reconfigure and rebuild." }
+    }
+}
+
+function Assert-CacheBool([string]$Key, [string]$Expected) {
+    if ((Get-CacheBool $Key) -ne $Expected) {
+        throw "Release packages require -D$Key=$Expected. Reconfigure and rebuild."
+    }
+}
+
 if ($cache -notcontains 'CMAKE_BUILD_TYPE:STRING=Release' -or
     $cache -notcontains 'CMAKE_MSVC_RUNTIME_LIBRARY:UNINITIALIZED=MultiThreaded' -and
-    $cache -notcontains 'CMAKE_MSVC_RUNTIME_LIBRARY:STRING=MultiThreaded' -or
-    $cache -notcontains "BUILD_SHARED_LIBS:BOOL=$shared" -and
-    $cache -notcontains "BUILD_SHARED_LIBS:UNINITIALIZED=$shared" -or
-    $cache -notcontains 'FULGUR_ARCHIVE:BOOL=ON') {
-    throw "Use a single-config Release build with static MSVC runtime, BUILD_SHARED_LIBS=$shared and archive support."
+    $cache -notcontains 'CMAKE_MSVC_RUNTIME_LIBRARY:STRING=MultiThreaded') {
+    throw 'Use a single-config Release build with static MSVC runtime.'
 }
+Assert-CacheBool BUILD_SHARED_LIBS $shared
+Assert-CacheBool FULGUR_BUILD_CLI ON
+Assert-CacheBool FULGUR_ARCHIVE ON
+Assert-CacheBool FULGUR_CPU_V10 ON
 if (-not ($cache | Where-Object { $_ -match '^FULGUR_LIBARCHIVE_LIBRARY:FILEPATH=.+\.lib$' })) {
     throw 'Use a matching static libarchive for release packages.'
 }
 $flavor = 'cpu'
-if ($cache -contains 'FULGUR_CUDA:BOOL=ON') {
+if ((Get-CacheBool FULGUR_CUDA) -eq 'ON') {
     if ($Sdk) { throw 'Build the Windows software SDK with FULGUR_CUDA=OFF.' }
-    if ($cache -notcontains 'FULGUR_BWT:BOOL=ON') { throw 'The CUDA package requires GPU max-ratio support.' }
+    Assert-CacheBool FULGUR_CUDA_V12 ON
+    Assert-CacheBool FULGUR_CUDA_DEVICE_API ON
+    Assert-CacheBool FULGUR_BWT ON
+    if (-not ($cache -cmatch '^FULGUR_LIBCUBWT_SOURCE_DIR:PATH=.+')) {
+        throw 'Build CUDA packages from libcubwt source to include its notices.'
+    }
     if (-not ($cache | Where-Object { $_ -match '^FULGUR_CUDA_NOTICE:FILEPATH=.+' })) {
         throw 'Set FULGUR_CUDA_NOTICE to the CUDA Toolkit license.'
     }

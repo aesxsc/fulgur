@@ -178,10 +178,12 @@ __device__ __forceinline__ int cand_rank_cover_ord(unsigned c) {
     return int(l * 6u + bonus) - int(31u - unsigned(__clz(d)));
 }
 
-// Retain two economically distinct candidates: best rank + best distinct endpoint/closer distance.
-__device__ __forceinline__ void consider_pair_cover(unsigned packed, unsigned k,
-                                                    unsigned &c0, int &r0,
-                                                    unsigned &c1, int &r1) {
+// Retain up to three economically distinct candidates for the 3-slot warp DP:
+//   c0 = highest bit-savings rank, c1 = runner-up / closer distance, c2 = third distinct endpoint.
+__device__ __forceinline__ void consider_triple_cover(unsigned packed, unsigned k,
+                                                      unsigned &c0, int &r0,
+                                                      unsigned &c1, int &r1,
+                                                      unsigned &c2, int &r2) {
     if (!packed || ((packed >> 28) & 7u) < k) return;
     const unsigned len = ((packed >> distance_bits) & 31u) + 3u + k;
     const unsigned dist = packed & (group_size - 1u);
@@ -189,6 +191,7 @@ __device__ __forceinline__ void consider_pair_cover(unsigned packed, unsigned k,
     const int rank = cand_rank_cover_ord(cand);
     const unsigned d0 = c0 & (group_size - 1u);
     const unsigned d1 = c1 & (group_size - 1u);
+    const unsigned d2 = c2 & (group_size - 1u);
     if (c0 && d0 == dist) {
         if (cand > c0) { c0 = cand; r0 = rank; }
         return;
@@ -203,20 +206,31 @@ __device__ __forceinline__ void consider_pair_cover(unsigned packed, unsigned k,
         }
         return;
     }
-    if (!c0 || rank > r0 || (rank == r0 && dist < d0)) {
-        if (c0) {
-            const unsigned l0 = c0 >> 24;
-            const bool old_useful = (l0 != len) || (d0 < dist) || ((c0 & 0x800000u) != 0u);
-            if (old_useful) { c1 = c0; r1 = r0; }
+    if (c2 && d2 == dist) {
+        if (cand > c2) {
+            c2 = cand; r2 = rank;
+            if (r2 > r1 || (r2 == r1 && d2 < d1)) {
+                const unsigned tc = c1; c1 = c2; c2 = tc;
+                const int tr = r1; r1 = r2; r2 = tr;
+                if (r1 > r0 || (r1 == r0 && (c1 & (group_size - 1u)) < d0)) {
+                    const unsigned tc0 = c0; c0 = c1; c1 = tc0;
+                    const int tr0 = r0; r0 = r1; r1 = tr0;
+                }
+            }
         }
-        c0 = cand;
-        r0 = rank;
-    } else {
-        const unsigned l0 = c0 >> 24;
-        const bool useful = (len != l0) || (dist < d0) || ((cand & 0x800000u) != 0u);
-        if (useful && (!c1 || rank > r1 || (rank == r1 && dist < d1))) {
-            c1 = cand;
-            r1 = rank;
+        return;
+    }
+    if (!c0 || rank > r0 || (rank == r0 && dist < d0)) {
+        if (c1) { c2 = c1; r2 = r1; }
+        if (c0) { c1 = c0; r1 = r0; }
+        c0 = cand; r0 = rank;
+    } else if (!c1 || rank > r1 || (rank == r1 && dist < d1)) {
+        if (c1) { c2 = c1; r2 = r1; }
+        c1 = cand; r1 = rank;
+    } else if (!c2 || rank > r2 || (rank == r2 && dist < d2)) {
+        const unsigned l0 = c0 >> 24, l1 = c1 >> 24;
+        if (len != l0 || len != l1 || dist < d0 || dist < d1 || (cand & 0x800000u)) {
+            c2 = cand; r2 = rank;
         }
     }
 }
@@ -296,7 +310,7 @@ __device__ __forceinline__ void extend_slot_capped_cover(const byte *input, unsi
     if (still_need && !can_inherit) {
         const unsigned pos = start + at;
         const unsigned cont = pos + l;
-        l += match_ext_cover(input, cont, cont - d, min(start + seg_stop, pos + 256u));
+        l += match_ext_cover(input, cont, cont - d, min(start + seg_stop, pos + 512u));
     }
     const unsigned inherit_mask = __ballot_sync(0xffffffffu, can_inherit);
     if (inherit_mask) {
@@ -389,8 +403,8 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
             if (lane + delta < 32u) S += other;
         }
 
-        unsigned c0 = 0u, c1 = 0u;
-        int best_rank = -1000, alt_rank = -1000;
+        unsigned c0 = 0u, c1 = 0u, c2 = 0u;
+        int best_rank = -1000, alt_rank = -1000, third_rank = -1000;
         if (near16) {
             const unsigned nd = near16 & 0x3fffu;
             const unsigned nl = 4u + (near16 >> 14);
@@ -417,12 +431,12 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
             const unsigned k1 = __shfl_sync(0xffffffffu, offset, rel + 1) + 3u - (pos % 3u);
             const unsigned k2 = __shfl_sync(0xffffffffu, offset, rel + 2) + 6u - (pos % 3u);
             if (can_match) {
-                consider_pair_cover(a0x, k0, c0, best_rank, c1, alt_rank);
-                if (any_y) consider_pair_cover(a0y, k0, c0, best_rank, c1, alt_rank);
-                consider_pair_cover(a1x, k1, c0, best_rank, c1, alt_rank);
-                if (any_y) consider_pair_cover(a1y, k1, c0, best_rank, c1, alt_rank);
-                consider_pair_cover(a2x, k2, c0, best_rank, c1, alt_rank);
-                if (any_y) consider_pair_cover(a2y, k2, c0, best_rank, c1, alt_rank);
+                consider_triple_cover(a0x, k0, c0, best_rank, c1, alt_rank, c2, third_rank);
+                if (any_y) consider_triple_cover(a0y, k0, c0, best_rank, c1, alt_rank, c2, third_rank);
+                consider_triple_cover(a1x, k1, c0, best_rank, c1, alt_rank, c2, third_rank);
+                if (any_y) consider_triple_cover(a1y, k1, c0, best_rank, c1, alt_rank, c2, third_rank);
+                consider_triple_cover(a2x, k2, c0, best_rank, c1, alt_rank, c2, third_rank);
+                if (any_y) consider_triple_cover(a2y, k2, c0, best_rank, c1, alt_rank, c2, third_rank);
             }
         }
 
@@ -441,9 +455,9 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
             continue;
         }
 
-        // Price up to two economically distinct candidates in High, or one in Balanced.
-        constexpr unsigned num_cands = Dense ? 2u : 1u;
-        const unsigned packed[3] = {c0, Dense ? c1 : 0u, 0u};
+        // Price up to three economically distinct candidates in High, or one in Balanced.
+        constexpr unsigned num_cands = Dense ? 3u : 1u;
+        const unsigned packed[3] = {c0, Dense ? c1 : 0u, Dense ? c2 : 0u};
         unsigned l_k[3] = {0u, 0u, 0u}, d_k[3] = {0u, 0u, 0u};
         #pragma unroll
         for (unsigned k = 0u; k < num_cands; ++k) {

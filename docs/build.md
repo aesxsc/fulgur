@@ -63,6 +63,24 @@ batches of up to 8 MiB across the buffer, stream and archive interfaces.
 Fast and Balanced write v7. Set `-DFULGUR_CPU_V10=OFF` when building for
 older consumers that require v7 from the High writer. Both builds read v10.
 
+## Library-only builds
+
+With current source, use `-DFULGUR_BUILD_CLI=OFF` to build and install the SDK
+without libarchive. Add `-DBUILD_TESTING=OFF` to skip the library tests.
+
+To build Fulgur inside an application, place the source under `vendor/fulgur`
+and link the same target as the installed SDK.
+
+```cmake
+add_subdirectory(vendor/fulgur)
+target_link_libraries(my_app PRIVATE Fulgur::fulgur)
+```
+
+Embedded builds default to the library alone. The parent project owns tests,
+installation and packaging, including distribution of the license notices.
+Set `FULGUR_CUDA=ON` to enable GPU support. These build defaults were added
+after beta.3.
+
 ## SDK quick start
 
 On Linux, verify the SDK tarball's checksum, extract it, and use the
@@ -71,6 +89,12 @@ the static library, CMake package files, CLI, documentation and license
 notices. Use the CPU SDK if your application does not need GPU compression.
 The CPU example below works with CMake 3.22 on Ubuntu 22.04.
 The static CUDA SDK needs a compatible toolkit at link time.
+
+Linux source builds now produce position-independent library code by
+default. To embed Fulgur in a plugin or language extension using the
+beta.3 release, rebuild from the beta.3 source with
+`-DCMAKE_POSITION_INDEPENDENT_CODE=ON`. The prebuilt beta.3 static
+libraries can fail to link into shared objects.
 
 The Linux shared library exports the functions declared in `fulgur.h`.
 CUDA builds with `FULGUR_CUDA_DEVICE_API=ON` also install
@@ -441,6 +465,7 @@ native=${XDG_CACHE_HOME:-$HOME/.cache}/fulgur
 deps=$native/build/release-deps
 cmake -D "WORK_DIR=$deps" -P release/libarchive.cmake
 common=(-C "$deps/fulgur-libarchive.cmake" -DCMAKE_BUILD_TYPE=Release
+        -DCMAKE_INSTALL_LIBDIR=lib
         -DBUILD_SHARED_LIBS=OFF '-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc')
 cmake -S . -B "$native/build/release-cpu" -G Ninja "${common[@]}"
 cmake --build "$native/build/release-cpu"
@@ -456,11 +481,14 @@ For the CUDA archive, check out the pinned libbsc revision from
 `-DFULGUR_CUDA_DEVICE_API=ON`,
 `-DFULGUR_LIBCUBWT_SOURCE_DIR="$PWD/tools/libbsc/libbsc/bwt/libcubwt"`,
 and `-DFULGUR_CUDA_NOTICE` pointing to the selected toolkit license.
-Use the default CUDA architecture list for release builds. The script
+Keep the production encoder defaults (`FULGUR_CPU_V10=ON` and, for CUDA,
+`FULGUR_CUDA_V12=ON`) and the default CUDA architecture list for release builds. The script
 checks the executable's dynamic dependencies and emits a runtime `tar.gz`
 with a SHA-256 checksum. Use `--sdk` for a separate tarball that adds the
 static library, public headers, the CUDA device-buffer header and CMake metadata.
-The CUDA SDK build must enable `FULGUR_CUDA_DEVICE_API`. Build release artifacts
+CUDA SDK packaging uses GNU binutils to remove process-specific NVCC file
+symbols from the staged library and checks that global symbols are unchanged.
+Build release artifacts
 on the oldest distribution toolchain you intend to support, and use
 `CUDAToolkit_ROOT` when configuring a static CUDA SDK consumer if CMake
 does not find the toolkit. Distribution packages can use the shared
@@ -484,7 +512,9 @@ bash tests/linux_package_install.sh \
     "$native/packages/Fulgur-0.1.0-beta.3-linux-x86_64-cuda.tar.gz" --max-glibc 2.34 --portable-cuda --require-gpu
 ```
 
-Use `--require-gpu` on the release GPU host to require device execution.
+Use `--require-gpu` on the release GPU host to verify CUDA compression
+and restoration in the installed CLI, checked streaming through the C API
+and the device-buffer example.
 Omit it on packaging hosts without a suitable GPU. The device example
 still has to compile and link, and the check reports skipped execution.
 

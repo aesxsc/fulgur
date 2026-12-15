@@ -122,8 +122,10 @@ __device__ __forceinline__ unsigned prefix_cached_cover(unsigned cur0, unsigned 
 }
 
 __device__ __forceinline__ int total_savings_cover(unsigned total_len, unsigned distance) {
-    // Including the ranking bonus, total_len is in 4..26, so varsize(total_len - 4) == 1 always.
-    return int(total_len) - int(2u + varsize(distance));
+    // Exact v16 bit-savings ranking: 1-cycle log2(distance) instead of coarse 7-bit varint steps.
+    const unsigned log_d = 31u - unsigned(__clz(distance));
+    const unsigned dist_bits = (distance <= 16u) ? 7u : (7u + log_d);
+    return int(total_len * 8u) - int(dist_bits);
 }
 
 __device__ __forceinline__ unsigned pack_cover_match(Match m, unsigned back, bool needs_ext) {
@@ -136,8 +138,8 @@ template<bool Dense>
 __device__ void verify_rank_cover(unsigned size, unsigned slot,
                                   unsigned first_valid, const RankVerifyTileCover &tile,
                                   uint2 *prepared) {
-    constexpr unsigned max_d = Dense ? 32u : 8u;
-    constexpr unsigned gap_start = Dense ? 12u : 8u;
+    constexpr unsigned max_d = Dense ? 64u : 8u;
+    constexpr unsigned gap_start = Dense ? 14u : 8u;
     const unsigned first_d = tile.first_pred[slot - rank_halo];
     if (!first_d) return;
     const unsigned raw_pos = tile.positions[slot];
@@ -231,8 +233,8 @@ template<bool Dense>
 __global__ void sorted_matches_staged_cover(const byte *input, unsigned size, unsigned num_keys,
                                             const unsigned *keys, const unsigned *positions,
                                             uint2 *prepared) {
-    constexpr unsigned max_d = Dense ? 32u : 8u;
-    constexpr unsigned gap_start = Dense ? 12u : 8u;
+    constexpr unsigned max_d = Dense ? 64u : 8u;
+    constexpr unsigned gap_start = Dense ? 14u : 8u;
     __shared__ RankVerifyTileCover tile;
     const unsigned base = blockIdx.x * verify_ranks;
     const unsigned first_valid = base < rank_halo ? rank_halo - base : 0u;

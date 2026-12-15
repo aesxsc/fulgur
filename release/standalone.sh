@@ -49,7 +49,7 @@ sed -i 's|^#ifdef __linux__$|#if 0 /* libarchive fixed to UTF-8 */|' cli/tar_arc
 cmake -S . -B build -G Ninja -C deps/fulgur-libarchive.cmake \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXE_LINKER_FLAGS="-B$lib/ -L$lib -static -s" \
     -DBUILD_SHARED_LIBS=OFF -DFULGUR_ARCHIVE=ON -DFULGUR_CUDA=OFF \
-    -DFULGUR_BWT=OFF -DBUILD_TESTING=OFF
+    -DFULGUR_BWT=OFF -DBUILD_TESTING=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=OFF
 cmake --build build
 readelf -lW build/fulgur >headers
 readelf -dW build/fulgur >dynamic

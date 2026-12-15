@@ -48,7 +48,8 @@ struct BatchCounts {
     unsigned stripes, groups, v7, raw_recs, direct, structured, verify_cnt, raw_bytes;
     unsigned independent_only; // 1 iff no LZ edges / no jump needed
     unsigned legacy_v12;       // 1 iff version == 12 shared_rans
-    unsigned is_v16;           // 1 iff version == 16 warp-parallel slot-rANS
+    unsigned is_v16;           // 1 iff version == 16 or 17 warp-parallel slot-rANS
+    unsigned is_v17;           // 1 iff version == 17 (WPPE + optional BCJ)
 };
 
 struct V16SBInfo {
@@ -84,7 +85,8 @@ __device__ __forceinline__ unsigned warp_scan_inc(unsigned x, unsigned lane) {
 // ============================================================================
 // 1. Shared rANS table installation (1 CTA / group, 256 threads)
 // ============================================================================
-__device__ bool unpack_group_tables(const byte *src, Group &g, unsigned *entries, bool is_v16) {
+__device__ bool unpack_group_tables(const byte *src, Group &g, uint16_t cdf[table_models][257],
+                                    bool is_v16) {
     unsigned p = g.offset, end = g.end;
     if (end - p < 3u) return false;
     const unsigned span = src[p++], mask = src[p++], bitmap = src[p++];
@@ -102,6 +104,8 @@ __device__ bool unpack_group_tables(const byte *src, Group &g, unsigned *entries
         if (dense && (alpha & 7u) && (src[flags + bmp_bytes - 1u] >> (alpha & 7u))) return false;
         if (!dense && count > alpha) return false;
         unsigned total = 0u, prev = 0u;
+        cdf[m][0] = 0u;
+        unsigned next_sym = 0u;
         for (unsigned i = 0u; i < count; ++i) {
             if (dense && !(src[flags + (i >> 3)] & (1u << (i & 7u)))) continue;
             if (p == end) return false;
@@ -114,10 +118,12 @@ __device__ bool unpack_group_tables(const byte *src, Group &g, unsigned *entries
                 freq = (freq & 127u) + 128u * unsigned(src[p++]);
             }
             if (!freq || freq > 4096u - total) return false;
-            entries[256u * m + sym] = (freq << 12) | total;
+            while (next_sym < sym) cdf[m][++next_sym] = uint16_t(total);
             total += freq;
+            cdf[m][++next_sym] = uint16_t(total);
         }
         if (total != 4096u) return false;
+        while (next_sym < 256u) cdf[m][++next_sym] = 4096u;
     }
     g.body = p;
     g.present = mask;
@@ -129,23 +135,31 @@ __global__ void install_tables_kernel(const byte *data, Group *groups, unsigned 
     const unsigned y = blockIdx.y, k = blockIdx.x, lane = threadIdx.x;
     if (k >= counts[y].groups) return;
     Group &g = groups[y * max_groups + k];
-    __shared__ unsigned entries[table_models * 256u];
+    __shared__ uint16_t cdf[table_models][257];
+    __shared__ unsigned present;
     __shared__ bool valid;
-    for (unsigned i = lane; i < table_models * 256u; i += 256u) entries[i] = 0u;
-    __syncthreads();
     if (!lane) {
-        valid = unpack_group_tables(data + size_t(y) * data_stride, g, entries, counts[y].is_v16 != 0u);
+        valid = unpack_group_tables(data + size_t(y) * data_stride, g, cdf, counts[y].is_v16 != 0u);
+        present = valid ? g.present : 0u;
         if (!valid) atomicExch(error, 1u);
     }
     __syncthreads();
     if (!valid) return;
     unsigned *dst = tables + (size_t(y) * max_groups + k) * table_words;
     for (unsigned m = 0u; m < table_models; ++m) {
-        const unsigned entry = entries[256u * m + lane];
-        const unsigned freq = entry >> 12;
-        const unsigned start = 4096u * m + (entry & 4095u);
-        for (unsigned i = 0u; i < freq; ++i)
-            dst[start + i] = lane | ((freq - 1u) << 8) | (i << 20);
+        if (!(present & (1u << m))) continue;
+        const uint16_t *mcdf = cdf[m];
+        const uint16_t *ends = mcdf + 1;
+        unsigned *mdst = dst + 4096u * m;
+        for (unsigned slot = lane; slot < 4096u; slot += 256u) {
+            unsigned sym = 0u;
+            #pragma unroll
+            for (unsigned d = 128u; d; d >>= 1)
+                if (ends[sym + d - 1u] <= slot) sym += d;
+            const unsigned base = mcdf[sym];
+            const unsigned freq = unsigned(ends[sym]) - base;
+            mdst[slot] = sym | ((freq - 1u) << 8) | ((slot - base) << 20);
+        }
     }
 }
 
@@ -794,27 +808,20 @@ __global__ void verbatim_kernel(const Stripe *raw_recs, const BatchCounts *count
 }
 
 // ============================================================================
-// 4. Parallel Direct rANS (1 CTA = 4 warps = 128 threads, O(1) 16 KiB sym_lut)
+// 4. Parallel Direct rANS & FULG v17 WPPE (1 CTA = 4 warps = 128 threads)
 // ============================================================================
 struct DirectHeader {
     unsigned tr, groups, models;
+    unsigned is_wppe, period, rows, prefix, tail, coded_cols, byp_cols, plain_off;
     unsigned group_off[fg::direct_rans_max_groups + 1u];
+    byte coded_col[fg::v16::wppe_max_period];
+    byte coded_model[fg::v16::wppe_max_period];
+    byte byp_col[fg::v16::wppe_max_period];
 };
 
-__device__ bool parse_direct_header(const byte *src, const byte *end, unsigned raw,
-                                    DirectHeader &h, uint16_t cdf[4][257], bool is_v16) {
-    if (src >= end) return false;
-    const unsigned mode = *src;
-    h.tr = mode & 7u;
-    h.groups = 1u << ((mode >> 3) & 3u);
-    h.models = (h.tr == 0u || h.tr == 6u) ? 1u
-             : (h.tr == 1u || h.tr == 3u) ? 2u
-             : (h.tr == 7u) ? 3u : 4u;
-    if ((mode & 0xe0u) != fg::direct_rans_interleaved_flag || h.tr > (is_v16 ? 7u : 6u) ||
-        h.groups > fg::direct_rans_max_groups || raw < h.models)
-        return false;
-    const byte *p = src + 1;
-    for (unsigned m = 0u; m < h.models; ++m) {
+__device__ bool parse_direct_tables(const byte *&p, const byte *end, unsigned models,
+                                    uint16_t cdf[4][257]) {
+    for (unsigned m = 0u; m < models; ++m) {
         if (end - p < 2) return false;
         const unsigned tag = *p++;
         cdf[m][0] = 0u;
@@ -843,6 +850,95 @@ __device__ bool parse_direct_header(const byte *src, const byte *end, unsigned r
         }
         if (total != fg::ans12_scale) return false;
     }
+    return true;
+}
+
+__device__ bool parse_direct_header(const byte *src, const byte *end, unsigned raw,
+                                    DirectHeader &h, uint16_t cdf[4][257],
+                                    bool is_v16, bool is_v17) {
+    if (src >= end) return false;
+    const unsigned mode = *src;
+    if (is_v17 && (mode & fg::v16::wppe_flag)) {
+        if (end - src < 4) return false;
+        h.is_wppe = 1u;
+        h.tr = mode & 3u;
+        h.models = 1u + ((mode >> 2) & 3u);
+        h.groups = 1u << ((mode >> 4) & 3u);
+        const bool has_bypass = (mode & 0x40u) != 0u;
+        h.period = unsigned(src[1]) + 1u;
+        if (h.tr == 3u || h.period < 2u || h.period > fg::v16::wppe_max_period ||
+            h.groups > fg::direct_rans_max_groups)
+            return false;
+        h.prefix = h.tr ? h.period : 0u;
+        if (raw < h.prefix + h.period) return false;
+        h.rows = (raw - h.prefix) / h.period;
+        h.tail = (raw - h.prefix) % h.period;
+
+        const byte *p = src + 2;
+        const unsigned bits = (!has_bypass && h.models == 1u) ? 0u
+                            : (has_bypass && h.models == 1u) ? 1u
+                            : ((!has_bypass) || h.models <= 3u) ? 2u : 4u;
+        const unsigned map_bytes = (bits * h.period + 7u) / 8u;
+        const unsigned rem_bits = (bits * h.period) % 8u;
+        if (size_t(end - p) < map_bytes) return false;
+        if (rem_bits && (p[map_bytes - 1u] >> rem_bits) != 0u) return false;
+
+        unsigned coded_cols = 0u, byp_cols = 0u, used_mask = 0u;
+        for (unsigned c = 0u; c < h.period; ++c) {
+            unsigned id = 1u;
+            if (bits) {
+                const unsigned val = (p[(c * bits) >> 3] >> ((c * bits) & 7u)) & ((1u << bits) - 1u);
+                id = has_bypass ? val : (val + 1u);
+            }
+            if (id > h.models) return false;
+            if (id == 0u) {
+                h.byp_col[byp_cols++] = byte(c);
+            } else {
+                h.coded_col[coded_cols] = byte(c);
+                h.coded_model[coded_cols] = byte(id - 1u);
+                ++coded_cols;
+                used_mask |= 1u << (id - 1u);
+            }
+        }
+        if ((byp_cols != 0u) != has_bypass || coded_cols == 0u ||
+            used_mask != ((1u << h.models) - 1u))
+            return false;
+        h.coded_cols = coded_cols;
+        h.byp_cols = byp_cols;
+        p += map_bytes;
+
+        if (!parse_direct_tables(p, end, h.models, cdf)) return false;
+        if (size_t(end - p) < 2u * h.groups) return false;
+        const byte *counts_ptr = p;
+        p += 2u * h.groups;
+        const size_t plain_bytes = size_t(h.prefix) + size_t(h.rows) * byp_cols + size_t(h.tail);
+        if (size_t(end - p) < plain_bytes) return false;
+        h.plain_off = unsigned(p - src);
+        p += plain_bytes;
+
+        unsigned off = unsigned(p - src);
+        const unsigned total_sz = unsigned(end - src);
+        for (unsigned g = 0u; g < h.groups; ++g) {
+            h.group_off[g] = off;
+            const unsigned bytes = 128u + 2u * rd16(counts_ptr + 2u * g);
+            if (bytes > total_sz - off) return false;
+            off += bytes;
+        }
+        h.group_off[h.groups] = off;
+        return off == total_sz;
+    }
+
+    h.is_wppe = 0u;
+    h.tr = mode & 7u;
+    h.groups = 1u << ((mode >> 3) & 3u);
+    h.models = (h.tr == 0u || h.tr == 6u) ? 1u
+             : (h.tr == 1u || h.tr == 3u) ? 2u
+             : (h.tr == 7u) ? 3u : 4u;
+    if ((mode & 0xe0u) != fg::direct_rans_interleaved_flag || h.tr > (is_v16 ? 7u : 6u) ||
+        h.groups > fg::direct_rans_max_groups || raw < h.models)
+        return false;
+    const byte *p = src + 1;
+    if (!parse_direct_tables(p, end, h.models, cdf)) return false;
     if (size_t(end - p) < 2u * h.groups) return false;
     const byte *counts_ptr = p;
     p += 2u * h.groups;
@@ -873,13 +969,16 @@ __global__ void direct_rans_kernel(const Stripe *direct_recs, const BatchCounts 
     __shared__ uint16_t cdf[4][257];
     __shared__ byte sym_lut[4][4096];
     __shared__ byte group_carry[fg::direct_rans_max_groups][4];
+    __shared__ byte wppe_chunk_tot[128];
     __shared__ bool valid;
 
     const unsigned tid = threadIdx.x;
     const unsigned warp_id = tid >> 5;
     const unsigned lane = tid & 31u;
 
-    if (!tid) valid = parse_direct_header(src, end, s.raw, h, cdf, counts[y].is_v16 != 0u);
+    if (!tid)
+        valid = parse_direct_header(src, end, s.raw, h, cdf,
+                                    counts[y].is_v16 != 0u, counts[y].is_v17 != 0u);
     __syncthreads();
     if (!valid) {
         if (!tid) atomicExch(error, 1u);
@@ -903,6 +1002,182 @@ __global__ void direct_rans_kernel(const Stripe *direct_recs, const BatchCounts 
     byte *out_b = DirectOutput ? (output + size_t(y) * batch_bytes + s.start) : nullptr;
     unsigned *out_e = DirectOutput ? nullptr : (edges + size_t(y) * batch_bytes + s.start);
 
+    if (h.is_wppe) {
+        const unsigned P = h.period;
+        const unsigned rows = h.rows;
+        const unsigned prefix = h.prefix;
+        const unsigned tail = h.tail;
+        const unsigned coded_cols = h.coded_cols;
+        const unsigned byp_cols = h.byp_cols;
+        const byte *plain = src + h.plain_off;
+
+        // 1. Copy prefix, tail, and bypass columns in parallel across 128 threads.
+        if (prefix && tid < prefix) {
+            if constexpr (DirectOutput) out_b[tid] = plain[tid];
+            else out_e[tid] = literal_bit | plain[tid];
+        }
+        if (tail && tid < tail) {
+            const byte v = plain[prefix + rows * byp_cols + tid];
+            if constexpr (DirectOutput) out_b[prefix + rows * P + tid] = v;
+            else out_e[prefix + rows * P + tid] = literal_bit | v;
+        }
+        if (byp_cols) {
+            const byte *byp_src = plain + prefix;
+            const unsigned total_byp = rows * byp_cols;
+            for (unsigned idx = tid; idx < total_byp; idx += 128u) {
+                const unsigned r = idx / byp_cols;
+                const unsigned bi = idx - r * byp_cols;
+                const unsigned pos = prefix + r * P + unsigned(h.byp_col[bi]);
+                const byte v = byp_src[idx];
+                if constexpr (DirectOutput) out_b[pos] = v;
+                else out_e[pos] = literal_bit | v;
+            }
+        }
+
+        // 2. Decode G warp-interleaved 32-lane 16-bit rANS groups.
+        const unsigned total_coded = rows * coded_cols;
+        const unsigned blocks32 = total_coded >> 5;
+        const unsigned groups = h.groups;
+        const unsigned step_rows = 32u / coded_cols;
+        const unsigned step_rem = 32u % coded_cols;
+        bool ok = true;
+
+        for (unsigned g = warp_id; g < groups; g += 4u) {
+            const byte *p = src + h.group_off[g];
+            const byte *g_end = src + h.group_off[g + 1u];
+            unsigned state = rd32(p + 4u * lane);
+            if (!__all_sync(0xffffffffu, state >= fg::ans16_lower)) {
+                ok = false;
+                continue;
+            }
+            const byte *q = p + 128;
+            const unsigned first = (g * blocks32 / groups) * 32u;
+            const unsigned last = (g + 1u == groups) ? total_coded : ((g + 1u) * blocks32 / groups) * 32u;
+            unsigned k0 = first + lane;
+            unsigned row = k0 / coded_cols;
+            unsigned ci = k0 - row * coded_cols;
+
+            if (byp_cols == 0u) {
+                for (unsigned i = first; i < last; i += 32u) {
+                    const bool active = (i + lane) < last;
+                    const unsigned m = unsigned(h.coded_model[ci]);
+                    const unsigned slot = state & 4095u;
+                    const unsigned x0 = sym_lut[m][slot];
+                    const unsigned base = cdf[m][x0];
+                    const unsigned freq = unsigned(cdf[m][x0 + 1u]) - base;
+                    if (active) state = freq * (state >> 12) + (slot - base);
+                    const bool refill = active && state < fg::ans16_lower;
+                    const unsigned mask = __ballot_sync(0xffffffffu, refill);
+                    const unsigned used = 2u * unsigned(__popc(mask));
+                    if (unsigned(g_end - q) < used) {
+                        ok = false;
+                        break;
+                    }
+                    if (refill)
+                        state = (state << 16) | rd16(q + 2u * unsigned(__popc(mask & ((1u << lane) - 1u))));
+                    q += used;
+                    if (active) {
+                        if constexpr (DirectOutput) out_b[prefix + i + lane] = byte(x0);
+                        else out_e[prefix + i + lane] = literal_bit | byte(x0);
+                    }
+                    ci += step_rem;
+                    if (ci >= coded_cols) ci -= coded_cols;
+                }
+            } else {
+                for (unsigned i = first; i < last; i += 32u) {
+                    const bool active = (i + lane) < last;
+                    const unsigned m = unsigned(h.coded_model[ci]);
+                    const unsigned slot = state & 4095u;
+                    const unsigned x0 = sym_lut[m][slot];
+                    const unsigned base = cdf[m][x0];
+                    const unsigned freq = unsigned(cdf[m][x0 + 1u]) - base;
+                    if (active) state = freq * (state >> 12) + (slot - base);
+                    const bool refill = active && state < fg::ans16_lower;
+                    const unsigned mask = __ballot_sync(0xffffffffu, refill);
+                    const unsigned used = 2u * unsigned(__popc(mask));
+                    if (unsigned(g_end - q) < used) {
+                        ok = false;
+                        break;
+                    }
+                    if (refill)
+                        state = (state << 16) | rd16(q + 2u * unsigned(__popc(mask & ((1u << lane) - 1u))));
+                    q += used;
+                    if (active) {
+                        const unsigned out_pos = prefix + row * P + unsigned(h.coded_col[ci]);
+                        if constexpr (DirectOutput) out_b[out_pos] = byte(x0);
+                        else out_e[out_pos] = literal_bit | byte(x0);
+                    }
+                    row += step_rows;
+                    ci += step_rem;
+                    if (ci >= coded_cols) { ci -= coded_cols; ++row; }
+                }
+            }
+            if (q != g_end || !__all_sync(0xffffffffu, state == fg::ans16_lower)) ok = false;
+        }
+
+        if (!__syncthreads_and(ok)) {
+            if (!tid) atomicExch(error, 1u);
+            return;
+        }
+
+        // 3. 128-thread blocked column scan for delta-P (tr==1) / xor-P (tr==2) on coded columns.
+        if (h.tr != 0u) {
+            const unsigned chunks = min(rows, 128u / coded_cols);
+            const unsigned active_threads = chunks * coded_cols;
+            if (tid < active_threads) {
+                const unsigned chunk = tid / coded_cols;
+                const unsigned ci = tid - chunk * coded_cols;
+                const unsigned col = unsigned(h.coded_col[ci]);
+                const unsigned r0 = (chunk * rows) / chunks;
+                const unsigned r1 = ((chunk + 1u) * rows) / chunks;
+                unsigned acc = 0u;
+                for (unsigned r = r0; r < r1; ++r) {
+                    const unsigned idx = prefix + r * P + col;
+                    if constexpr (DirectOutput) {
+                        const unsigned v = out_b[idx];
+                        acc = (h.tr == 1u) ? ((acc + v) & 255u) : (acc ^ v);
+                        out_b[idx] = byte(acc);
+                    } else {
+                        const unsigned v = out_e[idx] & 255u;
+                        acc = (h.tr == 1u) ? ((acc + v) & 255u) : (acc ^ v);
+                        out_e[idx] = literal_bit | byte(acc);
+                    }
+                }
+                wppe_chunk_tot[tid] = byte(acc);
+            }
+            __syncthreads();
+            if (tid < coded_cols) {
+                const unsigned col = unsigned(h.coded_col[tid]);
+                unsigned base = plain[col];
+                for (unsigned c = 0u; c < chunks; ++c) {
+                    const unsigned d = wppe_chunk_tot[c * coded_cols + tid];
+                    wppe_chunk_tot[c * coded_cols + tid] = byte(base);
+                    base = (h.tr == 1u) ? ((base + d) & 255u) : (base ^ d);
+                }
+            }
+            __syncthreads();
+            if (tid < active_threads) {
+                const unsigned chunk = tid / coded_cols;
+                const unsigned ci = tid - chunk * coded_cols;
+                const unsigned col = unsigned(h.coded_col[ci]);
+                const unsigned base = wppe_chunk_tot[tid];
+                const unsigned r0 = (chunk * rows) / chunks;
+                const unsigned r1 = ((chunk + 1u) * rows) / chunks;
+                for (unsigned r = r0; r < r1; ++r) {
+                    const unsigned idx = prefix + r * P + col;
+                    if constexpr (DirectOutput) {
+                        const unsigned v = out_b[idx];
+                        out_b[idx] = byte((h.tr == 1u) ? (v + base) : (v ^ base));
+                    } else {
+                        const unsigned v = out_e[idx] & 255u;
+                        out_e[idx] = literal_bit | byte((h.tr == 1u) ? (v + base) : (v ^ base));
+                    }
+                }
+            }
+        }
+        return;
+    }
+
     const unsigned model = lane % h.models;
     const byte *lut = sym_lut[model];
     const uint16_t *mcdf = cdf[model];
@@ -923,35 +1198,57 @@ __global__ void direct_rans_kernel(const Stripe *direct_recs, const BatchCounts 
         const unsigned first = (g * (s.raw / 32u) / groups) * 32u;
         const unsigned last = (g + 1u == groups) ? s.raw : ((g + 1u) * (s.raw / 32u) / groups) * 32u;
         unsigned carry = 0u;
-        for (unsigned i = first; i < last; i += 32u) {
-            const bool active = (i + lane) < last;
-            const unsigned cur_m = (tr == 7u) ? ((i + lane) % 3u) : model;
-            const unsigned slot = state & 4095u;
-            const unsigned x0 = (tr == 7u) ? sym_lut[cur_m][slot] : lut[slot];
-            const unsigned base = (tr == 7u) ? cdf[cur_m][x0] : mcdf[x0];
-            const unsigned freq = unsigned((tr == 7u) ? cdf[cur_m][x0 + 1u] : mcdf[x0 + 1u]) - base;
-            if (active) state = freq * (state >> 12) + (slot - base);
-            const bool refill = active && state < fg::ans16_lower;
-            const unsigned mask = __ballot_sync(0xffffffffu, refill);
-            const unsigned used = 2u * unsigned(__popc(mask));
-            if (unsigned(g_end - q) < used) {
-                ok = false;
-                break;
+        if (tr <= 2u) {
+            for (unsigned i = first; i < last; i += 32u) {
+                const bool active = (i + lane) < last;
+                const unsigned slot = state & 4095u;
+                const unsigned x0 = lut[slot];
+                const unsigned base = mcdf[x0];
+                const unsigned freq = unsigned(mcdf[x0 + 1u]) - base;
+                if (active) state = freq * (state >> 12) + (slot - base);
+                const bool refill = active && state < fg::ans16_lower;
+                const unsigned mask = __ballot_sync(0xffffffffu, refill);
+                const unsigned used = 2u * unsigned(__popc(mask));
+                if (unsigned(g_end - q) < used) {
+                    ok = false;
+                    break;
+                }
+                if (refill) state = (state << 16) | rd16(q + 2u * unsigned(__popc(mask & ((1u << lane) - 1u))));
+                q += used;
+                if (active) {
+                    if constexpr (DirectOutput) out_b[i + lane] = byte(x0);
+                    else out_e[i + lane] = literal_bit | byte(x0);
+                }
             }
-            if (refill) state = (state << 16) | rd16(q + 2u * unsigned(__popc(mask & ((1u << lane) - 1u))));
-            q += used;
-            unsigned x = x0;
-            if (tr >= 3u) {
+        } else {
+            for (unsigned i = first; i < last; i += 32u) {
+                const bool active = (i + lane) < last;
+                const unsigned cur_m = (tr == 7u) ? ((i + lane) % 3u) : model;
+                const unsigned slot = state & 4095u;
+                const unsigned x0 = (tr == 7u) ? sym_lut[cur_m][slot] : lut[slot];
+                const unsigned base = (tr == 7u) ? cdf[cur_m][x0] : mcdf[x0];
+                const unsigned freq = unsigned((tr == 7u) ? cdf[cur_m][x0 + 1u] : mcdf[x0 + 1u]) - base;
+                if (active) state = freq * (state >> 12) + (slot - base);
+                const bool refill = active && state < fg::ans16_lower;
+                const unsigned mask = __ballot_sync(0xffffffffu, refill);
+                const unsigned used = 2u * unsigned(__popc(mask));
+                if (unsigned(g_end - q) < used) {
+                    ok = false;
+                    break;
+                }
+                if (refill) state = (state << 16) | rd16(q + 2u * unsigned(__popc(mask & ((1u << lane) - 1u))));
+                q += used;
+                unsigned x = x0;
                 for (unsigned d = models; d < 32u; d <<= 1) {
                     const unsigned prev = __shfl_up_sync(0xffffffffu, x, d);
                     if (lane >= d) x = (tr == 5u) ? (x ^ prev) : (x + prev);
                 }
                 x = (tr == 5u) ? (x ^ carry) : (x + carry);
                 carry = __shfl_sync(0xffffffffu, x, 32u - models + model);
-            }
-            if (active) {
-                if constexpr (DirectOutput) out_b[i + lane] = byte(x);
-                else out_e[i + lane] = literal_bit | byte(x);
+                if (active) {
+                    if constexpr (DirectOutput) out_b[i + lane] = byte(x);
+                    else out_e[i + lane] = literal_bit | byte(x);
+                }
             }
         }
         if (q != g_end || !__all_sync(0xffffffffu, state == fg::ans16_lower)) ok = false;
@@ -1662,6 +1959,7 @@ struct IndexedBatch {
     bool independent_only = true;
     bool legacy_v12 = false;
     bool is_v16 = false;
+    bool is_v17 = false;
     std::vector<Stripe> stripes, v7_recs, raw_recs, direct_recs, struct_recs;
     std::vector<Group> groups;
     std::vector<VerifySpan> verify;
@@ -1697,11 +1995,12 @@ inline IndexResult index_archive(const byte *src, size_t size, size_t capacity,
     if (std::memcmp(src, fg::magic, 4) != 0) return IndexResult::Fallback;
     const unsigned version = rd32(src + 4);
     if (version != 7u && version != fg::striped_rans_version && version != fg::run_version &&
-        version != v16::version)
+        !v16::is_v16_like(version))
         return IndexResult::Fallback;
     out.version = version;
 
-    const bool is_v16 = (version == v16::version);
+    const bool is_v16 = v16::is_v16_like(version);
+    const bool is_v17 = v16::is_v17(version);
     const bool striped_ver = (version == fg::striped_rans_version || version == fg::run_version || is_v16);
     constexpr unsigned flags_v7 = fg::entropy_flag | fg::linked_flag | fg::repeat_flag |
                                   fg::split_flag | fg::slot_flag | fg::short_repeat_flag |
@@ -1813,6 +2112,7 @@ inline IndexResult index_archive(const byte *src, size_t size, size_t capacity,
             b.data_base = src + pos;
             b.legacy_v12 = (version == fg::striped_rans_version);
             b.is_v16 = is_v16;
+            b.is_v17 = is_v17;
             out.batches.push_back(std::move(b));
             restart = 0u;
         }
@@ -1842,8 +2142,9 @@ inline IndexResult index_archive(const byte *src, size_t size, size_t capacity,
             b.stripes.push_back({local, raw, unsigned(b.groups.size() - 1u),
                                  unsigned(rel_off), unsigned(rel_off + packed), restart});
         } else if (direct_rans) {
-            // Only interleaved warp-parallel direct rANS is decoded on GPU.
-            if (!packed || !(src[pos] & fg::direct_rans_interleaved_flag))
+            // Only interleaved warp-parallel direct rANS and v17 WPPE are decoded on GPU.
+            if (!packed || (!(src[pos] & fg::direct_rans_interleaved_flag) &&
+                            !(is_v17 && (src[pos] & v16::wppe_flag))))
                 return IndexResult::Fallback;
             if (b.direct_recs.size() >= max_direct_recs) return IndexResult::Fallback;
             b.direct_recs.push_back({local, raw, field, unsigned(rel_off), unsigned(rel_off + packed), restart});
@@ -1875,11 +2176,12 @@ inline IndexResult index_archive(const byte *src, size_t size, size_t capacity,
 // Index a single unlinked stream range (no 8-byte file magic, no terminal zero record).
 inline IndexResult index_stream_range(unsigned version, const byte *src, size_t size,
                                       size_t expected_raw, IndexedBatch &b) {
-    if (version != 7u && version != fg::run_version && version != v16::version)
+    if (version != 7u && version != fg::run_version && !v16::is_v16_like(version))
         return IndexResult::Fallback;
     if (expected_raw == 0 || expected_raw > batch_bytes || size > data_stride)
         return IndexResult::Fallback;
-    const bool is_v16 = (version == v16::version);
+    const bool is_v16 = v16::is_v16_like(version);
+    const bool is_v17 = v16::is_v17(version);
     const bool striped_ver = (version == fg::run_version || is_v16);
     constexpr unsigned flags_v7 = fg::entropy_flag | fg::linked_flag | fg::repeat_flag |
                                   fg::split_flag | fg::slot_flag | fg::short_repeat_flag |
@@ -1889,6 +2191,7 @@ inline IndexResult index_stream_range(unsigned version, const byte *src, size_t 
     b = IndexedBatch{};
     b.data_base = src;
     b.is_v16 = is_v16;
+    b.is_v17 = is_v17;
     size_t pos = 0;
     unsigned history = 0, group_remaining = 0, restart = 0;
     while (pos < size) {
@@ -1974,7 +2277,8 @@ inline IndexResult index_stream_range(unsigned version, const byte *src, size_t 
             if (b.groups.empty() || b.stripes.size() >= cap) return IndexResult::Fallback;
             b.stripes.push_back({local, raw, unsigned(b.groups.size() - 1u), rel, rel + packed, restart});
         } else if (direct_rans) {
-            if (!packed || !(src[pos] & fg::direct_rans_interleaved_flag)) return IndexResult::Fallback;
+            if (!packed || (!(src[pos] & fg::direct_rans_interleaved_flag) &&
+                            !(is_v17 && (src[pos] & v16::wppe_flag)))) return IndexResult::Fallback;
             if (b.direct_recs.size() >= max_direct_recs) return IndexResult::Fallback;
             b.direct_recs.push_back({local, raw, field, rel, rel + packed, restart});
         } else if (struct_ent) {
@@ -2039,7 +2343,7 @@ __global__ void scan_device_batches_kernel(
             return;
         }
         version = rd32(src + 4u);
-        if (version != 7u && version != fg::run_version && version != v16::version) {
+        if (version != 7u && version != fg::run_version && !v16::is_v16_like(version)) {
             plan->scan_status = FG_UNSUPPORTED;
             return;
         }
@@ -2047,7 +2351,8 @@ __global__ void scan_device_batches_kernel(
     }
     plan->version = version;
 
-    const bool is_v16 = (version == v16::version);
+    const bool is_v16 = v16::is_v16_like(version);
+    const bool is_v17 = v16::is_v17(version);
     const bool striped_ver = (version == fg::run_version || is_v16);
     constexpr unsigned flags_v7 = fg::entropy_flag | fg::linked_flag | fg::repeat_flag |
                                   fg::split_flag | fg::slot_flag | fg::short_repeat_flag |
@@ -2064,7 +2369,8 @@ __global__ void scan_device_batches_kernel(
 
     auto close_batch = [&]() {
         if (!open_batch) return;
-        d_counts[y] = {sc, gc, v7c, rc, dc, stc, vc, b_raw, b_indep ? 1u : 0u, 0u, is_v16 ? 1u : 0u};
+        d_counts[y] = {sc, gc, v7c, rc, dc, stc, vc, b_raw, b_indep ? 1u : 0u, 0u,
+                       is_v16 ? 1u : 0u, is_v17 ? 1u : 0u};
         plan->src_off[y] = batch_base;
         plan->data_bytes[y] = b_data;
         plan->raw_bytes[y] = b_raw;
@@ -2208,7 +2514,8 @@ __global__ void scan_device_batches_kernel(
             d_stripes[y * max_stripes + sc++] = {local, raw, gc - 1u,
                                                  unsigned(rel_off), unsigned(rel_off + packed), restart};
         } else if (direct_rans) {
-            if (!packed || !(src[pos] & fg::direct_rans_interleaved_flag) || dc >= max_direct_recs) {
+            if (!packed || (!(src[pos] & fg::direct_rans_interleaved_flag) &&
+                            !(is_v17 && (src[pos] & v16::wppe_flag))) || dc >= max_direct_recs) {
                 plan->scan_status = FG_UNSUPPORTED; return;
             }
             d_direct[y * max_direct_recs + dc++] = {local, raw, field, unsigned(rel_off), unsigned(rel_off + packed), restart};
@@ -2561,7 +2868,8 @@ public:
                 const unsigned vc = unsigned(b.verify.size());
 
                 h_counts[y] = {sc, gc, v7c, rc, dc, stc, vc, b.raw_bytes,
-                               b.independent_only ? 1u : 0u, b.legacy_v12 ? 1u : 0u, b.is_v16 ? 1u : 0u};
+                               b.independent_only ? 1u : 0u, b.legacy_v12 ? 1u : 0u,
+                               b.is_v16 ? 1u : 0u, b.is_v17 ? 1u : 0u};
                 if (b.independent_only) any_indep = true; else any_dep = true;
                 if (b.legacy_v12 && sc) any_v12 = true;
                 if (b.is_v16 && sc) any_v16 = true;
@@ -2876,7 +3184,8 @@ public:
                 const unsigned stc = unsigned(b.struct_recs.size());
                 const unsigned vc = unsigned(b.verify.size());
                 slot.h_counts[y] = {sc, gc, v7c, rc, dc, stc, vc, b.raw_bytes,
-                                    b.independent_only ? 1u : 0u, b.legacy_v12 ? 1u : 0u, b.is_v16 ? 1u : 0u};
+                                    b.independent_only ? 1u : 0u, b.legacy_v12 ? 1u : 0u,
+                                    b.is_v16 ? 1u : 0u, b.is_v17 ? 1u : 0u};
                 if (b.independent_only) any_indep = true; else any_dep = true;
                 if (b.legacy_v12 && sc) any_v12 = true;
                 if (b.is_v16 && sc) any_v16 = true;

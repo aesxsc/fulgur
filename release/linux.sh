@@ -17,22 +17,42 @@ build_dir=$(realpath -e -- "$1")
 cache=$build_dir/CMakeCache.txt
 config=$build_dir/CPackConfig.cmake
 [[ -f $cache && -f $config ]] || fail 'Configure the Fulgur build before packaging.'
-for setting in CMAKE_BUILD_TYPE:STRING=Release BUILD_SHARED_LIBS=OFF FULGUR_ARCHIVE=ON; do
-    key=${setting%=*}
-    value=${setting#*=}
-    if [[ $key == *:* ]]; then
-        grep -Fxq "$setting" "$cache"
-    else
-        grep -Eq "^${key}:[A-Z]+=${value}$" "$cache"
-    fi || fail 'Use a single-config Release build with static Fulgur and archive support.'
-done
+cache_bool() {
+    local value
+    value=$(sed -n "s/^$1:[A-Z]*=//p" "$cache")
+    case ${value^^} in
+        ON|TRUE|YES|Y|1) echo ON ;;
+        OFF|FALSE|NO|N|0) echo OFF ;;
+        *) fail "Missing or invalid $1 in CMakeCache.txt. Reconfigure and rebuild." ;;
+    esac
+}
+
+require_bool() {
+    local actual
+    actual=$(cache_bool "$1")
+    [[ $actual == "$2" ]] || fail "Release packages require -D$1=$2. Reconfigure and rebuild."
+}
+
+grep -Fxq 'CMAKE_BUILD_TYPE:STRING=Release' "$cache" ||
+    fail 'Use a single-config Release build.'
+require_bool BUILD_SHARED_LIBS OFF
+require_bool FULGUR_BUILD_CLI ON
+require_bool FULGUR_ARCHIVE ON
+require_bool FULGUR_CPU_V10 ON
 grep -Eq '^FULGUR_LIBARCHIVE_LIBRARY:FILEPATH=.+\.a$' "$cache" ||
     fail 'Use a matching static libarchive for release packages.'
+if [[ ${3:-} == --sdk ]]; then
+    # Native packages relocate the portable SDK after extraction.
+    grep -Fxq 'CMAKE_INSTALL_LIBDIR:PATH=lib' "$cache" ||
+        fail 'Portable SDKs require lib. Reconfigure with -DCMAKE_INSTALL_LIBDIR=lib and rebuild.'
+fi
 
 flavor=cpu
-if grep -Fxq 'FULGUR_CUDA:BOOL=ON' "$cache"; then
-    grep -Fxq 'FULGUR_BWT:BOOL=ON' "$cache" ||
-        fail 'The CUDA package requires GPU max-ratio support.'
+cuda=$(cache_bool FULGUR_CUDA)
+if [[ $cuda == ON ]]; then
+    require_bool FULGUR_CUDA_V12 ON
+    require_bool FULGUR_CUDA_DEVICE_API ON
+    require_bool FULGUR_BWT ON
     grep -Eq '^FULGUR_CUDA_NOTICE:FILEPATH=.+' "$cache" ||
         fail 'Set FULGUR_CUDA_NOTICE to the CUDA Toolkit license.'
     grep -Eq '^FULGUR_LIBCUBWT_SOURCE_DIR:PATH=.+' "$cache" ||
@@ -85,6 +105,12 @@ done
 if [[ ${3:-} == --sdk && $flavor == cuda ]]; then
     [[ -f "$staging/$name/include/fulgur_cuda.h" ]] ||
         fail 'CUDA SDK packages require FULGUR_CUDA_DEVICE_API=ON so the device-buffer header is shipped.'
+    # NVCC embeds its process ID in local ELF FILE symbols. Normalize only
+    # the staged SDK copy and verify the externally visible symbols survive.
+    library=$staging/$name/lib/libfulgur.a
+    nm -g "$library" > "$staging/globals"
+    objcopy --enable-deterministic-archives --wildcard --strip-symbol='tmpxft_*.cudafe1.cpp' "$library"
+    nm -g "$library" | cmp "$staging/globals" -
     install -Dm644 -t "$staging/$name/examples/cuda" -- \
         "$release_dir/../examples/cuda/"{CMakeLists.txt,roundtrip.c}
 fi

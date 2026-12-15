@@ -472,6 +472,7 @@ void sppe_prep(const byte *input, unsigned size, unsigned num_tiles,
                uint16_t *sb_freq, uint16_t *sb_start, unsigned *sb_recip,
                uint16_t *sppe_lut) {
     const unsigned sb = blockIdx.x;
+    (void)sppe_lut;
     const unsigned sb_start_off = sb * superblock_size;
     if (sb_start_off >= size) return;
     const unsigned sb_raw = min(superblock_size, size - sb_start_off);
@@ -531,11 +532,7 @@ void sppe_prep(const byte *input, unsigned size, unsigned num_tiles,
     __shared__ byte s_cl_assign[sppe_max_period];
     __shared__ unsigned s_cl_active[max_active_cluster];
     __shared__ unsigned s_cl_count, s_merge_best_idx;
-    __shared__ byte s_hlens[sppe_max_models][256]; // 1.75 KiB
-    __shared__ HuffMeta s_hmeta[sppe_max_models];  // 112 B
     __shared__ byte s_huff_remap[sppe_max_models + 1u];
-    __shared__ unsigned s_huff_offset[sppe_max_models];
-    __shared__ bool s_write_huff_tables;
     __shared__ unsigned s_coded_j[sppe_max_period], s_coded_m[sppe_max_period];
 
     if (t == 0u) {
@@ -619,10 +616,10 @@ void sppe_prep(const byte *input, unsigned size, unsigned num_tiles,
         if (t == 0u) {
             const float eff_b = fmaxf(base, 1.0f / 256.0f);
             const float sigma = sqrtf(eff_b * (1.0f - fminf(eff_b, 0.99f)) / tot_pairs);
-            // Lower confidence bound on harmonic mean penalizes 1-point variance on large multiples.
+            // Cap period to v16::wppe_max_period (64) for 128-lane warp-parallel periodic rANS.
             float max_lcb = sh.lag.harm[0] - 1.5f * sigma * rsqrtf(float(sppe_max_period));
             unsigned best_p = 1u;
-            for (unsigned p = 2u; p <= sppe_max_period; ++p) {
+            for (unsigned p = 2u; p <= v16::wppe_max_period; ++p) {
                 const unsigned hcnt_p = sppe_max_period / p;
                 const float lcb = sh.lag.harm[p - 1u] - 1.5f * sigma * rsqrtf(float(hcnt_p));
                 if (lcb > max_lcb) {
@@ -637,7 +634,7 @@ void sppe_prep(const byte *input, unsigned size, unsigned num_tiles,
             } else {
                 const float th72 = base + 0.72f * max_exc;
                 unsigned fund = best_p;
-                for (unsigned p = 2u; p <= sppe_max_period; ++p) {
+                for (unsigned p = 2u; p <= v16::wppe_max_period; ++p) {
                     if (sh.lag.harm[p - 1u] >= th72) {
                         fund = p;
                         break;
@@ -798,10 +795,10 @@ void sppe_prep(const byte *input, unsigned size, unsigned num_tiles,
     // Phase 3: Coalesced 256-Thread SPPE Sketch + Exact Chi2 Bypass + Warp-Parallel Clustering
     // -------------------------------------------------------------------------
     const unsigned det_p = s_det_p;
-    if (det_p > 1u && sb_raw >= det_p * 32u) {
-        const bool try_delta = (det_p <= 48u && sb_raw >= det_p * 33u && s_det_coinc >= 0.04f);
+    if (det_p > 1u && det_p <= v16::wppe_max_period && sb_raw >= det_p * 32u) {
+        const bool try_delta = (det_p <= v16::wppe_max_period && sb_raw >= det_p * 33u && s_det_coinc >= 0.04f);
         const unsigned num_tr_cands = try_delta ? 2u : 1u;
-        const unsigned target_k = (det_p <= 48u) ? 7u : 4u;
+        const unsigned target_k = v16::wppe_max_models;
         const unsigned recip_det_p = make_fast_recip(det_p);
         const unsigned warp = t >> 5;
         const unsigned lane = t & 31u;
@@ -1064,7 +1061,7 @@ void sppe_prep(const byte *input, unsigned size, unsigned num_tiles,
 
             const unsigned m_cand = s_cl_count;
             const unsigned n_act = s_best_idx;
-            if (m_cand == 0u || m_cand > sppe_max_models || n_act == 0u) continue;
+            if (m_cand == 0u || m_cand > v16::wppe_max_models || n_act == 0u) continue;
 
             for (unsigned m = 0u; m < m_cand; ++m) work.hist[m][t] = 0u;
             __syncthreads();
@@ -1099,26 +1096,23 @@ void sppe_prep(const byte *input, unsigned size, unsigned num_tiles,
                     ++surviving;
                 } else {
                     const float est_ent = ae::estimate_model_bytes(c, sw, uw, is_samp, row_scale);
-                    // Account for Huffman's exact 1-bit/symbol floor when any symbol has p > 0.5
-                    // (e.g. delta-2 audio or narrow-exponent FP32 where 12-bit rANS wins cleanly).
-                    const float p_sym = float(c) / float(n_samp);
-                    const float f1_bits = (p_sym > 0.5f) ? (float(c) * (1.0f + __log2f(p_sym))) : 0.0f;
-                    const float f1_bytes = ae::block_sum_f(f1_bits, sw) * row_scale * 0.125f;
-                    const float huff_est = est_ent + f1_bytes + raw_n * (0.025f / 8.0f);
                     const float min_save = fmaxf(64.0f, raw_n * 0.0040f);
-                    if (huff_est + min_save >= raw_n) {
+                    if (est_ent + min_save >= raw_n) {
                         cand_total += raw_n;
                     } else {
-                        cand_total += huff_est;
+                        cand_total += est_ent;
                         ++surviving;
                     }
                 }
             }
             if (t == 0u && surviving > 0u) {
-                const float map_ovh = (m_cand == 1u) ? float((det_p + 7u) >> 3)
-                                    : (m_cand <= 3u) ? float((det_p + 3u) >> 2)
-                                                     : float((det_p + 1u) >> 1);
-                cand_total += 4.0f + map_ovh + 36.0f;
+                const bool has_byp_est = (s_freq[0] != 0u);
+                const unsigned bits_est = (!has_byp_est && m_cand == 1u) ? 0u
+                                        : (has_byp_est && m_cand == 1u) ? 1u
+                                        : ((!has_byp_est) || m_cand <= 3u) ? 2u : 4u;
+                const float map_ovh = float((bits_est * det_p + 7u) >> 3);
+                const unsigned g_est = ae::select_par_groups(rows_tot * n_act);
+                cand_total += 2.0f + map_ovh + float(g_est * 130u);
                 if (cand_total + 16.0f < s_best_sppe_est) {
                     s_best_sppe_est = cand_total;
                     s_best_sppe_p = det_p;
@@ -1137,21 +1131,21 @@ void sppe_prep(const byte *input, unsigned size, unsigned num_tiles,
     if (t == 0u) {
         const float best_v8 = s_v8_est;
         const float best_sp = s_best_sppe_est;
-        const float best_any = fminf(best_v8, best_sp);
-        const float savings = float(sb_raw) - best_any;
-        const bool beats_raw = best_any + 16.0f < float(sb_raw);
-        // Prefer SPPE for non-v8 periodic P > 4 (0.15% band) and plain order-0 (tr==0) saving >512 B
-        // within 0.20% of rANS; for P in {2,3,4} require strict byte win over native v8 2/4-model rANS.
-        const bool fast_p1_o0 = (s_best_sppe_p == 1u && s_v8_tr == 0u &&
-                                 best_sp + 512.0f < float(sb_raw));
-        const float sppe_tol = (s_best_sppe_p > 4u) ? (0.0015f * float(sb_raw))
-                             : fast_p1_o0           ? (0.0020f * float(sb_raw))
-                                                    : 0.0f;
+        const float raw_f = float(sb_raw);
+        // 128-lane warp-parallel WPPE decodes at ~40-55 GB/s (comparable to direct_rans),
+        // so admit WPPE whenever periodic structure beats raw by >= 0.5% and direct_rans by >= 0.4%.
+        const bool v8_ok = best_v8 + fmaxf(16.0f, 0.0025f * raw_f) < raw_f;
+        const bool sp_ok = (s_best_sppe_p > 1u && s_best_sppe_p <= v16::wppe_max_period) &&
+                           best_sp + fmaxf(64.0f, 0.0050f * raw_f) < raw_f &&
+                           (!v8_ok || best_sp + 0.0040f * raw_f < best_v8);
+        const float best_any = sp_ok ? best_sp : (v8_ok ? best_v8 : raw_f);
+        const float savings = raw_f - best_any;
+        const bool beats_raw = v8_ok || sp_ok;
         if (s_hot_count > 0u && (!beats_raw || float(s_hot_m8) * 2.0f > savings)) {
             s_mode = ae::sb_mode_local_lz;
         } else if (!beats_raw) {
             s_mode = ae::sb_mode_verbatim;
-        } else if (best_sp + 16.0f < float(sb_raw) && best_sp <= best_v8 + sppe_tol) {
+        } else if (sp_ok) {
             s_mode = sb_mode_sppe;
         } else {
             s_mode = ae::sb_mode_direct_rans;
@@ -1317,59 +1311,53 @@ void sppe_prep(const byte *input, unsigned size, unsigned num_tiles,
         }
         __syncthreads();
 
-        // Stage 1: Cooperative packed-key bitonic sort for each model.
-        // Stage 2: Concurrent multi-warp Huffman-11 tree build (all M_init models in parallel!).
-        uint16_t *const sb_lut_base = sppe_lut + size_t(sb) * sppe_max_models * 256u;
+        // Stage 1: Evaluate exact rANS cost per model and demote non-compressing models to bypass.
+        if (t == 0u) s_huff_remap[0] = 0u;
+        __syncthreads();
+        unsigned final_m_acc = 0u;
         for (unsigned m = 0u; m < M_init; ++m) {
-            s_hlens[m][t] = 0u;
-            sb_lut_base[m * 256u + t] = 0u;
-        }
-        if (M_init == 1u) {
-            sort_huffman_hist_cta(work.hist[0], sh.hbatch, 0u, s_hmeta[0], uw);
-        } else {
-            if (warp < M_init)
-                sort_huffman_hist_warp(work.hist[warp], sh.hbatch, warp, s_hmeta[warp], lane);
+            const unsigned c = work.hist[m][t];
+            const unsigned tot_n = ae::block_sum_u(c, uw);
+            const unsigned diff = ae::block_sum_u(c ? 1u : 0u, uw);
+            const float est_m = (tot_n && diff > 1u)
+                ? ae::estimate_model_bytes(c, sw, uw, false, 1.0f) : 2.0f;
+            if (t == 0u) {
+                const bool keep = (tot_n > 0u) &&
+                    ((diff == 1u && tot_n > 2u) ||
+                     (diff > 1u && est_m + fmaxf(64.0f, float(tot_n) * 0.0040f) < float(tot_n)));
+                s_huff_remap[m + 1u] = keep ? byte(++final_m_acc) : 0u;
+            }
             __syncthreads();
         }
-        if (lane == 0u && warp < M_init) {
-            build_huffman11_tree_one(sh.hbatch, warp, s_hlens[warp],
-                                     sb_lut_base + warp * 256u, s_hmeta[warp]);
-        }
+        if (t == 0u) s_cl_count = final_m_acc;
         __syncthreads();
 
-        // Decide model demotion and lay out the header before parallel table writes.
-        if (t == 0u) {
-            auto &remap = s_huff_remap;
-            remap[0] = 0u;
-            s_write_huff_tables = false;
-            unsigned final_m = 0u;
-            unsigned est_coded_bytes = 0u;
-            unsigned tables_len = 0u;
-            for (unsigned m = 0u; m < M_init; ++m) {
-                const auto &hm = s_hmeta[m];
-                if (hm.total_n == 0u) {
-                    remap[m + 1u] = 0u;
-                    continue;
-                }
-                if (hm.tag == 0u) {
-                    if (hm.total_n > hm.table_bytes) {
-                        remap[m + 1u] = byte(++final_m);
-                        tables_len += hm.table_bytes;
-                    } else {
-                        remap[m + 1u] = 0u;
-                    }
-                } else {
-                    const unsigned min_save = (P == 1u) ? 64u : max(64u, hm.total_n >> 8);
-                    if (hm.coded_bytes + hm.table_bytes + min_save >= hm.total_n) {
-                        remap[m + 1u] = 0u;
-                    } else {
-                        remap[m + 1u] = byte(++final_m);
-                        tables_len += hm.table_bytes;
-                        est_coded_bytes += hm.coded_bytes;
-                    }
+        const unsigned final_m = s_cl_count;
+        if (final_m == 0u || final_m > v16::wppe_max_models) {
+            if (t == 0u) {
+                sb_info[sb] = {ae::sb_mode_verbatim, 0u, 1u, L, 0u, s_hot_count};
+                rec_desc[t0] = {sb_start_off, sb_raw, sb_raw, 0u};
+                records[t0] = sb_raw + record;
+                for (unsigned tile = t0 + 1u; tile < t1; ++tile) {
+                    rec_desc[tile] = {0u, 0u, 0u, 0u};
+                    records[tile] = 0u;
                 }
             }
+            return;
+        }
 
+        // Stage 2: Normalize surviving models into 12-bit rANS tables (sb_freq/sb_start/sb_recip).
+        for (unsigned m = 0u; m < M_init; ++m) {
+            const byte nc = s_huff_remap[m + 1u];
+            if (nc) {
+                const unsigned base_off = (sb * 4u + unsigned(nc - 1u)) * 256u;
+                ae::normalize_model_12bit(work.hist[m], sb_freq + base_off, sb_start + base_off,
+                                          sb_recip + base_off, uw, s_freq, &s_best_idx);
+            }
+        }
+
+        // Stage 3: Serialize WPPE header (mode|0x80, P-1, column map, 12-bit rANS tables).
+        if (t == 0u) {
             SppeSBInfo &si = sppe_info[sb];
             si.period = P;
             si.transform = tr;
@@ -1377,38 +1365,43 @@ void sppe_prep(const byte *input, unsigned size, unsigned num_tiles,
             unsigned bp_cols = 0u, cd_cols = 0u;
             for (unsigned j = 0u; j < P; ++j) {
                 const byte old_c = s_pos_map[j];
-                const byte new_c = old_c ? remap[old_c] : 0u;
+                const byte new_c = old_c ? s_huff_remap[old_c] : 0u;
                 si.pos_map[j] = new_c;
                 if (new_c == 0u) ++bp_cols;
-            }
-            for (unsigned m = 0u; m < M_init; ++m) {
-                const byte nc = remap[m + 1u];
-                if (nc) {
-                    si.is_const[nc - 1u] = (s_hmeta[m].tag == 0u) ? 1u : 0u;
-                    si.const_sym[nc - 1u] = s_hmeta[m].dom_sym;
-                }
-            }
-            for (unsigned j = 0u; j < P; ++j) {
-                const byte c = si.pos_map[j];
-                if (c != 0u && !si.is_const[c - 1u]) ++cd_cols;
+                else ++cd_cols;
             }
             si.has_bypass = bp_cols ? 1u : 0u;
             si.bypass_cols = bp_cols;
             si.coded_cols = cd_cols;
             si.raw_sec_bytes = prefix + rows * bp_cols + tail;
-            si.stream_log = cd_cols ? select_sppe_stream_log(sb_raw, rows) : 0u;
-            const unsigned G = 1u << si.stream_log;
-            const unsigned map_bytes =
-                (final_m == 1u && !si.has_bypass) ? 0u
-              : (final_m == 1u) ? ((P + 7u) >> 3)
-              : (final_m <= 3u) ? ((P + 3u) >> 2)
-                                : ((P + 1u) >> 1);
-            const unsigned hdr_bytes = 2u + map_bytes + tables_len;
-            const unsigned stream_hdr = cd_cols ? (G * 4u) : 0u;
-            const unsigned est_total = hdr_bytes + stream_hdr + si.raw_sec_bytes +
-                                       est_coded_bytes + (cd_cols ? G : 0u);
+            const unsigned total_coded = rows * cd_cols;
+            const unsigned G = ae::select_par_groups(total_coded);
+            const unsigned g_log = (G == 1u) ? 0u : (G == 2u) ? 1u : (G == 4u) ? 2u : 3u;
+            si.stream_log = g_log;
 
-            if (final_m == 0u || est_total >= sb_raw) {
+            unsigned model_tag[4]{}, model_dom[4]{};
+            unsigned tables_len = 0u;
+            for (unsigned m = 0u; m < final_m; ++m) {
+                const uint16_t *fq = sb_freq + (sb * 4u + m) * 256u;
+                unsigned diff = 0u, dom = 0u, dense = 0u, sparse = 32u;
+                for (unsigned i = 0u; i < 256u; ++i) {
+                    const unsigned f = fq[i];
+                    const unsigned vs = varsize(f);
+                    dense += vs;
+                    if (f) { ++diff; dom = i; sparse += vs; }
+                }
+                if (diff == 1u) { model_tag[m] = 0u; model_dom[m] = dom; tables_len += 2u; }
+                else if (sparse < dense) { model_tag[m] = 2u; tables_len += 1u + sparse; }
+                else { model_tag[m] = 1u; tables_len += 1u + dense; }
+            }
+
+            const unsigned bits = (!si.has_bypass && final_m == 1u) ? 0u
+                                : (si.has_bypass && final_m == 1u) ? 1u
+                                : ((!si.has_bypass) || final_m <= 3u) ? 2u : 4u;
+            const unsigned map_bytes = (bits * P + 7u) >> 3;
+            const unsigned hdr_bytes = 2u + map_bytes + tables_len;
+
+            if (cd_cols == 0u || hdr_bytes + G * 130u + si.raw_sec_bytes >= sb_raw) {
                 sb_info[sb] = {ae::sb_mode_verbatim, 0u, 1u, L, 0u, s_hot_count};
                 rec_desc[t0] = {sb_start_off, sb_raw, sb_raw, 0u};
                 records[t0] = sb_raw + record;
@@ -1419,48 +1412,40 @@ void sppe_prep(const byte *input, unsigned size, unsigned num_tiles,
             } else {
                 byte *dst_hdr = entropy_out + sb_start_off;
                 byte *p = dst_hdr;
-                *p++ = byte(tr | ((final_m - 1u) << 2) | (si.stream_log << 5) |
-                            (si.has_bypass << 7));
+                *p++ = byte(tr | ((final_m - 1u) << 2) | (g_log << 4) |
+                            (si.has_bypass << 6) | v16::wppe_flag);
                 *p++ = byte(P - 1u);
-                if (final_m == 1u && si.has_bypass) {
+                if (bits) {
                     for (unsigned b = 0u; b < map_bytes; ++b) p[b] = 0u;
-                    for (unsigned j = 0u; j < P; ++j)
-                        if (si.pos_map[j]) p[j >> 3] |= byte(1u << (j & 7u));
-                    p += map_bytes;
-                } else if (final_m >= 2u && final_m <= 3u) {
-                    for (unsigned b = 0u; b < map_bytes; ++b) p[b] = 0u;
-                    for (unsigned j = 0u; j < P; ++j)
-                        p[j >> 2] |= byte((si.pos_map[j] & 3u) << ((j & 3u) * 2u));
-                    p += map_bytes;
-                } else if (final_m >= 4u) {
-                    for (unsigned b = 0u; b < map_bytes; ++b) p[b] = 0u;
-                    for (unsigned j = 0u; j < P; ++j)
-                        p[j >> 1] |= byte((si.pos_map[j] & 15u) << ((j & 1u) * 4u));
+                    for (unsigned j = 0u; j < P; ++j) {
+                        const unsigned val = si.has_bypass ? unsigned(si.pos_map[j])
+                                                           : (unsigned(si.pos_map[j]) - 1u);
+                        p[(j * bits) >> 3] |= byte(val << ((j * bits) & 7u));
+                    }
                     p += map_bytes;
                 }
-                unsigned offset = unsigned(p - dst_hdr);
-                for (unsigned m = 0u; m < M_init; ++m) {
-                    s_huff_offset[m] = offset;
-                    if (remap[m + 1u]) offset += s_hmeta[m].table_bytes;
+                for (unsigned m = 0u; m < final_m; ++m) {
+                    const uint16_t *fq = sb_freq + (sb * 4u + m) * 256u;
+                    *p++ = byte(model_tag[m]);
+                    if (model_tag[m] == 0u) {
+                        *p++ = byte(model_dom[m]);
+                    } else if (model_tag[m] == 1u) {
+                        for (unsigned i = 0u; i < 256u; ++i) putvar(p, fq[i]);
+                    } else {
+                        byte *bitmap = p;
+                        for (unsigned b = 0u; b < 32u; ++b) *p++ = 0u;
+                        for (unsigned i = 0u; i < 256u; ++i) {
+                            const unsigned f = fq[i];
+                            if (f) {
+                                bitmap[i >> 3] |= byte(1u << (i & 7u));
+                                putvar(p, f);
+                            }
+                        }
+                    }
                 }
-                si.header_bytes = offset;
+                si.header_bytes = unsigned(p - dst_hdr);
                 sb_info[sb] = {sb_mode_sppe, tr, final_m, G, si.header_bytes, s_hot_count};
                 atomicOr(&sppe_flags[0], 1u);
-                s_write_huff_tables = true;
-            }
-        }
-        __syncthreads();
-        if (s_write_huff_tables) {
-            // Each thread owns the same symbol in every LUT. Moving models
-            // in order consumes a source before a later move can replace it.
-            for (unsigned m = 0u; m < M_init; ++m) {
-                const byte nc = s_huff_remap[m + 1u];
-                if (nc && unsigned(nc - 1u) != m)
-                    sb_lut_base[unsigned(nc - 1u) * 256u + t] = sb_lut_base[m * 256u + t];
-            }
-            if (warp < M_init && s_huff_remap[warp + 1u]) {
-                byte *table = entropy_out + sb_start_off + s_huff_offset[warp];
-                write_huff_table(table, s_hmeta[warp], s_hlens[warp], lane);
             }
         }
         return;
@@ -2257,6 +2242,291 @@ __global__ void sppe_finalize(unsigned size, unsigned num_tiles,
         }
         if (lane == 0u) {
             rec_desc[t0] = {sb_start_off, sb_raw, total_packed | structured_entropy_flag, 3u};
+            records[t0] = total_packed + record;
+            for (unsigned tile = t0 + 1u; tile < t1; ++tile) {
+                rec_desc[tile] = {0u, 0u, 0u, 0u};
+                records[tile] = 0u;
+            }
+        }
+    } else if (lane == 0u) {
+        rec_desc[t0] = {sb_start_off, sb_raw, sb_raw, 0u};
+        records[t0] = sb_raw + record;
+        for (unsigned tile = t0 + 1u; tile < t1; ++tile) {
+            rec_desc[tile] = {0u, 0u, 0u, 0u};
+            records[tile] = 0u;
+        }
+    }
+}
+
+// 128-lane Warp-Parallel Periodic rANS (WPPE) encoder + fused Adler-32 for FULG v17.
+__global__ __launch_bounds__(ae::par_warps_per_cta * 32, 8)
+void wppe_encode_parallel(const byte *input, unsigned size,
+                          const ae::FastSBInfo *sb_info, const SppeSBInfo *sppe_info,
+                          const uint16_t *sb_freq, const uint16_t *sb_start,
+                          const unsigned *sb_recip, byte *sppe_stage, byte *stage_base,
+                          unsigned *group_words, unsigned *group_states,
+                          unsigned *group_adler_a, unsigned *group_adler_b) {
+    const unsigned sb = blockIdx.x / ae::par_ctas_per_sb;
+    const unsigned cta_in_sb = blockIdx.x % ae::par_ctas_per_sb;
+    const unsigned sb_start_off = sb * superblock_size;
+    if (sb_start_off >= size) return;
+
+    const ae::FastSBInfo f_info = sb_info[sb];
+    if (f_info.mode != sb_mode_sppe && f_info.mode != ae::sb_mode_verbatim) return;
+
+    const unsigned sb_raw = min(superblock_size, size - sb_start_off);
+    const unsigned tid = threadIdx.x;
+    const unsigned warp = tid >> 5;
+    const unsigned lane = tid & 31u;
+    const unsigned g = cta_in_sb * ae::par_warps_per_cta + warp;
+    const byte *const src = input + sb_start_off;
+
+    auto compute_adler_slice = [&](unsigned first_b, unsigned last_b, unsigned gidx) {
+        unsigned my_a = 0u;
+        unsigned long long my_b = 0ull;
+        const unsigned as = (first_b + 3u) & ~3u;
+        const unsigned ae_pos = last_b & ~3u;
+        if (as < ae_pos) {
+            for (unsigned pos = first_b + lane; pos < as; pos += 32u) {
+                const unsigned v = src[pos];
+                my_a += v;
+                my_b += static_cast<unsigned long long>(sb_raw - pos) * v;
+            }
+            const auto *const src32 = reinterpret_cast<const unsigned *>(src);
+            for (unsigned w = (as >> 2) + lane; w < (ae_pos >> 2); w += 32u) {
+                const unsigned val = src32[w];
+                const unsigned b0 = val & 255u, b1 = (val >> 8) & 255u;
+                const unsigned b2 = (val >> 16) & 255u, b3 = val >> 24;
+                const unsigned s4 = b0 + b1 + b2 + b3;
+                my_a += s4;
+                my_b += static_cast<unsigned long long>(sb_raw - (w << 2)) * s4 -
+                        (b1 + 2u * b2 + 3u * b3);
+            }
+            for (unsigned pos = ae_pos + lane; pos < last_b; pos += 32u) {
+                const unsigned v = src[pos];
+                my_a += v;
+                my_b += static_cast<unsigned long long>(sb_raw - pos) * v;
+            }
+        } else {
+            for (unsigned pos = first_b + lane; pos < last_b; pos += 32u) {
+                const unsigned v = src[pos];
+                my_a += v;
+                my_b += static_cast<unsigned long long>(sb_raw - pos) * v;
+            }
+        }
+        const unsigned wa = warp_sum(my_a);
+        const unsigned wb = warp_sum(unsigned(my_b % 65521ull));
+        if (lane == 0u) {
+            group_adler_a[gidx] = wa % 65521u;
+            group_adler_b[gidx] = wb % 65521u;
+        }
+    };
+
+    if (f_info.mode == ae::sb_mode_verbatim) {
+        if (g >= ae::par_max_groups) return;
+        const unsigned first_b = (g * sb_raw) / ae::par_max_groups;
+        const unsigned last_b = ((g + 1u) * sb_raw) / ae::par_max_groups;
+        compute_adler_slice(first_b, last_b, sb * ae::par_max_groups + g);
+        return;
+    }
+
+    __shared__ unsigned tab_fs[4][256];
+    __shared__ unsigned tab_rc[4][256];
+    alignas(16) __shared__ uint16_t sbuf[ae::par_warps_per_cta][256];
+    __shared__ byte s_cd_j[v16::wppe_max_period];
+    __shared__ byte s_cd_m[v16::wppe_max_period];
+    __shared__ byte s_bp_j[v16::wppe_max_period];
+
+    const SppeSBInfo &info = sppe_info[sb];
+    const unsigned P = info.period;
+    const unsigned tr = info.transform;
+    const unsigned models = info.num_models;
+    const unsigned G = 1u << info.stream_log;
+    const unsigned prefix = tr ? P : 0u;
+    const unsigned rows = (sb_raw - prefix) / P;
+    const unsigned tail = (sb_raw - prefix) - rows * P;
+    const unsigned bp_cols = info.bypass_cols;
+    const unsigned cd_cols = info.coded_cols;
+
+    const unsigned total_entries = models * 256u;
+    const unsigned sb_tab_base = sb * 4u * 256u;
+    for (unsigned idx = tid; idx < total_entries; idx += ae::par_warps_per_cta * 32u) {
+        const unsigned m = idx >> 8;
+        const unsigned s = idx & 255u;
+        const unsigned goff = sb_tab_base + idx;
+        tab_fs[m][s] = (unsigned(sb_freq[goff]) << 16) | unsigned(sb_start[goff]);
+        tab_rc[m][s] = sb_recip[goff];
+    }
+    if (tid == 0u) {
+        unsigned nc = 0u, nb = 0u;
+        for (unsigned j = 0u; j < P; ++j) {
+            const byte c = info.pos_map[j];
+            if (c == 0u) s_bp_j[nb++] = byte(j);
+            else { s_cd_j[nc] = byte(j); s_cd_m[nc] = byte(c - 1u); ++nc; }
+        }
+    }
+    __syncthreads();
+
+    if (g >= G) return;
+    const unsigned gidx = sb * ae::par_max_groups + g;
+
+    // 1. Fused Adler-32 over original raw bytes of this group's slice.
+    compute_adler_slice((g * sb_raw) / G, ((g + 1u) * sb_raw) / G, gidx);
+
+    // 2. Stage plain bytes (prefix, ORIGINAL raw bypass bytes, tail) into sppe_stage.
+    byte *const sb_plain = sppe_stage + size_t(sb) * superblock_size;
+    if (g == 0u && prefix) {
+        for (unsigned i = lane; i < prefix; i += 32u) sb_plain[i] = src[i];
+    }
+    if (g + 1u == G && tail) {
+        const unsigned tail_src = prefix + rows * P;
+        const unsigned tail_dst = prefix + rows * bp_cols;
+        for (unsigned i = lane; i < tail; i += 32u) sb_plain[tail_dst + i] = src[tail_src + i];
+    }
+    if (bp_cols) {
+        const unsigned r0 = (g * rows) / G;
+        const unsigned r1 = ((g + 1u) * rows) / G;
+        const unsigned chunk_bp = (r1 - r0) * bp_cols;
+        byte *const bp_dst = sb_plain + prefix + size_t(r0) * bp_cols;
+        const unsigned recip_bp = make_fast_recip(bp_cols);
+        for (unsigned k = lane; k < chunk_bp; k += 32u) {
+            unsigned dr, bi;
+            fast_divmod(k, bp_cols, recip_bp, dr, bi);
+            bp_dst[k] = src[prefix + (r0 + dr) * P + unsigned(s_bp_j[bi])];
+        }
+    }
+
+    // 3. Encode coded columns backward with 32-lane warp-interleaved 16-bit rANS into stage_base.
+    const unsigned total_coded = rows * cd_cols;
+    const unsigned blocks32 = total_coded >> 5;
+    const unsigned first = (g * blocks32 / G) * 32u;
+    const unsigned last = (g + 1u == G) ? total_coded : ((g + 1u) * blocks32 / G) * 32u;
+    const unsigned chunk_len = last - first;
+    const unsigned full_stripes = chunk_len >> 5;
+    const unsigned tail32 = chunk_len & 31u;
+    const unsigned aligned_end = first + (full_stripes << 5);
+    const unsigned recip_cd = make_fast_recip(cd_cols);
+
+    const size_t end_off = ae::group_stage_end_off(sb, sb_start_off, g, last);
+    auto *const stage_end_u16 = reinterpret_cast<uint16_t *>(stage_base + end_off);
+    uint16_t *g_out = stage_end_u16;
+    uint16_t *const wbuf = sbuf[warp];
+    unsigned s_pos = 256u;
+    unsigned state = ans16_lower;
+
+    auto step_pos = [&](unsigned k, bool active) {
+        bool emit = false;
+        uint16_t word = 0u;
+        bool non_const = false;
+        unsigned f = 0u, st = 0u, rc = 0u;
+        if (active) {
+            unsigned r, ci;
+            fast_divmod(k, cd_cols, recip_cd, r, ci);
+            const unsigned pos = prefix + r * P + unsigned(s_cd_j[ci]);
+            unsigned sym = src[pos];
+            if (tr == 1u) sym = (sym - unsigned(src[pos - P])) & 255u;
+            else if (tr == 2u) sym ^= unsigned(src[pos - P]);
+            const unsigned m = unsigned(s_cd_m[ci]);
+            const unsigned fs = tab_fs[m][sym];
+            f = fs >> 16;
+            st = fs & 0xffffu;
+            rc = tab_rc[m][sym];
+            non_const = (f != ans12_scale);
+            emit = non_const && (state >= (f << 20));
+            word = uint16_t(state);
+            if (emit) state >>= 16;
+        }
+        const unsigned emit_mask = __ballot_sync(0xffffffffu, emit);
+        const unsigned emit_cnt = __popc(emit_mask);
+        if (emit_cnt) {
+            s_pos -= emit_cnt;
+            if (emit) {
+                const unsigned rank = __popc(emit_mask & ((1u << lane) - 1u));
+                wbuf[s_pos + rank] = word;
+            }
+            if (s_pos <= 128u) {
+                __syncwarp();
+                g_out -= 128u;
+                reinterpret_cast<uint2 *>(g_out)[lane] =
+                    reinterpret_cast<const uint2 *>(wbuf + 128u)[lane];
+                __syncwarp();
+                const unsigned rem_w = 128u - s_pos;
+                if (lane < rem_w) wbuf[256u - rem_w + lane] = wbuf[s_pos + lane];
+                __syncwarp();
+                s_pos += 128u;
+            }
+        }
+        if (non_const) {
+            unsigned q = (f == 1u) ? state : __umulhi(state, rc);
+            unsigned rem = state - q * f;
+            if (rem >= f) { ++q; rem -= f; }
+            state = (q << ans12_bits) + rem + st;
+        }
+    };
+
+    if (tail32) step_pos(aligned_end + lane, lane < tail32);
+    for (int step = int(full_stripes) - 1; step >= 0; --step) {
+        step_pos(first + unsigned(step) * 32u + lane, true);
+    }
+
+    const unsigned rem_w = 256u - s_pos;
+    if (rem_w) {
+        __syncwarp();
+        g_out -= rem_w;
+        for (unsigned i = lane; i < rem_w; i += 32u) g_out[i] = wbuf[s_pos + i];
+    }
+    group_states[gidx * 32u + lane] = state;
+    if (lane == 0u) group_words[gidx] = unsigned(stage_end_u16 - g_out);
+}
+
+__global__ void wppe_finalize(unsigned size, unsigned num_tiles,
+                              const ae::FastSBInfo *sb_info, const SppeSBInfo *sppe_info,
+                              const unsigned *group_words,
+                              const unsigned *group_adler_a, const unsigned *group_adler_b,
+                              unsigned *group_dst_off, unsigned *sb_adler,
+                              byte *entropy_out, ae::FastRecordDesc *rec_desc,
+                              unsigned *records) {
+    const unsigned sb = blockIdx.x;
+    const unsigned sb_start_off = sb * superblock_size;
+    if (sb_start_off >= size) return;
+    const ae::FastSBInfo f_info = sb_info[sb];
+    if (f_info.mode != sb_mode_sppe && f_info.mode != ae::sb_mode_verbatim) return;
+
+    const unsigned sb_raw = min(superblock_size, size - sb_start_off);
+    const unsigned t0 = sb * superblock_tiles;
+    const unsigned t1 = min(num_tiles, t0 + superblock_tiles);
+    const unsigned lane = threadIdx.x;
+    const bool structured = (f_info.mode == sb_mode_sppe);
+    const SppeSBInfo &si = sppe_info[sb];
+    const unsigned G = structured ? (1u << si.stream_log) : ae::par_max_groups;
+    const unsigned gbase = sb * ae::par_max_groups;
+
+    const unsigned ga = (lane < G) ? group_adler_a[gbase + lane] : 0u;
+    const unsigned gb = (lane < G) ? group_adler_b[gbase + lane] : 0u;
+    const unsigned sum_a = warp_sum(ga);
+    const unsigned sum_b = warp_sum(gb);
+    if (lane == 0u) {
+        sb_adler[sb] = (((sb_raw + sum_b) % 65521u) << 16) | ((1u + sum_a) % 65521u);
+    }
+
+    if (!structured) return;
+
+    const unsigned gw = (lane < G) ? group_words[gbase + lane] : 0u;
+    const bool ok_u16 = __all_sync(0xffffffffu, gw <= 65535u);
+    const unsigned g_bytes = (lane < G) ? (128u + gw * 2u) : 0u;
+    unsigned total_group_bytes = 0u;
+    const unsigned rel_off = ae::warp_exclusive_sum(g_bytes, total_group_bytes);
+    const unsigned payload_base = si.header_bytes + G * 2u + si.raw_sec_bytes;
+    const unsigned total_packed = payload_base + total_group_bytes;
+    const bool accept = ok_u16 && (total_packed < sb_raw);
+
+    if (accept) {
+        if (lane < G) {
+            group_dst_off[gbase + lane] = payload_base + rel_off;
+            put16(entropy_out + sb_start_off + si.header_bytes + lane * 2u, gw);
+        }
+        if (lane == 0u) {
+            rec_desc[t0] = {sb_start_off, sb_raw, total_packed | direct_rans_flag, 3u};
             records[t0] = total_packed + record;
             for (unsigned tile = t0 + 1u; tile < t1; ++tile) {
                 rec_desc[tile] = {0u, 0u, 0u, 0u};

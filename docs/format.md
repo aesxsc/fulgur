@@ -20,11 +20,14 @@ FGIC. The decoded contents are a standard tar/PAX archive. The archive-capable
 CLI validates both layers. The library stream decoder begins at byte eight.
 A tar reader can consume the decoded bytes directly.
 
-The writer emits only regular files and directories with relative UTF-8
-paths. Extraction stages entries in a new sibling directory and publishes
-that directory after both streams verify. It rejects absolute or traversing
-paths, link and special-file entries, sparse members, and existing output
-directories. Modification times and portable permission bits travel with
+The writer emits regular files and directories with relative UTF-8 paths by
+default, and can optionally store safe relative intra-archive symbolic links
+(`--symlinks`) or dereference links (`-L`/`--dereference`) on archive creation.
+Extraction stages entries in a new sibling directory and publishes that
+directory after both streams verify. It rejects absolute or traversing paths,
+unsafe or root-escaping symbolic links, hard-link and special-file entries,
+sparse members, and existing output directories. Even safe symbolic links are
+rejected on extraction unless `--symlinks` is explicitly requested. Modification times and portable permission bits travel with
 tar metadata. Restricted PAX headers can round modification times to whole
 seconds, and the destination filesystem can have coarser precision. The
 writer omits ownership, ACLs, extended attributes and special mode bits.
@@ -163,6 +166,29 @@ Bits 23 and 22 mark direct rANS and structured entropy respectively.
 Both record types are independent and can represent up to 256 KiB.
 Verbatim independent records can also represent up to 256 KiB. All
 records retain the ordinary Adler-32 check and the stream terminator.
+
+## Version 16 warp-parallel super-block records
+
+Both decoder APIs (`fg_decompress`, `fg_decompress_stream`, and the CUDA
+decoder APIs) accept version 16 streams. CUDA `balanced` and `high` write
+version 16 by default.
+
+Version 16 groups LZ super-blocks of up to 256 KiB (`16 × 16 KiB` tiles) with
+shared 12-bit rANS frequency tables spanning up to 2 super-blocks (512 KiB).
+Each compressed super-block starts with a flag byte (bit 0 installs shared
+tables; bits 1–2 select `1`, `2`, or `4` 32-lane warp groups), optional shared
+tables (4 literal contexts `prev >> 6` where the first literal of each run uses
+model 2 for match-independent decode, plus 2-bucket literal-length and
+match-length slots and 8-bucket distance slots), a per-tile directory
+(`lit_count`, `seq_count`, byte-aligned `extra_offset` starting at 0, and
+`extra_bytes`), warp-interleaved 16-bit rANS literal and control planes, and
+byte-aligned packed extra bits.
+
+Version 16 also shares independent verbatim (up to 256 KiB, optionally linked
+across super-blocks), structured entropy, and parallel direct rANS records,
+including reversible 3-channel RGB-delta transform (`tr == 7`: `(R-G, G, B-G)`
+followed by horizontal delta-3 across 3 models and warp-interleaved streams).
+All records retain Adler-32 checksums and the 12-byte all-zero terminator.
 
 ## Version 64 CUDA High records
 

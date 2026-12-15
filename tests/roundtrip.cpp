@@ -992,7 +992,7 @@ static void gpu() {
             size_t bytes, restored;
             CHECK(fg_compress(encoder, input.data(), input.size(), packed.data(), packed.size(), &bytes) == FG_OK);
 #ifdef FG_TEST_CUDA_V12
-            CHECK(packed[4] == 16 && (packed[14] & 224) != 0);
+            CHECK(packed[4] == 17 && (packed[14] & 224) != 0);
             CHECK(fg_decompress(packed.data(), bytes, decoded.data(), decoded.size(), &restored) == FG_OK);
             CHECK(input == decoded && restored == input.size());
             packed[4] = 7;
@@ -1082,7 +1082,7 @@ static void gpu() {
             CHECK(fg_decompress(encoded.data(), count, decoded.data(), tile, &written) == FG_OK);
             CHECK(written == tile && decoded == low_alphabet);
 #ifdef FG_TEST_CUDA_V12
-            CHECK(encoded[4] == 16 && (encoded[14] & 224) != 0);
+            CHECK(encoded[4] == 17 && (encoded[14] & 224) != 0);
             CHECK(count < tile / 2);
             encoded[4] = 7;
             CHECK(fg_decompress(encoded.data(), count, decoded.data(), tile, &written) == FG_BAD_DATA);
@@ -1169,7 +1169,7 @@ static void gpu() {
             CHECK(restored.output == frontier);
 
             // v16 malformed tile-directory rejection: corrupt t_extra_off[0] or impossible tile counts.
-            if (len_a > 40 && packed_a[4] == 16 && (packed_a[15] & 0x20u) != 0 &&
+            if (len_a > 40 && (packed_a[4] == 16 || packed_a[4] == 17) && (packed_a[15] & 0x20u) != 0 &&
                 (packed_a[14] & 0xe0u) == 0) {
                 const uint32_t raw_hdr = uint32_t(packed_a[8]) | (uint32_t(packed_a[9]) << 8) |
                     (uint32_t(packed_a[10]) << 16) | (uint32_t(packed_a[11]) << 24);
@@ -1557,7 +1557,7 @@ static void concurrent_encoders(fg_backend backend) {
         archive.resize(written);
 #ifdef FG_TEST_CUDA_V12
         if (backend == FG_BACKEND_CUDA) {
-            CHECK(stream.output.at(4) == 16 && archive == stream.output);
+            CHECK(stream.output.at(4) == 17 && archive == stream.output);
             IO legacy{std::move(stream.output), {}};
             CHECK(fg_decompress_stream(read_some, write_some, &legacy) == FG_OK);
             CHECK(legacy.output == input);
