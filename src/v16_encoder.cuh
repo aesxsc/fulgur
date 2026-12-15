@@ -844,13 +844,78 @@ __global__ void encode_ctrls_kernel(Workspace work) {
     }
 }
 
+// Step 0 (v17 BCJ): Compute original per-SB Adler-32s and run 64 KiB-parallel exact XZ x86 BCJ forward.
+// Works both in-place (src == dst) and out-of-place (device_output: src = d_src, dst = enc.input).
+__global__ void prepare_bcj_input_kernel(const byte *src, byte *dst, unsigned size,
+                                         unsigned *orig_adler) {
+    const unsigned sb = blockIdx.x;
+    const unsigned sb_start = sb * v16::sb_bytes;
+    if (sb_start >= size) return;
+    const unsigned sb_raw = min(v16::sb_bytes, size - sb_start);
+    const unsigned tid = threadIdx.x; // 128 threads
+    const unsigned lane = tid & 31u;
+    const unsigned warp = tid >> 5;
+    const byte *s = src + sb_start;
+
+    unsigned a = 0u;
+    unsigned long long b = 0ull;
+    for (unsigned i = tid; i < sb_raw; i += 128u) {
+        const unsigned v = s[i];
+        a += v;
+        b += static_cast<unsigned long long>(sb_raw - i) * v;
+    }
+    a = warp_sum(a);
+    b = warp_sum(b);
+    __shared__ unsigned sa[4];
+    __shared__ unsigned long long sb_w[4];
+    if (lane == 0u) { sa[warp] = a; sb_w[warp] = b; }
+    __syncthreads();
+    if (tid == 0u) {
+        const unsigned tot_a = (1u + sa[0] + sa[1] + sa[2] + sa[3]) % 65521u;
+        const unsigned tot_b = unsigned((static_cast<unsigned long long>(sb_raw) +
+                                         sb_w[0] + sb_w[1] + sb_w[2] + sb_w[3]) % 65521ull);
+        orig_adler[sb] = (tot_b << 16) | tot_a;
+    }
+
+    byte *d = dst + sb_start;
+    if (src != dst) {
+        for (unsigned i = tid; i < sb_raw; i += 128u) d[i] = s[i];
+    }
+    __syncthreads();
+
+    if (tid < (v16::sb_bytes / v16::bcj_chunk_bytes)) {
+        const unsigned off = tid * v16::bcj_chunk_bytes;
+        if (off < sb_raw) {
+            const unsigned clen = min(v16::bcj_chunk_bytes, sb_raw - off);
+            v16::bcj_x86_chunk(d + off, clen, sb_start + off, true);
+        }
+    }
+}
+
 // Step 5: Decide v16 vs verbatim per super-block and group, write final record lengths!
 // Grid: num_groups blocks, 1 thread per block (<= 16 blocks, tiny!).
-__global__ void select_and_size_kernel(unsigned num_sb, Workspace work, unsigned *lengths) {
+__global__ void select_and_size_kernel(unsigned num_sb, Workspace work, unsigned *lengths,
+                                       bool use_bcj) {
     const unsigned grp = blockIdx.x;
     const unsigned sb0 = grp * v16::group_sbs;
     const unsigned sb1 = min(num_sb, sb0 + v16::group_sbs);
     auto &G = work.groups[grp];
+
+    auto make_raw_bcj_sb = [&](SBMeta &M) {
+        M.use_v16 = 1u;
+        M.num_lits = M.raw_bytes;
+        M.num_seqs = 0u;
+        M.extra_bytes = 0u;
+        M.lit_groups = 0u;
+        M.ctrl_groups = 0u;
+        for (unsigned t = 0u; t < M.tile_count; ++t) {
+            const unsigned traw = min(v16::wire_tile_bytes, M.raw_bytes - t * v16::wire_tile_bytes);
+            M.t_seqs[t] = 0u;
+            M.t_lits[t] = uint16_t(traw);
+            M.t_extra_off[t] = 0u;
+        }
+        M.payload_bytes = v16::sb_header_bytes + M.tile_count * v16::tile_dir_bytes + M.raw_bytes;
+    };
 
     unsigned saving = 0u;
     unsigned first_sel = 99u, last_sel = 0u;
@@ -889,12 +954,33 @@ __global__ void select_and_size_kernel(unsigned num_sb, Workspace work, unsigned
             saving += (M.raw_bytes - body);
             if (first_sel == 99u) first_sel = sb;
             last_sel = sb;
+        } else if (use_bcj) {
+            make_raw_bcj_sb(M);
         } else {
             M.payload_bytes = M.raw_bytes;
         }
     }
 
-    if (first_sel != 99u && G.header_bytes < saving) {
+    if (use_bcj) {
+        const unsigned span = sb1 - sb0;
+        if (first_sel != 99u && G.header_bytes < saving) {
+            G.header[0] = byte(span);
+        } else {
+            for (unsigned sb = sb0; sb < sb1; ++sb) make_raw_bcj_sb(work.sbs[sb]);
+            // Minimal 7-byte valid 1-model constant table (keeps raw-literal BCJ SB well under compress bound).
+            G.header[0] = byte(span);
+            G.header[1] = 1u;    // present = model 0
+            G.header[2] = 0u;    // sparse list
+            G.header[3] = 0u;    // 1 symbol
+            G.header[4] = 0u;    // sym = 0
+            G.header[5] = 0x80u; // varint(4096) low byte (0 | 128)
+            G.header[6] = 0x20u; // varint(4096) high byte (32)
+            G.header_bytes = 7u;
+        }
+        work.sbs[sb0].install_tables = 1u;
+        work.sbs[sb0].group_span = span;
+        work.sbs[sb0].payload_bytes += G.header_bytes;
+    } else if (first_sel != 99u && G.header_bytes < saving) {
         const unsigned span = last_sel - first_sel + 1u;
         G.header[0] = byte(span);
         work.sbs[first_sel].install_tables = 1u;
@@ -915,7 +1001,8 @@ __global__ void select_and_size_kernel(unsigned num_sb, Workspace work, unsigned
 // Step 6: Pack all super-blocks into final archive buffer (1 CTA = 128 threads per super-block)!
 template<bool device_output>
 __global__ void pack_v16_kernel(const byte *input, unsigned num_sb, Workspace work,
-                                const unsigned *offsets, byte *packed, const size_t *archive_cursor) {
+                                const unsigned *offsets, byte *packed, const size_t *archive_cursor,
+                                bool use_bcj, const unsigned *orig_adler) {
     const unsigned sb = blockIdx.x;
     if (sb >= num_sb) return;
     const unsigned tid = threadIdx.x;
@@ -942,7 +1029,7 @@ __global__ void pack_v16_kernel(const byte *input, unsigned num_sb, Workspace wo
     if (tid == 0u) {
         put32(out, M.raw_bytes);
         put32(out + 4, M.payload_bytes | flags);
-        put32(out + 8, M.adler);
+        put32(out + 8, use_bcj ? orig_adler[sb] : M.adler);
     }
     byte *cur = out + fg::record;
     if (M.install_tables) {
@@ -956,7 +1043,7 @@ __global__ void pack_v16_kernel(const byte *input, unsigned num_sb, Workspace wo
         cur[12] = byte(M.tile_count);
         cur[13] = byte(M.lit_groups);
         cur[14] = byte(M.ctrl_groups);
-        cur[15] = 0u;
+        cur[15] = use_bcj ? byte(v16::sb_flag_bcj_x86) : 0u;
         byte *td = cur + v16::sb_header_bytes;
         for (unsigned t = 0u; t < M.tile_count; ++t) {
             put16(td, M.t_seqs[t]);
@@ -969,7 +1056,9 @@ __global__ void pack_v16_kernel(const byte *input, unsigned num_sb, Workspace wo
 
     // Copy literal stream.
     if (M.lit_groups == 0u) {
-        const byte *sl = work.sb_lits + size_t(sb) * v16::sb_bytes;
+        const byte *sl = (M.num_seqs == 0u && M.num_lits == M.raw_bytes)
+            ? (input + size_t(sb) * v16::sb_bytes)
+            : (work.sb_lits + size_t(sb) * v16::sb_bytes);
         for (unsigned i = tid; i < M.num_lits; i += 128u) cur[i] = sl[i];
         cur += M.num_lits;
     } else {

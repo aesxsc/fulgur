@@ -11,6 +11,7 @@ constexpr unsigned route_verbatim = 2u;
 constexpr unsigned route_mode_mask = 3u;
 constexpr unsigned route_has_hot_flag = 1u << 2;
 constexpr unsigned route_dense_hot_flag = 1u << 3;
+constexpr unsigned route_bcj_flag = 1u << 4;
 
 constexpr unsigned sb_mode_verbatim = 0u;
 constexpr unsigned sb_mode_direct_rans = 1u;
@@ -732,49 +733,105 @@ __global__ void decide_batch_route_early(unsigned size, unsigned num_sb,
 }
 
 template<bool device_output>
-__global__ void decide_batch_route_final(unsigned size, BatchProbeStats *stats,
+__global__ void decide_batch_route_final(const byte *input, unsigned size, BatchProbeStats *stats,
                                          unsigned *out_route) {
-    if (threadIdx.x != 0u) return;
-    if (stats->ranked_early) {
-        stats->route_decision = route_ranked;
-        *out_route = route_ranked;
-        return;
-    }
-    const float fast_advantage_bytes = stats->fast_advantage_bytes;
-    const float m8_rate = float(stats->total_m8) / float(max(1u, stats->total_samples));
-    const unsigned any12 = stats->any_m12_cnt;
-    const unsigned nl12 = stats->nonlocal_m12_cnt;
-    // 1-in-4 sub-selection of radius-3 local minima (~1-in-7) yields ~1-in-28 anchor spacing.
-    const float any_m12_bytes = float(any12) * 28.0f;
-    const float nonlocal_m12_bytes = float(nl12) * 28.0f;
+    const unsigned tid = threadIdx.x;
+    __shared__ unsigned s_dec;
+    if (tid == 0u) {
+        if (stats->ranked_early) {
+            s_dec = route_ranked;
+        } else {
+            const float fast_advantage_bytes = stats->fast_advantage_bytes;
+            const float m8_rate = float(stats->total_m8) / float(max(1u, stats->total_samples));
+            const unsigned any12 = stats->any_m12_cnt;
+            const unsigned nl12 = stats->nonlocal_m12_cnt;
+            const float any_m12_bytes = float(any12) * 28.0f;
+            const float nonlocal_m12_bytes = float(nl12) * 28.0f;
 
-    const bool pure_long_copy = (nonlocal_m12_bytes >= max(4096.0f, 0.002f * float(size))) &&
-                                (nl12 * 4u >= any12 * 3u) &&
-                                (nonlocal_m12_bytes > 0.8f * fast_advantage_bytes);
-    const float dense_bytes = max(any_m12_bytes, m8_rate * float(size));
-    const bool rich_lz = (nonlocal_m12_bytes >= max(8192.0f, 0.012f * float(size)) ||
-                          any_m12_bytes >= 0.035f * float(size) || m8_rate >= 0.045f) &&
-                         (dense_bytes > fast_advantage_bytes);
-    // Stride entropy savings and match savings overlap. When both
-    // local repeats and distant anchors are dense, comparing their
-    // byte estimates one-for-one can suppress long matches entirely.
-    const bool mixed_copies = nonlocal_m12_bytes >= 0.03125f * float(size) &&
-                              m8_rate >= 0.0625f && dense_bytes > 0.75f * fast_advantage_bytes;
-    const bool use_ranked = pure_long_copy || rich_lz || mixed_copies;
+            const bool pure_long_copy = (nonlocal_m12_bytes >= max(4096.0f, 0.002f * float(size))) &&
+                                        (nl12 * 4u >= any12 * 3u) &&
+                                        (nonlocal_m12_bytes > 0.8f * fast_advantage_bytes);
+            const float dense_bytes = max(any_m12_bytes, m8_rate * float(size));
+            const bool rich_lz = (nonlocal_m12_bytes >= max(8192.0f, 0.012f * float(size)) ||
+                                  any_m12_bytes >= 0.035f * float(size) || m8_rate >= 0.045f) &&
+                                 (dense_bytes > fast_advantage_bytes);
+            const bool mixed_copies = nonlocal_m12_bytes >= 0.03125f * float(size) &&
+                                      m8_rate >= 0.0625f && dense_bytes > 0.75f * fast_advantage_bytes;
+            const bool use_ranked = pure_long_copy || rich_lz || mixed_copies;
 
-    unsigned decision;
-    if (use_ranked) {
-        decision = route_ranked;
-    } else if (stats->verbatim_candidate && any12 == 0u && stats->hot_tiles == 0u) {
-        decision = route_verbatim;
-    } else {
-        decision = route_fast | (stats->hot_tiles ? route_has_hot_flag : 0u);
-        if constexpr (device_output) {
-            if (stats->hot_tiles >= max_tiles_per_batch / 2u) decision |= route_dense_hot_flag;
+            if (use_ranked) {
+                s_dec = route_ranked;
+            } else if (stats->verbatim_candidate && any12 == 0u && stats->hot_tiles == 0u) {
+                s_dec = route_verbatim;
+            } else {
+                unsigned dec = route_fast | (stats->hot_tiles ? route_has_hot_flag : 0u);
+                if constexpr (device_output) {
+                    if (stats->hot_tiles >= max_tiles_per_batch / 2u) dec |= route_dense_hot_flag;
+                }
+                s_dec = dec;
+            }
         }
     }
-    stats->route_decision = decision;
-    *out_route = decision;
+    __syncthreads();
+
+    // Auto-gate x86-64 BCJ ONLY on ranked batches >= 256 KiB via 32K-bit bloom target-collision test.
+    if (s_dec == route_ranked && size >= 262144u) {
+        __shared__ unsigned rel_bits[1024];
+        __shared__ unsigned abs_bits[1024];
+        __shared__ unsigned uw[8];
+        for (unsigned k = tid; k < 1024u; k += 256u) {
+            rel_bits[k] = 0u;
+            abs_bits[k] = 0u;
+        }
+        __syncthreads();
+
+        const unsigned s = unsigned((size_t(tid) * size) >> 8);
+        const unsigned e = unsigned((size_t(tid + 1u) * size) >> 8);
+        const unsigned lim = min(e, size - 4u);
+        unsigned i = s;
+        unsigned thits = 0u;
+        while (i < lim && thits < 48u) {
+            const byte b = input[i];
+            if (b == 0xe8u || b == 0xe9u) {
+                const byte b4 = input[i + 4u];
+                if (b4 == 0x00u || b4 == 0xffu) {
+                    const unsigned rel = unsigned(input[i + 1u]) | (unsigned(input[i + 2u]) << 8) |
+                                         (unsigned(input[i + 3u]) << 16) | (unsigned(b4) << 24);
+                    const unsigned ab = rel + i + 5u;
+                    const unsigned hr = (rel * 2654435761u) >> 17;
+                    const unsigned ha = (ab * 2654435761u) >> 17;
+                    atomicOr(&rel_bits[hr >> 5], 1u << (hr & 31u));
+                    atomicOr(&abs_bits[ha >> 5], 1u << (ha & 31u));
+                    ++thits;
+                    i += 5u;
+                    continue;
+                }
+            }
+            ++i;
+        }
+        const unsigned scanned = i - s;
+        const unsigned tot_hits = block_sum_u(thits, uw);
+        const unsigned tot_scanned = block_sum_u(scanned, uw);
+        __syncthreads();
+        unsigned pr = 0u, pa = 0u;
+        for (unsigned k = tid; k < 1024u; k += 256u) {
+            pr += unsigned(__popc(rel_bits[k]));
+            pa += unsigned(__popc(abs_bits[k]));
+        }
+        const unsigned ur = block_sum_u(pr, uw);
+        const unsigned ua = block_sum_u(pa, uw);
+        if (tid == 0u) {
+            if (tot_hits >= 1024u && tot_hits * 512u >= tot_scanned && ua * 100u < ur * 68u) {
+                s_dec |= route_bcj_flag;
+            }
+        }
+        __syncthreads();
+    }
+
+    if (tid == 0u) {
+        stats->route_decision = s_dec;
+        *out_route = s_dec;
+    }
 }
 
 // Single-kernel verbatim superblock packer for route_verbatim (fused coalesced copy + Adler-32).

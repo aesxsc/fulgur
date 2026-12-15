@@ -63,6 +63,7 @@ struct V16SBInfo {
     uint16_t t_seqs[16], t_lits[16];
     unsigned t_extra_off[17];
     unsigned valid;
+    unsigned bcj_flag;
 };
 
 __host__ __device__ __forceinline__ unsigned rd16(const byte *p) {
@@ -335,8 +336,10 @@ __global__ void v16_parse_sb_headers_kernel(const Stripe *stripes, const BatchCo
     const unsigned reserved = base[p + 15u];
     p += v16::sb_header_bytes;
 
+    const unsigned allowed_flags = counts[y].is_v17 ? v16::sb_flag_bcj_x86 : 0u;
     const unsigned expected_tiles = (s.raw + fg::max_tile - 1u) / fg::max_tile;
-    if (reserved != 0u || tile_count != expected_tiles || tile_count == 0u || tile_count > v16::sb_tiles ||
+    if ((reserved & ~allowed_flags) != 0u || tile_count != expected_tiles || tile_count == 0u ||
+        tile_count > v16::sb_tiles ||
         num_lits > s.raw || num_seqs > s.raw / 4u ||
         (lit_groups != 0u && lit_groups != 1u && lit_groups != 2u && lit_groups != 4u) ||
         (ctrl_groups != 0u && ctrl_groups != 1u && ctrl_groups != 2u && ctrl_groups != 4u) ||
@@ -432,6 +435,7 @@ __global__ void v16_parse_sb_headers_kernel(const Stripe *stripes, const BatchCo
     info.sb_restart = s.restart;
     info.group_idx = s.aux;
     info.valid = 1u;
+    info.bcj_flag = reserved & v16::sb_flag_bcj_x86;
 }
 
 __global__ void v16_decode_lits_kernel(const V16SBInfo *sb_infos, const BatchCounts *counts,
@@ -1846,6 +1850,51 @@ __global__ void jump_sparse_kernel(unsigned *edges_all, const BatchCounts *count
 }
 
 // ============================================================================
+// 7B. FULG v17 4 KiB-Parallel Exact XZ x86 BCJ Inverse Filter (64 threads/SB across all SMs)
+// ============================================================================
+__global__ void v17_bcj_inverse_kernel(const V16SBInfo *sb_infos, const BatchCounts *counts,
+                                       const Stripe *raw_recs, const Stripe *v7_recs,
+                                       byte *output_all, unsigned *error) {
+    const unsigned y = blockIdx.y;
+    const unsigned sb = blockIdx.x;
+    const BatchCounts c = counts[y];
+    if (!c.is_v17 || sb >= c.stripes) return;
+    const unsigned chunk = threadIdx.x; // 64 threads = 64 x 4 KiB chunks per 256 KiB SB
+    if (sb == 0u && chunk == 0u && !EdgeAtomic(*error).load(cuda::memory_order_relaxed)) {
+        const V16SBInfo *sbs = sb_infos + y * max_v16_sbs;
+        bool ok = true, any_bcj = false;
+        for (unsigned i = 0u; i < c.stripes; ++i) {
+            if (!sbs[i].valid) { ok = false; break; }
+            if (sbs[i].bcj_flag) any_bcj = true;
+            if (i > 0u && sbs[i].sb_restart == sbs[i - 1u].sb_restart &&
+                sbs[i].bcj_flag != sbs[i - 1u].bcj_flag) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok && any_bcj) {
+            for (unsigned i = 0u; i < c.stripes && ok; ++i) {
+                if (!sbs[i].bcj_flag) continue;
+                const unsigned rst = sbs[i].sb_restart;
+                for (unsigned r = 0u; r < c.raw_recs; ++r)
+                    if (raw_recs[y * max_raw_recs + r].restart == rst) { ok = false; break; }
+                for (unsigned v = 0u; v < c.v7 && ok; ++v)
+                    if (v7_recs[y * max_v7_recs + v].restart == rst) { ok = false; break; }
+            }
+        }
+        if (!ok) atomicExch(error, 1u);
+    }
+
+    const auto &info = sb_infos[y * max_v16_sbs + sb];
+    if (!info.valid || !info.bcj_flag) return;
+    const unsigned off = chunk * v16::bcj_chunk_bytes;
+    if (off >= info.sb_raw) return;
+    const unsigned clen = min(v16::bcj_chunk_bytes, info.sb_raw - off);
+    const unsigned base = (info.sb_start - info.sb_restart) + off;
+    v16::bcj_x86_chunk(output_all + size_t(y) * batch_bytes + info.sb_start + off, clen, base, false);
+}
+
+// ============================================================================
 // 8. Vectorized Adler-32 verification over every record in the batch
 // ============================================================================
 __global__ void verify_large_kernel(const VerifySpan *spans, const BatchCounts *counts,
@@ -2057,7 +2106,10 @@ inline IndexResult index_archive(const byte *src, size_t size, size_t capacity,
         if (shared_rans || shared_install) {
             if (is_v16) {
                 ok = shared_rans && raw != 0u && raw <= v16::sb_bytes && packed >= v16::sb_header_bytes &&
-                     (shared_install ? packed <= raw + v16::max_table_bytes : packed < raw) &&
+                     (shared_install
+                         ? packed <= raw + v16::max_table_bytes
+                         : (is_v17 ? packed <= raw + v16::sb_header_bytes + v16::sb_tiles * v16::tile_dir_bytes
+                                   : packed < raw)) &&
                      !entropy && !split && !slots && !repeats && !direct_rans && !struct_ent &&
                      (!linked || (history != 0u && raw <= fg::group_size - history));
             } else {
@@ -2227,7 +2279,10 @@ inline IndexResult index_stream_range(unsigned version, const byte *src, size_t 
         if (shared_rans || shared_install) {
             if (is_v16) {
                 ok = shared_rans && raw <= v16::sb_bytes && packed >= v16::sb_header_bytes &&
-                     (shared_install ? packed <= raw + v16::max_table_bytes : packed < raw) &&
+                     (shared_install
+                         ? packed <= raw + v16::max_table_bytes
+                         : (is_v17 ? packed <= raw + v16::sb_header_bytes + v16::sb_tiles * v16::tile_dir_bytes
+                                   : packed < raw)) &&
                      !entropy && !split && !slots && !repeats && !direct_rans && !struct_ent &&
                      (!linked || (history != 0u && raw <= fg::group_size - history));
             } else {
@@ -2433,7 +2488,10 @@ __global__ void scan_device_batches_kernel(
         if (shared_rans || shared_install) {
             if (is_v16) {
                 ok = shared_rans && raw <= v16::sb_bytes && packed >= v16::sb_header_bytes &&
-                     (shared_install ? packed <= raw + v16::max_table_bytes : packed < raw) &&
+                     (shared_install
+                         ? packed <= raw + v16::max_table_bytes
+                         : (is_v17 ? packed <= raw + v16::sb_header_bytes + v16::sb_tiles * v16::tile_dir_bytes
+                                   : packed < raw)) &&
                      !entropy && !split && !slots && !repeats && !direct_rans && !struct_ent &&
                      (!linked || (history != 0u && raw <= fg::group_size - history));
             } else {
@@ -2833,6 +2891,11 @@ public:
                         d_error, pass);
                     if ((e = cudaGetLastError()) != cudaSuccess) return e;
                 }
+            }
+            if (any_v16 && max_ns) {
+                v17_bcj_inverse_kernel<<<dim3(max_ns, height), 64, 0, stream>>>(
+                    d_v16_sbs, d_counts, d_raw, d_v7, out_buf, d_error);
+                if ((e = cudaGetLastError()) != cudaSuccess) return e;
             }
             if (max_nver) {
                 if (max_nver <= 64u) {

@@ -20,9 +20,85 @@ FG_HD bool is_v17(unsigned v) { return v == version_v17; }
 
 // FULG v17 extension flags:
 constexpr unsigned sb_flag_bcj_x86 = 1u;     // bit 0 of v16 SB header reserved byte p[15]
+constexpr unsigned bcj_chunk_bytes = 4096u;  // 4 KiB independent chunks (64 per 256 KiB SB -> 2048 threads/8 MiB)
 constexpr unsigned wppe_flag = 1u << 7;      // bit 7 of direct_rans mode byte
 constexpr unsigned wppe_max_period = 64u;
 constexpr unsigned wppe_max_models = 4u;
+
+// Exact 7-Zip/XZ prev_mask x86 E8/E9 BCJ bijection (bit-identical on CPU and GPU).
+FG_HD void bcj_x86_chunk(byte *buf, unsigned len, unsigned base_offset, bool encode) {
+    if (len < 5u) return;
+    auto has_zero_byte = [](uint32_t v) -> bool {
+        return ((v - 0x01010101u) & ~v & 0x80808080u) != 0u;
+    };
+    unsigned prev_mask = 0u;
+    int prev_pos = -5;
+    const unsigned limit = len - 4u;
+    unsigned i = 0u;
+    while (i < limit) {
+        if ((i & 3u) == 0u && i + 8u <= len) {
+            const uint32_t w = uint32_t(buf[i]) | (uint32_t(buf[i + 1u]) << 8) |
+                               (uint32_t(buf[i + 2u]) << 16) | (uint32_t(buf[i + 3u]) << 24);
+            if (!has_zero_byte(w ^ 0xe8e8e8e8u) && !has_zero_byte(w ^ 0xe9e9e9e9u)) {
+                i += 4u;
+                continue;
+            }
+        }
+        const byte b = buf[i];
+        if (b != 0xe8u && b != 0xe9u) {
+            ++i;
+            continue;
+        }
+        const int dist = int(i) - prev_pos;
+        if (dist > 3) {
+            prev_mask = 0u;
+        } else {
+            prev_mask = (prev_mask << unsigned(dist - 1)) & 7u;
+            if (prev_mask != 0u) {
+                const bool allowed = ((0x17u >> prev_mask) & 1u) != 0u;
+                const unsigned mbit = (0x33332210u >> (prev_mask * 4u)) & 3u;
+                const byte chk = buf[i + 4u - mbit];
+                if (!allowed || chk == 0x00u || chk == 0xffu) {
+                    prev_pos = int(i);
+                    prev_mask = ((prev_mask << 1) | 1u) & 7u;
+                    ++i;
+                    continue;
+                }
+            }
+        }
+        prev_pos = int(i);
+        const byte b4 = buf[i + 4u];
+        if (b4 == 0x00u || b4 == 0xffu) {
+            uint32_t src = uint32_t(buf[i + 1u]) | (uint32_t(buf[i + 2u]) << 8) |
+                           (uint32_t(buf[i + 3u]) << 16) | (uint32_t(b4) << 24);
+            uint32_t dest = 0u;
+            for (;;) {
+                dest = encode ? (src + base_offset + i + 5u) : (src - (base_offset + i + 5u));
+                if (prev_mask == 0u) break;
+                const unsigned mbit = (0x33332210u >> (prev_mask * 4u)) & 3u;
+                const unsigned index = mbit * 8u;
+                const byte b_chk = byte(dest >> (24u - index));
+                if (b_chk != 0x00u && b_chk != 0xffu) break;
+                src = dest ^ ((1u << (32u - index)) - 1u);
+            }
+            buf[i + 1u] = byte(dest);
+            buf[i + 2u] = byte(dest >> 8);
+            buf[i + 3u] = byte(dest >> 16);
+            buf[i + 4u] = ((dest >> 24) & 1u) ? 0xffu : 0x00u;
+            i += 5u;
+        } else {
+            prev_mask = ((prev_mask << 1) | 1u) & 7u;
+            ++i;
+        }
+    }
+}
+
+FG_HD void bcj_x86_range(byte *buf, unsigned len, unsigned base_offset, bool encode) {
+    for (unsigned off = 0u; off < len; off += bcj_chunk_bytes) {
+        const unsigned chunk = (len - off < bcj_chunk_bytes) ? (len - off) : bcj_chunk_bytes;
+        bcj_x86_chunk(buf + off, chunk, base_offset + off, encode);
+    }
+}
 
 constexpr unsigned wire_tile_bytes = 16384u;
 constexpr unsigned sb_tiles = 16u;

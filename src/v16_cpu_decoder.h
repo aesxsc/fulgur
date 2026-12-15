@@ -97,7 +97,9 @@ public:
     bool complete() const { return remaining_ == 0u; }
 
     fg_status decode(const byte *src, unsigned packed, byte *dst, unsigned raw,
-                     unsigned history, unsigned checksum, bool install_tables) {
+                     unsigned history, unsigned checksum, bool install_tables,
+                     bool is_v17 = false, bool *out_bcj = nullptr) {
+        if (out_bcj) *out_bcj = false;
         const byte *p = src;
         const byte *const end = src + packed;
         if (install_tables) {
@@ -115,8 +117,12 @@ public:
         const unsigned reserved = p[15];
         p += sb_header_bytes;
 
+        const unsigned allowed_flags = is_v17 ? sb_flag_bcj_x86 : 0u;
+        const bool has_bcj = (reserved & sb_flag_bcj_x86) != 0u;
+        if (out_bcj) *out_bcj = has_bcj;
         const unsigned expected_tiles = (raw + fg::max_tile - 1u) / fg::max_tile;
-        if (reserved != 0u || tile_count != expected_tiles || tile_count == 0u || tile_count > sb_tiles ||
+        if ((reserved & ~allowed_flags) != 0u || tile_count != expected_tiles || tile_count == 0u ||
+            tile_count > sb_tiles ||
             num_lits > raw || num_seqs > raw / 4u ||
             (lit_groups != 0u && lit_groups != 1u && lit_groups != 2u && lit_groups != 4u) ||
             (ctrl_groups != 0u && ctrl_groups != 1u && ctrl_groups != 2u && ctrl_groups != 4u) ||
@@ -486,6 +492,7 @@ public:
             out_base += tile_raw;
         }
 
+        if (has_bcj) return FG_OK; // caller applies inverse BCJ and verifies original Adler-32
         return adler32(dst, raw) == checksum ? FG_OK : FG_BAD_DATA;
     }
 };

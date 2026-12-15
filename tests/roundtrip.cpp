@@ -1227,6 +1227,86 @@ static void gpu() {
                                         rgb_len, &rgb_out) == FG_OK);
                     CHECK(rgb_out == rgb_len && rgb_restored == rgb);
                 }
+
+                // FULG v17 WPPE (128-lane warp-parallel periodic rANS) with bypass + delta-P.
+                for (unsigned period : {6u, 9u, 16u}) {
+                    const size_t n = 300003u;
+                    Bytes per(n);
+                    uint32_t rng = 0x12345678u + period;
+                    for (size_t i = 0; i < n; ++i) {
+                        const size_t r = i / period, c = i % period;
+                        rng = rng * 1664525u + 1013904223u;
+                        if (c == 0) per[i] = uint8_t((r * 3) & 255u);              // delta-P ramp
+                        else if (c == 1) per[i] = uint8_t((r * 7 + (rng & 3)) & 255u); // noisy delta-P
+                        else if (c == 2) per[i] = uint8_t(rng >> 24);              // uniform bypass column
+                        else if (c == 3) per[i] = 0x42u;                           // constant column
+                        else per[i] = uint8_t((rng >> 29) + c);                    // peaked column
+                    }
+                    Bytes p_arc(fg_compress_bound(n)), p_dec(n);
+                    size_t p_sz = 0, p_out = 0;
+                    CHECK(fg_compress(encoder, per.data(), n, p_arc.data(), p_arc.size(), &p_sz) == FG_OK);
+                    CHECK(p_arc[4] == 17 && p_sz < n);
+                    CHECK(fg_decompress(p_arc.data(), p_sz, p_dec.data(), n, &p_out) == FG_OK);
+                    CHECK(p_out == n && p_dec == per);
+                    IO ps{Bytes(p_arc.begin(), p_arc.begin() + p_sz), {}};
+                    CHECK(fg_decompress_stream(read_some, write_some, &ps) == FG_OK);
+                    CHECK(ps.output == per);
+                    // Reject WPPE mode byte if version downgraded to v16.
+                    if ((p_arc[15] & 0x80u) == 0 && (p_arc[14] & 0x80u) != 0 && (p_arc[20] & 0x80u) != 0) {
+                        Bytes bad(p_arc.begin(), p_arc.begin() + p_sz);
+                        bad[4] = 16;
+                        CHECK(fg_decompress(bad.data(), bad.size(), p_dec.data(), n, &p_out) == FG_BAD_DATA);
+                        bad[4] = 17;
+                        bad[20] |= 0x03u; // tr == 3 forbidden
+                        CHECK(fg_decompress(bad.data(), bad.size(), p_dec.data(), n, &p_out) == FG_BAD_DATA);
+                    }
+                }
+
+                // FULG v17 auto-gated 4 KiB-parallel exact XZ x86-64 BCJ + prev_mask adversarial test.
+                {
+                    const size_t n = 350000u;
+                    Bytes code(n, 0x90u);
+                    uint32_t rng = 0xdeadbeefu;
+                    static const uint32_t targets[16] = {
+                        0x1000u, 0x1240u, 0x1880u, 0x2010u, 0x2400u, 0x3100u, 0x3800u, 0x4200u,
+                        0x5500u, 0x6100u, 0x7700u, 0x8900u, 0x9a00u, 0xab00u, 0xbc00u, 0xcd00u
+                    };
+                    for (size_t i = 0; i + 16 < n; i += 11) {
+                        rng = rng * 1664525u + 1013904223u;
+                        const uint32_t tgt = targets[(rng >> 24) & 15u];
+                        const uint32_t rel = tgt - uint32_t(i + 5u);
+                        code[i] = (rng & 1u) ? 0xe8u : 0xe9u;
+                        code[i + 1] = uint8_t(rel);
+                        code[i + 2] = uint8_t(rel >> 8);
+                        code[i + 3] = uint8_t(rel >> 16);
+                        code[i + 4] = uint8_t(rel >> 24);
+                        code[i + 5] = uint8_t(0x48u + ((rng >> 8) & 7u));
+                        code[i + 6] = uint8_t(0x89u ^ ((rng >> 16) & 15u));
+                    }
+                    // Inject overlapping E8/E9 adversarial prev_mask patterns across 4 KiB boundaries.
+                    for (size_t b = 4090; b + 16 < n; b += 4096) {
+                        code[b] = 0xe8u; code[b + 1] = 0xe8u; code[b + 2] = 0xe9u;
+                        code[b + 3] = 0x00u; code[b + 4] = 0x00u; code[b + 5] = 0xffu;
+                        code[b + 6] = 0x00u; code[b + 7] = 0xe8u; code[b + 8] = 0x55u;
+                        code[b + 9] = 0x00u; code[b + 10] = 0x00u; code[b + 11] = 0xffu;
+                    }
+                    Bytes c_arc(fg_compress_bound(n)), c_dec(n);
+                    size_t c_sz = 0, c_out = 0;
+                    CHECK(fg_compress(encoder, code.data(), n, c_arc.data(), c_arc.size(), &c_sz) == FG_OK);
+                    CHECK(c_arc[4] == 17 && c_sz < n / 2);
+                    CHECK(fg_decompress(c_arc.data(), c_sz, c_dec.data(), n, &c_out) == FG_OK);
+                    CHECK(c_out == n && c_dec == code);
+                    IO cs{Bytes(c_arc.begin(), c_arc.begin() + c_sz), {}};
+                    CHECK(fg_decompress_stream(read_some, write_some, &cs) == FG_OK);
+                    CHECK(cs.output == code);
+                    IO cp{Bytes(c_arc.begin(), c_arc.begin() + c_sz), {}};
+                    CHECK(fg_decompress_stream_pipelined(read_some, write_some, &cp) == FG_OK);
+                    CHECK(cp.output == code);
+                    // Downgrading a BCJ v17 archive to v16 must fail (reserved byte p[15] != 0).
+                    Bytes bad(c_arc.begin(), c_arc.begin() + c_sz);
+                    bad[4] = 16;
+                    CHECK(fg_decompress(bad.data(), bad.size(), c_dec.data(), n, &c_out) == FG_BAD_DATA);
+                }
             }
         }
         fg_encoder_destroy(encoder);

@@ -163,8 +163,11 @@ struct Record {
                    !direct_rans && !structured_entropy;
         if (shared_rans || shared_tables) {
             if (is_v16) {
+                const unsigned max_overhead = shared_tables
+                    ? v16::max_table_bytes
+                    : (is_v17 ? (v16::sb_header_bytes + v16::sb_tiles * v16::tile_dir_bytes) : 0u);
                 return shared_rans && raw != 0 && raw <= v16::sb_bytes && packed >= v16::sb_header_bytes &&
-                       (shared_tables ? packed <= raw + v16::max_table_bytes : packed < raw) &&
+                       (max_overhead ? packed <= raw + max_overhead : packed < raw) &&
                        !entropy && !split && !slots && !adaptive && !short_repeats && !rep0_literal &&
                        !repeats && !direct_rans && !structured_entropy &&
                        (!linked || (history != 0 && raw <= history_limit - history));
@@ -2121,6 +2124,25 @@ static fg_status decompress_records(const byte *input, size_t size, byte *output
     v16::CpuGroup shared_v16;
     size_t offset = 0;
     unsigned history = 0;
+    struct PendingBcj { size_t off; unsigned raw, hist, checksum; };
+    PendingBcj bcj_sbs[v16::max_sbs_per_batch];
+    unsigned bcj_count = 0u;
+    int batch_bcj = -1; // -1 = unset, 0 = normal, 1 = BCJ batch
+
+    auto flush_bcj = [&]() -> fg_status {
+        if (bcj_count == 0u) return FG_OK;
+        for (unsigned i = 0u; i < bcj_count; ++i) {
+            const auto &sb = bcj_sbs[i];
+            v16::bcj_x86_range(output + sb.off, sb.raw, sb.hist, false);
+            if (adler32(output + sb.off, sb.raw) != sb.checksum) return FG_BAD_DATA;
+        }
+        bcj_count = 0u;
+        if constexpr (ReportProgress) {
+            if (ready) ready->store(offset, std::memory_order_release);
+        }
+        return FG_OK;
+    };
+
     while (size >= record) {
         const Record info(input, version);
         input += record;
@@ -2131,24 +2153,41 @@ static fg_status decompress_records(const byte *input, size_t size, byte *output
         if (!info.valid(history) || !group_ok || info.packed > size) return FG_BAD_DATA;
         if (info.raw == 0) {
             if (!expect_end || size != 0) return FG_BAD_DATA;
+            const auto bstat = flush_bcj();
+            if (bstat != FG_OK) return bstat;
             *written = offset;
             return FG_OK;
         }
         if (info.raw > capacity - offset) return FG_NO_SPACE;
-        if (!info.linked && !info.context_group) history = 0;
+        if (!info.linked && !info.context_group) {
+            const auto bstat = flush_bcj();
+            if (bstat != FG_OK) return bstat;
+            history = 0;
+            batch_bcj = -1;
+        }
+        bool rec_bcj = false;
         const auto status = info.shared_rans
             ? (info.is_v16
                    ? shared_v16.decode(input, info.packed, output + offset, info.raw, history,
-                                       info.checksum, info.shared_tables)
+                                       info.checksum, info.shared_tables, info.is_v17, &rec_bcj)
                    : shared.decode(input, output + offset, info, history, observer))
             : decode(input, output + offset, info, history, observer);
         if (status != FG_OK) return status;
+        if (info.is_v17) {
+            const int flag = rec_bcj ? 1 : 0;
+            if (batch_bcj == -1) batch_bcj = flag;
+            else if (batch_bcj != flag) return FG_BAD_DATA;
+            if (rec_bcj) {
+                if (!info.shared_rans || bcj_count >= v16::max_sbs_per_batch) return FG_BAD_DATA;
+                bcj_sbs[bcj_count++] = {offset, info.raw, history, info.checksum};
+            }
+        }
         if (info.is_v16) shared_v16.finish_record();
         else shared.finish_record();
         offset += info.raw;
         if constexpr (ReportProgress) {
             *written = offset;
-            if (ready && (offset >> 20) != ((offset - info.raw) >> 20))
+            if (ready && batch_bcj != 1 && (offset >> 20) != ((offset - info.raw) >> 20))
                 ready->store(offset, std::memory_order_release);
         }
         history += info.raw;
@@ -2157,6 +2196,8 @@ static fg_status decompress_records(const byte *input, size_t size, byte *output
     }
     const bool group_done = v16::is_v16_like(version) ? shared_v16.complete() : shared.complete();
     if (expect_end || size != 0 || offset != capacity || !group_done) return FG_BAD_DATA;
+    const auto bstat = flush_bcj();
+    if (bstat != FG_OK) return bstat;
     *written = offset;
     return FG_OK;
 }
@@ -2877,8 +2918,9 @@ static fg_status decompress_stream_serial(fg_read_fn reader, fg_write_fn writer,
     SharedRansGroup shared;
     v16::CpuGroup shared_v16;
     const unsigned capacity = history_capacity(version);
-    std::unique_ptr<byte[]> input, output;
+    std::unique_ptr<byte[]> input, output, bcj_tmp;
     unsigned history = 0;
+    int batch_bcj = -1;
     while (true) {
         status = fill(reader, user, header, record, got);
         if (status != FG_OK) return status;
@@ -2905,18 +2947,38 @@ static fg_status decompress_stream_serial(fg_read_fn reader, fg_write_fn writer,
             output.reset(new (std::nothrow) byte[capacity]);
             if (!output) return FG_NO_MEMORY;
         }
-        if (!info.linked && !info.context_group) history = 0;
+        if (!info.linked && !info.context_group) {
+            history = 0;
+            batch_bcj = -1;
+        }
+        bool rec_bcj = false;
         status = info.shared_rans
             ? (info.is_v16
                    ? shared_v16.decode(input.get(), info.packed, output.get() + history, info.raw,
-                                       history, info.checksum, info.shared_tables)
+                                       history, info.checksum, info.shared_tables, info.is_v17, &rec_bcj)
                    : shared.decode(input.get(), output.get() + history, info, history,
                                    ignore_literals{}))
             : decode(input.get(), output.get() + history, info, history);
         if (status != FG_OK) return status;
+        if (info.is_v17) {
+            const int flag = rec_bcj ? 1 : 0;
+            if (batch_bcj == -1) batch_bcj = flag;
+            else if (batch_bcj != flag) return FG_BAD_DATA;
+        }
         if (info.is_v16) shared_v16.finish_record();
         else shared.finish_record();
-        status = writer(user, output.get() + history, info.raw);
+        const byte *emit_ptr = output.get() + history;
+        if (rec_bcj) {
+            if (!bcj_tmp) {
+                bcj_tmp.reset(new (std::nothrow) byte[v16::sb_bytes]);
+                if (!bcj_tmp) return FG_NO_MEMORY;
+            }
+            std::memcpy(bcj_tmp.get(), emit_ptr, info.raw);
+            v16::bcj_x86_range(bcj_tmp.get(), info.raw, history, false);
+            if (adler32(bcj_tmp.get(), info.raw) != info.checksum) return FG_BAD_DATA;
+            emit_ptr = bcj_tmp.get();
+        }
+        status = writer(user, emit_ptr, info.raw);
         if (status != FG_OK) return status;
         history += info.raw;
     }
