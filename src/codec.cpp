@@ -3,6 +3,7 @@
 #include "cpu_encoder.h"
 #include "cpu_group.h"
 #include "stream_checksum.h"
+#include "v16_cpu_decoder.h"
 
 #include <algorithm>
 #include <array>
@@ -65,7 +66,7 @@ static bool varint(const byte *&p, const byte *endp, unsigned &value, unsigned l
 }
 
 static bool striped_version(unsigned version) {
-    return version == striped_rans_version || version == run_version;
+    return version == striped_rans_version || version == run_version || version == v16::version;
 }
 
 static bool adaptive_version(unsigned version) {
@@ -82,6 +83,14 @@ static fg_status read_magic(const byte *src) {
 }
 
 static unsigned record_capacity(unsigned version, unsigned flags) {
+    if (version == v16::version) {
+        constexpr unsigned flags_v7_nonlink = entropy_flag | repeat_flag | split_flag | slot_flag |
+                                              short_repeat_flag | adaptive_flag | rep0_literal_flag;
+        if ((flags & (shared_rans_flag | direct_rans_flag | structured_entropy_flag)) ||
+            !(flags & flags_v7_nonlink))
+            return largest_record;
+        return max_tile;
+    }
     if (version == contextual_group_version || striped_version(version)) {
         if (version == contextual_group_version && (flags & group_codec::flag)) return max_tile;
         constexpr unsigned flags_v7 = entropy_flag | linked_flag | repeat_flag | split_flag | slot_flag |
@@ -105,7 +114,7 @@ struct Record {
     unsigned raw, packed, checksum;
     unsigned history_limit, record_limit;
     bool entropy, linked, split, slots, adaptive, short_repeats, rep0_literal, repeats, repeat_list;
-    bool direct_rans, structured_entropy, shared_rans, shared_tables, context_group, independent_literals, large_record;
+    bool direct_rans, structured_entropy, shared_rans, shared_tables, context_group, independent_literals, large_record, is_v16;
     Record(const byte *header, unsigned version)
         : raw(get32(header)), packed(get32(header + 4)), checksum(get32(header + 8)),
           history_limit(history_capacity(version)),
@@ -128,7 +137,8 @@ struct Record {
           context_group(version == contextual_group_version && (packed & group_codec::flag)),
           independent_literals(version == run_version),
           large_record((version == contextual_group_version || striped_version(version)) &&
-                       raw > max_tile) {
+                       raw > max_tile),
+          is_v16(version == v16::version) {
         if (entropy) packed &= ~entropy_flag;
         if (linked) packed &= ~linked_flag;
         if (split) packed &= ~split_flag;
@@ -150,12 +160,20 @@ struct Record {
                    raw <= history_limit - history && !entropy && !linked && !split && !slots &&
                    !adaptive && !short_repeats && !rep0_literal && !repeats &&
                    !direct_rans && !structured_entropy;
-        if (shared_rans || shared_tables)
+        if (shared_rans || shared_tables) {
+            if (is_v16) {
+                return shared_rans && raw != 0 && raw <= v16::sb_bytes && packed >= v16::sb_header_bytes &&
+                       (shared_tables ? packed <= raw + v16::max_table_bytes : packed < raw) &&
+                       !entropy && !split && !slots && !adaptive && !short_repeats && !rep0_literal &&
+                       !repeats && !direct_rans && !structured_entropy &&
+                       (!linked || (history != 0 && raw <= history_limit - history));
+            }
             return shared_rans && raw <= max_tile && raw > 4 && packed >= 4 &&
                    (shared_tables ? packed <= raw + shared_rans_max_tables : packed < raw) &&
                    !entropy && !split && !slots && !adaptive && !short_repeats && !rep0_literal &&
                    !repeats && !direct_rans && !structured_entropy &&
                    (!linked || (history != 0 && raw <= history_limit - history));
+        }
         if (direct_rans || structured_entropy)
             return direct_rans != structured_entropy && raw <= record_limit && packed != 0 && packed < raw &&
                    !entropy && !linked && !split && !slots && !adaptive &&
@@ -165,7 +183,8 @@ struct Record {
                    !adaptive && !short_repeats && !rep0_literal && !repeats;
         if (large_record)
             return raw <= record_limit && packed == raw &&
-                   !entropy && !linked && !split && !slots && !adaptive && !short_repeats &&
+                   !entropy && (!linked || (is_v16 && history != 0 && raw <= history_limit - history)) &&
+                   !split && !slots && !adaptive && !short_repeats &&
                    !rep0_literal && !repeats;
         return raw <= record_limit && packed != 0 && packed <= raw &&
                ((!entropy && !adaptive) || packed < raw) && (!split || entropy) &&
@@ -1598,9 +1617,14 @@ static std::optional<fg_status> compress_buffer_queued(fg_encoder &encoder, cons
         }
         if (active < 2u) return std::nullopt;
         for (unsigned slot = 0; slot < active; ++slot) submit(*workers[slot], jobs[slot]);
+#ifdef FG_CONTENT_ANCHORS
+        std::memcpy(output, v16::magic_v16, sizeof(v16::magic_v16));
+        size_t offset = sizeof(v16::magic_v16);
+#else
         std::memcpy(output, magic_v12, sizeof(magic_v12));
         size_t offset = sizeof(magic_v12);
         bool has_shared = false;
+#endif
         for (unsigned slot = 0; jobs[slot].size; slot = (slot + 1u == active) ? 0u : slot + 1u) {
             auto &job = jobs[slot];
             auto &worker = *workers[slot];
@@ -1608,6 +1632,7 @@ static std::optional<fg_status> compress_buffer_queued(fg_encoder &encoder, cons
             if (job.status != FG_OK) return job.status;
             if (job.packed > capacity - record - offset) return FG_NO_SPACE;
             std::memcpy(output + offset, job.output, job.packed);
+#ifndef FG_CONTENT_ANCHORS
             if (!has_shared) {
                 for (size_t pos = 0; pos < job.packed;) {
                     if (job.packed - pos < record) return FG_BAD_DATA;
@@ -1617,11 +1642,14 @@ static std::optional<fg_status> compress_buffer_queued(fg_encoder &encoder, cons
                     pos += record + info.packed;
                 }
             }
+#endif
             offset += job.packed;
             job.size = 0;
             if (remaining) submit(worker, job);
         }
+#ifndef FG_CONTENT_ANCHORS
         if (has_shared) std::memcpy(output, magic_v64, sizeof(magic_v64));
+#endif
         std::memcpy(output + offset, end, record);
         *written = offset + record;
         return FG_OK;
@@ -1748,7 +1776,9 @@ size_t fg_compress_bound(size_t size) {
 }
 
 static const byte *fulg_encoding_magic(fg_preset preset, bool cuda) {
-#ifdef FG_RESIDENT_SHARED_RANS
+#if defined(FG_RESIDENT_SHARED_RANS) && defined(FG_CONTENT_ANCHORS)
+    if (cuda && preset == FG_HIGH) return v16::magic_v16;
+#elif defined(FG_RESIDENT_SHARED_RANS)
     if (cuda && preset == FG_HIGH) return magic_v12;
 #else
     (void)preset;
@@ -1838,13 +1868,17 @@ static fg_status decompress_records(const byte *input, size_t size, byte *output
                                     size_t *written, unsigned version, bool expect_end,
                                     Observer observer, std::atomic<size_t> *ready = nullptr) {
     SharedRansGroup shared;
+    v16::CpuGroup shared_v16;
     size_t offset = 0;
     unsigned history = 0;
     while (size >= record) {
         const Record info(input, version);
         input += record;
         size -= record;
-        if (!info.valid(history) || !shared.valid(info) || info.packed > size) return FG_BAD_DATA;
+        const bool group_ok = info.is_v16
+            ? shared_v16.valid(info.raw, info.linked, info.shared_rans, info.shared_tables)
+            : shared.valid(info);
+        if (!info.valid(history) || !group_ok || info.packed > size) return FG_BAD_DATA;
         if (info.raw == 0) {
             if (!expect_end || size != 0) return FG_BAD_DATA;
             *written = offset;
@@ -1852,10 +1886,15 @@ static fg_status decompress_records(const byte *input, size_t size, byte *output
         }
         if (info.raw > capacity - offset) return FG_NO_SPACE;
         if (!info.linked && !info.context_group) history = 0;
-        const auto status = info.shared_rans ? shared.decode(input, output + offset, info, history, observer)
-                                             : decode(input, output + offset, info, history, observer);
+        const auto status = info.shared_rans
+            ? (info.is_v16
+                   ? shared_v16.decode(input, info.packed, output + offset, info.raw, history,
+                                       info.checksum, info.shared_tables)
+                   : shared.decode(input, output + offset, info, history, observer))
+            : decode(input, output + offset, info, history, observer);
         if (status != FG_OK) return status;
-        shared.finish_record();
+        if (info.is_v16) shared_v16.finish_record();
+        else shared.finish_record();
         offset += info.raw;
         if constexpr (ReportProgress) {
             *written = offset;
@@ -1866,7 +1905,8 @@ static fg_status decompress_records(const byte *input, size_t size, byte *output
         input += info.packed;
         size -= info.packed;
     }
-    if (expect_end || size != 0 || offset != capacity || !shared.complete()) return FG_BAD_DATA;
+    const bool group_done = (version == v16::version) ? shared_v16.complete() : shared.complete();
+    if (expect_end || size != 0 || offset != capacity || !group_done) return FG_BAD_DATA;
     *written = offset;
     return FG_OK;
 }
@@ -2182,6 +2222,8 @@ fg_status fg_decompress(const void *src, size_t size, void *dst, size_t capacity
                     return decompress_parallel<contextual_group_version>(input, size, output, capacity, written, workers);
                 if (version == run_version)
                     return decompress_parallel<run_version>(input, size, output, capacity, written, workers);
+                if (version == v16::version)
+                    return decompress_parallel<v16::version>(input, size, output, capacity, written, workers);
                 return decompress_parallel<striped_rans_version>(input, size, output, capacity, written, workers);
             }
         }
@@ -2480,6 +2522,7 @@ static fg_status decompress_stream_serial(fg_read_fn reader, fg_write_fn writer,
     size_t got;
     fg_status status;
     SharedRansGroup shared;
+    v16::CpuGroup shared_v16;
     const unsigned capacity = history_capacity(version);
     std::unique_ptr<byte[]> input, output;
     unsigned history = 0;
@@ -2488,7 +2531,10 @@ static fg_status decompress_stream_serial(fg_read_fn reader, fg_write_fn writer,
         if (status != FG_OK) return status;
         if (got != record) return FG_BAD_DATA;
         const Record info(header, version);
-        if (!info.valid(history) || !shared.valid(info)) return FG_BAD_DATA;
+        const bool group_ok = info.is_v16
+            ? shared_v16.valid(info.raw, info.linked, info.shared_rans, info.shared_tables)
+            : shared.valid(info);
+        if (!info.valid(history) || !group_ok) return FG_BAD_DATA;
         if (!info.raw) {
             byte trailing;
             status = fill(reader, user, &trailing, 1, got);
@@ -2496,7 +2542,7 @@ static fg_status decompress_stream_serial(fg_read_fn reader, fg_write_fn writer,
             return got == 0 ? FG_OK : FG_BAD_DATA;
         }
         if (!input) {
-            input.reset(new (std::nothrow) byte[largest_record]);
+            input.reset(new (std::nothrow) byte[largest_record + v16::max_table_bytes]);
             if (!input) return FG_NO_MEMORY;
         }
         status = fill(reader, user, input.get(), info.packed, got);
@@ -2507,11 +2553,16 @@ static fg_status decompress_stream_serial(fg_read_fn reader, fg_write_fn writer,
             if (!output) return FG_NO_MEMORY;
         }
         if (!info.linked && !info.context_group) history = 0;
-        status = info.shared_rans ? shared.decode(input.get(), output.get() + history, info, history,
-                                                  ignore_literals{})
-                                  : decode(input.get(), output.get() + history, info, history);
+        status = info.shared_rans
+            ? (info.is_v16
+                   ? shared_v16.decode(input.get(), info.packed, output.get() + history, info.raw,
+                                       history, info.checksum, info.shared_tables)
+                   : shared.decode(input.get(), output.get() + history, info, history,
+                                   ignore_literals{}))
+            : decode(input.get(), output.get() + history, info, history);
         if (status != FG_OK) return status;
-        shared.finish_record();
+        if (info.is_v16) shared_v16.finish_record();
+        else shared.finish_record();
         status = writer(user, output.get() + history, info.raw);
         if (status != FG_OK) return status;
         history += info.raw;

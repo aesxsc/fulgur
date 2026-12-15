@@ -1,0 +1,1005 @@
+namespace v16_enc {
+
+struct alignas(16) TileMeta {
+    uint16_t seqs;
+    uint16_t lits;
+    uint32_t extra_bytes;
+    uint32_t raw;
+    uint32_t pad;
+};
+
+struct alignas(16) SBMeta {
+    uint32_t num_lits;
+    uint32_t num_seqs;
+    uint32_t extra_bytes;
+    uint32_t raw_bytes;
+    uint32_t tile_count;
+    uint32_t lit_groups;
+    uint32_t ctrl_groups;
+    uint32_t adler;
+    uint32_t lit_words[v16::max_groups_per_stream];
+    uint32_t ctrl_words[v16::max_groups_per_stream];
+    uint32_t lit_stage_off[v16::max_groups_per_stream];  // byte offset inside lit_stage for this SB
+    uint32_t ctrl_stage_off[v16::max_groups_per_stream]; // byte offset inside ctrl_stage for this SB
+    uint32_t lit_ok;
+    uint32_t ctrl_ok;
+    uint32_t use_v16;
+    uint32_t install_tables;
+    uint32_t group_span;
+    uint32_t payload_bytes; // excludes 12B record header
+    uint16_t t_seqs[v16::sb_tiles];
+    uint16_t t_lits[v16::sb_tiles];
+    uint32_t t_extra_off[v16::sb_tiles];
+};
+
+struct alignas(16) GroupMeta {
+    uint32_t partial_hist[v16::group_sbs][v16::num_models * 256u];
+    uint2 codes[v16::num_models * 256u]; // .x = freq | (start << 16), .y = recip
+    byte header[v16::max_table_bytes];
+    uint32_t header_bytes;
+    uint32_t present_mask;
+    uint32_t bitmap_mask;
+};
+
+struct Workspace {
+    byte *tile_lits;       // [batch] = enc.scratch
+    byte *tile_extra;      // [batch] = enc.entropy
+    uint32_t *tile_seqs;   // [max_tiles * 4096] in enc.positions[0]
+    uint32_t *sb_seqs;     // [max_tiles * 4096] in enc.positions[0] + 8 MiB
+    byte *sb_lits;         // [batch] in enc.keys[1]
+    byte *sb_extra;        // [batch] in enc.keys[1] + 8 MiB
+    byte *lit_stage;       // [batch] in enc.keys[1] + 16 MiB
+    byte *ctrl_stage;      // [batch] in enc.keys[1] + 24 MiB
+    TileMeta *tiles;       // in enc.positions[1] (dead after price_segments_cover)
+    SBMeta *sbs;           // in enc.positions[1]
+    GroupMeta *groups;     // in enc.positions[1]
+
+    static constexpr size_t meta_bytes(unsigned max_tiles) {
+        const unsigned max_sbs = (max_tiles + v16::sb_tiles - 1u) / v16::sb_tiles;
+        const unsigned max_grps = (max_sbs + v16::group_sbs - 1u) / v16::group_sbs;
+        return size_t(max_tiles) * sizeof(TileMeta) +
+               size_t(max_sbs) * sizeof(SBMeta) +
+               size_t(max_grps) * sizeof(GroupMeta) + 256u;
+    }
+
+    static constexpr size_t pos0_bytes(unsigned max_tiles) {
+        return 2u * size_t(max_tiles) * v16::max_seqs_per_tile * sizeof(uint32_t);
+    }
+
+    static Workspace from(byte *scratch, byte *entropy, unsigned *keys1,
+                          unsigned *pos0, unsigned *pos1, unsigned tile_count) {
+        const unsigned max_sbs = (tile_count + v16::sb_tiles - 1u) / v16::sb_tiles;
+        auto *meta = reinterpret_cast<byte *>(pos1);
+        auto *tiles_ptr = reinterpret_cast<TileMeta *>(meta);
+        auto *sbs_ptr = reinterpret_cast<SBMeta *>(
+            (reinterpret_cast<uintptr_t>(tiles_ptr + tile_count) + 15u) & ~uintptr_t(15u));
+        auto *grps_ptr = reinterpret_cast<GroupMeta *>(
+            (reinterpret_cast<uintptr_t>(sbs_ptr + max_sbs) + 15u) & ~uintptr_t(15u));
+        auto *k1 = reinterpret_cast<byte *>(keys1);
+        const size_t batch_span = size_t(tile_count) * fg::max_tile;
+        const size_t seq_span = size_t(tile_count) * v16::max_seqs_per_tile;
+        return {
+            scratch,
+            entropy,
+            pos0,
+            pos0 + seq_span,
+            k1,
+            k1 + batch_span,
+            k1 + 2u * batch_span,
+            k1 + 3u * batch_span,
+            tiles_ptr,
+            sbs_ptr,
+            grps_ptr,
+        };
+    }
+};
+
+__device__ __forceinline__ void emit_pack_bits(uint32_t *words, unsigned bit_pos,
+                                               uint64_t bits, unsigned nbits) {
+    if (!nbits) return;
+    const unsigned wi = bit_pos >> 5;
+    const unsigned sh = bit_pos & 31u;
+    const uint32_t w0 = uint32_t(bits << sh);
+    if (w0) atomicOr(&words[wi], w0);
+    if (sh + nbits > 32u) {
+        const uint64_t rem = bits >> (32u - sh);
+        const uint32_t w1 = uint32_t(rem);
+        if (w1) atomicOr(&words[wi + 1u], w1);
+        if (sh + nbits > 64u) {
+            const uint32_t w2 = uint32_t(rem >> 32);
+            if (w2) atomicOr(&words[wi + 2u], w2);
+        }
+    }
+}
+
+// Step 1: Emit per-tile compact literals, fixed-cadence (ll, ml, dist) slots, and byte-aligned extra bits.
+// Runs directly after price_segments_cover, reading WavefrontScratch + choices!
+__global__ void emit_tiles_v16(const byte *input, unsigned size,
+                               const unsigned *choices, unsigned *wf_base,
+                               Workspace work) {
+    constexpr unsigned segments = 32u;
+    constexpr unsigned step = fg::max_tile / segments;
+    constexpr unsigned warps = 4u;
+
+    const unsigned tile = blockIdx.x;
+    const unsigned count = gridDim.x;
+    const unsigned start = tile * fg::max_tile;
+    const unsigned raw = min(fg::max_tile, size - start);
+    const unsigned tid = threadIdx.x;
+    const unsigned warp_id = tid >> 5;
+    const unsigned lane = tid & 31u;
+
+    __shared__ uint16_t s_match_cnt[segments];
+    __shared__ uint16_t s_prev_anchor[segments];
+    __shared__ unsigned s_r1[segments], s_r2[segments], s_r3[segments];
+    __shared__ uint16_t s_seg_lit[segments], s_lit_off[segments];
+    __shared__ uint16_t s_seq_off[segments];
+    __shared__ unsigned s_seg_extra[segments], s_extra_off[segments];
+    __shared__ unsigned s_final_anchor, s_total_lit, s_total_seqs, s_total_extra_bits;
+    __shared__ unsigned s_greedy, s_seg_mask;
+
+    if (tid == 0u) {
+        const auto wf = WavefrontScratch::from(wf_base, count);
+        s_greedy = wf.tile_greedy[tile];
+        s_seg_mask = wf.tile_seg_mask[tile];
+    }
+    __syncthreads();
+
+    byte *const dst_lits = work.tile_lits + start;
+    byte *const dst_extra = work.tile_extra + start;
+    uint32_t *const dst_seqs = work.tile_seqs + size_t(tile) * v16::max_seqs_per_tile;
+
+    // Fast path: full-tile greedy match.
+    if (s_greedy) {
+        const unsigned at = (s_greedy >> distance_bits) - 1u;
+        const unsigned dist = s_greedy & (fg::group_size - 1u);
+        const unsigned len = raw - at;
+        if (tid == 0u) {
+            for (unsigned i = 0u; i < at; ++i) dst_lits[i] = input[start + i];
+            unsigned ll_s, ll_t, ll_b, ml_s, ml_t, ml_b, ds_s, ds_t, ds_b;
+            v16::encode_ll_ml(at, ll_s, ll_t, ll_b);
+            v16::encode_ll_ml(len - 4u, ml_s, ml_t, ml_b);
+            v16::encode_dist(dist + 2u, ds_s, ds_t, ds_b);
+            dst_seqs[0] = ll_s | (ml_s << 8) | (ds_s << 16);
+            const unsigned total_b = ll_b + ml_b + ds_b;
+            const unsigned eb = (total_b + 7u) >> 3;
+            auto *ew = reinterpret_cast<uint32_t *>(dst_extra);
+            for (unsigned w = 0u; w < ((eb + 3u) >> 2) + 1u; ++w) ew[w] = 0u;
+            const uint64_t comb = uint64_t(ll_t) | (uint64_t(ml_t) << ll_b) | (uint64_t(ds_t) << (ll_b + ml_b));
+            emit_pack_bits(ew, 0u, comb, total_b);
+            work.tiles[tile] = {1u, uint16_t(at), eb, raw, 0u};
+        }
+        return;
+    }
+
+    // Fast path: no matches anywhere in the tile -> all literals!
+    if (raw < 4u || !s_seg_mask) {
+        for (unsigned i = tid; i < raw; i += 128u) dst_lits[i] = input[start + i];
+        if (tid == 0u) work.tiles[tile] = {0u, uint16_t(raw), 0u, raw, 0u};
+        return;
+    }
+
+    // Phase 1: Warp 0 converges segment overlaps & MTF recent distances (identical to emit_tiles).
+    if (warp_id == 0u) {
+        const auto wf = WavefrontScratch::from(wf_base, count);
+        const unsigned seg_begin = min(raw, lane * step);
+        const unsigned seg_stop = min(raw, seg_begin + step);
+        const bool seg_has_dec = (s_seg_mask & (1u << lane)) != 0u;
+        const unsigned *const decision = choices + start;
+        const unsigned *const masks = wf.choice_masks + start / 32u;
+        const unsigned trace_limit = min(seg_stop, raw - 3u);
+
+        unsigned entry = seg_begin, exit_pos = seg_stop, match_count = 0u, last_match_end = 0u;
+        recent_distances local_recent{};
+        if (seg_begin < seg_stop && seg_has_dec) {
+            const unsigned idx = tile * 32u + lane;
+            const unsigned el = wf.seg_exit_last[idx];
+            const unsigned r1_cnt = wf.seg_r1[idx];
+            exit_pos = el & 0xffffu;
+            last_match_end = el >> 16;
+            match_count = r1_cnt >> 24;
+            local_recent.first = r1_cnt & 0xffffffu;
+            local_recent.second = wf.seg_r2[idx];
+            local_recent.third = wf.seg_r3[idx];
+        }
+        for (;;) {
+            unsigned inc_max = exit_pos;
+            #pragma unroll
+            for (unsigned delta = 1u; delta < 32u; delta <<= 1) {
+                const unsigned other = __shfl_up_sync(0xffffffffu, inc_max, delta);
+                if (lane >= delta) inc_max = max(inc_max, other);
+            }
+            const unsigned prev_max = __shfl_up_sync(0xffffffffu, inc_max, 1);
+            const unsigned needed_entry = max(seg_begin, lane == 0u ? 0u : prev_max);
+            const bool dirty = (needed_entry != entry);
+            if (__all_sync(0xffffffffu, !dirty)) break;
+            entry = needed_entry;
+            if (dirty) {
+                match_count = 0u;
+                last_match_end = 0u;
+                local_recent = {};
+                if (entry >= seg_stop || !seg_has_dec) {
+                    exit_pos = max(entry, seg_stop);
+                } else {
+                    uint2 *const tr_out = wf.seg_trace + (tile * 32u + lane) * 128u;
+                    unsigned at = entry;
+                    while (at < trace_limit) {
+                        if (!(masks[at >> 5] & (1u << (at & 31u)))) {
+                            at = next_choice(masks, at, trace_limit);
+                            if (at >= trace_limit) break;
+                        }
+                        const unsigned packed = decision[at];
+                        unsigned length = (packed >> distance_bits) + 1u;
+                        const unsigned distance = packed & (fg::group_size - 1u);
+                        if ((at + length) % step == 0u && at + length < raw) {
+                            length += match(input, start + at + length,
+                                            start + at + length - distance, start + raw);
+                        }
+                        tr_out[match_count++] = make_uint2((at << 16) | length, distance);
+                        local_recent.use(distance);
+                        at += length;
+                        last_match_end = at;
+                        if (at >= seg_stop) break;
+                    }
+                    exit_pos = max(at, seg_stop);
+                }
+            }
+        }
+
+        unsigned inc_anchor = last_match_end;
+        #pragma unroll
+        for (unsigned delta = 1u; delta < 32u; delta <<= 1) {
+            const unsigned other = __shfl_up_sync(0xffffffffu, inc_anchor, delta);
+            if (lane >= delta) inc_anchor = max(inc_anchor, other);
+        }
+        const unsigned prev_anchor_raw = __shfl_up_sync(0xffffffffu, inc_anchor, 1);
+        const unsigned prev_anchor = lane == 0u ? 0u : prev_anchor_raw;
+        const unsigned final_anchor = __shfl_sync(0xffffffffu, inc_anchor, 31);
+
+        if (final_anchor != 0u) {
+            recent_distances acc = local_recent;
+            #pragma unroll
+            for (unsigned delta = 1u; delta < 32u; delta <<= 1) {
+                recent_distances other;
+                other.first = __shfl_up_sync(0xffffffffu, acc.first, delta);
+                other.second = __shfl_up_sync(0xffffffffu, acc.second, delta);
+                other.third = __shfl_up_sync(0xffffffffu, acc.third, delta);
+                if (lane >= delta) acc = compose_recent(other, acc);
+            }
+            recent_distances incoming;
+            incoming.first = __shfl_up_sync(0xffffffffu, acc.first, 1);
+            incoming.second = __shfl_up_sync(0xffffffffu, acc.second, 1);
+            incoming.third = __shfl_up_sync(0xffffffffu, acc.third, 1);
+            if (lane == 0u) incoming = {};
+
+            unsigned total_seqs = 0u;
+            const unsigned seq_off = warp_exclusive_sum(match_count, total_seqs);
+            s_match_cnt[lane] = uint16_t(match_count);
+            s_prev_anchor[lane] = uint16_t(prev_anchor);
+            s_seq_off[lane] = uint16_t(seq_off);
+            s_r1[lane] = incoming.first;
+            s_r2[lane] = incoming.second;
+            s_r3[lane] = incoming.third;
+            if (lane == 0u) {
+                s_final_anchor = final_anchor;
+                s_total_seqs = total_seqs;
+            }
+        } else if (lane == 0u) {
+            s_final_anchor = 0u;
+            s_total_seqs = 0u;
+        }
+    }
+    __syncthreads();
+
+    const unsigned final_anchor = s_final_anchor;
+    if (final_anchor == 0u) {
+        for (unsigned i = tid; i < raw; i += 128u) dst_lits[i] = input[start + i];
+        if (tid == 0u) work.tiles[tile] = {0u, uint16_t(raw), 0u, raw, 0u};
+        return;
+    }
+
+    // Phase 2A: All 4 warps compute literal counts and extra-bit counts per segment.
+    const auto wf = WavefrontScratch::from(wf_base, count);
+    for (unsigned s = warp_id; s < segments; s += warps) {
+        const unsigned m_cnt = s_match_cnt[s];
+        unsigned seg_lit = 0u, seg_extra = 0u;
+        if (m_cnt > 0u) {
+            const uint2 *const tr_base = wf.seg_trace + (tile * 32u + s) * 128u;
+            recent_distances chunk_recent{s_r1[s], s_r2[s], s_r3[s]};
+            unsigned chunk_anchor = s_prev_anchor[s];
+            for (unsigned chunk = 0u; chunk < m_cnt; chunk += 32u) {
+                const unsigned m = chunk + lane;
+                const bool active = m < m_cnt;
+                const uint2 tr = active ? tr_base[m] : make_uint2(0u, 0u);
+                const unsigned at = tr.x >> 16;
+                const unsigned len = tr.x & 0xffffu;
+                const unsigned end = at + len;
+                const unsigned prev_end = __shfl_up_sync(0xffffffffu, end, 1);
+                const unsigned anchor = (lane == 0u) ? chunk_anchor : prev_end;
+                const unsigned literals = active ? (at - anchor) : 0u;
+                const unsigned chunk_cnt = min(32u, m_cnt - chunk);
+                chunk_anchor = __shfl_sync(0xffffffffu, end, int(chunk_cnt - 1u));
+                const unsigned code = warp_mtf_code(tr.y, active, lane, chunk_recent);
+
+                unsigned eb = 0u;
+                if (active) {
+                    unsigned sl, tl, bl, sm, tm, bm, sd, td, bd;
+                    v16::encode_ll_ml(literals, sl, tl, bl);
+                    v16::encode_ll_ml(len - 4u, sm, tm, bm);
+                    v16::encode_dist(code, sd, td, bd);
+                    eb = bl + bm + bd;
+                }
+                const unsigned long long tot = warp_sum64((uint64_t(literals) << 32) | uint64_t(eb));
+                if (lane == 0u) {
+                    seg_lit += unsigned(tot >> 32);
+                    seg_extra += unsigned(tot & 0xffffffffu);
+                }
+            }
+        }
+        if (lane == 0u) {
+            if (s == 31u && final_anchor < raw) seg_lit += (raw - final_anchor);
+            s_seg_lit[s] = uint16_t(seg_lit);
+            s_seg_extra[s] = seg_extra;
+        }
+    }
+    __syncthreads();
+
+    if (warp_id == 0u) {
+        unsigned tot_lit = 0u, tot_ex = 0u;
+        s_lit_off[lane] = uint16_t(warp_exclusive_sum(s_seg_lit[lane], tot_lit));
+        s_extra_off[lane] = warp_exclusive_sum(s_seg_extra[lane], tot_ex);
+        if (lane == 0u) {
+            s_total_lit = tot_lit;
+            s_total_extra_bits = tot_ex;
+        }
+    }
+    __syncthreads();
+
+    const unsigned total_extra_bits = s_total_extra_bits;
+    const unsigned extra_bytes = (total_extra_bits + 7u) >> 3;
+    auto *const extra_words = reinterpret_cast<uint32_t *>(dst_extra);
+    const unsigned clear_words = ((extra_bytes + 3u) >> 2) + 2u;
+    for (unsigned w = tid; w < clear_words; w += 128u) extra_words[w] = 0u;
+    __syncthreads();
+
+    // Phase 2B: All 4 warps emit compact literals, packed sequence triples, and packed extra bits.
+    const byte *const src = input + start;
+    for (unsigned s = warp_id; s < segments; s += warps) {
+        const unsigned m_cnt = s_match_cnt[s];
+        const bool has_tail = (s == 31u && final_anchor < raw);
+        if (!m_cnt && !has_tail) continue;
+        unsigned lit_cur = s_lit_off[s];
+        unsigned seq_cur = s_seq_off[s];
+        unsigned ex_cur = s_extra_off[s];
+
+        if (m_cnt > 0u) {
+            const uint2 *const tr_base = wf.seg_trace + (tile * 32u + s) * 128u;
+            recent_distances chunk_recent{s_r1[s], s_r2[s], s_r3[s]};
+            unsigned chunk_anchor = s_prev_anchor[s];
+            for (unsigned chunk = 0u; chunk < m_cnt; chunk += 32u) {
+                const unsigned m = chunk + lane;
+                const bool active = m < m_cnt;
+                const uint2 tr = active ? tr_base[m] : make_uint2(0u, 0u);
+                const unsigned at = tr.x >> 16;
+                const unsigned len = tr.x & 0xffffu;
+                const unsigned end = at + len;
+                const unsigned prev_end = __shfl_up_sync(0xffffffffu, end, 1);
+                const unsigned anchor = (lane == 0u) ? chunk_anchor : prev_end;
+                const unsigned literals = active ? (at - anchor) : 0u;
+                const unsigned chunk_cnt = min(32u, m_cnt - chunk);
+                chunk_anchor = __shfl_sync(0xffffffffu, end, int(chunk_cnt - 1u));
+                const unsigned code = warp_mtf_code(tr.y, active, lane, chunk_recent);
+
+                unsigned ll_s = 0u, ll_t = 0u, ll_b = 0u;
+                unsigned ml_s = 0u, ml_t = 0u, ml_b = 0u;
+                unsigned ds_s = 0u, ds_t = 0u, ds_b = 0u;
+                if (active) {
+                    v16::encode_ll_ml(literals, ll_s, ll_t, ll_b);
+                    v16::encode_ll_ml(len - 4u, ml_s, ml_t, ml_b);
+                    v16::encode_dist(code, ds_s, ds_t, ds_b);
+                    dst_seqs[seq_cur + lane] = ll_s | (ml_s << 8) | (ds_s << 16);
+                }
+                unsigned sum_lits = 0u, sum_bits = 0u;
+                const unsigned loff = warp_exclusive_sum(literals, sum_lits);
+                const unsigned my_bits = active ? (ll_b + ml_b + ds_b) : 0u;
+                const unsigned boff = warp_exclusive_sum(my_bits, sum_bits);
+                if (active && my_bits) {
+                    const uint64_t comb = uint64_t(ll_t) |
+                                          (uint64_t(ml_t) << ll_b) |
+                                          (uint64_t(ds_t) << (ll_b + ml_b));
+                    emit_pack_bits(extra_words, ex_cur + boff, comb, my_bits);
+                }
+                // Copy literals (cooperative for long runs, direct for short runs).
+                unsigned long_mask = __ballot_sync(0xffffffffu, literals >= 16u);
+                if (active && literals > 0u && literals < 16u) {
+                    for (unsigned j = 0u; j < literals; ++j)
+                        dst_lits[lit_cur + loff + j] = src[anchor + j];
+                }
+                while (long_mask) {
+                    const unsigned owner = unsigned(__ffs(long_mask) - 1);
+                    long_mask &= long_mask - 1u;
+                    const unsigned o_anc = __shfl_sync(0xffffffffu, anchor, int(owner));
+                    const unsigned o_len = __shfl_sync(0xffffffffu, literals, int(owner));
+                    const unsigned o_off = __shfl_sync(0xffffffffu, loff, int(owner));
+                    for (unsigned j = lane; j < o_len; j += 32u)
+                        dst_lits[lit_cur + o_off + j] = src[o_anc + j];
+                }
+                lit_cur += sum_lits;
+                seq_cur += chunk_cnt;
+                ex_cur += sum_bits;
+            }
+        }
+        if (has_tail) {
+            const unsigned tail_lit = raw - final_anchor;
+            for (unsigned j = lane; j < tail_lit; j += 32u)
+                dst_lits[lit_cur + j] = src[final_anchor + j];
+        }
+    }
+
+    if (tid == 0u) {
+        work.tiles[tile] = {uint16_t(s_total_seqs), uint16_t(s_total_lit), extra_bytes, raw, 0u};
+    }
+}
+
+// Step 2: Assemble 256 KiB super-blocks from <= 16 tiles, compute Adler-32, and build 7-model histograms.
+// Grid: num_sb blocks, 256 threads.
+__global__ void assemble_and_histogram(const byte *input, unsigned size, unsigned tile_count,
+                                       Workspace work) {
+    const unsigned sb = blockIdx.x;
+    const unsigned t0 = sb * v16::sb_tiles;
+    const unsigned t1 = min(tile_count, t0 + v16::sb_tiles);
+    const unsigned tc = t1 - t0;
+    const unsigned tid = threadIdx.x;
+    const unsigned lane = tid & 31u;
+
+    __shared__ uint32_t s_lits_off[v16::sb_tiles + 1u];
+    __shared__ uint32_t s_seqs_off[v16::sb_tiles + 1u];
+    __shared__ uint32_t s_extra_off[v16::sb_tiles + 1u];
+    __shared__ uint32_t s_raw_bytes;
+    __shared__ unsigned hist[v16::num_models * 256u];
+
+    for (unsigned i = tid; i < v16::num_models * 256u; i += 256u) hist[i] = 0u;
+    if (tid == 0u) {
+        unsigned ol = 0u, os = 0u, oe = 0u, oraw = 0u;
+        auto &meta = work.sbs[sb];
+        for (unsigned k = 0u; k < tc; ++k) {
+            const TileMeta tm = work.tiles[t0 + k];
+            s_lits_off[k] = ol;
+            s_seqs_off[k] = os;
+            s_extra_off[k] = oe;
+            meta.t_seqs[k] = tm.seqs;
+            meta.t_lits[k] = tm.lits;
+            meta.t_extra_off[k] = oe;
+            ol += tm.lits;
+            os += tm.seqs;
+            oe += tm.extra_bytes;
+            oraw += tm.raw;
+        }
+        s_lits_off[tc] = ol;
+        s_seqs_off[tc] = os;
+        s_extra_off[tc] = oe;
+        s_raw_bytes = oraw;
+        meta.num_lits = ol;
+        meta.num_seqs = os;
+        meta.extra_bytes = oe;
+        meta.raw_bytes = oraw;
+        meta.tile_count = tc;
+        meta.lit_groups = v16::select_lit_groups(ol);
+        meta.ctrl_groups = v16::select_ctrl_groups(os);
+        meta.lit_ok = (meta.lit_groups == 0u) ? 1u : 0u;
+        meta.ctrl_ok = (meta.ctrl_groups == 0u) ? 1u : 0u;
+    }
+    __syncthreads();
+
+    const unsigned sb_start = sb * v16::sb_bytes;
+    const unsigned sb_raw = s_raw_bytes;
+    const unsigned num_lits = s_lits_off[tc];
+    const unsigned num_seqs = s_seqs_off[tc];
+    const unsigned lit_groups = work.sbs[sb].lit_groups;
+
+    byte *const dst_lits = work.sb_lits + sb_start;
+    byte *const dst_extra = work.sb_extra + sb_start;
+    uint32_t *const dst_seqs = work.sb_seqs + size_t(t0) * v16::max_seqs_per_tile;
+
+    // Compact tiles into contiguous SB arrays.
+    for (unsigned k = 0u; k < tc; ++k) {
+        const unsigned tile = t0 + k;
+        const unsigned tl = s_lits_off[k + 1u] - s_lits_off[k];
+        const byte *sl = work.tile_lits + tile * fg::max_tile;
+        for (unsigned i = tid; i < tl; i += 256u) dst_lits[s_lits_off[k] + i] = sl[i];
+
+        const unsigned ts = s_seqs_off[k + 1u] - s_seqs_off[k];
+        const uint32_t *ss = work.tile_seqs + size_t(tile) * v16::max_seqs_per_tile;
+        for (unsigned i = tid; i < ts; i += 256u) dst_seqs[s_seqs_off[k] + i] = ss[i];
+
+        const unsigned te = s_extra_off[k + 1u] - s_extra_off[k];
+        const byte *se = work.tile_extra + tile * fg::max_tile;
+        for (unsigned i = tid; i < te; i += 256u) dst_extra[s_extra_off[k] + i] = se[i];
+    }
+
+    // Compute Adler-32 of this super-block's raw input in parallel!
+    unsigned a = 0u;
+    unsigned long long weighted = 0ull;
+    const byte *const raw_in = input + sb_start;
+    for (unsigned i = tid; i < sb_raw; i += 256u) {
+        const unsigned v = raw_in[i];
+        a += v;
+        weighted += static_cast<unsigned long long>(v) * (sb_raw - i);
+    }
+    unsigned b = static_cast<unsigned>(weighted % 65521ull);
+    #pragma unroll
+    for (unsigned d = 16u; d; d >>= 1) {
+        a += __shfl_down_sync(0xffffffffu, a, d);
+        b += __shfl_down_sync(0xffffffffu, b, d);
+    }
+    __shared__ unsigned adler_a[8], adler_b[8];
+    if (lane == 0u) {
+        adler_a[tid >> 5] = a;
+        adler_b[tid >> 5] = b;
+    }
+    __syncthreads();
+    if (tid == 0u) {
+        unsigned ta = 1u, tb = sb_raw;
+        for (unsigned w = 0u; w < 8u; ++w) {
+            ta += adler_a[w];
+            tb += adler_b[w];
+        }
+        work.sbs[sb].adler = (ta % 65521u) | ((tb % 65521u) << 16);
+    }
+
+    // Histogram literals (exact per-lane contiguous context = prev_lit_in_lane >> 6, start=2!).
+    if (lit_groups > 0u) {
+        const unsigned total_lanes = lit_groups * 32u;
+        // Build exact lane starts in shared memory (<= 128 lanes) to know exact boundary!
+        for (unsigned lid = tid; lid < total_lanes; lid += 256u) {
+            const unsigned g = lid >> 5;
+            const unsigned l = lid & 31u;
+            const unsigned g0 = (g * num_lits) / lit_groups;
+            const unsigned g1 = ((g + 1u) * num_lits) / lit_groups;
+            const unsigned gn = g1 - g0;
+            const unsigned i0 = g0 + (l * gn) / 32u;
+            const unsigned i1 = g0 + ((l + 1u) * gn) / 32u;
+            unsigned ctx = 2u;
+            for (unsigned i = i0; i < i1; ++i) {
+                const unsigned sym = dst_lits[i];
+                atomicAdd(&hist[ctx * 256u + sym], 1u);
+                ctx = sym >> 6;
+            }
+        }
+    }
+
+    // Histogram control slots (LL, ML, Dist) in parallel across all 256 threads!
+    for (unsigned base = 0u; base < num_seqs; base += 256u) {
+        const unsigned i = base + tid;
+        if (i < num_seqs) {
+            const uint32_t seq = dst_seqs[i];
+            atomicAdd(&hist[v16::model_ll * 256u + (seq & 255u)], 1u);
+            atomicAdd(&hist[v16::model_ml * 256u + ((seq >> 8) & 255u)], 1u);
+            atomicAdd(&hist[v16::model_dist * 256u + ((seq >> 16) & 255u)], 1u);
+        }
+    }
+    __syncthreads();
+
+    const unsigned grp = sb / v16::group_sbs;
+    const unsigned slot_in_grp = sb % v16::group_sbs;
+    uint32_t *const partial = work.groups[grp].partial_hist[slot_in_grp];
+    for (unsigned i = tid; i < v16::num_models * 256u; i += 256u) partial[i] = hist[i];
+}
+
+// Step 3: Reduce group partials -> normalize 7 models -> serialize group table header!
+// Grid: num_groups blocks, 7 warps (224 threads).
+__global__ void normalize_and_serialize_groups(unsigned num_sb, Workspace work) {
+    const unsigned grp = blockIdx.x;
+    const unsigned model = threadIdx.x >> 5;
+    const unsigned lane = threadIdx.x & 31u;
+    if (model >= v16::num_models) return;
+    const unsigned sb0 = grp * v16::group_sbs;
+    const unsigned parts = min(v16::group_sbs, num_sb - sb0);
+    auto &G = work.groups[grp];
+    const unsigned alpha = v16::model_alphabet(model);
+    const unsigned model_base = model * 256u;
+
+    unsigned freqs[8]{};
+    unsigned local_hits = 0u, local_used = 0u, local_peak = 0u;
+    #pragma unroll
+    for (unsigned row = 0u; row < 8u; ++row) {
+        const unsigned sym = row * 32u + lane;
+        unsigned hits = 0u;
+        if (sym < alpha) {
+            for (unsigned p = 0u; p < parts; ++p) hits += G.partial_hist[p][model_base + sym];
+        }
+        freqs[row] = hits;
+        local_hits += hits;
+        local_used += (hits != 0u);
+        local_peak = max(local_peak, hits * 256u + (255u - sym));
+    }
+    const unsigned total = model_sum(local_hits);
+    const unsigned used = model_sum(local_used);
+    const unsigned dominant = 255u - (model_max(local_peak) & 255u);
+    unsigned local_f = 0u;
+    #pragma unroll
+    for (unsigned row = 0u; row < 8u; ++row) {
+        const unsigned h = freqs[row];
+        const unsigned f = (total && h) ? (1u + unsigned((uint64_t(h) * (4096u - used)) / total)) : 0u;
+        freqs[row] = f;
+        local_f += f;
+    }
+    const unsigned sum = model_sum(local_f);
+    unsigned before_row = 0u;
+    #pragma unroll
+    for (unsigned row = 0u; row < 8u; ++row) {
+        const unsigned sym = row * 32u + lane;
+        const unsigned f = freqs[row] + ((total && sym == dominant) ? (4096u - sum) : 0u);
+        unsigned row_total = 0u;
+        const unsigned start = before_row + warp_exclusive_sum(f, row_total);
+        const unsigned recip = f > 1u ? unsigned((1ull << 32) / f) : 0u;
+        G.codes[model_base + sym] = make_uint2(f | (start << 16), recip);
+        before_row += row_total;
+    }
+    __syncthreads();
+
+    // Thread 0 serializes the compact group table header (<= 2.5 KiB, takes ~2 us!).
+    if (threadIdx.x == 0u) {
+        byte *out = G.header + fg::shared_rans_group_header;
+        unsigned present = 0u, bitmaps = 0u;
+        for (unsigned m = 0u; m < v16::num_models; ++m) {
+            const unsigned a = v16::model_alphabet(m);
+            const uint2 *tab = G.codes + m * 256u;
+            unsigned u = 0u, vbytes = 0u;
+            for (unsigned s = 0u; s < a; ++s) {
+                const unsigned f = tab[s].x & 0xffffu;
+                if (f) { ++u; vbytes += (f < 128u ? 1u : 2u); }
+            }
+            if (!u) continue;
+            present |= (1u << m);
+            const unsigned bmp_bytes = (a + 7u) / 8u;
+            const bool dense = (bmp_bytes + vbytes) <= (1u + u + vbytes);
+            if (dense) {
+                bitmaps |= (1u << m);
+                byte *bmp = out;
+                for (unsigned k = 0u; k < bmp_bytes; ++k) bmp[k] = 0u;
+                out += bmp_bytes;
+                for (unsigned s = 0u; s < a; ++s) {
+                    const unsigned f = tab[s].x & 0xffffu;
+                    if (f) {
+                        bmp[s >> 3] |= byte(1u << (s & 7u));
+                        putvar(out, f);
+                    }
+                }
+            } else {
+                *out++ = byte(u - 1u);
+                for (unsigned s = 0u; s < a; ++s) {
+                    const unsigned f = tab[s].x & 0xffffu;
+                    if (f) {
+                        *out++ = byte(s);
+                        putvar(out, f);
+                    }
+                }
+            }
+        }
+        G.present_mask = present;
+        G.bitmap_mask = bitmaps;
+        G.header[0] = 0u; // filled with span during select
+        G.header[1] = byte(present);
+        G.header[2] = byte(bitmaps);
+        G.header_bytes = unsigned(out - G.header);
+    }
+}
+
+__device__ __forceinline__ bool warp_rans16_step(unsigned &state, uint2 code, bool active,
+                                                 unsigned lane, uint16_t *&out_w,
+                                                 const uint16_t *floor_w) {
+    const unsigned freq = active ? (code.x & 0xffffu) : 1u;
+    const unsigned start = active ? (code.x >> 16) : 0u;
+    const unsigned long long renorm_max = static_cast<unsigned long long>(freq) << 20;
+    const bool need = active && (static_cast<unsigned long long>(state) >= renorm_max);
+    const unsigned mask = __ballot_sync(0xffffffffu, need);
+    if (mask) {
+        const unsigned cnt = unsigned(__popc(mask));
+        if (out_w - floor_w < int(cnt)) return false;
+        out_w -= cnt;
+        if (need) {
+            const unsigned rank = unsigned(__popc(mask & ((1u << lane) - 1u)));
+            out_w[rank] = uint16_t(state & 0xffffu);
+            state >>= 16;
+        }
+    }
+    if (active) {
+        unsigned q = (freq == 1u) ? state : __umulhi(state, code.y);
+        unsigned r = state - q * freq;
+        if (r >= freq) { ++q; r -= freq; }
+        state = (q << 12) + r + start;
+    }
+    return true;
+}
+
+// Step 4A: Warp-parallel 32-lane 16-bit rANS literal encoder!
+// Grid: num_sb blocks, 128 threads (4 warps = up to 4 parallel groups per SB).
+__global__ void encode_lits_kernel(Workspace work) {
+    const unsigned sb = blockIdx.x;
+    const unsigned g = threadIdx.x >> 5;
+    const unsigned lane = threadIdx.x & 31u;
+    auto &meta = work.sbs[sb];
+    const unsigned lit_groups = meta.lit_groups;
+    if (lit_groups == 0u || g >= lit_groups) return;
+
+    const unsigned num_lits = meta.num_lits;
+    const unsigned g0 = (g * num_lits) / lit_groups;
+    const unsigned g1 = ((g + 1u) * num_lits) / lit_groups;
+    const unsigned gn = g1 - g0;
+    const unsigned i0 = g0 + (lane * gn) / 32u;
+    const unsigned i1 = g0 + ((lane + 1u) * gn) / 32u;
+    const unsigned lane_len = i1 - i0;
+    const unsigned max_len = (gn + 31u) / 32u;
+
+    const byte *const lits = work.sb_lits + size_t(sb) * v16::sb_bytes;
+    const uint2 *const codes = work.groups[sb / v16::group_sbs].codes;
+
+    // Partition this SB's available staging (tile_count * 16 KiB) evenly across lit_groups.
+    const unsigned sb_cap = meta.tile_count * fg::max_tile;
+    const unsigned group_cap = sb_cap / lit_groups;
+    byte *const stage_base = work.lit_stage + size_t(sb) * v16::sb_bytes + size_t(g) * group_cap;
+    const uint16_t *const floor_w = reinterpret_cast<const uint16_t *>(stage_base + 128u);
+    uint16_t *const end_w = reinterpret_cast<uint16_t *>(stage_base + group_cap);
+    uint16_t *out_w = end_w;
+
+    unsigned state = fg::ans16_lower;
+    bool ok = true;
+    for (int step = int(max_len) - 1; step >= 0; --step) {
+        const bool active = unsigned(step) < lane_len;
+        uint2 code = make_uint2(1u, 0u);
+        if (active) {
+            const unsigned idx = i0 + unsigned(step);
+            const unsigned sym = lits[idx];
+            const unsigned ctx = (step == 0) ? 2u : (unsigned(lits[idx - 1u]) >> 6);
+            code = codes[ctx * 256u + sym];
+        }
+        if (!warp_rans16_step(state, code, active, lane, out_w, floor_w)) {
+            ok = false;
+            break;
+        }
+    }
+    if (ok) {
+        byte *const start_ptr = reinterpret_cast<byte *>(out_w) - 128u;
+        put32(start_ptr + 4u * lane, state);
+        if (lane == 0u) {
+            meta.lit_words[g] = unsigned(end_w - out_w);
+            meta.lit_stage_off[g] = unsigned(start_ptr - (work.lit_stage + size_t(sb) * v16::sb_bytes));
+        }
+    } else if (lane == 0u) {
+        meta.lit_words[g] = 0xffffffffu;
+    }
+    __syncthreads();
+    if (threadIdx.x == 0u) {
+        bool all_ok = true;
+        for (unsigned k = 0u; k < lit_groups; ++k)
+            if (meta.lit_words[k] == 0xffffffffu) all_ok = false;
+        meta.lit_ok = all_ok ? 1u : 0u;
+    }
+}
+
+// Step 4B: Warp-parallel 32-lane 16-bit rANS control encoder (Dist -> ML -> LL reversed LIFO!).
+__global__ void encode_ctrls_kernel(Workspace work) {
+    const unsigned sb = blockIdx.x;
+    const unsigned g = threadIdx.x >> 5;
+    const unsigned lane = threadIdx.x & 31u;
+    auto &meta = work.sbs[sb];
+    const unsigned ctrl_groups = meta.ctrl_groups;
+    if (ctrl_groups == 0u || g >= ctrl_groups) return;
+
+    const unsigned num_seqs = meta.num_seqs;
+    const unsigned g0 = (g * num_seqs) / ctrl_groups;
+    const unsigned g1 = ((g + 1u) * num_seqs) / ctrl_groups;
+    const unsigned gn = g1 - g0;
+    const unsigned i0 = g0 + (lane * gn) / 32u;
+    const unsigned i1 = g0 + ((lane + 1u) * gn) / 32u;
+    const unsigned lane_len = i1 - i0;
+    const unsigned max_len = (gn + 31u) / 32u;
+
+    const uint32_t *const seqs = work.sb_seqs + size_t(sb) * v16::sb_tiles * v16::max_seqs_per_tile;
+    const uint2 *const codes = work.groups[sb / v16::group_sbs].codes;
+    const uint2 *const tab_ll = codes + v16::model_ll * 256u;
+    const uint2 *const tab_ml = codes + v16::model_ml * 256u;
+    const uint2 *const tab_ds = codes + v16::model_dist * 256u;
+
+    const unsigned sb_cap = meta.tile_count * fg::max_tile;
+    const unsigned group_cap = sb_cap / ctrl_groups;
+    byte *const stage_base = work.ctrl_stage + size_t(sb) * v16::sb_bytes + size_t(g) * group_cap;
+    const uint16_t *const floor_w = reinterpret_cast<const uint16_t *>(stage_base + 128u);
+    uint16_t *const end_w = reinterpret_cast<uint16_t *>(stage_base + group_cap);
+    uint16_t *out_w = end_w;
+
+    unsigned state = fg::ans16_lower;
+    bool ok = true;
+    for (int step = int(max_len) - 1; step >= 0; --step) {
+        const bool active = unsigned(step) < lane_len;
+        const uint32_t seq = active ? seqs[i0 + unsigned(step)] : 0u;
+        // LIFO reverse order: Dist -> ML -> LL so forward decode reads LL -> ML -> Dist!
+        if (!warp_rans16_step(state, active ? tab_ds[(seq >> 16) & 255u] : make_uint2(1u, 0u),
+                              active, lane, out_w, floor_w) ||
+            !warp_rans16_step(state, active ? tab_ml[(seq >> 8) & 255u] : make_uint2(1u, 0u),
+                              active, lane, out_w, floor_w) ||
+            !warp_rans16_step(state, active ? tab_ll[seq & 255u] : make_uint2(1u, 0u),
+                              active, lane, out_w, floor_w)) {
+            ok = false;
+            break;
+        }
+    }
+    if (ok) {
+        byte *const start_ptr = reinterpret_cast<byte *>(out_w) - 128u;
+        put32(start_ptr + 4u * lane, state);
+        if (lane == 0u) {
+            meta.ctrl_words[g] = unsigned(end_w - out_w);
+            meta.ctrl_stage_off[g] = unsigned(start_ptr - (work.ctrl_stage + size_t(sb) * v16::sb_bytes));
+        }
+    } else if (lane == 0u) {
+        meta.ctrl_words[g] = 0xffffffffu;
+    }
+    __syncthreads();
+    if (threadIdx.x == 0u) {
+        bool all_ok = true;
+        for (unsigned k = 0u; k < ctrl_groups; ++k)
+            if (meta.ctrl_words[k] == 0xffffffffu) all_ok = false;
+        meta.ctrl_ok = all_ok ? 1u : 0u;
+    }
+}
+
+// Step 5: Decide v16 vs verbatim per super-block and group, write final record lengths!
+// Grid: num_groups blocks, 1 thread per block (<= 16 blocks, tiny!).
+__global__ void select_and_size_kernel(unsigned num_sb, Workspace work, unsigned *lengths) {
+    const unsigned grp = blockIdx.x;
+    const unsigned sb0 = grp * v16::group_sbs;
+    const unsigned sb1 = min(num_sb, sb0 + v16::group_sbs);
+    auto &G = work.groups[grp];
+
+    unsigned saving = 0u;
+    unsigned first_sel = 99u, last_sel = 0u;
+    for (unsigned sb = sb0; sb < sb1; ++sb) {
+        auto &M = work.sbs[sb];
+        M.use_v16 = 0u;
+        M.install_tables = 0u;
+        M.group_span = 0u;
+
+        // Check literal size: allow fallback to raw literals if rANS literals didn't shrink them.
+        unsigned lit_bytes = M.num_lits;
+        if (M.lit_groups > 0u && M.lit_ok) {
+            unsigned coded = 4u * M.lit_groups;
+            for (unsigned g = 0u; g < M.lit_groups; ++g) coded += 128u + 2u * M.lit_words[g];
+            if (coded < lit_bytes) {
+                lit_bytes = coded;
+            } else {
+                M.lit_groups = 0u; // verbatim literals cheaper
+            }
+        } else {
+            M.lit_groups = 0u;
+        }
+
+        unsigned ctrl_bytes = 0u;
+        bool ctrl_valid = (M.ctrl_groups == 0u) || (M.ctrl_ok != 0u);
+        if (ctrl_valid && M.ctrl_groups > 0u) {
+            ctrl_bytes = 4u * M.ctrl_groups;
+            for (unsigned g = 0u; g < M.ctrl_groups; ++g) ctrl_bytes += 128u + 2u * M.ctrl_words[g];
+        }
+
+        const unsigned body = v16::sb_header_bytes + M.tile_count * v16::tile_dir_bytes +
+                              lit_bytes + ctrl_bytes + M.extra_bytes;
+        if (ctrl_valid && body < M.raw_bytes) {
+            M.payload_bytes = body;
+            M.use_v16 = 1u;
+            saving += (M.raw_bytes - body);
+            if (first_sel == 99u) first_sel = sb;
+            last_sel = sb;
+        } else {
+            M.payload_bytes = M.raw_bytes;
+        }
+    }
+
+    if (first_sel != 99u && G.header_bytes < saving) {
+        const unsigned span = last_sel - first_sel + 1u;
+        G.header[0] = byte(span);
+        work.sbs[first_sel].install_tables = 1u;
+        work.sbs[first_sel].group_span = span;
+        work.sbs[first_sel].payload_bytes += G.header_bytes;
+    } else {
+        for (unsigned sb = sb0; sb < sb1; ++sb) {
+            work.sbs[sb].use_v16 = 0u;
+            work.sbs[sb].payload_bytes = work.sbs[sb].raw_bytes;
+        }
+    }
+
+    for (unsigned sb = sb0; sb < sb1; ++sb) {
+        lengths[sb] = fg::record + work.sbs[sb].payload_bytes;
+    }
+}
+
+// Step 6: Pack all super-blocks into final archive buffer (1 CTA = 128 threads per super-block)!
+template<bool device_output>
+__global__ void pack_v16_kernel(const byte *input, unsigned num_sb, Workspace work,
+                                const unsigned *offsets, byte *packed, const size_t *archive_cursor) {
+    const unsigned sb = blockIdx.x;
+    if (sb >= num_sb) return;
+    const unsigned tid = threadIdx.x;
+    const auto &M = work.sbs[sb];
+    const auto &G = work.groups[sb / v16::group_sbs];
+    const size_t base = (device_output && archive_cursor ? *archive_cursor : size_t(0)) + offsets[sb];
+    byte *out = packed + base;
+
+    const unsigned link_bit = (sb > 0u) ? fg::linked_flag : 0u;
+    if (!M.use_v16) {
+        // Verbatim super-block preserves linked history across the batch when sb > 0.
+        if (tid == 0u) {
+            put32(out, M.raw_bytes);
+            put32(out + 4, M.raw_bytes | link_bit);
+            put32(out + 8, M.adler);
+        }
+        const byte *src = input + size_t(sb) * v16::sb_bytes;
+        for (unsigned i = tid; i < M.raw_bytes; i += 128u) out[fg::record + i] = src[i];
+        return;
+    }
+
+    unsigned flags = fg::shared_rans_flag | link_bit |
+                     (M.install_tables ? fg::shared_rans_install_flag : 0u);
+    if (tid == 0u) {
+        put32(out, M.raw_bytes);
+        put32(out + 4, M.payload_bytes | flags);
+        put32(out + 8, M.adler);
+    }
+    byte *cur = out + fg::record;
+    if (M.install_tables) {
+        for (unsigned i = tid; i < G.header_bytes; i += 128u) cur[i] = G.header[i];
+        cur += G.header_bytes;
+    }
+    if (tid == 0u) {
+        put32(cur, M.num_lits);
+        put32(cur + 4, M.num_seqs);
+        put32(cur + 8, M.extra_bytes);
+        cur[12] = byte(M.tile_count);
+        cur[13] = byte(M.lit_groups);
+        cur[14] = byte(M.ctrl_groups);
+        cur[15] = 0u;
+        byte *td = cur + v16::sb_header_bytes;
+        for (unsigned t = 0u; t < M.tile_count; ++t) {
+            put16(td, M.t_seqs[t]);
+            put16(td + 2, M.t_lits[t]);
+            put32(td + 4, M.t_extra_off[t]);
+            td += v16::tile_dir_bytes;
+        }
+    }
+    cur += v16::sb_header_bytes + M.tile_count * v16::tile_dir_bytes;
+
+    // Copy literal stream.
+    if (M.lit_groups == 0u) {
+        const byte *sl = work.sb_lits + size_t(sb) * v16::sb_bytes;
+        for (unsigned i = tid; i < M.num_lits; i += 128u) cur[i] = sl[i];
+        cur += M.num_lits;
+    } else {
+        if (tid < M.lit_groups) put32(cur + 4u * tid, M.lit_words[tid]);
+        cur += 4u * M.lit_groups;
+        const byte *st_base = work.lit_stage + size_t(sb) * v16::sb_bytes;
+        for (unsigned g = 0u; g < M.lit_groups; ++g) {
+            const unsigned g_bytes = 128u + 2u * M.lit_words[g];
+            const byte *src_g = st_base + M.lit_stage_off[g];
+            for (unsigned i = tid; i < g_bytes; i += 128u) cur[i] = src_g[i];
+            cur += g_bytes;
+        }
+    }
+
+    // Copy control stream.
+    if (M.ctrl_groups > 0u) {
+        if (tid < M.ctrl_groups) put32(cur + 4u * tid, M.ctrl_words[tid]);
+        cur += 4u * M.ctrl_groups;
+        const byte *st_base = work.ctrl_stage + size_t(sb) * v16::sb_bytes;
+        for (unsigned g = 0u; g < M.ctrl_groups; ++g) {
+            const unsigned g_bytes = 128u + 2u * M.ctrl_words[g];
+            const byte *src_g = st_base + M.ctrl_stage_off[g];
+            for (unsigned i = tid; i < g_bytes; i += 128u) cur[i] = src_g[i];
+            cur += g_bytes;
+        }
+    }
+
+    // Copy packed extra bytes.
+    const byte *se = work.sb_extra + size_t(sb) * v16::sb_bytes;
+    for (unsigned i = tid; i < M.extra_bytes; i += 128u) cur[i] = se[i];
+}
+
+} // namespace v16_enc

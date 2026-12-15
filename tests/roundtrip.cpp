@@ -1074,7 +1074,7 @@ static void gpu() {
             CHECK(fg_decompress(encoded.data(), count, decoded.data(), tile, &written) == FG_OK);
             CHECK(written == tile && decoded == low_alphabet);
 #ifdef FG_TEST_CUDA_V12
-            CHECK(encoded[4] == 12 && (encoded[14] & 224) != 0);
+            CHECK(encoded[4] == 16 && (encoded[14] & 224) != 0);
             CHECK(count < tile / 2);
             encoded[4] = 7;
             CHECK(fg_decompress(encoded.data(), count, decoded.data(), tile, &written) == FG_BAD_DATA);
@@ -1488,7 +1488,7 @@ static void concurrent_encoders(fg_backend backend) {
         archive.resize(written);
 #ifdef FG_TEST_CUDA_V12
         if (backend == FG_BACKEND_CUDA) {
-            CHECK(stream.output.at(4) == 12 && archive.at(4) == 64);
+            CHECK(stream.output.at(4) == 16 && archive == stream.output);
             IO legacy{std::move(stream.output), {}};
             CHECK(fg_decompress_stream(read_some, write_some, &legacy) == FG_OK);
             CHECK(legacy.output == input);

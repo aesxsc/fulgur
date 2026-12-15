@@ -1,5 +1,6 @@
 #pragma once
 #include "internal.h"
+#include "v16_format.h"
 #include "adler32.h"
 #include "stream_checksum.h"
 #include <cuda_runtime.h>
@@ -14,6 +15,8 @@ constexpr unsigned literal_bit = 0x80000000u;
 constexpr unsigned batch_bytes = fg::batch; // 8 MiB
 constexpr unsigned data_stride = batch_bytes + (1u << 20); // 9 MiB per batch
 constexpr unsigned max_stripes = 2048u;
+constexpr unsigned max_v16_sbs = 256u;
+constexpr unsigned max_seqs_per_batch = batch_bytes / 4u;
 constexpr unsigned max_groups = 32u;
 constexpr unsigned max_v7_recs = 2048u;
 constexpr unsigned max_raw_recs = 2048u;
@@ -44,6 +47,20 @@ struct BatchCounts {
     unsigned stripes, groups, v7, raw_recs, direct, structured, verify_cnt, raw_bytes;
     unsigned independent_only; // 1 iff no LZ edges / no jump needed
     unsigned legacy_v12;       // 1 iff version == 12 shared_rans
+    unsigned is_v16;           // 1 iff version == 16 warp-parallel slot-rANS
+};
+
+struct V16SBInfo {
+    unsigned num_lits, num_seqs, extra_bytes, tile_count;
+    unsigned lit_groups, ctrl_groups;
+    unsigned lit_base, extra_base;
+    unsigned lit_g_off[4], lit_g_words[4];
+    unsigned ctrl_g_off[4], ctrl_g_words[4];
+    unsigned sb_start, sb_raw, sb_restart, group_idx;
+    unsigned t_seq_off[16], t_lit_off[16];
+    uint16_t t_seqs[16], t_lits[16];
+    unsigned t_extra_off[17];
+    unsigned valid;
 };
 
 __host__ __device__ __forceinline__ unsigned rd16(const byte *p) {
@@ -66,7 +83,7 @@ __device__ __forceinline__ unsigned warp_scan_inc(unsigned x, unsigned lane) {
 // ============================================================================
 // 1. Shared rANS table installation (1 CTA / group, 256 threads)
 // ============================================================================
-__device__ bool unpack_group_tables(const byte *src, Group &g, unsigned *entries) {
+__device__ bool unpack_group_tables(const byte *src, Group &g, unsigned *entries, bool is_v16) {
     unsigned p = g.offset, end = g.end;
     if (end - p < 3u) return false;
     const unsigned span = src[p++], mask = src[p++], bitmap = src[p++];
@@ -74,17 +91,21 @@ __device__ bool unpack_group_tables(const byte *src, Group &g, unsigned *entries
         return false;
     for (unsigned m = 0u; m < table_models; ++m) {
         if (!(mask & (1u << m))) continue;
+        const unsigned alpha = is_v16 ? v16::model_alphabet(m) : 256u;
+        const unsigned bmp_bytes = (alpha + 7u) / 8u;
         const bool dense = (bitmap & (1u << m)) != 0u;
-        if (end - p < (dense ? 32u : 1u)) return false;
+        if (end - p < (dense ? bmp_bytes : 1u)) return false;
         const unsigned flags = p;
-        const unsigned count = dense ? 256u : 1u + unsigned(src[p]);
-        p += dense ? 32u : 1u;
+        const unsigned count = dense ? alpha : 1u + unsigned(src[p]);
+        p += dense ? bmp_bytes : 1u;
+        if (dense && (alpha & 7u) && (src[flags + bmp_bytes - 1u] >> (alpha & 7u))) return false;
+        if (!dense && count > alpha) return false;
         unsigned total = 0u, prev = 0u;
         for (unsigned i = 0u; i < count; ++i) {
             if (dense && !(src[flags + (i >> 3)] & (1u << (i & 7u)))) continue;
             if (p == end) return false;
             const unsigned sym = dense ? i : unsigned(src[p++]);
-            if ((!dense && i && sym <= prev) || p == end) return false;
+            if (sym >= alpha || (!dense && i && sym <= prev) || p == end) return false;
             prev = sym;
             unsigned freq = src[p++];
             if (freq >= 128u) {
@@ -112,7 +133,7 @@ __global__ void install_tables_kernel(const byte *data, Group *groups, unsigned 
     for (unsigned i = lane; i < table_models * 256u; i += 256u) entries[i] = 0u;
     __syncthreads();
     if (!lane) {
-        valid = unpack_group_tables(data + size_t(y) * data_stride, g, entries);
+        valid = unpack_group_tables(data + size_t(y) * data_stride, g, entries, counts[y].is_v16 != 0u);
         if (!valid) atomicExch(error, 1u);
     }
     __syncthreads();
@@ -238,7 +259,7 @@ __global__ void entropy_v64_kernel(const Stripe *stripes, const BatchCounts *cou
                                    const Group *groups, unsigned *edges, unsigned *error) {
     const unsigned y = blockIdx.y;
     const unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (counts[y].legacy_v12 || i >= counts[y].stripes) return;
+    if (counts[y].legacy_v12 || counts[y].is_v16 || i >= counts[y].stripes) return;
     if (EdgeAtomic(*error).load(cuda::memory_order_relaxed)) return;
     const Stripe s = stripes[y * max_stripes + i];
     const Group g = groups[y * max_groups + s.aux];
@@ -265,6 +286,488 @@ __global__ void entropy_v12_serial_kernel(const Stripe *stripes, const BatchCoun
             return;
         }
     }
+}
+
+// ============================================================================
+// 2B. FULG v16 Warp-Parallel Super-Block Slot-rANS GPU Decoder
+// ============================================================================
+__global__ void v16_parse_sb_headers_kernel(const Stripe *stripes, const BatchCounts *counts,
+                                            const Group *groups, const byte *data,
+                                            V16SBInfo *sb_infos, unsigned *error) {
+    const unsigned y = blockIdx.y;
+    const unsigned sb = blockIdx.x;
+    if (!counts[y].is_v16 || sb >= counts[y].stripes || threadIdx.x != 0u) return;
+    auto &info = sb_infos[y * max_v16_sbs + sb];
+    info.valid = 0u;
+    if (EdgeAtomic(*error).load(cuda::memory_order_relaxed)) return;
+
+    const Stripe s = stripes[y * max_stripes + sb];
+    const Group g = groups[y * max_groups + s.aux];
+    const byte *const base = data + size_t(y) * data_stride;
+    unsigned p = (s.pos == g.offset) ? g.body : s.pos;
+    const unsigned end = s.end;
+    if (!g.present || p > end || end - p < v16::sb_header_bytes) {
+        atomicExch(error, 1u);
+        return;
+    }
+
+    const unsigned num_lits = rd32(base + p);
+    const unsigned num_seqs = rd32(base + p + 4u);
+    const unsigned extra_bytes = rd32(base + p + 8u);
+    const unsigned tile_count = base[p + 12u];
+    const unsigned lit_groups = base[p + 13u];
+    const unsigned ctrl_groups = base[p + 14u];
+    const unsigned reserved = base[p + 15u];
+    p += v16::sb_header_bytes;
+
+    const unsigned expected_tiles = (s.raw + fg::max_tile - 1u) / fg::max_tile;
+    if (reserved != 0u || tile_count != expected_tiles || tile_count == 0u || tile_count > v16::sb_tiles ||
+        num_lits > s.raw || num_seqs > s.raw / 4u ||
+        (lit_groups != 0u && lit_groups != 1u && lit_groups != 2u && lit_groups != 4u) ||
+        (ctrl_groups != 0u && ctrl_groups != 1u && ctrl_groups != 2u && ctrl_groups != 4u) ||
+        (num_seqs == 0u) != (ctrl_groups == 0u) ||
+        end - p < tile_count * v16::tile_dir_bytes) {
+        atomicExch(error, 1u);
+        return;
+    }
+
+    unsigned sum_seqs = 0u, sum_lits = 0u, prev_extra = 0u;
+    for (unsigned t = 0u; t < tile_count; ++t) {
+        const unsigned ts = rd16(base + p);
+        const unsigned tl = rd16(base + p + 2u);
+        const unsigned te = rd32(base + p + 4u);
+        p += v16::tile_dir_bytes;
+        if (te < prev_extra || te > extra_bytes) {
+            atomicExch(error, 1u);
+            return;
+        }
+        prev_extra = te;
+        info.t_seq_off[t] = sum_seqs;
+        info.t_lit_off[t] = sum_lits;
+        info.t_seqs[t] = uint16_t(ts);
+        info.t_lits[t] = uint16_t(tl);
+        info.t_extra_off[t] = te;
+        sum_seqs += ts;
+        sum_lits += tl;
+    }
+    info.t_extra_off[tile_count] = extra_bytes;
+    if (sum_seqs != num_seqs || sum_lits != num_lits) {
+        atomicExch(error, 1u);
+        return;
+    }
+
+    info.lit_base = p;
+    if (lit_groups == 0u) {
+        if (end - p < num_lits) { atomicExch(error, 1u); return; }
+        p += num_lits;
+    } else {
+        if (end - p < lit_groups * 4u) { atomicExch(error, 1u); return; }
+        for (unsigned k = 0u; k < lit_groups; ++k) {
+            info.lit_g_words[k] = rd32(base + p);
+            p += 4u;
+        }
+        for (unsigned k = 0u; k < lit_groups; ++k) {
+            const unsigned gb = 128u + info.lit_g_words[k] * 2u;
+            if (info.lit_g_words[k] > (end - p) / 2u || end - p < gb) {
+                atomicExch(error, 1u);
+                return;
+            }
+            info.lit_g_off[k] = p;
+            p += gb;
+        }
+    }
+
+    if (ctrl_groups > 0u) {
+        constexpr unsigned ctrl_req = (1u << v16::model_ll) | (1u << v16::model_ml) | (1u << v16::model_dist);
+        if ((g.present & ctrl_req) != ctrl_req || end - p < ctrl_groups * 4u) {
+            atomicExch(error, 1u);
+            return;
+        }
+        for (unsigned k = 0u; k < ctrl_groups; ++k) {
+            info.ctrl_g_words[k] = rd32(base + p);
+            p += 4u;
+        }
+        for (unsigned k = 0u; k < ctrl_groups; ++k) {
+            const unsigned gb = 128u + info.ctrl_g_words[k] * 2u;
+            if (info.ctrl_g_words[k] > (end - p) / 2u || end - p < gb) {
+                atomicExch(error, 1u);
+                return;
+            }
+            info.ctrl_g_off[k] = p;
+            p += gb;
+        }
+    }
+
+    if (end - p != extra_bytes) {
+        atomicExch(error, 1u);
+        return;
+    }
+
+    info.num_lits = num_lits;
+    info.num_seqs = num_seqs;
+    info.extra_bytes = extra_bytes;
+    info.tile_count = tile_count;
+    info.lit_groups = lit_groups;
+    info.ctrl_groups = ctrl_groups;
+    info.extra_base = p;
+    info.sb_start = s.start;
+    info.sb_raw = s.raw;
+    info.sb_restart = s.restart;
+    info.group_idx = s.aux;
+    info.valid = 1u;
+}
+
+__global__ void v16_decode_lits_kernel(const V16SBInfo *sb_infos, const BatchCounts *counts,
+                                       const Group *groups, const unsigned *tables,
+                                       const byte *data, byte *output_scratch, unsigned *error) {
+    const unsigned y = blockIdx.y;
+    const unsigned sb = blockIdx.x;
+    if (!counts[y].is_v16 || sb >= counts[y].stripes) return;
+    const auto &info = sb_infos[y * max_v16_sbs + sb];
+    if (!info.valid) return;
+    const unsigned tid = threadIdx.x;
+    const byte *const src_base = data + size_t(y) * data_stride;
+    byte *const dst_lits = output_scratch + size_t(y) * batch_bytes + info.sb_start;
+
+    if (info.lit_groups == 0u) {
+        const byte *const src = src_base + info.lit_base;
+        for (unsigned i = tid; i < info.num_lits; i += 128u) dst_lits[i] = src[i];
+        return;
+    }
+
+    const unsigned present = groups[y * max_groups + info.group_idx].present;
+
+    // 20 KiB static SMEM: 4 literal models * (4096B sym + 1024B freq/start).
+    __shared__ uint8_t s_sym[4][4096];
+    __shared__ uint32_t s_fs[4][256];
+    const unsigned *const tab = tables + (size_t(y) * max_groups + info.group_idx) * table_words;
+    for (unsigned m = 0u; m < 4u; ++m) {
+        if (!(present & (1u << m))) continue;
+        const unsigned *const mt = tab + m * 4096u;
+        for (unsigned i = tid; i < 4096u; i += 128u) {
+            const unsigned e = mt[i];
+            const unsigned sym = e & 255u;
+            s_sym[m][i] = uint8_t(sym);
+            if ((e >> 20) == 0u) {
+                s_fs[m][sym] = (((e >> 8) & 4095u) + 1u) | (i << 16);
+            }
+        }
+    }
+    __syncthreads();
+
+    const unsigned g = tid >> 5;
+    const unsigned lane = tid & 31u;
+    if (g >= info.lit_groups) return;
+
+    const byte *const g_ptr = src_base + info.lit_g_off[g];
+    const byte *q = g_ptr + 128u;
+    const byte *const g_end = q + size_t(info.lit_g_words[g]) * 2u;
+
+    unsigned state = rd32(g_ptr + 4u * lane);
+    if (__any_sync(0xffffffffu, state < fg::ans16_lower)) {
+        if (!lane) atomicExch(error, 1u);
+        return;
+    }
+
+    const unsigned num_lits = info.num_lits;
+    const unsigned g0 = (g * num_lits) / info.lit_groups;
+    const unsigned g1 = ((g + 1u) * num_lits) / info.lit_groups;
+    const unsigned gn = g1 - g0;
+    const unsigned i0 = g0 + (lane * gn) / 32u;
+    const unsigned i1 = g0 + ((lane + 1u) * gn) / 32u;
+    const unsigned lane_len = i1 - i0;
+    const unsigned max_len = (gn + 31u) >> 5;
+
+    unsigned ctx = 2u;
+    for (unsigned step = 0u; step < max_len; ++step) {
+        const bool active = step < lane_len;
+        bool bad_model = false;
+        unsigned sym = 0u;
+        if (active) {
+            if (!(present & (1u << ctx))) {
+                bad_model = true;
+            } else {
+                const unsigned slot = state & 4095u;
+                sym = s_sym[ctx][slot];
+                const unsigned fs = s_fs[ctx][sym];
+                state = (fs & 0xffffu) * (state >> 12) + (slot - (fs >> 16));
+                ctx = sym >> 6;
+            }
+        }
+        if (__any_sync(0xffffffffu, bad_model)) {
+            if (!lane) atomicExch(error, 1u);
+            return;
+        }
+        const bool need = active && (state < fg::ans16_lower);
+        const unsigned mask = __ballot_sync(0xffffffffu, need);
+        if (mask) {
+            const unsigned cnt = unsigned(__popc(mask));
+            if (size_t(g_end - q) < size_t(cnt) * 2u) {
+                if (!lane) atomicExch(error, 1u);
+                return;
+            }
+            if (need) {
+                const unsigned rank = unsigned(__popc(mask & ((1u << lane) - 1u)));
+                state = (state << 16) | rd16(q + 2u * rank);
+            }
+            q += 2u * cnt;
+        }
+        if (active) dst_lits[i0 + step] = byte(sym);
+    }
+
+    if (q != g_end || !__all_sync(0xffffffffu, state == fg::ans16_lower)) {
+        if (!lane) atomicExch(error, 1u);
+    }
+}
+
+__global__ void v16_decode_ctrls_kernel(const V16SBInfo *sb_infos, const BatchCounts *counts,
+                                        const unsigned *tables, const byte *data,
+                                        uint32_t *seqs_out, unsigned *error) {
+    const unsigned y = blockIdx.y;
+    const unsigned sb = blockIdx.x;
+    if (!counts[y].is_v16 || sb >= counts[y].stripes) return;
+    const auto &info = sb_infos[y * max_v16_sbs + sb];
+    if (!info.valid || info.ctrl_groups == 0u) return;
+
+    // 15 KiB static SMEM: 3 control models (LL, ML, Dist).
+    __shared__ uint8_t s_sym[3][4096];
+    __shared__ uint32_t s_fs[3][256];
+    const unsigned tid = threadIdx.x;
+    const unsigned *const tab = tables + (size_t(y) * max_groups + info.group_idx) * table_words;
+    for (unsigned m = 0u; m < 3u; ++m) {
+        const unsigned *const mt = tab + (v16::model_ll + m) * 4096u;
+        for (unsigned i = tid; i < 4096u; i += 128u) {
+            const unsigned e = mt[i];
+            const unsigned sym = e & 255u;
+            s_sym[m][i] = uint8_t(sym);
+            if ((e >> 20) == 0u) {
+                s_fs[m][sym] = (((e >> 8) & 4095u) + 1u) | (i << 16);
+            }
+        }
+    }
+    __syncthreads();
+
+    const unsigned g = tid >> 5;
+    const unsigned lane = tid & 31u;
+    if (g >= info.ctrl_groups) return;
+
+    const byte *const src_base = data + size_t(y) * data_stride;
+    const byte *const g_ptr = src_base + info.ctrl_g_off[g];
+    const byte *q = g_ptr + 128u;
+    const byte *const g_end = q + size_t(info.ctrl_g_words[g]) * 2u;
+
+    unsigned state = rd32(g_ptr + 4u * lane);
+    if (__any_sync(0xffffffffu, state < fg::ans16_lower)) {
+        if (!lane) atomicExch(error, 1u);
+        return;
+    }
+
+    const unsigned num_seqs = info.num_seqs;
+    const unsigned g0 = (g * num_seqs) / info.ctrl_groups;
+    const unsigned g1 = ((g + 1u) * num_seqs) / info.ctrl_groups;
+    const unsigned gn = g1 - g0;
+    const unsigned i0 = g0 + (lane * gn) / 32u;
+    const unsigned i1 = g0 + ((lane + 1u) * gn) / 32u;
+    const unsigned lane_len = i1 - i0;
+    const unsigned max_len = (gn + 31u) >> 5;
+
+    uint32_t *const dst_seqs = seqs_out + size_t(y) * max_seqs_per_batch + (info.sb_start >> 2);
+
+    auto pop_model = [&](unsigned m, bool active, unsigned &sym_out) -> bool {
+        if (active) {
+            const unsigned slot = state & 4095u;
+            sym_out = s_sym[m][slot];
+            const unsigned fs = s_fs[m][sym_out];
+            state = (fs & 0xffffu) * (state >> 12) + (slot - (fs >> 16));
+        }
+        const bool need = active && (state < fg::ans16_lower);
+        const unsigned mask = __ballot_sync(0xffffffffu, need);
+        if (mask) {
+            const unsigned cnt = unsigned(__popc(mask));
+            if (size_t(g_end - q) < size_t(cnt) * 2u) return false;
+            if (need) {
+                const unsigned rank = unsigned(__popc(mask & ((1u << lane) - 1u)));
+                state = (state << 16) | rd16(q + 2u * rank);
+            }
+            q += 2u * cnt;
+        }
+        return true;
+    };
+
+    for (unsigned step = 0u; step < max_len; ++step) {
+        const bool active = step < lane_len;
+        unsigned s_ll = 0u, s_ml = 0u, s_ds = 0u;
+        if (!pop_model(0u, active, s_ll) ||
+            !pop_model(1u, active, s_ml) ||
+            !pop_model(2u, active, s_ds)) {
+            if (!lane) atomicExch(error, 1u);
+            return;
+        }
+        if (active) {
+            dst_seqs[i0 + step] = s_ll | (s_ml << 8) | (s_ds << 16);
+        }
+    }
+
+    if (q != g_end || !__all_sync(0xffffffffu, state == fg::ans16_lower)) {
+        if (!lane) atomicExch(error, 1u);
+    }
+}
+
+__global__ void v16_expand_tiles_kernel(const V16SBInfo *sb_infos, const BatchCounts *counts,
+                                        const byte *data, const byte *lits_scratch,
+                                        const uint32_t *seqs_in, unsigned *edges_all,
+                                        unsigned *error) {
+    const unsigned y = blockIdx.y;
+    if (!counts[y].is_v16) return;
+    const unsigned sb = blockIdx.x >> 4;
+    const unsigned t = blockIdx.x & 15u;
+    if (sb >= counts[y].stripes) return;
+    if (EdgeAtomic(*error).load(cuda::memory_order_relaxed)) return;
+    const auto &info = sb_infos[y * max_v16_sbs + sb];
+    if (!info.valid || t >= info.tile_count) return;
+
+    const unsigned lane = threadIdx.x;
+    const unsigned tile_start = info.sb_start + t * fg::max_tile;
+    const unsigned tile_raw = min(fg::max_tile, info.sb_raw - t * fg::max_tile);
+    const unsigned ns = info.t_seqs[t];
+    const unsigned nl = info.t_lits[t];
+    const byte *const tlits = lits_scratch + size_t(y) * batch_bytes + info.sb_start + info.t_lit_off[t];
+    const uint32_t *const tseqs = seqs_in + size_t(y) * max_seqs_per_batch +
+                                  (info.sb_start >> 2) + info.t_seq_off[t];
+    const byte *const ep = data + size_t(y) * data_stride + info.extra_base + info.t_extra_off[t];
+    const unsigned ebytes = info.t_extra_off[t + 1u] - info.t_extra_off[t];
+    unsigned *const edges = edges_all + size_t(y) * batch_bytes;
+
+    __shared__ unsigned s_code[32];
+    __shared__ unsigned s_dist[32];
+
+    fg::recent_distances recent;
+    unsigned pos = 0u, lit_used = 0u, cur_bit = 0u;
+    const unsigned max_bits = ebytes * 8u;
+
+    auto read_bits_at = [&](unsigned bit_pos, unsigned nb) -> unsigned {
+        if (!nb) return 0u;
+        const unsigned b0 = bit_pos >> 3;
+        const unsigned sh = bit_pos & 7u;
+        const unsigned nbytes = (sh + nb + 7u) >> 3;
+        uint64_t v = 0ull;
+        for (unsigned k = 0u; k < nbytes; ++k) v |= uint64_t(ep[b0 + k]) << (8u * k);
+        return unsigned((v >> sh) & ((1ull << nb) - 1ull));
+    };
+
+    for (unsigned base = 0u; base < ns; base += 32u) {
+        const unsigned chunk_cnt = min(32u, ns - base);
+        const bool active = lane < chunk_cnt;
+        unsigned ll_base = 0u, ll_nb = 0u, ml_base = 0u, ml_nb = 0u, ds_base = 0u, ds_nb = 0u;
+        bool slot_ok = true;
+        if (active) {
+            const uint32_t seq = tseqs[base + lane];
+            slot_ok = v16::decode_ll_ml(seq & 255u, ll_base, ll_nb) &&
+                      v16::decode_ll_ml((seq >> 8) & 255u, ml_base, ml_nb) &&
+                      v16::decode_dist((seq >> 16) & 255u, ds_base, ds_nb);
+        }
+        if (__any_sync(0xffffffffu, !slot_ok)) {
+            if (!lane) atomicExch(error, 1u);
+            return;
+        }
+        const unsigned my_bits = active ? (ll_nb + ml_nb + ds_nb) : 0u;
+        const unsigned inc_bits = warp_scan_inc(my_bits, lane);
+        const unsigned total_chunk_bits = __shfl_sync(0xffffffffu, inc_bits, 31);
+        if (total_chunk_bits > max_bits - cur_bit) {
+            if (!lane) atomicExch(error, 1u);
+            return;
+        }
+        const unsigned my_bit_off = cur_bit + inc_bits - my_bits;
+        cur_bit += total_chunk_bits;
+
+        unsigned ll = 0u, ml = 0u, code = 0u;
+        if (active) {
+            ll = ll_base + read_bits_at(my_bit_off, ll_nb);
+            ml = ml_base + read_bits_at(my_bit_off + ll_nb, ml_nb) + 4u;
+            code = ds_base + read_bits_at(my_bit_off + ll_nb + ml_nb, ds_nb);
+        }
+        const unsigned inc_ll = warp_scan_inc(ll, lane);
+        const unsigned chunk_ll = __shfl_sync(0xffffffffu, inc_ll, 31);
+        const unsigned inc_span = warp_scan_inc(ll + ml, lane);
+        const unsigned chunk_span = __shfl_sync(0xffffffffu, inc_span, 31);
+        if (chunk_ll > nl - lit_used || chunk_span > tile_raw - pos) {
+            if (!lane) atomicExch(error, 1u);
+            return;
+        }
+
+        const unsigned my_lit = lit_used + inc_ll - ll;
+        const unsigned my_pos = tile_start + pos + inc_span - (ll + ml);
+        const unsigned my_match_pos = my_pos + ll;
+
+        // Resolve MTF recent distances across chunk in lane 0 (<= 32 steps).
+        s_code[lane] = code;
+        __syncwarp();
+        if (!lane) {
+            for (unsigned i = 0u; i < chunk_cnt; ++i) {
+                const unsigned d = recent.resolve(s_code[i]);
+                s_dist[i] = d;
+                recent.use(d);
+            }
+        }
+        __syncwarp();
+        const unsigned dist = active ? s_dist[lane] : 1u;
+        if (__any_sync(0xffffffffu, active && (!dist || dist > my_match_pos - info.sb_restart))) {
+            if (!lane) atomicExch(error, 1u);
+            return;
+        }
+
+        // Write literals directly to edges (short direct, long cooperative).
+        unsigned long_lits = __ballot_sync(0xffffffffu, active && ll >= 16u);
+        if (active && ll > 0u && ll < 16u) {
+            for (unsigned j = 0u; j < ll; ++j) edges[my_pos + j] = literal_bit | tlits[my_lit + j];
+        }
+        while (long_lits) {
+            const unsigned owner = unsigned(__ffs(long_lits) - 1);
+            long_lits &= long_lits - 1u;
+            const unsigned o_pos = __shfl_sync(0xffffffffu, my_pos, int(owner));
+            const unsigned o_lit = __shfl_sync(0xffffffffu, my_lit, int(owner));
+            const unsigned o_len = __shfl_sync(0xffffffffu, ll, int(owner));
+            for (unsigned j = lane; j < o_len; j += 32u)
+                edges[o_pos + j] = literal_bit | tlits[o_lit + j];
+        }
+
+        // Write match edges directly (short direct, long cooperative).
+        unsigned long_matches = __ballot_sync(0xffffffffu, active && ml >= 16u);
+        if (active && ml < 16u) {
+            const unsigned msrc = my_match_pos - dist;
+            for (unsigned j = 0u; j < ml; ++j)
+                edges[my_match_pos + j] = msrc + (j < dist ? j : (j % dist));
+        }
+        while (long_matches) {
+            const unsigned owner = unsigned(__ffs(long_matches) - 1);
+            long_matches &= long_matches - 1u;
+            const unsigned o_mp = __shfl_sync(0xffffffffu, my_match_pos, int(owner));
+            const unsigned o_ml = __shfl_sync(0xffffffffu, ml, int(owner));
+            const unsigned o_d = __shfl_sync(0xffffffffu, dist, int(owner));
+            const unsigned o_src = o_mp - o_d;
+            for (unsigned j = lane; j < o_ml; j += 32u)
+                edges[o_mp + j] = o_src + (j < o_d ? j : (j % o_d));
+        }
+
+        lit_used += chunk_ll;
+        pos += chunk_span;
+    }
+
+    // Verify exact extra-bit consumption and zero padding bits.
+    if (((cur_bit + 7u) >> 3) != ebytes ||
+        ((cur_bit & 7u) && ebytes && (ep[ebytes - 1u] >> (cur_bit & 7u)) != 0u)) {
+        if (!lane) atomicExch(error, 1u);
+        return;
+    }
+
+    // Emit tail literals.
+    const unsigned tail_lits = tile_raw - pos;
+    if (tail_lits != nl - lit_used) {
+        if (!lane) atomicExch(error, 1u);
+        return;
+    }
+    for (unsigned j = lane; j < tail_lits; j += 32u)
+        edges[tile_start + pos + j] = literal_bit | tlits[lit_used + j];
 }
 
 // ============================================================================
@@ -788,14 +1291,17 @@ struct V7Tokens {
     }
 };
 
+template<bool DirectOutput>
 __global__ void expand_v7_kernel(const Stripe *v7_recs, const BatchCounts *counts,
-                                 const byte *data, unsigned *edges, unsigned *error) {
+                                 const byte *data, unsigned *edges, byte *output, unsigned *error) {
     const unsigned y = blockIdx.y;
+    if (bool(counts[y].independent_only) != DirectOutput) return;
     if (blockIdx.x >= counts[y].v7) return;
     const Stripe s = v7_recs[y * max_v7_recs + blockIdx.x];
     const byte *p = data + size_t(y) * data_stride + s.pos;
     const byte *end = data + size_t(y) * data_stride + s.end;
     unsigned *bedges = edges + size_t(y) * batch_bytes;
+    byte *bout = output + size_t(y) * batch_bytes;
     const unsigned lane = threadIdx.x;
     const unsigned sz = s.end - s.pos;
     const bool slots = (s.aux & fg::slot_flag) != 0u;
@@ -874,7 +1380,11 @@ __global__ void expand_v7_kernel(const Stripe *v7_recs, const BatchCounts *count
         t.end = tmp + expected;
         limit = tmp + lits;
         if (expected == s.raw) {
-            for (unsigned i = lane; i < s.raw; i += 32u) bedges[s.start + i] = literal_bit | tmp[i];
+            if constexpr (DirectOutput) {
+                for (unsigned i = lane; i < s.raw; i += 32u) bout[s.start + i] = tmp[i];
+            } else {
+                for (unsigned i = lane; i < s.raw; i += 32u) bedges[s.start + i] = literal_bit | tmp[i];
+            }
             return;
         }
     }
@@ -889,7 +1399,11 @@ __global__ void expand_v7_kernel(const Stripe *v7_recs, const BatchCounts *count
             if (!lane) atomicExch(error, 1u);
             return;
         }
-        for (unsigned j = lane; j < n; j += 32u) bedges[pos + j] = literal_bit | t.p[j];
+        if constexpr (DirectOutput) {
+            for (unsigned j = lane; j < n; j += 32u) bout[pos + j] = t.p[j];
+        } else {
+            for (unsigned j = lane; j < n; j += 32u) bedges[pos + j] = literal_bit | t.p[j];
+        }
         pos += n;
         t.p += n;
         if (pos == stop) break;
@@ -904,9 +1418,14 @@ __global__ void expand_v7_kernel(const Stripe *v7_recs, const BatchCounts *count
         const unsigned mlen = length + 4u;
         const unsigned msrc = pos - d;
         __syncwarp();
-        for (unsigned j = lane; j < mlen; j += 32u) {
-            const unsigned ref = msrc + (j < d ? j : (j % d));
-            bedges[pos + j] = (ref >= s.start) ? bedges[ref] : ref;
+        if constexpr (DirectOutput) {
+            for (unsigned j = lane; j < mlen; j += 32u)
+                bout[pos + j] = bout[msrc + (j < d ? j : (j % d))];
+        } else {
+            for (unsigned j = lane; j < mlen; j += 32u) {
+                const unsigned ref = msrc + (j < d ? j : (j % d));
+                bedges[pos + j] = (ref >= s.start) ? bedges[ref] : ref;
+            }
         }
         pos += mlen;
     }
@@ -916,14 +1435,13 @@ __global__ void expand_v7_kernel(const Stripe *v7_recs, const BatchCounts *count
 
 // ============================================================================
 // 7. Bounded Atomic Copy-Graph Shortcutting:
-//    - Passes 1 & 2: dense grid (pass 2 compacts surviving warps into active_list)
-//    - Passes 3..8: grid-stride sparse over ONLY surviving warps (zero host sync!)
+//    - Pass 1: single dense pass (up to 12 hops), compacts surviving warps into active_list
+//    - Passes 2..8: grid-stride sparse over ONLY surviving warps (zero host sync!)
 // ============================================================================
-template<bool CompactAfter>
-__global__ void jump_dense_kernel(unsigned *edges_all, const BatchCounts *counts,
-                                  byte *output_all, byte *done_all,
-                                  unsigned *active_out, unsigned *active_count_out,
-                                  unsigned *error, unsigned pass) {
+__global__ void jump_dense_pass1_kernel(unsigned *edges_all, const BatchCounts *counts,
+                                        byte *output_all,
+                                        unsigned *active_out, unsigned *active_count_out,
+                                        unsigned *error) {
     const unsigned y = blockIdx.y;
     if (counts[y].independent_only) return;
     const unsigned n = counts[y].raw_bytes;
@@ -935,18 +1453,12 @@ __global__ void jump_dense_kernel(unsigned *edges_all, const BatchCounts *counts
     const unsigned failed = !lane ? EdgeAtomic(*error).load(cuda::memory_order_relaxed) : 0u;
     if (__shfl_sync(0xffffffffu, failed, 0)) return;
 
-    byte *done = done_all + size_t(y) * warps_per_batch;
-    if (pass > 1u) {
-        const unsigned retired = !lane ? unsigned(done[w]) : 0u;
-        if (__shfl_sync(0xffffffffu, retired, 0)) return;
-    }
-
     unsigned *src = edges_all + size_t(y) * batch_bytes;
     byte *out = output_all + size_t(y) * batch_bytes;
     unsigned v = (i < n) ? EdgeAtomic(src[i]).load(cuda::memory_order_relaxed) : literal_bit;
     const unsigned initial = v;
     unsigned depth = 0u, pos = i;
-    while (!(v & literal_bit) && depth < 7u) {
+    while (!(v & literal_bit) && depth < 12u) {
         if (v >= pos) { atomicExch(error, 1u); break; }
         pos = v;
         v = EdgeAtomic(src[pos]).load(cuda::memory_order_relaxed);
@@ -957,13 +1469,9 @@ __global__ void jump_dense_kernel(unsigned *edges_all, const BatchCounts *counts
         if (initial != v) EdgeAtomic(src[i]).store(v, cuda::memory_order_relaxed);
         if (terminal) out[i] = byte(v);
     }
-    if (!lane) {
-        if (terminal) {
-            done[w] = 1u;
-        } else if constexpr (CompactAfter) {
-            const unsigned idx = atomicAdd(active_count_out, 1u);
-            active_out[idx] = (y << 20) | w;
-        }
+    if (!lane && !terminal) {
+        const unsigned idx = atomicAdd(active_count_out, 1u);
+        active_out[idx] = (y << 20) | w;
     }
 }
 
@@ -993,7 +1501,7 @@ __global__ void jump_sparse_kernel(unsigned *edges_all, const BatchCounts *count
         unsigned v = (i < n) ? EdgeAtomic(src[i]).load(cuda::memory_order_relaxed) : literal_bit;
         const unsigned initial = v;
         unsigned depth = 0u, pos = i;
-        while (!(v & literal_bit) && depth < 7u) {
+        while (!(v & literal_bit) && depth < 12u) {
             if (v >= pos) { atomicExch(error, 1u); break; }
             pos = v;
             v = EdgeAtomic(src[pos]).load(cuda::memory_order_relaxed);
@@ -1018,8 +1526,77 @@ __global__ void jump_sparse_kernel(unsigned *edges_all, const BatchCounts *count
 }
 
 // ============================================================================
-// 8. Warp-parallel Adler-32 verification over every record in the batch
+// 8. Vectorized Adler-32 verification over every record in the batch
 // ============================================================================
+__global__ void verify_large_kernel(const VerifySpan *spans, const BatchCounts *counts,
+                                    const byte *output, unsigned *error) {
+    const unsigned y = blockIdx.y;
+    const unsigned i = blockIdx.x;
+    const unsigned tid = threadIdx.x;
+    const unsigned lane = tid & 31u;
+    const unsigned warp = tid >> 5;
+    if (i >= counts[y].verify_cnt) return;
+    if (__shfl_sync(0xffffffffu, EdgeAtomic(*error).load(cuda::memory_order_relaxed), 0)) return;
+
+    const VerifySpan s = spans[y * max_verify_recs + i];
+    const byte *p = output + size_t(y) * batch_bytes + s.start;
+    const unsigned n = s.raw;
+
+    unsigned a = 0u;
+    unsigned long long weighted = 0ull;
+    if ((reinterpret_cast<uintptr_t>(p) & 15u) == 0u) {
+        const unsigned vec_n = n >> 4;
+        const auto *vp = reinterpret_cast<const uint4 *>(p);
+        for (unsigned vi = tid; vi < vec_n; vi += 256u) {
+            const uint4 q = vp[vi];
+            const unsigned base_w = n - (vi << 4);
+            auto acc4 = [&](unsigned word, unsigned w0) {
+                const unsigned b0 = word & 255u;
+                const unsigned b1 = (word >> 8) & 255u;
+                const unsigned b2 = (word >> 16) & 255u;
+                const unsigned b3 = word >> 24;
+                a += b0 + b1 + b2 + b3;
+                weighted += static_cast<unsigned long long>(b0) * w0 +
+                            static_cast<unsigned long long>(b1) * (w0 - 1u) +
+                            static_cast<unsigned long long>(b2) * (w0 - 2u) +
+                            static_cast<unsigned long long>(b3) * (w0 - 3u);
+            };
+            acc4(q.x, base_w);
+            acc4(q.y, base_w - 4u);
+            acc4(q.z, base_w - 8u);
+            acc4(q.w, base_w - 12u);
+        }
+        const unsigned tail0 = vec_n << 4;
+        if (tail0 + tid < n) {
+            const unsigned j = tail0 + tid;
+            const unsigned v = p[j];
+            a += v;
+            weighted += static_cast<unsigned long long>(v) * (n - j);
+        }
+    } else {
+        for (unsigned j = tid; j < n; j += 256u) {
+            const unsigned v = p[j];
+            a += v;
+            weighted += static_cast<unsigned long long>(v) * (n - j);
+        }
+    }
+    unsigned b = static_cast<unsigned>(weighted % 65521ull);
+    #pragma unroll
+    for (unsigned d = 16u; d; d >>= 1) {
+        a += __shfl_down_sync(0xffffffffu, a, d);
+        b += __shfl_down_sync(0xffffffffu, b, d);
+    }
+    __shared__ unsigned sa[8], sb[8];
+    if (!lane) { sa[warp] = a; sb[warp] = b; }
+    __syncthreads();
+    if (!tid) {
+        unsigned ta = 1u, tb = n;
+        for (unsigned w = 0u; w < 8u; ++w) { ta += sa[w]; tb += sb[w]; }
+        if (((ta % 65521u) | ((tb % 65521u) << 16)) != s.checksum)
+            atomicCAS(error, 0u, 3u);
+    }
+}
+
 __global__ void verify_kernel(const VerifySpan *spans, const BatchCounts *counts,
                               const byte *output, unsigned *error) {
     const unsigned y = blockIdx.y;
@@ -1058,6 +1635,7 @@ struct IndexedBatch {
     const byte *data_base = nullptr;
     bool independent_only = true;
     bool legacy_v12 = false;
+    bool is_v16 = false;
     std::vector<Stripe> stripes, v7_recs, raw_recs, direct_recs, struct_recs;
     std::vector<Group> groups;
     std::vector<VerifySpan> verify;
@@ -1092,14 +1670,17 @@ inline IndexResult index_archive(const byte *src, size_t size, size_t capacity,
     if (size < sizeof(fg::magic) + fg::record) return IndexResult::Fallback;
     if (std::memcmp(src, fg::magic, 4) != 0) return IndexResult::Fallback;
     const unsigned version = rd32(src + 4);
-    if (version != 7u && version != fg::striped_rans_version && version != fg::run_version)
+    if (version != 7u && version != fg::striped_rans_version && version != fg::run_version &&
+        version != v16::version)
         return IndexResult::Fallback;
     out.version = version;
 
-    const bool striped_ver = (version == fg::striped_rans_version || version == fg::run_version);
+    const bool is_v16 = (version == v16::version);
+    const bool striped_ver = (version == fg::striped_rans_version || version == fg::run_version || is_v16);
     constexpr unsigned flags_v7 = fg::entropy_flag | fg::linked_flag | fg::repeat_flag |
                                   fg::split_flag | fg::slot_flag | fg::short_repeat_flag |
                                   fg::adaptive_flag | fg::rep0_literal_flag;
+    constexpr unsigned flags_v7_nonlink = flags_v7 & ~fg::linked_flag;
 
     size_t pos = sizeof(fg::magic);
     size_t total_raw = 0;
@@ -1149,15 +1730,25 @@ inline IndexResult index_archive(const byte *src, size_t size, size_t capacity,
         // Exact mirror of codec.cpp Record::valid(history) & SharedRansGroup::valid().
         bool ok = false;
         if (shared_rans || shared_install) {
-            ok = shared_rans && raw <= fg::max_tile && raw > 4u && packed >= 4u &&
-                 (shared_install ? packed <= raw + fg::shared_rans_max_tables : packed < raw) &&
-                 !entropy && !split && !slots && !repeats && !direct_rans && !struct_ent &&
-                 (!linked || (history != 0u && raw <= fg::group_size - history));
+            if (is_v16) {
+                ok = shared_rans && raw != 0u && raw <= v16::sb_bytes && packed >= v16::sb_header_bytes &&
+                     (shared_install ? packed <= raw + v16::max_table_bytes : packed < raw) &&
+                     !entropy && !split && !slots && !repeats && !direct_rans && !struct_ent &&
+                     (!linked || (history != 0u && raw <= fg::group_size - history));
+            } else {
+                ok = shared_rans && raw <= fg::max_tile && raw > 4u && packed >= 4u &&
+                     (shared_install ? packed <= raw + fg::shared_rans_max_tables : packed < raw) &&
+                     !entropy && !split && !slots && !repeats && !direct_rans && !struct_ent &&
+                     (!linked || (history != 0u && raw <= fg::group_size - history));
+            }
         } else if (direct_rans || struct_ent) {
             ok = (direct_rans != struct_ent) && raw <= fg::largest_record && packed != 0u &&
                  packed < raw && !entropy && !linked && !split && !slots && !repeats;
         } else if (striped_ver && raw > fg::max_tile) {
-            ok = raw <= fg::largest_record && packed == raw && !(field & flags_v7);
+            ok = raw <= fg::largest_record && packed == raw &&
+                 (is_v16 ? (!(field & flags_v7_nonlink) &&
+                            (!linked || (history != 0u && raw <= fg::group_size - history)))
+                         : !(field & flags_v7));
         } else {
             ok = raw <= fg::max_tile && packed != 0u && packed <= raw &&
                  (!entropy || packed < raw) && (!split || entropy) && (!slots || split) &&
@@ -1195,6 +1786,7 @@ inline IndexResult index_archive(const byte *src, size_t size, size_t capacity,
             b.out_offset = total_raw;
             b.data_base = src + pos;
             b.legacy_v12 = (version == fg::striped_rans_version);
+            b.is_v16 = is_v16;
             out.batches.push_back(std::move(b));
             restart = 0u;
         }
@@ -1219,7 +1811,8 @@ inline IndexResult index_archive(const byte *src, size_t size, size_t capacity,
                 if (b.groups.size() >= max_groups) return IndexResult::Fallback;
                 b.groups.push_back({unsigned(rel_off), unsigned(rel_off + packed), 0u, 0u});
             }
-            if (b.groups.empty() || b.stripes.size() >= max_stripes) return IndexResult::Fallback;
+            const unsigned stripe_cap = is_v16 ? max_v16_sbs : max_stripes;
+            if (b.groups.empty() || b.stripes.size() >= stripe_cap) return IndexResult::Fallback;
             b.stripes.push_back({local, raw, unsigned(b.groups.size() - 1u),
                                  unsigned(rel_off), unsigned(rel_off + packed), restart});
         } else if (direct_rans) {
@@ -1237,7 +1830,7 @@ inline IndexResult index_archive(const byte *src, size_t size, size_t capacity,
         } else {
             // v7 plain LZ, repeat LZ, entropy, or split+slots (reject non-slot split v4/v6).
             if (split && !slots) return IndexResult::Fallback;
-            b.independent_only = false;
+            if (linked) b.independent_only = false;
             if (b.v7_recs.size() >= max_v7_recs) return IndexResult::Fallback;
             b.v7_recs.push_back({local, raw, field, unsigned(rel_off), unsigned(rel_off + packed), restart});
         }
@@ -1270,6 +1863,8 @@ public:
         cudaStream_t stream{};
         byte *d_data{}, *d_output{}, *d_done{};
         unsigned *d_edges{}, *d_tables{}, *d_active[2]{}, *d_active_cnt{}, *d_error{};
+        uint32_t *d_seqs{};
+        V16SBInfo *d_v16_sbs{};
         Stripe *d_stripes{}, *d_v7{}, *d_raw{}, *d_direct{}, *d_struct{};
         Group *d_groups{};
         VerifySpan *d_verify{};
@@ -1301,6 +1896,8 @@ public:
             cudaFree(d_active[1]); d_active[1] = nullptr;
             cudaFree(d_active_cnt); d_active_cnt = nullptr;
             cudaFree(d_error); d_error = nullptr;
+            cudaFree(d_seqs); d_seqs = nullptr;
+            cudaFree(d_v16_sbs); d_v16_sbs = nullptr;
             cudaFree(d_stripes); d_stripes = nullptr;
             cudaFree(d_v7); d_v7 = nullptr;
             cudaFree(d_raw); d_raw = nullptr;
@@ -1331,6 +1928,8 @@ public:
             return w * data_stride + w * batch_bytes + w * warps_per_batch +
                    w * batch_bytes * sizeof(unsigned) +
                    w * max_groups * table_words * sizeof(unsigned) +
+                   w * max_seqs_per_batch * sizeof(uint32_t) +
+                   w * max_v16_sbs * sizeof(V16SBInfo) +
                    2u * w * warps_per_batch * sizeof(unsigned) + 3u * sizeof(unsigned) +
                    w * (max_stripes + max_v7_recs + max_raw_recs + max_direct_recs + max_struct_recs) * sizeof(Stripe) +
                    w * max_groups * sizeof(Group) + w * max_verify_recs * sizeof(VerifySpan) +
@@ -1351,6 +1950,8 @@ public:
                 (e = cudaMalloc(&d_active[1], size_t(w) * warps_per_batch * sizeof(unsigned))) != cudaSuccess ||
                 (e = cudaMalloc(&d_active_cnt, 2u * sizeof(unsigned))) != cudaSuccess ||
                 (e = cudaMalloc(&d_error, sizeof(unsigned))) != cudaSuccess ||
+                (e = cudaMalloc(&d_seqs, size_t(w) * max_seqs_per_batch * sizeof(uint32_t))) != cudaSuccess ||
+                (e = cudaMalloc(&d_v16_sbs, size_t(w) * max_v16_sbs * sizeof(V16SBInfo))) != cudaSuccess ||
                 (e = cudaMalloc(&d_stripes, size_t(w) * max_stripes * sizeof(Stripe))) != cudaSuccess ||
                 (e = cudaMalloc(&d_v7, size_t(w) * max_v7_recs * sizeof(Stripe))) != cudaSuccess ||
                 (e = cudaMalloc(&d_raw, size_t(w) * max_raw_recs * sizeof(Stripe))) != cudaSuccess ||
@@ -1385,14 +1986,13 @@ public:
         cudaError_t launch_kernels(unsigned height, unsigned max_ns, unsigned max_ng,
                                    unsigned max_nv7, unsigned max_nraw, unsigned max_ndir,
                                    unsigned max_nstr, unsigned max_nver, unsigned max_raw_bytes,
-                                   bool any_indep, bool any_dep, bool any_v12,
+                                   bool any_indep, bool any_dep, bool any_v12, bool any_v16,
                                    byte *custom_output = nullptr) {
             cudaError_t e;
             byte *out_buf = custom_output ? custom_output : d_output;
             if ((e = cudaMemsetAsync(d_error, 0, sizeof(unsigned), stream)) != cudaSuccess) return e;
             if (any_dep) {
-                if ((e = cudaMemsetAsync(d_done, 0, size_t(height) * warps_per_batch, stream)) != cudaSuccess ||
-                    (e = cudaMemsetAsync(d_active_cnt, 0, 2u * sizeof(unsigned), stream)) != cudaSuccess)
+                if ((e = cudaMemsetAsync(d_active_cnt, 0, 2u * sizeof(unsigned), stream)) != cudaSuccess)
                     return e;
             }
             if (max_ng) {
@@ -1437,30 +2037,48 @@ public:
                 }
             }
             if (max_nv7) {
-                expand_v7_kernel<<<dim3(max_nv7, height), 32, 0, stream>>>(
-                    d_v7, d_counts, d_data, d_edges, d_error);
-                if ((e = cudaGetLastError()) != cudaSuccess) return e;
+                if (any_indep) {
+                    expand_v7_kernel<true><<<dim3(max_nv7, height), 32, 0, stream>>>(
+                        d_v7, d_counts, d_data, d_edges, out_buf, d_error);
+                    if ((e = cudaGetLastError()) != cudaSuccess) return e;
+                }
+                if (any_dep) {
+                    expand_v7_kernel<false><<<dim3(max_nv7, height), 32, 0, stream>>>(
+                        d_v7, d_counts, d_data, d_edges, out_buf, d_error);
+                    if ((e = cudaGetLastError()) != cudaSuccess) return e;
+                }
             }
             if (max_ns) {
-                if (!any_v12) {
+                if (any_v16) {
+                    v16_parse_sb_headers_kernel<<<dim3(max_ns, height), 32, 0, stream>>>(
+                        d_stripes, d_counts, d_groups, d_data, d_v16_sbs, d_error);
+                    if ((e = cudaGetLastError()) != cudaSuccess) return e;
+                    v16_decode_lits_kernel<<<dim3(max_ns, height), 128, 0, stream>>>(
+                        d_v16_sbs, d_counts, d_groups, d_tables, d_data, out_buf, d_error);
+                    if ((e = cudaGetLastError()) != cudaSuccess) return e;
+                    v16_decode_ctrls_kernel<<<dim3(max_ns, height), 128, 0, stream>>>(
+                        d_v16_sbs, d_counts, d_tables, d_data, d_seqs, d_error);
+                    if ((e = cudaGetLastError()) != cudaSuccess) return e;
+                    v16_expand_tiles_kernel<<<dim3(max_ns * v16::sb_tiles, height), 32, 0, stream>>>(
+                        d_v16_sbs, d_counts, d_data, out_buf, d_seqs, d_edges, d_error);
+                    if ((e = cudaGetLastError()) != cudaSuccess) return e;
+                } else if (!any_v12) {
                     entropy_v64_kernel<<<dim3((max_ns + 31u) / 32u, height), 32, 0, stream>>>(
                         d_stripes, d_counts, d_tables, d_data, d_groups, d_edges, d_error);
+                    if ((e = cudaGetLastError()) != cudaSuccess) return e;
                 } else {
                     entropy_v12_serial_kernel<<<height, 1, 0, stream>>>(
                         d_stripes, d_counts, d_tables, d_data, d_groups, d_edges, d_error);
+                    if ((e = cudaGetLastError()) != cudaSuccess) return e;
                 }
-                if ((e = cudaGetLastError()) != cudaSuccess) return e;
             }
             if (any_dep) {
                 const dim3 jgrid((max_raw_bytes + 255u) / 256u, height);
-                jump_dense_kernel<false><<<jgrid, 256, 0, stream>>>(
-                    d_edges, d_counts, out_buf, d_done, nullptr, nullptr, d_error, 1u);
+                jump_dense_pass1_kernel<<<jgrid, 256, 0, stream>>>(
+                    d_edges, d_counts, out_buf, d_active[0], d_active_cnt, d_error);
                 if ((e = cudaGetLastError()) != cudaSuccess) return e;
-                jump_dense_kernel<true><<<jgrid, 256, 0, stream>>>(
-                    d_edges, d_counts, out_buf, d_done, d_active[0], d_active_cnt, d_error, 2u);
-                if ((e = cudaGetLastError()) != cudaSuccess) return e;
-                for (unsigned pass = 3u; pass <= jump_rounds; ++pass) {
-                    const unsigned in_buf = (pass - 3u) & 1u;
+                for (unsigned pass = 2u; pass <= jump_rounds; ++pass) {
+                    const unsigned in_buf = (pass - 2u) & 1u;
                     const unsigned out_buf_idx = in_buf ^ 1u;
                     if (pass < jump_rounds) {
                         if ((e = cudaMemsetAsync(d_active_cnt + out_buf_idx, 0, sizeof(unsigned), stream)) != cudaSuccess)
@@ -1475,8 +2093,13 @@ public:
                 }
             }
             if (max_nver) {
-                verify_kernel<<<dim3((max_nver + 7u) / 8u, height), 256, 0, stream>>>(
-                    d_verify, d_counts, out_buf, d_error);
+                if (max_nver <= 64u) {
+                    verify_large_kernel<<<dim3(max_nver, height), 256, 0, stream>>>(
+                        d_verify, d_counts, out_buf, d_error);
+                } else {
+                    verify_kernel<<<dim3((max_nver + 7u) / 8u, height), 256, 0, stream>>>(
+                        d_verify, d_counts, out_buf, d_error);
+                }
                 if ((e = cudaGetLastError()) != cudaSuccess) return e;
             }
             return cudaSuccess;
@@ -1487,7 +2110,7 @@ public:
             active_height = height;
             unsigned max_ns = 0, max_ng = 0, max_nv7 = 0, max_nraw = 0;
             unsigned max_ndir = 0, max_nstr = 0, max_nver = 0, max_raw_bytes = 0;
-            bool any_indep = false, any_dep = false, any_v12 = false;
+            bool any_indep = false, any_dep = false, any_v12 = false, any_v16 = false;
 
             cudaError_t e;
             for (unsigned y = 0u; y < height; ++y) {
@@ -1503,9 +2126,10 @@ public:
                 const unsigned vc = unsigned(b.verify.size());
 
                 h_counts[y] = {sc, gc, v7c, rc, dc, stc, vc, b.raw_bytes,
-                               b.independent_only ? 1u : 0u, b.legacy_v12 ? 1u : 0u};
+                               b.independent_only ? 1u : 0u, b.legacy_v12 ? 1u : 0u, b.is_v16 ? 1u : 0u};
                 if (b.independent_only) any_indep = true; else any_dep = true;
                 if (b.legacy_v12 && sc) any_v12 = true;
+                if (b.is_v16 && sc) any_v16 = true;
 
                 if (sc) {
                     std::memcpy(h_stripes + y * max_stripes, b.stripes.data(), sc * sizeof(Stripe));
@@ -1571,7 +2195,7 @@ public:
 
             pending = true;
             if ((e = launch_kernels(height, max_ns, max_ng, max_nv7, max_nraw, max_ndir,
-                                    max_nstr, max_nver, max_raw_bytes, any_indep, any_dep, any_v12)) != cudaSuccess)
+                                    max_nstr, max_nver, max_raw_bytes, any_indep, any_dep, any_v12, any_v16)) != cudaSuccess)
                 return from_cuda(e);
             if ((e = cudaMemcpyAsync(h_error, d_error, sizeof(unsigned), cudaMemcpyDeviceToHost, stream)) != cudaSuccess)
                 return from_cuda(e);
@@ -1692,7 +2316,7 @@ public:
             const unsigned height = std::min(slot_width, total_batches - start);
             unsigned max_ns = 0, max_ng = 0, max_nv7 = 0, max_nraw = 0;
             unsigned max_ndir = 0, max_nstr = 0, max_nver = 0, max_raw_bytes = 0;
-            bool any_indep = false, any_dep = false, any_v12 = false;
+            bool any_indep = false, any_dep = false, any_v12 = false, any_v16 = false;
             for (unsigned y = 0u; y < height; ++y) {
                 const auto &b = idx.batches[start + y];
                 const unsigned sc = unsigned(b.stripes.size());
@@ -1703,9 +2327,10 @@ public:
                 const unsigned stc = unsigned(b.struct_recs.size());
                 const unsigned vc = unsigned(b.verify.size());
                 slot.h_counts[y] = {sc, gc, v7c, rc, dc, stc, vc, b.raw_bytes,
-                                    b.independent_only ? 1u : 0u, b.legacy_v12 ? 1u : 0u};
+                                    b.independent_only ? 1u : 0u, b.legacy_v12 ? 1u : 0u, b.is_v16 ? 1u : 0u};
                 if (b.independent_only) any_indep = true; else any_dep = true;
                 if (b.legacy_v12 && sc) any_v12 = true;
+                if (b.is_v16 && sc) any_v16 = true;
                 if (sc) {
                     std::memcpy(slot.h_stripes + y * max_stripes, b.stripes.data(), sc * sizeof(Stripe));
                     if ((e = cudaMemcpyAsync(slot.d_stripes + y * max_stripes, slot.h_stripes + y * max_stripes,
@@ -1768,7 +2393,7 @@ public:
                                      cudaMemcpyHostToDevice, slot.stream)) != cudaSuccess)
                 return from_cuda(e);
             if ((e = slot.launch_kernels(height, max_ns, max_ng, max_nv7, max_nraw, max_ndir,
-                                         max_nstr, max_nver, max_raw_bytes, any_indep, any_dep, any_v12)) != cudaSuccess)
+                                         max_nstr, max_nver, max_raw_bytes, any_indep, any_dep, any_v12, any_v16)) != cudaSuccess)
                 return from_cuda(e);
             if ((e = cudaMemcpyAsync(slot.h_error, slot.d_error, sizeof(unsigned),
                                      cudaMemcpyDeviceToHost, slot.stream)) != cudaSuccess)

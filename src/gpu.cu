@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "v16_format.h"
 #include <cuda_runtime.h>
 #ifdef FG_CUDA_DEVICE_API
 #include "fulgur_cuda.h"
@@ -1069,6 +1070,9 @@ __global__ void entropy_encode(const byte *input, unsigned size, const byte *scr
 #endif
 #ifdef FG_RESIDENT_SHARED_RANS
 #include "resident_shared_rans.cuh"
+#ifdef FG_CONTENT_ANCHORS
+#include "v16_encoder.cuh"
+#endif
 #endif
 
 template<bool device_output>
@@ -1335,7 +1339,8 @@ size_t layout_buffers(GpuEncoder &enc, unsigned count) {
         const size_t ranked_symbols = size_t(count) * sizeof(SplitInfo) + size_t(input) * sizeof(uint16_t);
         enc.keys[0] = reinterpret_cast<unsigned *>(take(std::max({sorted, prices, route_keys,
                                                                   resident_rans::Workspace::metadata_bytes(count)})));
-        enc.positions[0] = reinterpret_cast<unsigned *>(take(std::max({sorted, route_stats, ranked_symbols})));
+        enc.positions[0] = reinterpret_cast<unsigned *>(take(std::max({sorted, route_stats, ranked_symbols,
+                                                                       v16_enc::Workspace::pos0_bytes(count)})));
         // Pricing writes one decision per byte. Positions alternate between
         // radix output, the route's anchor list, and route-specific staging.
         enc.keys[1] = reinterpret_cast<unsigned *>(take(full));
@@ -1346,7 +1351,8 @@ size_t layout_buffers(GpuEncoder &enc, unsigned count) {
 #endif
         const size_t positions_and_offsets = sorted + cover_count(input);
         enc.positions[1] = reinterpret_cast<unsigned *>(
-            take(std::max({positions_and_offsets, anchor_list, stage})));
+            take(std::max({positions_and_offsets, anchor_list, stage,
+                           v16_enc::Workspace::meta_bytes(count)})));
         // Ranked batches use this range for radix sort, then predecessors
         // through pricing, then split streams through entropy coding.
         // The adaptive route uses it through hot-local entropy coding.
@@ -1547,7 +1553,10 @@ fg_status fg::gpu_measure_context(GpuEncoder *enc, gpu_metrics *result) {
 
 namespace {
 constexpr unsigned encoding_version(fg_preset preset, bool replay = false) {
-#ifdef FG_RESIDENT_SHARED_RANS
+#if defined(FG_RESIDENT_SHARED_RANS) && defined(FG_CONTENT_ANCHORS)
+    (void)replay;
+    if (preset == FG_HIGH) return v16::version;
+#elif defined(FG_RESIDENT_SHARED_RANS)
     if (preset == FG_HIGH) return replay ? run_version : striped_rans_version;
 #else
     (void)preset;
@@ -1630,6 +1639,7 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
     bool used_fast_path = false;
     bool known_total = false;
     unsigned total = 0u;
+    unsigned record_count = count;
 #ifdef FG_ADAPTIVE_ENTROPY
     if (enc.preset == FG_HIGH && size >= 1024u) {
         const unsigned num_sb = (count + superblock_tiles - 1u) / superblock_tiles;
@@ -1818,7 +1828,58 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
     if ((err = mark(enc, lz_begin)) != cudaSuccess) return fail(err);
 #endif
     if (enc.preset == FG_HIGH) {
-#ifdef FG_CONTENT_ANCHORS
+#if defined(FG_CONTENT_ANCHORS) && defined(FG_RESIDENT_SHARED_RANS)
+        const auto wf = WavefrontScratch::from(enc.keys[0], count);
+        auto *const split_info = reinterpret_cast<SplitInfo *>(enc.positions[0]);
+        auto *const local_near = reinterpret_cast<uint16_t *>(split_info + count);
+        const auto *offsets = reinterpret_cast<const byte *>(enc.positions[1] + cover_count(size));
+        prep_tiles_cover<<<count, 256, 0, enc.stream>>>(
+            input, size, enc.lengths, enc.prepared, offsets,
+            wf.literal_prices, wf.tile_seg_mask, wf.tile_greedy, split_info, local_near);
+        if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+#ifdef FG_BENCHMARK
+        if ((err = mark(enc, price_begin)) != cudaSuccess) return fail(err);
+#endif
+        price_segments_cover<<<count * 8u, 128, 0, enc.stream>>>(
+            input, size, enc.prepared, offsets, local_near, enc.keys[0], enc.keys[1]);
+        if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+#ifdef FG_BENCHMARK
+        if ((err = mark(enc, emit_begin)) != cudaSuccess) return fail(err);
+#endif
+        const auto v16_work = v16_enc::Workspace::from(
+            enc.scratch, enc.entropy, enc.keys[1], enc.positions[0], enc.positions[1], count);
+        v16_enc::emit_tiles_v16<<<count, 128, 0, enc.stream>>>(
+            input, size, enc.keys[1], enc.keys[0], v16_work);
+        if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+#ifdef FG_BENCHMARK
+        if ((err = mark(enc, entropy_begin)) != cudaSuccess) return fail(err);
+#endif
+        const unsigned num_sb = (count + v16::sb_tiles - 1u) / v16::sb_tiles;
+        const unsigned num_groups = (num_sb + v16::group_sbs - 1u) / v16::group_sbs;
+        v16_enc::assemble_and_histogram<<<num_sb, 256, 0, enc.stream>>>(
+            input, size, count, v16_work);
+        if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+        v16_enc::normalize_and_serialize_groups<<<num_groups, v16::num_models * 32u, 0, enc.stream>>>(
+            num_sb, v16_work);
+        if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+        v16_enc::encode_lits_kernel<<<num_sb, 128, 0, enc.stream>>>(v16_work);
+        if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+        v16_enc::encode_ctrls_kernel<<<num_sb, 128, 0, enc.stream>>>(v16_work);
+        if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+        v16_enc::select_and_size_kernel<<<num_groups, 1, 0, enc.stream>>>(
+            num_sb, v16_work, enc.lengths);
+        if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+#ifdef FG_BENCHMARK
+        if ((err = mark(enc, compact_begin)) != cudaSuccess) return fail(err);
+#endif
+        record_count = num_sb;
+        scan_record_offsets<<<1, 256, 0, enc.stream>>>(enc.lengths, enc.offsets, num_sb);
+        if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+        if ((err = wait_for_archive()) != cudaSuccess) return fail(err);
+        v16_enc::pack_v16_kernel<device_output><<<num_sb, 128, 0, enc.stream>>>(
+            input, num_sb, v16_work, enc.offsets, packed, archive_cursor);
+        if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+#elif defined(FG_CONTENT_ANCHORS)
         const auto wf = WavefrontScratch::from(enc.keys[0], count);
         auto *const split_info = reinterpret_cast<SplitInfo *>(enc.positions[0]);
         auto *const local_near = reinterpret_cast<uint16_t *>(split_info + count);
@@ -1839,11 +1900,7 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
 #endif
         emit_tiles<<<count, 128, 0, enc.stream>>>(
             input, size, enc.scratch, enc.lengths,
-            enc.keys[1], enc.keys[0], enc.split, side_buffer, split_info
-#ifdef FG_RESIDENT_SHARED_RANS
-            , shared.symbols, replay
-#endif
-            );
+            enc.keys[1], enc.keys[0], enc.split, side_buffer, split_info);
 #elif defined(FG_FRONTIER_PARSER)
         const auto wf = WavefrontScratch::from(enc.keys[0], count);
         auto *const split_info = reinterpret_cast<SplitInfo *>(enc.positions[0]);
@@ -1883,6 +1940,9 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
             input, size, enc.scratch, enc.lengths, enc.local);
     }
     if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+#if defined(FG_CONTENT_ANCHORS) && defined(FG_RESIDENT_SHARED_RANS)
+    if (enc.preset != FG_HIGH) {
+#endif
 #ifdef FG_BENCHMARK
     if ((err = mark(enc, entropy_begin)) != cudaSuccess) return fail(err);
 #endif
@@ -1939,10 +1999,13 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
 #endif
                                        );
     if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+#if defined(FG_CONTENT_ANCHORS) && defined(FG_RESIDENT_SHARED_RANS)
+    }
+#endif
     }
     if constexpr (device_output) {
         advance_device_archive<device_output><<<1, 1, 0, enc.stream>>>(dst, device->written,
-            known_total ? nullptr : enc.offsets + count, total, encoding_version(enc.preset, replay),
+            known_total ? nullptr : enc.offsets + record_count, total, encoding_version(enc.preset, replay),
             device->first, device->last);
         err = cudaGetLastError();
         return err == cudaSuccess ? FG_OK : fail(err);
@@ -1951,7 +2014,7 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
     if ((err = mark(enc, size_begin)) != cudaSuccess) return fail(err);
 #endif
     if (!known_total) {
-        if ((err = cudaMemcpyAsync(host_output, enc.offsets + count, sizeof(unsigned),
+        if ((err = cudaMemcpyAsync(host_output, enc.offsets + record_count, sizeof(unsigned),
                                    cudaMemcpyDeviceToHost, enc.stream)) != cudaSuccess)
             return fail(err);
     }
