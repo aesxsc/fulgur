@@ -1199,6 +1199,18 @@ __global__ void scan_record_offsets(const unsigned *lengths, unsigned *offsets, 
     if (tid == 0u) offsets[count] = warp_totals[7];
 }
 
+constexpr bool is_v16_preset(fg_preset preset) {
+#if defined(FG_RESIDENT_SHARED_RANS) && defined(FG_CONTENT_ANCHORS)
+    return preset == FG_HIGH || preset == FG_BALANCED;
+#else
+    return preset == FG_HIGH;
+#endif
+}
+
+constexpr unsigned gpu_tile_size(fg_preset) {
+    return max_tile;
+}
+
 cudaError_t sort_workspace_size(GpuEncoder &enc, unsigned input) {
 #ifdef FG_CONTENT_ANCHORS
     const unsigned sort_items = cover_count(input);
@@ -1266,9 +1278,15 @@ cudaError_t find_sorted_matches(GpuEncoder &enc, const byte *input, unsigned siz
 #endif
     err = cudaMemsetAsync(enc.prepared, 0, size_t(num_keys) * sizeof(uint2), enc.stream);
     if (err != cudaSuccess) return err;
-    sorted_matches_staged_cover<<<(num_keys + verify_ranks - 1u) / verify_ranks, verify_threads,
-                                  0, enc.stream>>>(
-        input, size, num_keys, keys.Current(), positions.Current(), enc.prepared);
+    if (enc.preset == FG_HIGH) {
+        sorted_matches_staged_cover<true><<<(num_keys + verify_ranks - 1u) / verify_ranks, verify_threads,
+                                            0, enc.stream>>>(
+            input, size, num_keys, keys.Current(), positions.Current(), enc.prepared);
+    } else {
+        sorted_matches_staged_cover<false><<<(num_keys + verify_ranks - 1u) / verify_ranks, verify_threads,
+                                             0, enc.stream>>>(
+            input, size, num_keys, keys.Current(), positions.Current(), enc.prepared);
+    }
     return cudaGetLastError();
 #else
     constexpr unsigned threads = 256;
@@ -1301,7 +1319,7 @@ cudaError_t find_sorted_matches(GpuEncoder &enc, const byte *input, unsigned siz
 }
 
 size_t layout_buffers(GpuEncoder &enc, unsigned count) {
-    const unsigned input = count * tile_size(enc.preset);
+    const unsigned input = count * gpu_tile_size(enc.preset);
     const unsigned output = input + count * record;
     size_t bytes = 0;
     const auto take = [&](size_t size) -> byte * {
@@ -1310,9 +1328,10 @@ size_t layout_buffers(GpuEncoder &enc, unsigned count) {
         bytes = begin + size;
         return enc.arena ? enc.arena + begin : nullptr;
     };
+    const bool ranked = is_v16_preset(enc.preset);
     if (!enc.device_only) enc.input = take(input);
     enc.scratch = take(input);
-    if (enc.preset != FG_HIGH) {
+    if (!ranked) {
         // The stream finishes reading positions before entropy coding and packing.
         // Those two outputs must coexist, but can share the dead position storage.
         const unsigned entropy = enc.preset == FG_BALANCED ? input : 0u;
@@ -1328,7 +1347,7 @@ size_t layout_buffers(GpuEncoder &enc, unsigned count) {
         enc.entropy = take(input);
     }
     if (enc.preset != FG_FAST) enc.flags = take(count);
-    if (enc.preset == FG_HIGH) {
+    if (ranked) {
 #if defined(FG_RESIDENT_SHARED_RANS) && defined(FG_CONTENT_ANCHORS)
         const size_t full = size_t(input) * sizeof(unsigned);
         const size_t sorted = size_t(cover_count(input)) * sizeof(unsigned);
@@ -1385,17 +1404,17 @@ size_t layout_buffers(GpuEncoder &enc, unsigned count) {
 
 cudaError_t reserve(GpuEncoder &enc, unsigned count, bool shared_staging = false) {
     const unsigned tiles = count < enc.tiles ? enc.tiles : count;
-    const unsigned input = tiles * tile_size(enc.preset);
+    const unsigned input = tiles * gpu_tile_size(enc.preset);
     unsigned pinned = 0;
     if (!enc.device_only && !shared_staging) pinned = input + tiles * record;
 #ifdef FG_ADAPTIVE_ENTROPY
-    else if (enc.device_only && enc.preset == FG_HIGH) pinned = sizeof(unsigned);
+    else if (enc.device_only && is_v16_preset(enc.preset)) pinned = sizeof(unsigned);
 #endif
     if (count <= enc.tiles)
         return pinned && !enc.host ? cudaMallocHost(&enc.host, pinned) : cudaSuccess;
     enc.release_buffers();
     cudaError_t err;
-    if ((enc.preset == FG_HIGH && (err = sort_workspace_size(enc, input)) != cudaSuccess) ||
+    if ((is_v16_preset(enc.preset) && (err = sort_workspace_size(enc, input)) != cudaSuccess) ||
         (pinned && (err = cudaMallocHost(&enc.host, pinned)) != cudaSuccess) ||
         (err = cudaMalloc(&enc.arena, layout_buffers(enc, count))) != cudaSuccess) {
         enc.release_buffers();
@@ -1467,10 +1486,10 @@ void fg::gpu_destroy(GpuEncoder *encoder) {
 }
 
 fg_status fg::gpu_create_peer(GpuEncoder **peer, const GpuEncoder &encoder, bool shared_staging) {
-    if (encoder.preset != FG_HIGH && !shared_staging) return FG_UNSUPPORTED;
+    if (!is_v16_preset(encoder.preset) && !shared_staging) return FG_UNSUPPORTED;
     auto result = gpu_create(peer, encoder.preset, encoder.device);
     if (result != FG_OK) return result;
-    const auto err = reserve(**peer, batch / tile_size(encoder.preset), shared_staging);
+    const auto err = reserve(**peer, batch / gpu_tile_size(encoder.preset), shared_staging);
     if (err != cudaSuccess) {
         gpu_destroy(*peer);
         *peer = nullptr;
@@ -1546,7 +1565,7 @@ fg_status fg::gpu_measure_context(GpuEncoder *enc, gpu_metrics *result) {
     result->batches += m.batches;
     result->queues += m.batches != 0;
     result->device_bytes += enc->arena_bytes;
-    if (enc->host) result->pinned_bytes += size_t(enc->tiles) * (tile_size(enc->preset) + record);
+    if (enc->host) result->pinned_bytes += size_t(enc->tiles) * (gpu_tile_size(enc->preset) + record);
     return FG_OK;
 }
 #endif
@@ -1555,7 +1574,7 @@ namespace {
 constexpr unsigned encoding_version(fg_preset preset, bool replay = false) {
 #if defined(FG_RESIDENT_SHARED_RANS) && defined(FG_CONTENT_ANCHORS)
     (void)replay;
-    if (preset == FG_HIGH) return v16::version;
+    if (preset == FG_HIGH || preset == FG_BALANCED) return v16::version;
 #elif defined(FG_RESIDENT_SHARED_RANS)
     if (preset == FG_HIGH) return replay ? run_version : striped_rans_version;
 #else
@@ -1608,7 +1627,8 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
             return status(cudaGetLastError());
         }
     }
-    const unsigned tile = tile_size(enc.preset), count = (size + tile - 1) / tile;
+    const unsigned tile = gpu_tile_size(enc.preset), count = (size + tile - 1) / tile;
+    const bool ranked = is_v16_preset(enc.preset);
     err = reserve(enc, count, shared_staging != nullptr);
     if (err != cudaSuccess) return status(err);
     // In-place stream staging receives output after the upload on this stream.
@@ -1641,7 +1661,7 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
     unsigned total = 0u;
     unsigned record_count = count;
 #ifdef FG_ADAPTIVE_ENTROPY
-    if (enc.preset == FG_HIGH && size >= 1024u) {
+    if (ranked && size >= 1024u) {
         const unsigned num_sb = (count + superblock_tiles - 1u) / superblock_tiles;
         unsigned anchor_log = 13u;
         const unsigned max_slots = enc.tiles * max_tile;
@@ -1818,30 +1838,41 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
     if (!used_fast_path) {
 #ifdef FG_RESIDENT_SHARED_RANS
     resident_rans::Workspace shared{};
-    if (enc.preset == FG_HIGH)
+    if (ranked)
         shared = resident_rans::Workspace::from(enc.positions[0], enc.keys[0], enc.keys[1], count);
 #endif
-    if (enc.preset == FG_HIGH) {
+    if (ranked) {
         if ((err = find_sorted_matches(enc, input, size)) != cudaSuccess) return fail(err);
     }
 #ifdef FG_BENCHMARK
     if ((err = mark(enc, lz_begin)) != cudaSuccess) return fail(err);
 #endif
-    if (enc.preset == FG_HIGH) {
+    if (ranked) {
 #if defined(FG_CONTENT_ANCHORS) && defined(FG_RESIDENT_SHARED_RANS)
         const auto wf = WavefrontScratch::from(enc.keys[0], count);
         auto *const split_info = reinterpret_cast<SplitInfo *>(enc.positions[0]);
         auto *const local_near = reinterpret_cast<uint16_t *>(split_info + count);
         const auto *offsets = reinterpret_cast<const byte *>(enc.positions[1] + cover_count(size));
-        prep_tiles_cover<<<count, 256, 0, enc.stream>>>(
-            input, size, enc.lengths, enc.prepared, offsets,
-            wf.literal_prices, wf.tile_seg_mask, wf.tile_greedy, split_info, local_near);
+        if (enc.preset == FG_HIGH) {
+            prep_tiles_cover<true><<<count, 256, 0, enc.stream>>>(
+                input, size, enc.lengths, enc.prepared, offsets,
+                wf.literal_prices, wf.tile_seg_mask, wf.tile_greedy, split_info, local_near);
+        } else {
+            prep_tiles_cover<false><<<count, 256, 0, enc.stream>>>(
+                input, size, enc.lengths, enc.prepared, offsets,
+                wf.literal_prices, wf.tile_seg_mask, wf.tile_greedy, split_info, local_near);
+        }
         if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
 #ifdef FG_BENCHMARK
         if ((err = mark(enc, price_begin)) != cudaSuccess) return fail(err);
 #endif
-        price_segments_cover<<<count * 8u, 128, 0, enc.stream>>>(
-            input, size, enc.prepared, offsets, local_near, enc.keys[0], enc.keys[1]);
+        if (enc.preset == FG_HIGH) {
+            price_segments_cover<true><<<count * 8u, 128, 0, enc.stream>>>(
+                input, size, enc.prepared, offsets, local_near, enc.keys[0], enc.keys[1]);
+        } else {
+            price_segments_cover<false><<<count * 8u, 128, 0, enc.stream>>>(
+                input, size, enc.prepared, offsets, local_near, enc.keys[0], enc.keys[1]);
+        }
         if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
 #ifdef FG_BENCHMARK
         if ((err = mark(enc, emit_begin)) != cudaSuccess) return fail(err);
@@ -1929,9 +1960,9 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
             reinterpret_cast<SplitInfo *>(enc.positions[0]));
 #endif
     } else if (enc.preset == FG_FAST) {
-        find_local<13, min_tile><<<count, 64, 0, enc.stream>>>(input, size, enc.local);
+        find_local<13, max_tile><<<count, 64, 0, enc.stream>>>(input, size, enc.local);
         if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
-        emit_local<min_tile><<<count, 32, 0, enc.stream>>>(
+        emit_local<max_tile><<<count, 32, 0, enc.stream>>>(
             input, size, enc.scratch, enc.lengths, enc.local);
     } else {
         find_local<13, max_tile><<<count, 64, 0, enc.stream>>>(input, size, enc.local);
@@ -1941,7 +1972,7 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
     }
     if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
 #if defined(FG_CONTENT_ANCHORS) && defined(FG_RESIDENT_SHARED_RANS)
-    if (enc.preset != FG_HIGH) {
+    if (!ranked) {
 #endif
 #ifdef FG_BENCHMARK
     if ((err = mark(enc, entropy_begin)) != cudaSuccess) return fail(err);
@@ -2048,13 +2079,13 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
             (err = accumulate(enc, size_begin, size_end, m.download_ms)) != cudaSuccess ||
             (err = accumulate(enc, download_begin, download_end, m.download_ms)) != cudaSuccess)
             return fail(err);
-        if (enc.preset == FG_HIGH &&
+        if (is_v16_preset(enc.preset) &&
             ((err = accumulate(enc, directory_begin, sort_begin, m.keys_ms)) != cudaSuccess ||
              (err = accumulate(enc, sort_begin, verify_begin, m.sort_ms)) != cudaSuccess ||
              (err = accumulate(enc, verify_begin, lz_begin, m.verify_ms)) != cudaSuccess))
             return fail(err);
 #ifdef FG_FRONTIER_PARSER
-        if (enc.preset == FG_HIGH &&
+        if (is_v16_preset(enc.preset) &&
             ((err = accumulate(enc, lz_begin, price_begin, m.prep_ms)) != cudaSuccess ||
              (err = accumulate(enc, price_begin, emit_begin, m.price_ms)) != cudaSuccess ||
              (err = accumulate(enc, emit_begin, entropy_begin, m.emit_ms)) != cudaSuccess))

@@ -680,15 +680,9 @@ __global__ void decide_batch_route_early(unsigned size, unsigned num_sb,
         const float stride_gain = max(0.0f, h0 - min(hs2, hs4));
         const float stride_gain_bytes = (stride_gain * 0.125f) * float(size);
 
-        // Price the wire-format grouping metadata advantage of 256 KiB v8 superblocks
-        // over 16 KiB v7 split-slot entropy tiles (~448 B/tile from docs/format.md when
-        // order-0 entropy beats verbatim; zero on uniform/already-compressed batches).
-        const unsigned num_tiles = (size + max_tile - 1u) / max_tile;
-        const float o0_gain_bytes = max(0.0f, (7.95f - h0) * 0.125f) * float(size);
-        const float group_meta_bytes = (num_tiles > num_sb)
-            ? min(0.85f * o0_gain_bytes, float(num_tiles - num_sb) * 448.0f)
-            : 0.0f;
-        const float fast_advantage_bytes = 1.25f * (stride_gain_bytes + group_meta_bytes);
+        // In FULG v16, ranked LZ already uses 256 KiB super-blocks and 512 KiB shared
+        // table groups, so only stride-entropy gain plus ~1 KiB/SB framing separates routes.
+        const float fast_advantage_bytes = 1.25f * stride_gain_bytes + float(num_sb) * 1024.0f;
 
         const float m8_rate = float(stats->total_m8) / float(max(1u, stats->total_samples));
         const bool ranked_early = (m8_rate >= 0.045f) &&
@@ -1601,6 +1595,109 @@ __device__ __forceinline__ void encode_group_warp(
     }
 }
 
+__device__ __forceinline__ void encode_group_warp_rgb(
+    const byte *src, unsigned sb_raw, unsigned first, unsigned last,
+    const unsigned (&tab_fs)[4][256], const unsigned (&tab_rc)[4][256],
+    uint16_t *sbuf, uint16_t *stage_end_u16,
+    unsigned *out_states, unsigned *out_words,
+    unsigned *out_adler_a, unsigned *out_adler_b) {
+    const unsigned lane = threadIdx.x & 31u;
+    const unsigned chunk_len = last - first;
+    const unsigned full_stripes = chunk_len >> 5;
+    const unsigned tail = chunk_len & 31u;
+    const unsigned aligned_end = first + (full_stripes << 5);
+    const unsigned full_rgb = (sb_raw / 3u) * 3u;
+
+    auto rgb_c = [&](unsigned p) -> unsigned {
+        if (p >= full_rgb) return src[p];
+        const unsigned r = p % 3u;
+        if (r == 0u) return (unsigned(src[p]) - unsigned(src[p + 1u])) & 255u;
+        if (r == 1u) return src[p];
+        return (unsigned(src[p]) - unsigned(src[p - 1u])) & 255u;
+    };
+
+    uint16_t *g_out = stage_end_u16;
+    unsigned s_pos = 256u;
+    unsigned state = ans16_lower;
+    unsigned adler_sum = 0u;
+    unsigned adler_idx_sum = 0u;
+
+    auto step_pos = [&](unsigned pos, unsigned step_idx, bool active) {
+        bool emit = false;
+        uint16_t word = 0u;
+        bool non_const = false;
+        unsigned f = 0u, st = 0u, rc = 0u;
+        if (active) {
+            const unsigned cur = src[pos];
+            adler_sum += cur;
+            adler_idx_sum += cur * step_idx;
+            const unsigned c = rgb_c(pos);
+            const unsigned p = (pos >= 3u) ? rgb_c(pos - 3u) : 0u;
+            const unsigned sym = (c - p) & 255u;
+            const unsigned m = pos % 3u;
+            const unsigned fs = tab_fs[m][sym];
+            f = fs >> 16;
+            st = fs & 0xffffu;
+            rc = tab_rc[m][sym];
+            non_const = (f != ans12_scale);
+            emit = non_const && (state >= (f << 20));
+            word = uint16_t(state);
+            if (emit) state >>= 16;
+        }
+        const unsigned emit_mask = __ballot_sync(0xffffffffu, emit);
+        const unsigned emit_cnt = __popc(emit_mask);
+        if (emit_cnt) {
+            s_pos -= emit_cnt;
+            if (emit) {
+                const unsigned rank = __popc(emit_mask & ((1u << lane) - 1u));
+                sbuf[s_pos + rank] = word;
+            }
+            if (s_pos <= 128u) {
+                __syncwarp();
+                g_out -= 128u;
+                reinterpret_cast<uint2 *>(g_out)[lane] =
+                    reinterpret_cast<const uint2 *>(sbuf + 128u)[lane];
+                __syncwarp();
+                const unsigned rem_w = 128u - s_pos;
+                if (lane < rem_w) sbuf[256u - rem_w + lane] = sbuf[s_pos + lane];
+                __syncwarp();
+                s_pos += 128u;
+            }
+        }
+        if (non_const) {
+            unsigned q = (f == 1u) ? state : __umulhi(state, rc);
+            unsigned rem = state - q * f;
+            if (rem >= f) { ++q; rem -= f; }
+            state = (q << ans12_bits) + rem + st;
+        }
+    };
+
+    if (tail) step_pos(aligned_end + lane, full_stripes, lane < tail);
+    for (int step = int(full_stripes) - 1; step >= 0; --step) {
+        step_pos(first + unsigned(step) * 32u + lane, unsigned(step), true);
+    }
+
+    const unsigned rem_w = 256u - s_pos;
+    if (rem_w) {
+        __syncwarp();
+        g_out -= rem_w;
+        for (unsigned i = lane; i < rem_w; i += 32u) g_out[i] = sbuf[s_pos + i];
+    }
+    out_states[lane] = state;
+
+    const unsigned long long my_b = adler_sum
+        ? (static_cast<unsigned long long>(sb_raw - first - lane) * adler_sum -
+           32ull * static_cast<unsigned long long>(adler_idx_sum))
+        : 0ull;
+    const unsigned wa = warp_sum(adler_sum);
+    const unsigned wb = warp_sum(unsigned(my_b % 65521ull));
+    if (lane == 0u) {
+        *out_words = unsigned(stage_end_u16 - g_out);
+        *out_adler_a = wa % 65521u;
+        *out_adler_b = wb % 65521u;
+    }
+}
+
 __global__ __launch_bounds__(par_warps_per_cta * 32, 8)
 void direct_rans_encode_parallel(const byte *input, unsigned size,
                                  const FastSBInfo *sb_info, const uint16_t *sb_freq,
@@ -1709,9 +1806,12 @@ void direct_rans_encode_parallel(const byte *input, unsigned size,
     } else if (tr == 5u) {
         encode_group_warp<5>(src, sb_raw, first, last, my_fs, my_rc, sbuf[warp], stage_end_u16,
                              out_st, &group_words[gidx], &group_adler_a[gidx], &group_adler_b[gidx]);
-    } else {
+    } else if (tr == 6u) {
         encode_group_warp<6>(src, sb_raw, first, last, my_fs, my_rc, sbuf[warp], stage_end_u16,
                              out_st, &group_words[gidx], &group_adler_a[gidx], &group_adler_b[gidx]);
+    } else {
+        encode_group_warp_rgb(src, sb_raw, first, last, tab_fs, tab_rc, sbuf[warp], stage_end_u16,
+                              out_st, &group_words[gidx], &group_adler_a[gidx], &group_adler_b[gidx]);
     }
 }
 

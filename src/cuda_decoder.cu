@@ -8,6 +8,44 @@ struct fg_cuda_decoder {
     fg::high_decode::HighDecoder high;
 };
 
+namespace {
+struct UnifiedStreamAccel : fg::StreamAccelerator {
+    fg_cuda_decoder &dec;
+    unsigned version = 7u;
+    bool slot_used_high[2]{};
+    bool used_gpu = false;
+
+    explicit UnifiedStreamAccel(fg_cuda_decoder &d) : dec(d) {}
+
+    void set_version(unsigned v) override { version = v; }
+
+    fg_status submit(unsigned index, const fg::byte *src, size_t size, fg::byte *dst,
+                     size_t raw, bool &accepted) override {
+        accepted = false;
+        slot_used_high[index] = false;
+        if (version == 7u) {
+            const auto st = dec.impl.submit(index, src, size, dst, raw, accepted);
+            if (accepted) { used_gpu = true; return st; }
+            if (st != FG_OK) return st;
+        }
+        const auto st = dec.high.submit_stream_range(index, version, src, size, raw, accepted);
+        if (accepted) {
+            slot_used_high[index] = true;
+            used_gpu = true;
+        }
+        return st;
+    }
+
+    fg_status finish(unsigned index, fg::byte *dst) override {
+        if (slot_used_high[index]) {
+            slot_used_high[index] = false;
+            return dec.high.finish_stream_range(index, dst);
+        }
+        return dec.impl.finish(index, dst);
+    }
+};
+} // namespace
+
 fg_status fg_cuda_decoder_create(fg_cuda_decoder **decoder) {
     if (!decoder) return FG_INVALID_ARGUMENT;
     *decoder = nullptr;
@@ -63,7 +101,22 @@ fg_status fg_cuda_decompress_stream(fg_cuda_decoder *decoder, fg_read_fn reader,
     if (backend) *backend = FG_BACKEND_NONE;
     if (!decoder) return FG_INVALID_ARGUMENT;
     decoder->impl.used = false;
-    auto result = fg::accelerated_stream(reader, writer, user, decoder->impl);
-    if (result == FG_OK && backend) *backend = decoder->impl.used ? FG_BACKEND_CUDA : FG_BACKEND_CPU;
+    UnifiedStreamAccel accel(*decoder);
+    auto result = fg::accelerated_stream(reader, writer, user, accel);
+    if (result == FG_OK && backend) *backend = accel.used_gpu ? FG_BACKEND_CUDA : FG_BACKEND_CPU;
     return result;
+}
+
+fg_status fg_cuda_decompress(fg_cuda_decoder *decoder, const void *src, size_t size,
+                             void *dst, size_t capacity, fg_cuda_decode_result *result,
+                             struct CUstream_st *stream) {
+    if (!decoder || !result || (!src && size) || (!dst && capacity))
+        return FG_INVALID_ARGUMENT;
+    if ((reinterpret_cast<uintptr_t>(dst) & 3u) != 0u ||
+        (reinterpret_cast<uintptr_t>(result) & (alignof(fg_cuda_decode_result) - 1u)) != 0u)
+        return FG_INVALID_ARGUMENT;
+    return decoder->high.decode_device(
+        static_cast<const fg::byte *>(src), size,
+        static_cast<fg::byte *>(dst), capacity, result,
+        reinterpret_cast<cudaStream_t>(stream));
 }

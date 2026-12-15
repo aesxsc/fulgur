@@ -735,15 +735,68 @@ static bool decode_interleaved_group(uint32_t (&states)[direct_rans_warp_lanes],
     return true;
 }
 
-static bool decode_direct_rans(const byte *src, unsigned packed, byte *dst, unsigned raw) {
+static bool decode_interleaved_group_mod3(uint32_t (&states)[direct_rans_warp_lanes],
+                                          const byte *wp, const byte *wp_end,
+                                          const unsigned (&tables)[4][ans12_scale],
+                                          byte *out, unsigned first, unsigned len) {
+    const unsigned full_stripes = len >> 5;
+    const unsigned tail = len & 31u;
+    auto step_safe = [&](uint32_t &s, const unsigned (&table)[ans12_scale], byte &dst_byte) -> bool {
+        const unsigned entry = table[s & (ans12_scale - 1u)];
+        dst_byte = byte(entry);
+        s = (((entry >> 8) & (ans12_scale - 1u)) + 1u) * (s >> ans12_bits) + (entry >> 20);
+        if (s < ans16_lower) {
+            if (wp == wp_end) return false;
+            s = (s << 16) | get16(wp);
+            wp += 2;
+        }
+        return true;
+    };
+    unsigned base_pos = first;
+    for (unsigned st = 0; st < full_stripes; ++st, out += 32, base_pos += 32) {
+        unsigned m = base_pos % 3u;
+        if (size_t(wp_end - wp) >= 64u) {
+            for (unsigned l = 0; l < 32u; ++l) {
+                uint32_t s = states[l];
+                const unsigned e = tables[m][s & (ans12_scale - 1u)];
+                out[l] = byte(e);
+                s = (((e >> 8) & (ans12_scale - 1u)) + 1u) * (s >> ans12_bits) + (e >> 20);
+                const unsigned need = s < ans16_lower;
+                s = (s << (16u * need)) | (get16(wp) & (0u - need));
+                wp += size_t(need) * 2u;
+                states[l] = s;
+                if (++m == 3u) m = 0u;
+            }
+        } else {
+            for (unsigned l = 0; l < 32u; ++l) {
+                if (!step_safe(states[l], tables[m], out[l])) return false;
+                if (++m == 3u) m = 0u;
+            }
+        }
+    }
+    unsigned m = base_pos % 3u;
+    for (unsigned l = 0; l < tail; ++l) {
+        if (!step_safe(states[l], tables[m], out[l])) return false;
+        if (++m == 3u) m = 0u;
+    }
+    if (wp != wp_end) return false;
+    for (unsigned l = 0; l < 32u; ++l) {
+        if (states[l] != ans16_lower) return false;
+    }
+    return true;
+}
+
+static bool decode_direct_rans(const byte *src, unsigned packed, byte *dst, unsigned raw, bool is_v16 = false) {
     if (packed < 2) return false;
     const byte mode = src[0];
     const unsigned transform = mode & 7u;
     const unsigned lane_log = (mode >> 3) & 3u;
     const bool interleaved = (mode & direct_rans_interleaved_flag) != 0u;
-    if (transform > 6u || (mode >> 6) != 0u || (!interleaved && lane_log > 1u)) return false;
+    if (transform > (is_v16 && interleaved ? 7u : 6u) || (mode >> 6) != 0u || (!interleaved && lane_log > 1u))
+        return false;
     const unsigned models = (transform == 0u || transform == 6u) ? 1u
-                          : (transform == 1u || transform == 3u) ? 2u : 4u;
+                          : (transform == 1u || transform == 3u) ? 2u
+                          : (transform == 7u) ? 3u : 4u;
     if (raw < models) return false;
     const byte *p = src + 1;
     const byte *const endp = src + packed;
@@ -806,6 +859,7 @@ static bool decode_direct_rans(const byte *src, unsigned packed, byte *dst, unsi
             const bool ok =
                 models == 1u ? decode_interleaved_group<1>(states, wp, wp_end, tables, dst + first, last - first)
               : models == 2u ? decode_interleaved_group<2>(states, wp, wp_end, tables, dst + first, last - first)
+              : models == 3u ? decode_interleaved_group_mod3(states, wp, wp_end, tables, dst + first, first, last - first)
                              : decode_interleaved_group<4>(states, wp, wp_end, tables, dst + first, last - first);
             if (!ok) return false;
         }
@@ -840,6 +894,13 @@ static bool decode_direct_rans(const byte *src, unsigned packed, byte *dst, unsi
         for (unsigned i = 4; i < raw; ++i) dst[i] = byte(dst[i] + dst[i - 4]);
     } else if (transform == 5u) {
         for (unsigned i = 4; i < raw; ++i) dst[i] ^= dst[i - 4];
+    } else if (transform == 7u) {
+        for (unsigned i = 3; i < raw; ++i) dst[i] = byte(dst[i] + dst[i - 3]);
+        for (unsigned i = 0; i + 2 < raw; i += 3) {
+            const unsigned g = dst[i + 1];
+            dst[i] = byte(dst[i] + g);
+            dst[i + 2] = byte(dst[i + 2] + g);
+        }
     }
     return true;
 }
@@ -1325,7 +1386,7 @@ static fg_status decode(const byte *src, byte *dst, const Record &info, unsigned
     }
     if (info.structured_entropy || info.direct_rans) {
         const bool decoded = info.structured_entropy ? decode_structured_entropy(src, info.packed, dst, raw)
-                                                     : decode_direct_rans(src, info.packed, dst, raw);
+                                                     : decode_direct_rans(src, info.packed, dst, raw, info.is_v16);
         if (!decoded || adler32(dst, raw) != info.checksum) return FG_BAD_DATA;
         observer.literals(dst, 0, raw, history);
         observer.record_end(true, false);
@@ -1777,7 +1838,7 @@ size_t fg_compress_bound(size_t size) {
 
 static const byte *fulg_encoding_magic(fg_preset preset, bool cuda) {
 #if defined(FG_RESIDENT_SHARED_RANS) && defined(FG_CONTENT_ANCHORS)
-    if (cuda && preset == FG_HIGH) return v16::magic_v16;
+    if (cuda && (preset == FG_HIGH || preset == FG_BALANCED)) return v16::magic_v16;
 #elif defined(FG_RESIDENT_SHARED_RANS)
     if (cuda && preset == FG_HIGH) return magic_v12;
 #else
@@ -1813,7 +1874,12 @@ fg_status fg_compress(fg_encoder *encoder, const void *src, size_t size,
     auto *output = static_cast<byte *>(dst);
     auto *input = static_cast<const byte *>(src);
 #if defined(FG_CUDA) && defined(FG_RESIDENT_SHARED_RANS)
-    if (encoder->gpu && encoder->preset == FG_HIGH && size / batch >= 2) {
+    if (encoder->gpu &&
+        (encoder->preset == FG_HIGH
+#ifdef FG_CONTENT_ANCHORS
+         || encoder->preset == FG_BALANCED
+#endif
+         ) && size / batch >= 2) {
         const auto status = compress_buffer_queued(*encoder, input, size, output, capacity, written);
         if (status) return *status;
     }
@@ -2183,6 +2249,102 @@ static std::optional<fg_status> restore_runs(const byte *input, size_t size, byt
     return FG_OK;
 }
 
+fg_status fg_inspect(const void *src, size_t size, fg_frame_info *info) {
+    if (!info || info->struct_size < sizeof(fg_frame_info)) return FG_INVALID_ARGUMENT;
+    const uint32_t sz = info->struct_size;
+    std::memset(info, 0, sizeof(fg_frame_info));
+    info->struct_size = sz;
+    if (!src && size) return FG_INVALID_ARGUMENT;
+    if (!src || size < 4u) return FG_BAD_DATA;
+
+    const auto *p = static_cast<const byte *>(src);
+    if (size >= 8u && std::memcmp(p, "FGAR", 4) == 0) {
+        if (p[4] != 1u || p[5] != 0u || p[6] != 0u || p[7] != 0u) return FG_UNSUPPORTED;
+        info->format = FG_FORMAT_FGAR;
+        info->version = p[4];
+        // Inspect inner compressed stream if present (optional FGIC + FULG/FBW).
+        if (size > 8u) {
+            fg_frame_info inner{};
+            inner.struct_size = sizeof(inner);
+            const auto st = fg_inspect(p + 8u, size - 8u, &inner);
+            if (st != FG_OK) {
+                std::memset(info, 0, sizeof(fg_frame_info));
+                info->struct_size = sz;
+                return st;
+            }
+            info->flags = inner.flags;
+            info->decoded_size = inner.decoded_size;
+            info->record_count = inner.record_count;
+        }
+        return FG_OK;
+    }
+
+    uint32_t flags = 0u;
+    if (fg_checksum::has_magic(p, size)) {
+        constexpr size_t header_size = sizeof(fg_checksum::header);
+        if (size < header_size) return FG_BAD_DATA;
+        if (std::memcmp(p, fg_checksum::header, header_size) != 0) return FG_UNSUPPORTED;
+        if (size < header_size + fg_checksum::footer_size) return FG_BAD_DATA;
+        const size_t covered = size - fg_checksum::footer_size;
+        const auto footer = fg_checksum::canonical(XXH3_128bits(p, covered));
+        if (std::memcmp(p + covered, footer.digest, fg_checksum::footer_size) != 0)
+            return FG_BAD_DATA;
+        p += header_size;
+        size = covered - header_size;
+        flags |= FG_FRAME_CHECKED;
+    }
+
+    if (size >= sizeof(fbw_magic) && std::memcmp(p, fbw_magic, 3) == 0) {
+        if (p[3] != 51u && p[3] != 53u) return FG_UNSUPPORTED;
+        info->format = FG_FORMAT_FBW;
+        info->version = p[3];
+        info->flags = flags;
+        return FG_OK;
+    }
+
+    if (size < sizeof(magic)) return FG_BAD_DATA;
+    const auto mstat = read_magic(p);
+    if (mstat != FG_OK) return mstat;
+    const unsigned version = get32(p + 4);
+    size_t pos = sizeof(magic);
+    uint64_t total_raw = 0u, records = 0u;
+    unsigned history = 0u;
+    unsigned group_remaining = 0u;
+    bool ended = false;
+    while (size - pos >= record) {
+        const Record rec(p + pos, version);
+        pos += record;
+        if (!rec.valid(history) || rec.packed > size - pos) return FG_BAD_DATA;
+        if (rec.raw == 0u) {
+            if (pos != size || group_remaining != 0u) return FG_BAD_DATA;
+            ended = true;
+            break;
+        }
+        if (group_remaining != 0u) {
+            if (!rec.linked || rec.shared_tables) return FG_BAD_DATA;
+            --group_remaining;
+        } else if (rec.shared_rans) {
+            if (!rec.shared_tables || rec.packed < 3u) return FG_BAD_DATA;
+            const unsigned span = p[pos];
+            if (!span || span > shared_rans_group_records) return FG_BAD_DATA;
+            group_remaining = span - 1u;
+        }
+        if (!rec.linked && !rec.context_group) history = 0u;
+        if (rec.raw > UINT64_MAX - total_raw) return FG_BAD_DATA;
+        total_raw += rec.raw;
+        history += rec.raw;
+        ++records;
+        pos += rec.packed;
+    }
+    if (!ended) return FG_BAD_DATA;
+    info->format = FG_FORMAT_FULG;
+    info->version = version;
+    info->flags = flags | FG_FRAME_SIZE_KNOWN;
+    info->decoded_size = total_raw;
+    info->record_count = records;
+    return FG_OK;
+}
+
 fg_status fg_decompress(const void *src, size_t size, void *dst, size_t capacity, size_t *written) {
     const auto *input = static_cast<const byte *>(src);
     if (input && written && fg_checksum::has_magic(input, size)) {
@@ -2246,7 +2408,12 @@ static fg_status compress_gpu_stream(fg_encoder &context, fg_read_fn reader,
     const bool fbw = preset == FG_MAX_RATIO;
     // High and pipelined CUDA file jobs can borrow output. Others keep separate output
     // slots so a single encoder can run while the writer drains its last batch.
-    const bool borrow = preset == FG_HIGH || (extra_read_ahead && !fbw);
+    const bool gpu_ranked = preset == FG_HIGH
+#if defined(FG_RESIDENT_SHARED_RANS) && defined(FG_CONTENT_ANCHORS)
+                            || preset == FG_BALANCED
+#endif
+        ;
+    const bool borrow = gpu_ranked || (extra_read_ahead && !fbw);
     const auto *header = fbw ? fbw_magic : fulg_encoding_magic(preset, true);
     const size_t header_size = fbw ? sizeof(fbw_magic) : sizeof(magic);
     const size_t end_size = fbw ? 4 : record;
@@ -2277,7 +2444,7 @@ static fg_status compress_gpu_stream(fg_encoder &context, fg_read_fn reader,
     // Keep the upload slab across regular-file calls. A first
     // partial batch still avoids allocating it, and pageable input is valid.
     if (reusable && !pinned) {
-        const unsigned slots = preset == FG_HIGH ? 3 : 2;
+        const unsigned slots = gpu_ranked ? 3 : 2;
         pinned = context.stream_upload = gpu_allocate_upload_slab(*encoder, slots * shared_stride);
         if (pinned) {
             std::memcpy(pinned, first.input, first.size);
@@ -2322,7 +2489,7 @@ static fg_status compress_gpu_stream(fg_encoder &context, fg_read_fn reader,
                     peer.reset(context);
                     if (start_stream_worker(peer_worker, context)) ahead_worker = &*peer_worker;
                     else peer.reset();
-                    if (peer_worker && share_staging && preset == FG_HIGH) {
+                    if (peer_worker && share_staging && gpu_ranked) {
                         third.emplace(chunk_size, borrow, pinned + 2 * shared_stride, true);
                         return compress_three_pinned_slots(*current, *ahead, *third, *current_worker,
                                                            *ahead_worker, reader, writer, user);
@@ -2819,8 +2986,12 @@ static fg_status decode_stream(byte (&header)[record], fg_read_fn reader,
     if (pipeline && (version == v7_version || version == contextual_group_version ||
                      striped_version(version))) {
         const auto workers = std::min(stream_decode_workers, std::thread::hardware_concurrency());
-        if (workers > 1) return decompress_stream_parallel(reader, writer, user, workers, version,
-                                                            version == v7_version ? gpu : nullptr);
+        const bool gpu_eligible = gpu && (version == v7_version || version == v16::version ||
+                                          version == run_version);
+        if (gpu_eligible) gpu->set_version(version);
+        if (workers > 1 || gpu_eligible)
+            return decompress_stream_parallel(reader, writer, user, std::max(workers, 2u), version,
+                                              gpu_eligible ? gpu : nullptr);
     }
     return decompress_stream_serial(reader, writer, user, version);
 }

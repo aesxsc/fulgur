@@ -1,5 +1,6 @@
 #pragma once
 #include "internal.h"
+#include "fulgur_cuda.h"
 #include "v16_format.h"
 #include "adler32.h"
 #include "stream_checksum.h"
@@ -333,11 +334,13 @@ __global__ void v16_parse_sb_headers_kernel(const Stripe *stripes, const BatchCo
 
     unsigned sum_seqs = 0u, sum_lits = 0u, prev_extra = 0u;
     for (unsigned t = 0u; t < tile_count; ++t) {
+        const unsigned tile_raw = min(v16::wire_tile_bytes, s.raw - t * v16::wire_tile_bytes);
         const unsigned ts = rd16(base + p);
         const unsigned tl = rd16(base + p + 2u);
         const unsigned te = rd32(base + p + 4u);
         p += v16::tile_dir_bytes;
-        if (te < prev_extra || te > extra_bytes) {
+        if ((t == 0u && te != 0u) || te < prev_extra || te > extra_bytes ||
+            ts > tile_raw / 4u || tl > tile_raw - 4u * ts) {
             atomicExch(error, 1u);
             return;
         }
@@ -622,11 +625,11 @@ __global__ void v16_expand_tiles_kernel(const V16SBInfo *sb_infos, const BatchCo
     const unsigned sb = blockIdx.x >> 4;
     const unsigned t = blockIdx.x & 15u;
     if (sb >= counts[y].stripes) return;
-    if (EdgeAtomic(*error).load(cuda::memory_order_relaxed)) return;
+    const unsigned lane = threadIdx.x;
+    const unsigned failed = !lane ? EdgeAtomic(*error).load(cuda::memory_order_relaxed) : 0u;
+    if (__shfl_sync(0xffffffffu, failed, 0)) return;
     const auto &info = sb_infos[y * max_v16_sbs + sb];
     if (!info.valid || t >= info.tile_count) return;
-
-    const unsigned lane = threadIdx.x;
     const unsigned tile_start = info.sb_start + t * fg::max_tile;
     const unsigned tile_raw = min(fg::max_tile, info.sb_raw - t * fg::max_tile);
     const unsigned ns = info.t_seqs[t];
@@ -799,13 +802,15 @@ struct DirectHeader {
 };
 
 __device__ bool parse_direct_header(const byte *src, const byte *end, unsigned raw,
-                                    DirectHeader &h, uint16_t cdf[4][257]) {
+                                    DirectHeader &h, uint16_t cdf[4][257], bool is_v16) {
     if (src >= end) return false;
     const unsigned mode = *src;
     h.tr = mode & 7u;
     h.groups = 1u << ((mode >> 3) & 3u);
-    h.models = (h.tr == 0u || h.tr == 6u) ? 1u : (h.tr == 1u || h.tr == 3u) ? 2u : 4u;
-    if ((mode & 0xe0u) != fg::direct_rans_interleaved_flag || h.tr > 6u ||
+    h.models = (h.tr == 0u || h.tr == 6u) ? 1u
+             : (h.tr == 1u || h.tr == 3u) ? 2u
+             : (h.tr == 7u) ? 3u : 4u;
+    if ((mode & 0xe0u) != fg::direct_rans_interleaved_flag || h.tr > (is_v16 ? 7u : 6u) ||
         h.groups > fg::direct_rans_max_groups || raw < h.models)
         return false;
     const byte *p = src + 1;
@@ -874,7 +879,7 @@ __global__ void direct_rans_kernel(const Stripe *direct_recs, const BatchCounts 
     const unsigned warp_id = tid >> 5;
     const unsigned lane = tid & 31u;
 
-    if (!tid) valid = parse_direct_header(src, end, s.raw, h, cdf);
+    if (!tid) valid = parse_direct_header(src, end, s.raw, h, cdf, counts[y].is_v16 != 0u);
     __syncthreads();
     if (!valid) {
         if (!tid) atomicExch(error, 1u);
@@ -920,10 +925,11 @@ __global__ void direct_rans_kernel(const Stripe *direct_recs, const BatchCounts 
         unsigned carry = 0u;
         for (unsigned i = first; i < last; i += 32u) {
             const bool active = (i + lane) < last;
+            const unsigned cur_m = (tr == 7u) ? ((i + lane) % 3u) : model;
             const unsigned slot = state & 4095u;
-            const unsigned x0 = lut[slot];
-            const unsigned base = mcdf[x0];
-            const unsigned freq = unsigned(mcdf[x0 + 1u]) - base;
+            const unsigned x0 = (tr == 7u) ? sym_lut[cur_m][slot] : lut[slot];
+            const unsigned base = (tr == 7u) ? cdf[cur_m][x0] : mcdf[x0];
+            const unsigned freq = unsigned((tr == 7u) ? cdf[cur_m][x0 + 1u] : mcdf[x0 + 1u]) - base;
             if (active) state = freq * (state >> 12) + (slot - base);
             const bool refill = active && state < fg::ans16_lower;
             const unsigned mask = __ballot_sync(0xffffffffu, refill);
@@ -950,9 +956,8 @@ __global__ void direct_rans_kernel(const Stripe *direct_recs, const BatchCounts 
         }
         if (q != g_end || !__all_sync(0xffffffffu, state == fg::ans16_lower)) ok = false;
         if (tr >= 3u && lane < models) {
-            // For g < groups-1, (last - first) is a multiple of 32, so carry holds
-            // the exact delta for residue `lane` (or 0 if group was empty).
-            group_carry[g][lane] = byte(carry);
+            const unsigned cslot = (tr == 7u) ? ((last + lane) % 3u) : lane;
+            group_carry[g][cslot] = byte(carry);
         }
     }
 
@@ -984,6 +989,24 @@ __global__ void direct_rans_kernel(const Stripe *direct_recs, const BatchCounts 
                     const unsigned v = out_e[i] & 255u;
                     out_e[i] = literal_bit | byte(tr == 5u ? (v ^ inc) : (v + inc));
                 }
+            }
+        }
+    }
+
+    // Parallel inverse RGB channel decorrelation: R += G, B += G.
+    if (tr == 7u) {
+        __syncthreads();
+        const unsigned pixels = s.raw / 3u;
+        for (unsigned p = tid; p < pixels; p += 128u) {
+            const unsigned idx = p * 3u;
+            if constexpr (DirectOutput) {
+                const unsigned gv = out_b[idx + 1u];
+                out_b[idx] = byte(out_b[idx] + gv);
+                out_b[idx + 2u] = byte(out_b[idx + 2u] + gv);
+            } else {
+                const unsigned gv = out_e[idx + 1u] & 255u;
+                out_e[idx] = literal_bit | byte((out_e[idx] & 255u) + gv);
+                out_e[idx + 2u] = literal_bit | byte((out_e[idx + 2u] & 255u) + gv);
             }
         }
     }
@@ -1536,7 +1559,10 @@ __global__ void verify_large_kernel(const VerifySpan *spans, const BatchCounts *
     const unsigned lane = tid & 31u;
     const unsigned warp = tid >> 5;
     if (i >= counts[y].verify_cnt) return;
-    if (__shfl_sync(0xffffffffu, EdgeAtomic(*error).load(cuda::memory_order_relaxed), 0)) return;
+    __shared__ unsigned s_abort;
+    if (!tid) s_abort = EdgeAtomic(*error).load(cuda::memory_order_relaxed);
+    __syncthreads();
+    if (s_abort) return;
 
     const VerifySpan s = spans[y * max_verify_recs + i];
     const byte *p = output + size_t(y) * batch_bytes + s.start;
@@ -1797,7 +1823,7 @@ inline IndexResult index_archive(const byte *src, size_t size, size_t capacity,
             history = 0u;
             restart = local;
         }
-        if (raw > batch_bytes - local) return IndexResult::BadData;
+        if (raw > batch_bytes - local) return IndexResult::Fallback;
         const size_t rel_off = size_t(src + pos - b.data_base);
         if (rel_off + packed > data_stride) return IndexResult::Fallback;
         b.data_bytes = unsigned(rel_off + packed);
@@ -1846,6 +1872,404 @@ inline IndexResult index_archive(const byte *src, size_t size, size_t capacity,
     return IndexResult::Ok;
 }
 
+// Index a single unlinked stream range (no 8-byte file magic, no terminal zero record).
+inline IndexResult index_stream_range(unsigned version, const byte *src, size_t size,
+                                      size_t expected_raw, IndexedBatch &b) {
+    if (version != 7u && version != fg::run_version && version != v16::version)
+        return IndexResult::Fallback;
+    if (expected_raw == 0 || expected_raw > batch_bytes || size > data_stride)
+        return IndexResult::Fallback;
+    const bool is_v16 = (version == v16::version);
+    const bool striped_ver = (version == fg::run_version || is_v16);
+    constexpr unsigned flags_v7 = fg::entropy_flag | fg::linked_flag | fg::repeat_flag |
+                                  fg::split_flag | fg::slot_flag | fg::short_repeat_flag |
+                                  fg::adaptive_flag | fg::rep0_literal_flag;
+    constexpr unsigned flags_v7_nonlink = flags_v7 & ~fg::linked_flag;
+
+    b = IndexedBatch{};
+    b.data_base = src;
+    b.is_v16 = is_v16;
+    size_t pos = 0;
+    unsigned history = 0, group_remaining = 0, restart = 0;
+    while (pos < size) {
+        if (size - pos < fg::record) return IndexResult::BadData;
+        const unsigned raw = rd32(src + pos);
+        const unsigned field = rd32(src + pos + 4);
+        const unsigned checksum = rd32(src + pos + 8);
+        pos += fg::record;
+        if (raw == 0u) return IndexResult::BadData;
+
+        const bool entropy = (field & fg::entropy_flag) != 0u;
+        const bool linked = (field & fg::linked_flag) != 0u;
+        const bool split = (field & fg::split_flag) != 0u;
+        const bool slots = (field & fg::slot_flag) != 0u;
+        const bool repeats = (field & fg::repeat_flag) != 0u;
+        const bool direct_rans = striped_ver && ((field & fg::direct_rans_flag) != 0u);
+        const bool struct_ent = striped_ver && ((field & fg::structured_entropy_flag) != 0u);
+        const bool shared_rans = striped_ver && ((field & fg::shared_rans_flag) != 0u);
+        const bool shared_install = striped_ver && ((field & fg::shared_rans_install_flag) != 0u);
+        unsigned packed = field;
+        if (entropy) packed &= ~fg::entropy_flag;
+        if (linked) packed &= ~fg::linked_flag;
+        if (split) packed &= ~fg::split_flag;
+        if (slots) packed &= ~fg::slot_flag;
+        if (repeats) packed &= ~fg::repeat_flag;
+        if (direct_rans) packed &= ~fg::direct_rans_flag;
+        if (struct_ent) packed &= ~fg::structured_entropy_flag;
+        if (shared_rans) packed &= ~fg::shared_rans_flag;
+        if (shared_install) packed &= ~fg::shared_rans_install_flag;
+        if (packed & 0xfff00000u) return IndexResult::BadData;
+
+        bool ok = false;
+        if (shared_rans || shared_install) {
+            if (is_v16) {
+                ok = shared_rans && raw <= v16::sb_bytes && packed >= v16::sb_header_bytes &&
+                     (shared_install ? packed <= raw + v16::max_table_bytes : packed < raw) &&
+                     !entropy && !split && !slots && !repeats && !direct_rans && !struct_ent &&
+                     (!linked || (history != 0u && raw <= fg::group_size - history));
+            } else {
+                ok = shared_rans && raw <= fg::max_tile && raw > 4u && packed >= 4u &&
+                     (shared_install ? packed <= raw + fg::shared_rans_max_tables : packed < raw) &&
+                     !entropy && !split && !slots && !repeats && !direct_rans && !struct_ent &&
+                     (!linked || (history != 0u && raw <= fg::group_size - history));
+            }
+        } else if (direct_rans || struct_ent) {
+            ok = (direct_rans != struct_ent) && raw <= fg::largest_record && packed != 0u &&
+                 packed < raw && !entropy && !linked && !split && !slots && !repeats;
+        } else if (striped_ver && raw > fg::max_tile) {
+            ok = raw <= fg::largest_record && packed == raw &&
+                 (is_v16 ? (!(field & flags_v7_nonlink) &&
+                            (!linked || (history != 0u && raw <= fg::group_size - history)))
+                         : !(field & flags_v7));
+        } else {
+            ok = raw <= fg::max_tile && packed != 0u && packed <= raw &&
+                 (!entropy || packed < raw) && (!split || entropy) && (!slots || split) &&
+                 (!linked || (history != 0u && raw <= fg::group_size - history));
+        }
+        if (!ok || packed > size - pos) return IndexResult::BadData;
+
+        if (group_remaining != 0u) {
+            if (!linked || shared_install) return IndexResult::BadData;
+            --group_remaining;
+        } else if (shared_rans) {
+            if (!shared_install || packed < 3u) return IndexResult::BadData;
+            const unsigned span = src[pos];
+            if (!span || span > fg::shared_rans_group_records) return IndexResult::BadData;
+            group_remaining = span - 1u;
+        }
+
+        const unsigned local = b.raw_bytes;
+        if (!linked) { history = 0u; restart = local; }
+        if (raw > expected_raw - local) return IndexResult::BadData;
+        if (b.verify.size() >= max_verify_recs) return IndexResult::Fallback;
+        b.verify.push_back({local, raw, checksum});
+        const unsigned rel = unsigned(pos);
+        if (shared_rans) {
+            b.independent_only = false;
+            if (shared_install) {
+                if (b.groups.size() >= max_groups) return IndexResult::Fallback;
+                b.groups.push_back({rel, rel + packed, 0u, 0u});
+            }
+            const unsigned cap = is_v16 ? max_v16_sbs : max_stripes;
+            if (b.groups.empty() || b.stripes.size() >= cap) return IndexResult::Fallback;
+            b.stripes.push_back({local, raw, unsigned(b.groups.size() - 1u), rel, rel + packed, restart});
+        } else if (direct_rans) {
+            if (!packed || !(src[pos] & fg::direct_rans_interleaved_flag)) return IndexResult::Fallback;
+            if (b.direct_recs.size() >= max_direct_recs) return IndexResult::Fallback;
+            b.direct_recs.push_back({local, raw, field, rel, rel + packed, restart});
+        } else if (struct_ent) {
+            if (b.struct_recs.size() >= max_struct_recs) return IndexResult::Fallback;
+            b.struct_recs.push_back({local, raw, field, rel, rel + packed, restart});
+        } else if (packed == raw && !entropy) {
+            if (b.raw_recs.size() >= max_raw_recs) return IndexResult::Fallback;
+            b.raw_recs.push_back({local, raw, field, rel, rel + packed, restart});
+        } else {
+            if (split && !slots) return IndexResult::Fallback;
+            if (linked) b.independent_only = false;
+            if (b.v7_recs.size() >= max_v7_recs) return IndexResult::Fallback;
+            b.v7_recs.push_back({local, raw, field, rel, rel + packed, restart});
+        }
+        b.raw_bytes += raw;
+        history += raw;
+        pos += packed;
+    }
+    if (group_remaining != 0u || b.raw_bytes != expected_raw) return IndexResult::BadData;
+    b.data_bytes = unsigned(size);
+    return IndexResult::Ok;
+}
+
+// ============================================================================
+// 9B. Zero-Host-Payload Device Archive Scanner & Conditional D2D Publisher
+// ============================================================================
+struct DeviceScanPlan {
+    unsigned height, finished, scan_status, version;
+    unsigned max_ns, max_ng, max_nv7, max_nraw, max_ndir, max_nstr, max_nver, max_raw_bytes;
+    unsigned any_indep, any_dep, any_v16;
+    size_t next_src_pos, next_raw_pos;
+    size_t src_off[16], out_off[16];
+    unsigned data_bytes[16], raw_bytes[16];
+};
+
+__global__ void scan_device_batches_kernel(
+    const byte *src, size_t size, size_t capacity,
+    size_t start_src_pos, size_t start_raw_pos, unsigned version_in, unsigned max_width,
+    Stripe *d_stripes, Group *d_groups, Stripe *d_v7, Stripe *d_raw,
+    Stripe *d_direct, Stripe *d_struct, VerifySpan *d_verify, BatchCounts *d_counts,
+    DeviceScanPlan *plan) {
+    if (threadIdx.x != 0u || blockIdx.x != 0u) return;
+    plan->height = 0u;
+    plan->finished = 0u;
+    plan->scan_status = FG_OK;
+    plan->max_ns = plan->max_ng = plan->max_nv7 = plan->max_nraw = 0u;
+    plan->max_ndir = plan->max_nstr = plan->max_nver = plan->max_raw_bytes = 0u;
+    plan->any_indep = plan->any_dep = plan->any_v16 = 0u;
+
+    size_t pos = start_src_pos;
+    size_t total_raw = start_raw_pos;
+    unsigned version = version_in;
+
+    if (pos == 0u) {
+        if (size < sizeof(fg::magic) + fg::record) {
+            plan->scan_status = FG_BAD_DATA;
+            return;
+        }
+        if (src[0] != 'F' || src[1] != 'U' || src[2] != 'L' || src[3] != 'G') {
+            plan->scan_status = (src[0] == 'F' && src[1] == 'G' && src[2] == 'I' && src[3] == 'C')
+                                    ? FG_UNSUPPORTED : FG_BAD_DATA;
+            return;
+        }
+        version = rd32(src + 4u);
+        if (version != 7u && version != fg::run_version && version != v16::version) {
+            plan->scan_status = FG_UNSUPPORTED;
+            return;
+        }
+        pos = sizeof(fg::magic);
+    }
+    plan->version = version;
+
+    const bool is_v16 = (version == v16::version);
+    const bool striped_ver = (version == fg::run_version || is_v16);
+    constexpr unsigned flags_v7 = fg::entropy_flag | fg::linked_flag | fg::repeat_flag |
+                                  fg::split_flag | fg::slot_flag | fg::short_repeat_flag |
+                                  fg::adaptive_flag | fg::rep0_literal_flag;
+    constexpr unsigned flags_v7_nonlink = flags_v7 & ~fg::linked_flag;
+
+    unsigned y = 0u;
+    bool open_batch = false;
+    size_t batch_base = 0u;
+    unsigned history = 0u, group_remaining = 0u, restart = 0u;
+    unsigned sc = 0u, gc = 0u, v7c = 0u, rc = 0u, dc = 0u, stc = 0u, vc = 0u;
+    unsigned b_raw = 0u, b_data = 0u;
+    bool b_indep = true;
+
+    auto close_batch = [&]() {
+        if (!open_batch) return;
+        d_counts[y] = {sc, gc, v7c, rc, dc, stc, vc, b_raw, b_indep ? 1u : 0u, 0u, is_v16 ? 1u : 0u};
+        plan->src_off[y] = batch_base;
+        plan->data_bytes[y] = b_data;
+        plan->raw_bytes[y] = b_raw;
+        if (b_indep) plan->any_indep = 1u; else plan->any_dep = 1u;
+        if (is_v16 && sc) plan->any_v16 = 1u;
+        if (sc > plan->max_ns) plan->max_ns = sc;
+        if (gc > plan->max_ng) plan->max_ng = gc;
+        if (v7c > plan->max_nv7) plan->max_nv7 = v7c;
+        if (rc > plan->max_nraw) plan->max_nraw = rc;
+        if (dc > plan->max_ndir) plan->max_ndir = dc;
+        if (stc > plan->max_nstr) plan->max_nstr = stc;
+        if (vc > plan->max_nver) plan->max_nver = vc;
+        if (b_raw > plan->max_raw_bytes) plan->max_raw_bytes = b_raw;
+        ++y;
+        open_batch = false;
+    };
+
+    while (pos <= size - fg::record) {
+        const size_t rec_pos = pos;
+        const unsigned raw = rd32(src + pos);
+        const unsigned field = rd32(src + pos + 4u);
+        const unsigned checksum = rd32(src + pos + 8u);
+        pos += fg::record;
+
+        const bool entropy = (field & fg::entropy_flag) != 0u;
+        const bool linked = (field & fg::linked_flag) != 0u;
+        const bool split = (field & fg::split_flag) != 0u;
+        const bool slots = (field & fg::slot_flag) != 0u;
+        const bool repeats = (field & fg::repeat_flag) != 0u;
+        const bool direct_rans = striped_ver && ((field & fg::direct_rans_flag) != 0u);
+        const bool struct_ent = striped_ver && ((field & fg::structured_entropy_flag) != 0u);
+        const bool shared_rans = striped_ver && ((field & fg::shared_rans_flag) != 0u);
+        const bool shared_install = striped_ver && ((field & fg::shared_rans_install_flag) != 0u);
+        unsigned packed = field;
+        if (entropy) packed &= ~fg::entropy_flag;
+        if (linked) packed &= ~fg::linked_flag;
+        if (split) packed &= ~fg::split_flag;
+        if (slots) packed &= ~fg::slot_flag;
+        if (repeats) packed &= ~fg::repeat_flag;
+        if (direct_rans) packed &= ~fg::direct_rans_flag;
+        if (struct_ent) packed &= ~fg::structured_entropy_flag;
+        if (shared_rans) packed &= ~fg::shared_rans_flag;
+        if (shared_install) packed &= ~fg::shared_rans_install_flag;
+        if (packed & 0xfff00000u) { plan->scan_status = FG_BAD_DATA; return; }
+
+        if (raw == 0u) {
+            if (field != 0u || checksum != 0u || group_remaining != 0u || pos != size) {
+                plan->scan_status = FG_BAD_DATA;
+                return;
+            }
+            close_batch();
+            plan->height = y;
+            plan->finished = 1u;
+            plan->next_src_pos = pos;
+            plan->next_raw_pos = total_raw;
+            return;
+        }
+
+        bool ok = false;
+        if (shared_rans || shared_install) {
+            if (is_v16) {
+                ok = shared_rans && raw <= v16::sb_bytes && packed >= v16::sb_header_bytes &&
+                     (shared_install ? packed <= raw + v16::max_table_bytes : packed < raw) &&
+                     !entropy && !split && !slots && !repeats && !direct_rans && !struct_ent &&
+                     (!linked || (history != 0u && raw <= fg::group_size - history));
+            } else {
+                ok = shared_rans && raw <= fg::max_tile && raw > 4u && packed >= 4u &&
+                     (shared_install ? packed <= raw + fg::shared_rans_max_tables : packed < raw) &&
+                     !entropy && !split && !slots && !repeats && !direct_rans && !struct_ent &&
+                     (!linked || (history != 0u && raw <= fg::group_size - history));
+            }
+        } else if (direct_rans || struct_ent) {
+            ok = (direct_rans != struct_ent) && raw <= fg::largest_record && packed != 0u &&
+                 packed < raw && !entropy && !linked && !split && !slots && !repeats;
+        } else if (striped_ver && raw > fg::max_tile) {
+            ok = raw <= fg::largest_record && packed == raw &&
+                 (is_v16 ? (!(field & flags_v7_nonlink) &&
+                            (!linked || (history != 0u && raw <= fg::group_size - history)))
+                         : !(field & flags_v7));
+        } else {
+            ok = raw <= fg::max_tile && packed != 0u && packed <= raw &&
+                 (!entropy || packed < raw) && (!split || entropy) && (!slots || split) &&
+                 (!linked || (history != 0u && raw <= fg::group_size - history));
+        }
+        if (!ok || packed > size - pos) { plan->scan_status = FG_BAD_DATA; return; }
+
+        if (group_remaining != 0u) {
+            if (!linked || shared_install) { plan->scan_status = FG_BAD_DATA; return; }
+            --group_remaining;
+        } else if (shared_rans) {
+            if (!shared_install || packed < 3u) { plan->scan_status = FG_BAD_DATA; return; }
+            const unsigned span = src[pos];
+            if (!span || span > fg::shared_rans_group_records) { plan->scan_status = FG_BAD_DATA; return; }
+            group_remaining = span - 1u;
+        }
+        if (raw > capacity - total_raw) { plan->scan_status = FG_NO_SPACE; return; }
+
+        const bool need_new =
+            !open_batch ||
+            (!linked && (b_raw + raw > batch_bytes ||
+                         (pos + packed - batch_base) > data_stride ||
+                         vc >= max_verify_recs));
+        if (need_new) {
+            if (linked) { plan->scan_status = FG_UNSUPPORTED; return; }
+            if (open_batch) {
+                close_batch();
+                if (y == max_width) {
+                    // Pause cleanly before this unlinked record for next GPU window!
+                    plan->height = y;
+                    plan->finished = 0u;
+                    plan->next_src_pos = rec_pos;
+                    plan->next_raw_pos = total_raw;
+                    return;
+                }
+            }
+            open_batch = true;
+            batch_base = pos;
+            plan->out_off[y] = total_raw;
+            b_raw = 0u; b_data = 0u; b_indep = true;
+            sc = gc = v7c = rc = dc = stc = vc = 0u;
+            restart = 0u;
+        }
+
+        const unsigned local = b_raw;
+        if (!linked) { history = 0u; restart = local; }
+        if (raw > batch_bytes - local) { plan->scan_status = FG_UNSUPPORTED; return; }
+        const size_t rel_off = pos - batch_base;
+        if (rel_off + packed > data_stride) { plan->scan_status = FG_UNSUPPORTED; return; }
+        b_data = unsigned(rel_off + packed);
+        if (vc >= max_verify_recs) { plan->scan_status = FG_UNSUPPORTED; return; }
+        d_verify[y * max_verify_recs + vc++] = {local, raw, checksum};
+
+        if (shared_rans) {
+            b_indep = false;
+            if (shared_install) {
+                if (gc >= max_groups) { plan->scan_status = FG_UNSUPPORTED; return; }
+                d_groups[y * max_groups + gc++] = {unsigned(rel_off), unsigned(rel_off + packed), 0u, 0u};
+            }
+            const unsigned cap = is_v16 ? max_v16_sbs : max_stripes;
+            if (!gc || sc >= cap) { plan->scan_status = FG_UNSUPPORTED; return; }
+            d_stripes[y * max_stripes + sc++] = {local, raw, gc - 1u,
+                                                 unsigned(rel_off), unsigned(rel_off + packed), restart};
+        } else if (direct_rans) {
+            if (!packed || !(src[pos] & fg::direct_rans_interleaved_flag) || dc >= max_direct_recs) {
+                plan->scan_status = FG_UNSUPPORTED; return;
+            }
+            d_direct[y * max_direct_recs + dc++] = {local, raw, field, unsigned(rel_off), unsigned(rel_off + packed), restart};
+        } else if (struct_ent) {
+            if (stc >= max_struct_recs) { plan->scan_status = FG_UNSUPPORTED; return; }
+            d_struct[y * max_struct_recs + stc++] = {local, raw, field, unsigned(rel_off), unsigned(rel_off + packed), restart};
+        } else if (packed == raw && !entropy) {
+            if (rc >= max_raw_recs) { plan->scan_status = FG_UNSUPPORTED; return; }
+            d_raw[y * max_raw_recs + rc++] = {local, raw, field, unsigned(rel_off), unsigned(rel_off + packed), restart};
+        } else {
+            if ((split && !slots) || v7c >= max_v7_recs) { plan->scan_status = FG_UNSUPPORTED; return; }
+            if (linked) b_indep = false;
+            d_v7[y * max_v7_recs + v7c++] = {local, raw, field, unsigned(rel_off), unsigned(rel_off + packed), restart};
+        }
+        b_raw += raw;
+        history += raw;
+        total_raw += raw;
+        pos += packed;
+    }
+    plan->scan_status = FG_BAD_DATA;
+}
+
+__global__ void copy_if_ok_kernel(const byte *src, byte *dst, unsigned n,
+                                  const unsigned *error, unsigned *sticky_error) {
+    if (*error) {
+        if (blockIdx.x == 0u && threadIdx.x == 0u) atomicExch(sticky_error, 1u);
+        return;
+    }
+    if (*sticky_error) return;
+    const unsigned tid = blockIdx.x * blockDim.x + threadIdx.x;
+    const unsigned stride = gridDim.x * blockDim.x;
+    if (((reinterpret_cast<uintptr_t>(src) | reinterpret_cast<uintptr_t>(dst)) & 15u) == 0u) {
+        const unsigned vec_n = n >> 4;
+        const auto *sv = reinterpret_cast<const uint4 *>(src);
+        auto *dv = reinterpret_cast<uint4 *>(dst);
+        for (unsigned i = tid; i < vec_n; i += stride) dv[i] = sv[i];
+        const unsigned tail = vec_n << 4;
+        for (unsigned i = tail + tid; i < n; i += stride) dst[i] = src[i];
+    } else {
+        for (unsigned i = tid; i < n; i += stride) dst[i] = src[i];
+    }
+}
+
+__global__ void write_decode_result_kernel(fg_cuda_decode_result *out, const unsigned *sticky_error,
+                                           size_t total_raw, int32_t override_status) {
+    if (threadIdx.x != 0u || blockIdx.x != 0u) return;
+    if (override_status != FG_OK) {
+        out->written = 0;
+        out->status = override_status;
+        out->reserved = 0u;
+    } else if (sticky_error && *sticky_error) {
+        out->written = 0;
+        out->status = FG_BAD_DATA;
+        out->reserved = 0u;
+    } else {
+        out->written = total_raw;
+        out->status = FG_OK;
+        out->reserved = 0u;
+    }
+}
+
 // ============================================================================
 // 10. Right-Sized Dual-Stream Async Pipelined High Decoder (< 450 MiB VRAM!)
 // ============================================================================
@@ -1862,7 +2286,8 @@ public:
         unsigned width = 0;
         cudaStream_t stream{};
         byte *d_data{}, *d_output{}, *d_done{};
-        unsigned *d_edges{}, *d_tables{}, *d_active[2]{}, *d_active_cnt{}, *d_error{};
+        unsigned *d_edges{}, *d_tables{}, *d_active[2]{}, *d_active_cnt{}, *d_error{}, *d_sticky_error{};
+        DeviceScanPlan *d_plan{};
         uint32_t *d_seqs{};
         V16SBInfo *d_v16_sbs{};
         Stripe *d_stripes{}, *d_v7{}, *d_raw{}, *d_direct{}, *d_struct{};
@@ -1877,6 +2302,8 @@ public:
         VerifySpan *h_verify{};
         BatchCounts *h_counts{};
         unsigned *h_error{};
+        DeviceScanPlan *h_plan{};
+        cudaEvent_t ev_sync{};
 
         size_t out_offsets[16]{};
         unsigned raw_sizes[16]{};
@@ -1896,6 +2323,8 @@ public:
             cudaFree(d_active[1]); d_active[1] = nullptr;
             cudaFree(d_active_cnt); d_active_cnt = nullptr;
             cudaFree(d_error); d_error = nullptr;
+            cudaFree(d_sticky_error); d_sticky_error = nullptr;
+            cudaFree(d_plan); d_plan = nullptr;
             cudaFree(d_seqs); d_seqs = nullptr;
             cudaFree(d_v16_sbs); d_v16_sbs = nullptr;
             cudaFree(d_stripes); d_stripes = nullptr;
@@ -1917,6 +2346,8 @@ public:
             cudaFreeHost(h_verify); h_verify = nullptr;
             cudaFreeHost(h_counts); h_counts = nullptr;
             cudaFreeHost(h_error); h_error = nullptr;
+            cudaFreeHost(h_plan); h_plan = nullptr;
+            if (ev_sync) { cudaEventDestroy(ev_sync); ev_sync = nullptr; }
             if (stream) { cudaStreamDestroy(stream); stream = nullptr; }
             width = 0;
             pending = false;
@@ -1950,6 +2381,8 @@ public:
                 (e = cudaMalloc(&d_active[1], size_t(w) * warps_per_batch * sizeof(unsigned))) != cudaSuccess ||
                 (e = cudaMalloc(&d_active_cnt, 2u * sizeof(unsigned))) != cudaSuccess ||
                 (e = cudaMalloc(&d_error, sizeof(unsigned))) != cudaSuccess ||
+                (e = cudaMalloc(&d_sticky_error, sizeof(unsigned))) != cudaSuccess ||
+                (e = cudaMalloc(&d_plan, sizeof(DeviceScanPlan))) != cudaSuccess ||
                 (e = cudaMalloc(&d_seqs, size_t(w) * max_seqs_per_batch * sizeof(uint32_t))) != cudaSuccess ||
                 (e = cudaMalloc(&d_v16_sbs, size_t(w) * max_v16_sbs * sizeof(V16SBInfo))) != cudaSuccess ||
                 (e = cudaMalloc(&d_stripes, size_t(w) * max_stripes * sizeof(Stripe))) != cudaSuccess ||
@@ -1961,6 +2394,8 @@ public:
                 (e = cudaMalloc(&d_verify, size_t(w) * max_verify_recs * sizeof(VerifySpan))) != cudaSuccess ||
                 (e = cudaMalloc(&d_counts, size_t(w) * sizeof(BatchCounts))) != cudaSuccess ||
                 (e = cudaMallocHost(&h_error, sizeof(unsigned))) != cudaSuccess ||
+                (e = cudaMallocHost(&h_plan, sizeof(DeviceScanPlan))) != cudaSuccess ||
+                (e = cudaEventCreateWithFlags(&ev_sync, cudaEventDisableTiming)) != cudaSuccess ||
                 (e = cudaMallocHost(&h_counts, size_t(w) * sizeof(BatchCounts))) != cudaSuccess ||
                 (e = cudaMallocHost(&h_stripes, size_t(w) * max_stripes * sizeof(Stripe))) != cudaSuccess ||
                 (e = cudaMallocHost(&h_v7, size_t(w) * max_v7_recs * sizeof(Stripe))) != cudaSuccess ||
@@ -2105,7 +2540,7 @@ public:
             return cudaSuccess;
         }
 
-        fg_status submit_host(const std::vector<IndexedBatch> &batches, unsigned start_idx,
+        fg_status submit_host(const std::vector<IndexedBatch> &batches, size_t start_idx,
                               unsigned height) {
             active_height = height;
             unsigned max_ns = 0, max_ng = 0, max_nv7 = 0, max_nraw = 0;
@@ -2259,11 +2694,15 @@ public:
         used_gpu = false;
         *written = 0;
         IndexedArchive idx;
-        const auto res = index_archive(src, size, capacity, idx, allow_v12_serial);
-        if (res == IndexResult::BadData) return FG_BAD_DATA;
-        if (res == IndexResult::NoSpace) return FG_NO_SPACE;
-        if (res == IndexResult::Unsupported) return FG_UNSUPPORTED;
-        if (res == IndexResult::Fallback) return FG_UNSUPPORTED; // Caller falls back to CPU
+        try {
+            const auto res = index_archive(src, size, capacity, idx, allow_v12_serial);
+            if (res == IndexResult::BadData) return FG_BAD_DATA;
+            if (res == IndexResult::NoSpace) return FG_NO_SPACE;
+            if (res == IndexResult::Unsupported) return FG_UNSUPPORTED;
+            if (res == IndexResult::Fallback) return FG_UNSUPPORTED; // Caller falls back to CPU
+        } catch (const std::bad_alloc &) {
+            return FG_NO_MEMORY;
+        }
 
         if (idx.total_raw == 0) {
             *written = 0;
@@ -2276,11 +2715,11 @@ public:
         if (st != FG_OK) return st;
 
         used_gpu = true;
-        const unsigned total_batches = unsigned(idx.batches.size());
+        const size_t total_batches = idx.batches.size();
         unsigned next_slot = 0u;
         fg_status result = FG_OK;
-        for (unsigned start = 0u; start < total_batches; start += slot_width) {
-            const unsigned h = std::min(slot_width, total_batches - start);
+        for (size_t start = 0u; start < total_batches; start += slot_width) {
+            const unsigned h = unsigned(std::min<size_t>(slot_width, total_batches - start));
             auto &slot = slots[next_slot & 1u];
             ++next_slot;
             if (result == FG_OK) result = slot.finish_host(dst);
@@ -2294,6 +2733,116 @@ public:
         }
         if (result == FG_OK) *written = idx.total_raw;
         return result;
+    }
+
+    // Two-slot async streaming range accelerator (supports v7, v16, v64!).
+    fg_status submit_stream_range(unsigned slot_idx, unsigned version,
+                                  const byte *src, size_t size, size_t raw, bool &accepted) {
+        accepted = false;
+        if (slot_idx >= 2u || raw < (512u << 10)) return FG_OK;
+        std::vector<IndexedBatch> single;
+        try {
+            single.resize(1);
+            const auto res = index_stream_range(version, src, size, raw, single[0]);
+            if (res == IndexResult::BadData) return FG_BAD_DATA;
+            if (res != IndexResult::Ok) return FG_OK;
+        } catch (const std::bad_alloc &) {
+            return FG_NO_MEMORY;
+        }
+        auto st = ensure_init(slot_width);
+        if (st != FG_OK) return st;
+        st = slots[slot_idx].submit_host(single, 0u, 1u);
+        if (st == FG_OK) accepted = true;
+        return st;
+    }
+
+    fg_status finish_stream_range(unsigned slot_idx, byte *dst) {
+        if (slot_idx >= 2u) return FG_INVALID_ARGUMENT;
+        return slots[slot_idx].finish_host(dst);
+    }
+
+    // Symmetric device-to-device decode (d_src -> d_dst, zero host payload copy!).
+    fg_status decode_device(const byte *d_src, size_t size, byte *d_dst, size_t capacity,
+                            fg_cuda_decode_result *d_result, cudaStream_t caller_stream) {
+        auto st = ensure_init(slot_width);
+        if (st != FG_OK) return st;
+        auto &slot = slots[0];
+        cudaError_t e;
+        if (caller_stream) {
+            if ((e = cudaEventRecord(slot.ev_sync, caller_stream)) != cudaSuccess ||
+                (e = cudaStreamWaitEvent(slot.stream, slot.ev_sync, 0)) != cudaSuccess)
+                return from_cuda(e);
+        }
+        if ((e = cudaMemsetAsync(slot.d_sticky_error, 0, sizeof(unsigned), slot.stream)) != cudaSuccess)
+            return from_cuda(e);
+
+        size_t src_pos = 0, raw_pos = 0;
+        unsigned version = 0;
+        int32_t override_status = FG_OK;
+        for (;;) {
+            if ((e = cudaMemsetAsync(slot.d_plan, 0, sizeof(DeviceScanPlan), slot.stream)) != cudaSuccess)
+                return from_cuda(e);
+            scan_device_batches_kernel<<<1, 1, 0, slot.stream>>>(
+                d_src, size, capacity, src_pos, raw_pos, version, slot_width,
+                slot.d_stripes, slot.d_groups, slot.d_v7, slot.d_raw,
+                slot.d_direct, slot.d_struct, slot.d_verify, slot.d_counts, slot.d_plan);
+            if ((e = cudaGetLastError()) != cudaSuccess ||
+                (e = cudaMemcpyAsync(slot.h_plan, slot.d_plan, sizeof(DeviceScanPlan),
+                                     cudaMemcpyDeviceToHost, slot.stream)) != cudaSuccess ||
+                (e = cudaStreamSynchronize(slot.stream)) != cudaSuccess)
+                return from_cuda(e);
+
+            const DeviceScanPlan plan = *slot.h_plan;
+            if (plan.scan_status != FG_OK) {
+                override_status = int32_t(plan.scan_status);
+                break;
+            }
+            version = plan.version;
+            if (plan.height > 0u) {
+                for (unsigned y = 0u; y < plan.height; ++y) {
+                    if (plan.data_bytes[y]) {
+                        if ((e = cudaMemcpyAsync(slot.d_data + size_t(y) * data_stride,
+                                                 d_src + plan.src_off[y], plan.data_bytes[y],
+                                                 cudaMemcpyDeviceToDevice, slot.stream)) != cudaSuccess)
+                            return from_cuda(e);
+                    }
+                }
+                if ((e = slot.launch_kernels(plan.height, plan.max_ns, plan.max_ng, plan.max_nv7,
+                                             plan.max_nraw, plan.max_ndir, plan.max_nstr,
+                                             plan.max_nver, plan.max_raw_bytes,
+                                             plan.any_indep != 0u, plan.any_dep != 0u,
+                                             false, plan.any_v16 != 0u)) != cudaSuccess)
+                    return from_cuda(e);
+                for (unsigned y = 0u; y < plan.height; ++y) {
+                    if (plan.raw_bytes[y]) {
+                        copy_if_ok_kernel<<<256, 256, 0, slot.stream>>>(
+                            slot.d_output + size_t(y) * batch_bytes, d_dst + plan.out_off[y],
+                            plan.raw_bytes[y], slot.d_error, slot.d_sticky_error);
+                        if ((e = cudaGetLastError()) != cudaSuccess) return from_cuda(e);
+                    }
+                }
+            }
+            src_pos = plan.next_src_pos;
+            raw_pos = plan.next_raw_pos;
+            if (plan.finished) break;
+        }
+
+        write_decode_result_kernel<<<1, 1, 0, slot.stream>>>(
+            d_result, slot.d_sticky_error, raw_pos, override_status);
+        if ((e = cudaGetLastError()) != cudaSuccess) return from_cuda(e);
+
+        if (caller_stream) {
+            if ((e = cudaEventRecord(slot.ev_sync, slot.stream)) != cudaSuccess ||
+                (e = cudaStreamWaitEvent(caller_stream, slot.ev_sync, 0)) != cudaSuccess)
+                return from_cuda(e);
+            return FG_OK;
+        }
+        if ((e = cudaMemcpyAsync(slot.h_error, slot.d_sticky_error, sizeof(unsigned),
+                                 cudaMemcpyDeviceToHost, slot.stream)) != cudaSuccess ||
+            (e = cudaStreamSynchronize(slot.stream)) != cudaSuccess)
+            return from_cuda(e);
+        if (override_status != FG_OK) return fg_status(override_status);
+        return *slot.h_error ? FG_BAD_DATA : FG_OK;
     }
 
     // Device-to-device decode (d_src on device -> d_dst on device).
@@ -2398,6 +2947,8 @@ public:
             if ((e = cudaMemcpyAsync(slot.h_error, slot.d_error, sizeof(unsigned),
                                      cudaMemcpyDeviceToHost, slot.stream)) != cudaSuccess)
                 return from_cuda(e);
+            if ((e = cudaStreamSynchronize(slot.stream)) != cudaSuccess) return from_cuda(e);
+            if (*slot.h_error) return FG_BAD_DATA;
             for (unsigned y = 0u; y < height; ++y) {
                 const auto &b = idx.batches[start + y];
                 if ((e = cudaMemcpyAsync(d_dst + b.out_offset, slot.d_output + size_t(y) * batch_bytes,
@@ -2405,7 +2956,6 @@ public:
                     return from_cuda(e);
             }
             if ((e = cudaStreamSynchronize(slot.stream)) != cudaSuccess) return from_cuda(e);
-            if (*slot.h_error) return FG_BAD_DATA;
         }
         if (ev_end) {
             if ((e = cudaEventRecord(*ev_end, slot.stream)) != cudaSuccess ||

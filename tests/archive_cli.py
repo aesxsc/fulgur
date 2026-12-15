@@ -1,6 +1,7 @@
 """Exercise tar/PAX archives and atomic directory extraction."""
 import hashlib
 import io
+import json
 import ctypes
 import os
 from pathlib import Path
@@ -501,6 +502,125 @@ def main(root):
     if sys.platform.startswith("linux") and Path("/proc/self/fd").is_dir():
         check_source_change(root, archive=True)
         check_source_change(root, archive=False)
+
+    # Everyday archive features: --info, --list -v/--json, --include/--exclude,
+    # --strip-components, -O/--to-stdout, opt-in --symlinks, -L/--dereference.
+    fgar_info = json.loads(call("--info", "--json", packed, exe=DECODER).decode("utf-8"))
+    assert fgar_info["format"] == "FGAR" and fgar_info["version"] == 1
+    assert fgar_info["decoded_bytes"] > 0
+
+    verbose_list = call("--list", "-v", packed, exe=DECODER).decode("utf-8")
+    assert "café.txt" in verbose_list and ("-r--r--r--" in verbose_list or "-rw" in verbose_list)
+    json_list = json.loads(call("--list", "--json", packed, exe=DECODER).decode("utf-8"))
+    assert json_list["action"] == "list" and json_list["total_members"] >= 3
+    assert any(m["path"].endswith("café.txt") for m in json_list["members"])
+
+    # --include / --exclude on create, list, extract
+    filt_tree = root / "filt"
+    (filt_tree / "src").mkdir(parents=True)
+    (filt_tree / "build").mkdir()
+    (filt_tree / "src" / "keep.c").write_bytes(b"int main(){return 0;}\n")
+    (filt_tree / "src" / "skip.tmp").write_bytes(b"temp\n")
+    (filt_tree / "build" / "out.o").write_bytes(b"obj\n")
+    filt_arc = root / "filt.tar.fg"
+    call("-a", "--exclude", "build", "--exclude", "*.tmp", "-o", filt_arc, filt_tree)
+    filt_listing = call("--list", filt_arc, exe=DECODER).decode("utf-8")
+    assert "keep.c" in filt_listing and "skip.tmp" not in filt_listing and "out.o" not in filt_listing
+
+    # Full archive -> selective extract with --include, --strip-components, -O/--to-stdout
+    full_arc = root / "full-filt.tar.fg"
+    call("-a", "-o", full_arc, filt_tree)
+    sel_out = root / "sel-out"
+    call("-x", "--include", "**/*.c", "--strip-components", "2", "-o", sel_out, full_arc, exe=DECODER)
+    assert (sel_out / "keep.c").read_bytes() == b"int main(){return 0;}\n"
+    assert not (sel_out / "skip.tmp").exists() and not (sel_out / "build").exists()
+
+    # -O / --to-stdout streams selected regular member directly
+    streamed = call("-x", "-O", "--include", "*.c", full_arc, exe=DECODER)
+    assert streamed == b"int main(){return 0;}\n"
+
+    # --strip-components collision must fail cleanly
+    coll_tar = io.BytesIO()
+    with tarfile.open(fileobj=coll_tar, mode="w", format=tarfile.PAX_FORMAT) as tf:
+        for p in ("a/dup.txt", "b/dup.txt"):
+            ti = tarfile.TarInfo(p)
+            ti.size = 3
+            tf.addfile(ti, io.BytesIO(b"xyz"))
+    coll_arc = wrap_tar_bytes(root, coll_tar.getvalue())
+    call("-x", "--strip-components", "1", "-o", root / "coll-out", coll_arc, exe=DECODER, ok=False)
+    assert not (root / "coll-out").exists()
+
+    if os.name == "posix":
+        # Opt-in --symlinks: safe intra-archive relative symlink roundtrip & security boundaries
+        sym_tree = root / "symtree"
+        (sym_tree / "sub").mkdir(parents=True)
+        (sym_tree / "sub" / "real.txt").write_bytes(b"real target\n")
+        (sym_tree / "link.txt").symlink_to("sub/real.txt")
+        (sym_tree / "sub" / "up.txt").symlink_to("../sub/real.txt")
+        sym_arc = root / "sym.tar.fg"
+        # Default -a rejects symlinks
+        call("-a", "-o", sym_arc, sym_tree, ok=False)
+        # Opt-in --symlinks archives safe relative links
+        call("-a", "--symlinks", "-o", sym_arc, sym_tree)
+        sym_list = call("--list", "-v", sym_arc, exe=DECODER).decode("utf-8")
+        assert "link.txt -> sub/real.txt" in sym_list
+        # Default -x without --symlinks still rejects symlinks!
+        call("-x", "-o", root / "sym-no-opt", sym_arc, exe=DECODER, ok=False)
+        assert not (root / "sym-no-opt").exists()
+        # Opt-in -x --symlinks restores safe relative symlinks
+        sym_out = root / "sym-restored"
+        call("-x", "--symlinks", "-o", sym_out, sym_arc, exe=DECODER)
+        assert (sym_out / "symtree" / "link.txt").is_symlink()
+        assert os.readlink(sym_out / "symtree" / "link.txt") == "sub/real.txt"
+        assert (sym_out / "symtree" / "link.txt").read_bytes() == b"real target\n"
+        # Unsafe symlink escaping via --strip-components must be rejected!
+        call("-x", "--symlinks", "--strip-components", "2", "-o", root / "sym-strip-escape",
+             sym_arc, exe=DECODER, ok=False)
+        assert not (root / "sym-strip-escape").exists()
+
+        # Unsafe escaping & absolute symlinks must be rejected EVEN with --symlinks
+        for bad_target in ("../../outside", "/etc/passwd", "../outside"):
+            esc_dir = root / "esc-tree"
+            esc_dir.mkdir(exist_ok=True)
+            bad_link = esc_dir / "bad"
+            if bad_link.is_symlink():
+                bad_link.unlink()
+            bad_link.symlink_to(bad_target)
+            call("-a", "--symlinks", "-o", root / "esc.tar.fg", esc_dir, ok=False)
+            assert not (root / "esc.tar.fg").exists()
+            ti = tarfile.TarInfo("bad" if bad_target == "../outside" else "dir/bad")
+            ti.type, ti.linkname = tarfile.SYMTYPE, bad_target
+            bad_sym_arc = wrap_tar(root, ti, b"")
+            call("-x", "--symlinks", "-o", root / "esc-out", bad_sym_arc, exe=DECODER, ok=False)
+            assert not (root / "esc-out").exists()
+            bad_link.unlink()
+
+        # Symlink traversal attack: symlink followed by file through symlink must fail!
+        trav_tar = io.BytesIO()
+        with tarfile.open(fileobj=trav_tar, mode="w", format=tarfile.PAX_FORMAT) as tf:
+            l = tarfile.TarInfo("a/escape")
+            l.type, l.linkname = tarfile.SYMTYPE, "sub"
+            tf.addfile(l)
+            f = tarfile.TarInfo("a/escape/evil.txt")
+            f.size = 4
+            tf.addfile(f, io.BytesIO(b"evil"))
+        trav_arc = wrap_tar_bytes(root, trav_tar.getvalue())
+        call("-x", "--symlinks", "-o", root / "trav-out", trav_arc, exe=DECODER, ok=False)
+        assert not (root / "trav-out").exists()
+
+        # -L / --dereference follows symlinks and rejects directory cycles
+        deref_arc = root / "deref.tar.fg"
+        call("-a", "-L", "-o", deref_arc, sym_tree)
+        deref_out = root / "deref-out"
+        call("-x", "-o", deref_out, deref_arc, exe=DECODER)
+        assert not (deref_out / "symtree" / "link.txt").is_symlink()
+        assert (deref_out / "symtree" / "link.txt").read_bytes() == b"real target\n"
+        # Cycle detection
+        cyc_dir = root / "cyc"
+        (cyc_dir / "sub").mkdir(parents=True)
+        (cyc_dir / "sub" / "loop").symlink_to(cyc_dir)
+        call("-a", "-L", "-o", root / "cyc.tar.fg", cyc_dir, ok=False)
+        assert not (root / "cyc.tar.fg").exists()
 
 
 if ENCODER_ARGS[:1] == ["--interrupt-only"]:

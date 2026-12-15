@@ -10,28 +10,53 @@ extern "C" {
 /* Experimental device-buffer SDK, available with FULGUR_CUDA_DEVICE_API. */
 typedef struct fg_cuda_decoder fg_cuda_decoder;
 
-/* Reusable synchronous host-buffer decoder. Create, call and destroy on
-   the same current CUDA device, one operation at a time per context.
-   Reserves about 48 MiB device and 32 MiB pinned host memory. Failed
-   creation sets *decoder to NULL. Destroy accepts NULL. */
+/* Reusable CUDA decoder context. Create, call and destroy on the same current
+   CUDA device, one operation at a time per context. Base v7 path reserves
+   about 48 MiB device and 32 MiB pinned host memory; v16/v64/device decode
+   lazily reserves up to ~504 MiB device memory (dual-stream width=4).
+   Failed creation sets *decoder to NULL. Destroy accepts NULL. */
 FG_API fg_status fg_cuda_decoder_create(fg_cuda_decoder **decoder);
 FG_API void fg_cuda_decoder_destroy(fg_cuda_decoder *decoder);
 
 /* Same nonoverlapping host buffers and failure semantics as fg_decompress.
-   Accelerates eligible independent v7 entropy records. Other archives
-   use portable decoding. Optional backend reports CUDA when GPU work
-   contributed, CPU for portable execution and NONE on failure. Recreate
-   after FG_GPU_ERROR or FG_NO_MEMORY. */
+   Accelerates eligible FULG v7, v16 (Balanced/High) and v64 archives on GPU.
+   Other archives use portable CPU decoding. Optional backend reports CUDA
+   when GPU work contributed, CPU for portable execution and NONE on failure.
+   Recreate after FG_GPU_ERROR or FG_NO_MEMORY. */
 FG_API fg_status fg_cuda_decompress_host(fg_cuda_decoder *decoder, const void *src,
                                          size_t size, void *dst, size_t capacity,
                                          size_t *written, fg_backend *backend);
 
 /* Same callback contract and checked-stream validation as
-   fg_decompress_stream_pipelined. Keep the decoder device current during
-   callbacks. CUDA indicates at least one range used the GPU. On failure,
-   discard all output, including bytes already delivered to the writer. */
+   fg_decompress_stream_pipelined. Accelerates FULG v7, v16 and v64 ranges on
+   GPU with bounded memory. Keep the decoder device current during callbacks.
+   CUDA indicates at least one range used the GPU. On failure, discard all
+   output, including bytes already delivered to the writer. */
 FG_API fg_status fg_cuda_decompress_stream(fg_cuda_decoder *decoder, fg_read_fn reader,
                                            fg_write_fn writer, void *user, fg_backend *backend);
+
+typedef struct fg_cuda_decode_result {
+    size_t written;     /* restored byte count on FG_OK, 0 on failure */
+    int32_t status;     /* fg_status written in stream order */
+    uint32_t reserved;  /* always 0 */
+} fg_cuda_decode_result;
+
+/* Decompress a complete FULG (v7, v16 or v64) archive directly between device
+   allocations with zero host payload transfer. Input, output and result must
+   be disjoint allocations on the decoder's CUDA device, which must be current.
+   Output must be 4-byte aligned and result naturally aligned. Input and output
+   may be NULL when their respective sizes are zero.
+
+   With a non-NULL stream, input follows preceding work on that stream, output
+   and *result become visible to subsequent work on that stream, and the call
+   returns submission status (inspect result->status after completion for
+   asynchronous data-validation errors; stale workspace bytes are never copied
+   to dst on error). With a NULL stream, input must already be ready and the
+   call synchronizes before returning the final codec status. */
+FG_API fg_status fg_cuda_decompress(fg_cuda_decoder *decoder, const void *src, size_t size,
+                                    void *dst, size_t capacity,
+                                    fg_cuda_decode_result *result,
+                                    struct CUstream_st *stream);
 
 typedef struct fg_cuda_encoder fg_cuda_encoder;
 struct CUstream_st;

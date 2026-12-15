@@ -82,6 +82,19 @@ with tempfile.TemporaryDirectory() as directory:
             stream.truncate(balanced_limit + 1)
         check_stream(call("-v", "-l", "balanced", "-c", source), route, bytes(balanced_limit + 1))
 
+        # Exercise explicit GPU decompression (-d / -t --backend cuda) on a v16 archive.
+        gpu_sample = (bytes(range(251)) * 6000)  # ~1.5 MiB (> 512 KiB GPU decode threshold)
+        gpu_src = root / "gpu-decode-src.bin"
+        gpu_fg = root / "gpu-decode-src.bin.fg"
+        gpu_out = root / "gpu-decode-out.bin"
+        gpu_src.write_bytes(gpu_sample)
+        call("--backend", "cuda", "-l", "high", "-o", gpu_fg, gpu_src)
+        dec_res = call("-v", "-d", "--backend", "cuda", "-o", gpu_out, gpu_fg)
+        assert b" [cuda]:" in dec_res.stderr, dec_res.stderr
+        assert gpu_out.read_bytes() == gpu_sample
+        test_res = call("-v", "-t", "--backend", "cuda", gpu_fg)
+        assert b" [cuda]:" in test_res.stderr, test_res.stderr
+
     if sys.platform == "linux":
         # Automatic mode must keep working when a CUDA build runs without an
         # available device. Match its software stream against an explicit CPU run.

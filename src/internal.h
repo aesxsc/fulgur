@@ -10,6 +10,7 @@ namespace fg {
 using byte = uint8_t;
 // Optional two-slot accelerator, owned by the thread driving stream I/O.
 struct StreamAccelerator {
+    virtual void set_version(unsigned) {}
     virtual fg_status submit(unsigned index, const byte *src, size_t size, byte *dst,
                              size_t raw, bool &accepted) = 0;
     virtual fg_status finish(unsigned index, byte *dst) = 0;

@@ -991,6 +991,13 @@ static void gpu() {
             Bytes packed(fg_compress_bound(input.size())), decoded(input.size());
             size_t bytes, restored;
             CHECK(fg_compress(encoder, input.data(), input.size(), packed.data(), packed.size(), &bytes) == FG_OK);
+#ifdef FG_TEST_CUDA_V12
+            CHECK(packed[4] == 16 && (packed[14] & 224) != 0);
+            CHECK(fg_decompress(packed.data(), bytes, decoded.data(), decoded.size(), &restored) == FG_OK);
+            CHECK(input == decoded && restored == input.size());
+            packed[4] = 7;
+            CHECK(fg_decompress(packed.data(), bytes, decoded.data(), decoded.size(), &restored) == FG_BAD_DATA);
+#else
             CHECK(packed[4] == 7 && (packed[15] & 128) != 0);
             CHECK(fg_decompress(packed.data(), bytes, decoded.data(), decoded.size(), &restored) == FG_OK);
             CHECK(input == decoded && restored == input.size());
@@ -1000,6 +1007,7 @@ static void gpu() {
             packed[22] = 0x80;
             packed[23] = 0;
             CHECK(fg_decompress(packed.data(), bytes, decoded.data(), decoded.size(), &restored) == FG_BAD_DATA);
+#endif
         }
         {
             constexpr size_t stream_batch = 8u << 20;
@@ -1029,7 +1037,7 @@ static void gpu() {
             pipelined.fail_on_write = pipelined.offset = pipelined.writes = 0;
             pipelined.output.clear();
             CHECK(fg_compress_stream_pipelined(encoder, read_some, write_some, &pipelined) == FG_OK);
-            CHECK(pipelined.first_payload_after == (preset == FG_HIGH ? 3 : 2) * stream_batch);
+            CHECK(pipelined.first_payload_after == ((preset == FG_HIGH || preset == FG_BALANCED) ? 3 : 2) * stream_batch);
             IO ordinary{std::move(pipelined.input), {}};
             ordinary.fail_on_read = 2 * stream_batch;
             CHECK(fg_compress_stream(encoder, read_some, write_some, &ordinary) == FG_IO_ERROR);
@@ -1159,6 +1167,67 @@ static void gpu() {
             restored = {frontier_stream.output, {}};
             CHECK(fg_decompress_stream(read_some, write_some, &restored) == FG_OK);
             CHECK(restored.output == frontier);
+
+            // v16 malformed tile-directory rejection: corrupt t_extra_off[0] or impossible tile counts.
+            if (len_a > 40 && packed_a[4] == 16 && (packed_a[15] & 0x20u) != 0 &&
+                (packed_a[14] & 0xe0u) == 0) {
+                const uint32_t raw_hdr = uint32_t(packed_a[8]) | (uint32_t(packed_a[9]) << 8) |
+                    (uint32_t(packed_a[10]) << 16) | (uint32_t(packed_a[11]) << 24);
+                const uint32_t raw_sb = raw_hdr & 0x7fffffffu;
+                const uint32_t sb_tiles = (raw_sb + tile - 1u) / tile;
+                const uint8_t sb_flags = packed_a[20];
+                const uint32_t t_bytes = uint32_t(packed_a[22]) | (uint32_t(packed_a[23]) << 8);
+                const size_t tdir_off = 20u + ((sb_flags & 1u) ? (4u + t_bytes) : 1u);
+                if (tdir_off + sb_tiles * 8u <= len_a) {
+                    // Nonzero t_extra_off[0]
+                    Bytes bad = packed_a;
+                    bad[tdir_off + 4] ^= 1;
+                    CHECK(fg_decompress(bad.data(), len_a, restored_buf.data(), restored_buf.size(),
+                                        &dec_len) == FG_BAD_DATA);
+                    // Impossible tile sequence count (> tile_raw / 4)
+                    bad = packed_a;
+                    bad[tdir_off + 2] = 0xff;
+                    bad[tdir_off + 3] = 0x7f;
+                    CHECK(fg_decompress(bad.data(), len_a, restored_buf.data(), restored_buf.size(),
+                                        &dec_len) == FG_BAD_DATA);
+                    // Impossible literal count (> tile_raw - 4 * ts)
+                    bad = packed_a;
+                    bad[tdir_off + 0] = 0xff;
+                    bad[tdir_off + 1] = 0x7f;
+                    CHECK(fg_decompress(bad.data(), len_a, restored_buf.data(), restored_buf.size(),
+                                        &dec_len) == FG_BAD_DATA);
+                }
+            }
+
+            // Reversible 3-channel RGB-delta transform (tr == 7) across partial pixels & group widths.
+            if (preset == FG_HIGH) {
+                for (size_t rgb_len : {size_t(65535), size_t(65536), size_t(65537),
+                                       size_t(131071), size_t(131072), size_t(131073),
+                                       size_t(262145), size_t(262146), size_t(262147)}) {
+                    Bytes rgb(rgb_len);
+                    uint8_t g = 40;
+                    for (size_t i = 0; i < rgb_len; ++i) {
+                        const size_t px = i / 3, ch = i % 3;
+                        if (ch == 0) {
+                            g = uint8_t(40 + ((px * 3 + (px / 97) * 5) & 127));
+                            rgb[i] = uint8_t(g + 12 + ((px & 3) ? 1 : 0)); // R ≈ G + 12
+                        } else if (ch == 1) {
+                            rgb[i] = g;                                    // G smooth ramp
+                        } else {
+                            rgb[i] = uint8_t(g - 9 - ((px & 7) ? 0 : 1));  // B ≈ G - 9
+                        }
+                    }
+                    Bytes rgb_packed(fg_compress_bound(rgb_len));
+                    Bytes rgb_restored(rgb_len);
+                    size_t rgb_stored = 0, rgb_out = 0;
+                    CHECK(fg_compress(encoder, rgb.data(), rgb_len, rgb_packed.data(),
+                                      rgb_packed.size(), &rgb_stored) == FG_OK);
+                    CHECK(rgb_stored < rgb_len / 2);
+                    CHECK(fg_decompress(rgb_packed.data(), rgb_stored, rgb_restored.data(),
+                                        rgb_len, &rgb_out) == FG_OK);
+                    CHECK(rgb_out == rgb_len && rgb_restored == rgb);
+                }
+            }
         }
         fg_encoder_destroy(encoder);
     }

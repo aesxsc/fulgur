@@ -237,6 +237,84 @@ cleanup:
     return result;
 }
 
+static int inspect_formats(const unsigned char *fulg, size_t fulg_size, size_t raw_size,
+                           fg_encoder *encoder, const void *input) {
+    fg_frame_info info;
+    memset(&info, 0xaa, sizeof(info));
+    if (fg_inspect(fulg, fulg_size, NULL) != FG_INVALID_ARGUMENT) return 0;
+    if (fg_inspect(NULL, 1, &info) != FG_INVALID_ARGUMENT) return 0;
+    info.struct_size = 0;
+    if (fg_inspect(fulg, fulg_size, &info) != FG_INVALID_ARGUMENT) return 0;
+    info.struct_size = sizeof(info) - 1;
+    if (fg_inspect(fulg, fulg_size, &info) != FG_INVALID_ARGUMENT) return 0;
+
+    /* Valid plain FULG */
+    info.struct_size = sizeof(info);
+    if (fg_inspect(fulg, fulg_size, &info) != FG_OK) return 0;
+    if (info.format != FG_FORMAT_FULG || info.version == 0 ||
+        (info.flags & FG_FRAME_CHECKED) != 0 ||
+        (info.flags & FG_FRAME_SIZE_KNOWN) == 0 ||
+        info.decoded_size != raw_size || info.record_count == 0) return 0;
+
+    /* Truncated FULG and trailing garbage */
+    info.struct_size = sizeof(info);
+    if (fg_inspect(fulg, fulg_size - 1, &info) != FG_BAD_DATA ||
+        info.struct_size != sizeof(info) || info.format != FG_FORMAT_UNKNOWN ||
+        info.decoded_size != 0) return 0;
+
+    unsigned char buf[300];
+    if (fulg_size + 16 > sizeof(buf)) return 0;
+    memcpy(buf, fulg, fulg_size);
+    buf[fulg_size] = 0x42;
+    info.struct_size = sizeof(info);
+    if (fg_inspect(buf, fulg_size + 1, &info) != FG_BAD_DATA) return 0;
+
+    /* FGIC checked FULG */
+    struct stream_io checked = {0};
+    checked.input = input;
+    checked.size = raw_size;
+    if (fg_compress_stream_checked(encoder, read_fragment, collect, &checked, 0) != FG_OK) return 0;
+    info.struct_size = sizeof(info);
+    if (fg_inspect(checked.output, checked.written, &info) != FG_OK) return 0;
+    if (info.format != FG_FORMAT_FULG ||
+        (info.flags & (FG_FRAME_CHECKED | FG_FRAME_SIZE_KNOWN)) !=
+            (FG_FRAME_CHECKED | FG_FRAME_SIZE_KNOWN) ||
+        info.decoded_size != raw_size || info.record_count == 0) return 0;
+
+    /* Corrupted FGIC digest must fail */
+    checked.output[checked.written - 1] ^= 1;
+    info.struct_size = sizeof(info);
+    if (fg_inspect(checked.output, checked.written, &info) != FG_BAD_DATA) return 0;
+    checked.output[checked.written - 1] ^= 1;
+
+    /* FGAR directory archive wrapper (plain + checked) */
+    memcpy(buf, "FGAR\x01\0\0\0", 8);
+    memcpy(buf + 8, fulg, fulg_size);
+    info.struct_size = sizeof(info);
+    if (fg_inspect(buf, 8 + fulg_size, &info) != FG_OK) return 0;
+    if (info.format != FG_FORMAT_FGAR || info.version != 1 ||
+        (info.flags & FG_FRAME_CHECKED) != 0 ||
+        (info.flags & FG_FRAME_SIZE_KNOWN) == 0 ||
+        info.decoded_size != raw_size) return 0;
+
+    memcpy(buf + 8, checked.output, checked.written);
+    info.struct_size = sizeof(info);
+    if (fg_inspect(buf, 8 + checked.written, &info) != FG_OK) return 0;
+    if (info.format != FG_FORMAT_FGAR || info.version != 1 ||
+        (info.flags & (FG_FRAME_CHECKED | FG_FRAME_SIZE_KNOWN)) !=
+            (FG_FRAME_CHECKED | FG_FRAME_SIZE_KNOWN) ||
+        info.decoded_size != raw_size) return 0;
+
+    /* FBW format */
+    static const unsigned char fbw[10] = {'F', 'B', 'W', 0x33, 0x12, 0x1a, 0, 0, 0, 0};
+    info.struct_size = sizeof(info);
+    if (fg_inspect(fbw, sizeof(fbw), &info) != FG_OK) return 0;
+    if (info.format != FG_FORMAT_FBW || info.version != 0x33 ||
+        (info.flags & FG_FRAME_SIZE_KNOWN) != 0 || info.decoded_size != 0) return 0;
+
+    return 1;
+}
+
 int main(int argc, char **argv) {
     if (argc == 2 && strcmp(argv[1], "--cuda") == 0) {
         fg_encoder *probe = NULL;
@@ -297,6 +375,10 @@ int main(int argc, char **argv) {
     if (!fragmented_ok || !checked_stream(encoder, input, sizeof(input))) {
         fg_encoder_destroy(encoder);
         return 12;
+    }
+    if (!inspect_formats(compressed, compressed_size, sizeof(input), encoder, input)) {
+        fg_encoder_destroy(encoder);
+        return 14;
     }
     fg_encoder_destroy(encoder);
 

@@ -132,9 +132,12 @@ __device__ __forceinline__ unsigned pack_cover_match(Match m, unsigned back, boo
            ((m.length - 3u) << distance_bits) | m.distance;
 }
 
+template<bool Dense>
 __device__ void verify_rank_cover(unsigned size, unsigned slot,
                                   unsigned first_valid, const RankVerifyTileCover &tile,
                                   uint2 *prepared) {
+    constexpr unsigned max_d = Dense ? 32u : 8u;
+    constexpr unsigned gap_start = Dense ? 12u : 8u;
     const unsigned first_d = tile.first_pred[slot - rank_halo];
     if (!first_d) return;
     const unsigned raw_pos = tile.positions[slot];
@@ -159,7 +162,7 @@ __device__ void verify_rank_cover(unsigned size, unsigned slot,
     unsigned nearest_back = 0u, alt_back = 0u;
     int alt_sav = 0;
     bool bucket_exhausted = false;
-    for (unsigned d = first_d; d <= 8u && slot >= first_valid + d; ++d) {
+    for (unsigned d = first_d; d <= max_d && slot >= first_valid + d; ++d) {
         const unsigned previous = slot - d;
         const unsigned diff = tile.keys[previous] ^ key;
         if (diff & key_mask) {
@@ -194,7 +197,7 @@ __device__ void verify_rank_cover(unsigned size, unsigned slot,
     if (!nearest.length) return;
 
     if (!bucket_exhausted && bonus && total_savings_cover(best_span, 1u) > alt_sav) {
-        for (unsigned idx = 8u; idx < 16u; ++idx) {
+        for (unsigned idx = gap_start; idx < 16u; ++idx) {
             const unsigned gap = probe_gap(idx);
             if (slot < first_valid + gap) break;
             const unsigned previous = slot - gap;
@@ -224,9 +227,12 @@ __device__ void verify_rank_cover(unsigned size, unsigned slot,
     prepared[pos / 3u] = make_uint2(p0, p1);
 }
 
+template<bool Dense>
 __global__ void sorted_matches_staged_cover(const byte *input, unsigned size, unsigned num_keys,
                                             const unsigned *keys, const unsigned *positions,
                                             uint2 *prepared) {
+    constexpr unsigned max_d = Dense ? 32u : 8u;
+    constexpr unsigned gap_start = Dense ? 12u : 8u;
     __shared__ RankVerifyTileCover tile;
     const unsigned base = blockIdx.x * verify_ranks;
     const unsigned first_valid = base < rank_halo ? rank_halo - base : 0u;
@@ -248,7 +254,7 @@ __global__ void sorted_matches_staged_cover(const byte *input, unsigned size, un
         bool need_stage = false;
 
         if (slot >= rank_halo) {
-            for (unsigned d = 1u; d <= 8u && slot >= first_valid + d; ++d) {
+            for (unsigned d = 1u; d <= max_d && slot >= first_valid + d; ++d) {
                 const unsigned diff = tile.keys[slot - d] ^ key;
                 if (diff & key_mask) break;
                 if (!diff) {
@@ -263,9 +269,9 @@ __global__ void sorted_matches_staged_cover(const byte *input, unsigned size, un
         }
 
         bool bucket_open = true;
-        if (!need_stage && slot + 8u >= rank_halo) {
+        if (!need_stage && slot + max_d >= rank_halo) {
             const unsigned d_start = (slot < rank_halo) ? (rank_halo - slot) : 1u;
-            for (unsigned d = d_start; d <= 8u && slot + d < valid_end; ++d) {
+            for (unsigned d = d_start; d <= max_d && slot + d < valid_end; ++d) {
                 const unsigned diff = tile.keys[slot + d] ^ key;
                 if (diff & key_mask) {
                     bucket_open = false;
@@ -280,7 +286,7 @@ __global__ void sorted_matches_staged_cover(const byte *input, unsigned size, un
 
         if (!need_stage && bucket_open) {
             const unsigned my_tag9 = tile.positions[slot] >> distance_bits;
-            for (unsigned idx = 8u; idx < 16u; ++idx) {
+            for (unsigned idx = gap_start; idx < 16u; ++idx) {
                 const unsigned target = slot + probe_gap(idx);
                 if (target >= valid_end) break;
                 if (target < rank_halo) continue;
@@ -302,5 +308,5 @@ __global__ void sorted_matches_staged_cover(const byte *input, unsigned size, un
     __syncthreads();
 
     for (unsigned i = threadIdx.x; i < verify_ranks && base + i < num_keys; i += verify_threads)
-        verify_rank_cover(size, i + rank_halo, first_valid, tile, prepared);
+        verify_rank_cover<Dense>(size, i + rank_halo, first_valid, tile, prepared);
 }

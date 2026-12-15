@@ -9,14 +9,21 @@ namespace fg::v16 {
 #define FG_HD inline
 #endif
 
+// Wire-format constants (frozen for FULG v16; never change with encoder tuning).
 constexpr unsigned version = 16u;
 constexpr byte magic_v16[] = {'F', 'U', 'L', 'G', version, 0, 0, 0};
 
-constexpr unsigned sb_tiles = fg::superblock_tiles;       // 16 tiles = 256 KiB
-constexpr unsigned sb_bytes = fg::superblock_size;        // 262,144 bytes
-constexpr unsigned group_sbs = 2u;                        // 2 super-blocks = 512 KiB per shared table group
-constexpr unsigned max_sbs_per_batch = fg::batch / sb_bytes; // 32
-constexpr unsigned max_groups_per_batch = max_sbs_per_batch; // up to 32 (normal is 16)
+constexpr unsigned wire_tile_bytes = 16384u;
+constexpr unsigned sb_tiles = 16u;
+constexpr unsigned sb_bytes = sb_tiles * wire_tile_bytes;   // 262,144 bytes
+constexpr unsigned group_sbs = 2u;                          // encoder default: 2 SBs per shared table group
+constexpr unsigned max_sbs_per_batch = 32u;                 // 8 MiB / 256 KiB
+constexpr unsigned max_groups_per_batch = max_sbs_per_batch;
+
+static_assert(wire_tile_bytes == fg::max_tile, "v16 wire tile size must match implementation");
+static_assert(sb_tiles == fg::superblock_tiles && sb_bytes == fg::superblock_size,
+              "v16 wire superblock size must match implementation");
+static_assert(max_sbs_per_batch == fg::batch / sb_bytes, "v16 wire batch SB count must match");
 
 constexpr unsigned num_lit_models = 4u;
 constexpr unsigned model_ll = 4u;
@@ -29,8 +36,8 @@ constexpr unsigned alpha_ll = 40u;
 constexpr unsigned alpha_ml = 40u;
 constexpr unsigned alpha_dist = 176u; // 0..2 rep, 3..18 direct (1..16), 19..170 = 8 buckets/oct up to 8 MiB
 
-constexpr unsigned max_seqs_per_tile = fg::max_tile / 4u; // 4096
-constexpr unsigned max_seqs_per_sb = sb_bytes / 4u;       // 65536
+constexpr unsigned max_seqs_per_tile = wire_tile_bytes / 4u; // 4096
+constexpr unsigned max_seqs_per_sb = sb_bytes / 4u;          // 65536
 constexpr unsigned max_groups_per_stream = 4u;            // 1, 2, or 4 warps per stream
 constexpr unsigned sb_header_bytes = 16u;
 constexpr unsigned tile_dir_bytes = 8u;

@@ -426,7 +426,8 @@ __device__ void write_huff_table(byte *p, const HuffMeta &meta, const byte *lens
 enum V8ModelRow {
     raw_all, raw_even, raw_odd, raw_0, raw_1, raw_2, raw_3,
     delta2_even, delta2_odd, delta4_0, delta4_1, delta4_2, delta4_3,
-    xor4_0, xor4_1, xor4_2, xor4_3, delta1_all, v8_model_rows
+    xor4_0, xor4_1, xor4_2, xor4_3, delta1_all,
+    rgb_0, rgb_1, rgb_2, v8_model_rows
 };
 
 struct V8WarpEstimate {
@@ -667,6 +668,7 @@ void sppe_prep(const byte *input, unsigned size, unsigned num_tiles,
         sh.v8s.d4[k][t] = 0u;
         sh.v8s.x4[k][t] = 0u;
     }
+    work.hist[4][t] = 0u; work.hist[5][t] = 0u; work.hist[6][t] = 0u;
     sh.v8s.d2[0][t] = 0u; sh.v8s.d2[1][t] = 0u; sh.v8s.d1[t] = 0u;
     __syncthreads();
 
@@ -700,6 +702,15 @@ void sppe_prep(const byte *input, unsigned size, unsigned num_tiles,
         atomicAdd(&sh.v8s.d1[byte(c2 - c1)], 1u);
         atomicAdd(&sh.v8s.d1[byte(c3 - c2)], 1u);
     }
+    const unsigned full_rgb = (sb_raw / 3u) * 3u;
+    const unsigned rgb_step = (sb_raw >= 65536u) ? 48u : (sb_raw >= 16384u) ? 12u : 3u;
+    for (unsigned pos = 3u + t * rgb_step; pos + 3u <= full_rgb; pos += 256u * rgb_step) {
+        const unsigned pR = src[pos - 3u], pG = src[pos - 2u], pB = src[pos - 1u];
+        const unsigned cR = src[pos],      cG = src[pos + 1u], cB = src[pos + 2u];
+        atomicAdd(&work.hist[4][byte((cR - cG) - (pR - pG))], 1u);
+        atomicAdd(&work.hist[5][byte(cG - pG)], 1u);
+        atomicAdd(&work.hist[6][byte((cB - cG) - (pB - pG))], 1u);
+    }
     __syncthreads();
 
 #ifdef FG_PARALLEL_DIRECT_RANS
@@ -708,8 +719,10 @@ void sppe_prep(const byte *input, unsigned size, unsigned num_tiles,
     const float lane_ovh = float(1u + L * 6u);
 #endif
     const unsigned sample_tuples = (sb_raw >= 8u) ? ((sb_raw - 8u) / stride_step + 1u) : 1u;
+    const unsigned rgb_tuples = (full_rgb >= 6u) ? ((full_rgb - 6u) / rgb_step + 1u) : 1u;
     const float scale_1 = float(sb_raw) / float(max(1u, sample_tuples * 4u));
     const float scale_2 = float(sb_raw / 2u) / float(max(1u, sample_tuples * 2u));
+    const float scale_3 = float(sb_raw / 3u) / float(max(1u, rgb_tuples));
     const float scale_4 = float(sb_raw / 4u) / float(max(1u, sample_tuples));
 
     const unsigned r0 = work.hist[0][t], r1 = work.hist[1][t];
@@ -726,11 +739,15 @@ void sppe_prep(const byte *input, unsigned size, unsigned num_tiles,
     write_v8_warp_estimate(legacy.d2[0][t], sample_tuples * 2u, legacy.partials[delta2_even]);
     write_v8_warp_estimate(legacy.d2[1][t], sample_tuples * 2u, legacy.partials[delta2_odd]);
     write_v8_warp_estimate(legacy.d1[t], sample_tuples * 4u, legacy.partials[delta1_all]);
+    write_v8_warp_estimate(work.hist[4][t], rgb_tuples, legacy.partials[rgb_0]);
+    write_v8_warp_estimate(work.hist[5][t], rgb_tuples, legacy.partials[rgb_1]);
+    write_v8_warp_estimate(work.hist[6][t], rgb_tuples, legacy.partials[rgb_2]);
     __syncthreads();
     if (t < v8_model_rows) {
         float scale = scale_4;
         if (t == raw_all || t == delta1_all) scale = scale_1;
-        if (t == raw_even || t == raw_odd || t == delta2_even || t == delta2_odd) scale = scale_2;
+        else if (t == raw_even || t == raw_odd || t == delta2_even || t == delta2_odd) scale = scale_2;
+        else if (t >= rgb_0) scale = scale_3;
         legacy.estimates[t] = finish_v8_estimate(legacy.partials[t], v8_sampled, scale);
     }
     __syncthreads();
@@ -745,11 +762,17 @@ void sppe_prep(const byte *input, unsigned size, unsigned num_tiles,
             e[delta2_even] + e[delta2_odd] + lane_ovh,
             e[delta4_0] + e[delta4_1] + e[delta4_2] + e[delta4_3] + lane_ovh,
             e[xor4_0] + e[xor4_1] + e[xor4_2] + e[xor4_3] + lane_ovh,
-            e[delta1_all] + lane_ovh
+            e[delta1_all] + lane_ovh,
+            e[rgb_0] + e[rgb_1] + e[rgb_2] + lane_ovh
         };
         unsigned best_t = 0u;
         float best_est = est0;
-        for (unsigned k = 1u; k < 7u; ++k) {
+#ifdef FG_PARALLEL_DIRECT_RANS
+        const unsigned max_tr = (full_rgb >= 6u) ? 8u : 7u;
+#else
+        const unsigned max_tr = 7u;
+#endif
+        for (unsigned k = 1u; k < max_tr; ++k) {
             if (ests[k] + 8.0f < best_est) {
                 best_est = ests[k];
                 best_t = k;
@@ -757,7 +780,9 @@ void sppe_prep(const byte *input, unsigned size, unsigned num_tiles,
         }
         s_v8_est = best_est;
         s_v8_tr = best_t;
-        s_v8_models = (best_t == 0u || best_t == 6u) ? 1u : (best_t == 1u || best_t == 3u) ? 2u : 4u;
+        s_v8_models = (best_t == 0u || best_t == 6u) ? 1u
+                    : (best_t == 1u || best_t == 3u) ? 2u
+                    : (best_t == 7u) ? 3u : 4u;
 
         // Baseline P=1 raw Huffman-11 estimate (accounts for 129B Huff11 table vs ~350B v8 table).
         const float o0_huff_est = est0_body + float(sb_raw) * (0.025f / 8.0f) - 140.0f;
@@ -1512,6 +1537,20 @@ void sppe_prep(const byte *input, unsigned size, unsigned num_tiles,
                 }
             }
         }
+    } else if (models == 3u) {
+        const unsigned full_rgb_ex = (sb_raw / 3u) * 3u;
+        auto rgb_c = [&](unsigned p) -> unsigned {
+            if (p >= full_rgb_ex) return src[p];
+            const unsigned r = p % 3u;
+            if (r == 0u) return (unsigned(src[p]) - unsigned(src[p + 1u])) & 255u;
+            if (r == 1u) return src[p];
+            return (unsigned(src[p]) - unsigned(src[p - 1u])) & 255u;
+        };
+        for (unsigned pos = t; pos < sb_raw; pos += 256u) {
+            const unsigned c = rgb_c(pos);
+            const unsigned p = (pos >= 3u) ? rgb_c(pos - 3u) : 0u;
+            atomicAdd(&sh.rep[pos % 3u][(c - p) & 255u], 1u);
+        }
     } else {
         unsigned *const hp01 = sh.rep[(warp >> 1) * 2u];
         unsigned *const hp23 = sh.rep[(warp >> 1) * 2u + 1u];
@@ -1557,6 +1596,10 @@ void sppe_prep(const byte *input, unsigned size, unsigned num_tiles,
         }
         work.hist[0][t] = s0;
         work.hist[1][t] = s1;
+    } else if (models == 3u) {
+        work.hist[0][t] = sh.rep[0][t];
+        work.hist[1][t] = sh.rep[1][t];
+        work.hist[2][t] = sh.rep[2][t];
     } else {
         unsigned s0 = 0u, s1 = 0u, s2 = 0u, s3 = 0u;
         for (unsigned p = 0u; p < 4u; ++p) {
@@ -1574,7 +1617,7 @@ void sppe_prep(const byte *input, unsigned size, unsigned num_tiles,
     }
     __syncthreads();
 
-    if (t == 0u) {
+    if (t == 0u && models != 3u) {
         for (unsigned pos = words << 2; pos < sb_raw; ++pos) {
             byte sym = src[pos];
             if (tr == 6u) { if (pos >= 1u) sym = byte(sym - src[pos - 1u]); }

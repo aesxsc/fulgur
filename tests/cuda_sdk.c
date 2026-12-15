@@ -72,9 +72,74 @@ static void check_stream(fg_cuda_decoder *decoder, fg_encoder *encoder, unsigned
         if (expected == FG_OK) {
             require(!decode.left && decode.written == bytes && !memcmp(input, decoded, bytes),
                     "Checked CUDA stream recovery failed");
-            require(backend == FG_BACKEND_CUDA || backend == FG_BACKEND_CPU, "Missing stream backend");
+            require(backend == FG_BACKEND_CUDA, "Expected GPU acceleration for CUDA stream");
         } else require(backend == FG_BACKEND_NONE, "Failed stream reported success");
     }
+}
+
+static void check_device_decompress(fg_cuda_decoder *decoder, void *d_archive, size_t arc_bytes,
+                                    void *d_output, size_t out_bytes, const unsigned char *expected,
+                                    unsigned char *host_scratch, cudaStream_t stream) {
+    fg_cuda_decode_result *d_res = NULL;
+    fg_cuda_decode_result *h_res = NULL;
+    check_cuda(cudaMalloc((void **)&d_res, sizeof(*d_res)));
+    check_cuda(cudaMallocHost((void **)&h_res, sizeof(*h_res)));
+
+    /* Synchronous NULL-stream device-to-device decode */
+    check_cuda(cudaMemset(d_output, 0x5a, out_bytes));
+    check_fulgur(fg_cuda_decompress(decoder, d_archive, arc_bytes, d_output, out_bytes, d_res, NULL));
+    check_cuda(cudaMemcpy(h_res, d_res, sizeof(*h_res), cudaMemcpyDeviceToHost));
+    require(h_res->status == FG_OK && h_res->written == out_bytes && h_res->reserved == 0,
+            "Sync device-to-device decode result mismatch");
+    check_cuda(cudaMemcpy(host_scratch, d_output, out_bytes, cudaMemcpyDeviceToHost));
+    require(memcmp(host_scratch, expected, out_bytes) == 0, "Sync device-to-device payload mismatch");
+
+    /* Asynchronous stream-ordered device-to-device decode */
+    check_cuda(cudaMemsetAsync(d_output, 0x3c, out_bytes, stream));
+    check_fulgur(fg_cuda_decompress(decoder, d_archive, arc_bytes, d_output, out_bytes, d_res, stream));
+    check_cuda(cudaMemcpyAsync(h_res, d_res, sizeof(*h_res), cudaMemcpyDeviceToHost, stream));
+    check_cuda(cudaMemcpyAsync(host_scratch, d_output, out_bytes, cudaMemcpyDeviceToHost, stream));
+    check_cuda(cudaStreamSynchronize(stream));
+    require(h_res->status == FG_OK && h_res->written == out_bytes && h_res->reserved == 0,
+            "Async device-to-device decode result mismatch");
+    require(memcmp(host_scratch, expected, out_bytes) == 0, "Async device-to-device payload mismatch");
+
+    /* Capacity too small -> FG_NO_SPACE (sync) */
+    if (out_bytes > 0) {
+        require(fg_cuda_decompress(decoder, d_archive, arc_bytes, d_output, out_bytes - 1, d_res, NULL)
+                    == FG_NO_SPACE, "Device decode accepted undersized capacity");
+        check_cuda(cudaMemcpy(h_res, d_res, sizeof(*h_res), cudaMemcpyDeviceToHost));
+        require(h_res->status == FG_NO_SPACE && h_res->written == 0,
+                "Undersized device decode result mismatch");
+    }
+
+    /* Corrupted archive -> FG_BAD_DATA and zero stale bytes leaked into d_output */
+    if (arc_bytes > 24 && out_bytes >= 64) {
+        unsigned char flip_byte = 0;
+        check_cuda(cudaMemcpy(&flip_byte, (unsigned char *)d_archive + 16, 1, cudaMemcpyDeviceToHost));
+        flip_byte ^= 1;
+        check_cuda(cudaMemcpy((unsigned char *)d_archive + 16, &flip_byte, 1, cudaMemcpyHostToDevice));
+        check_cuda(cudaMemsetAsync(d_output, 0x5a, out_bytes, stream));
+        check_fulgur(fg_cuda_decompress(decoder, d_archive, arc_bytes, d_output, out_bytes, d_res, stream));
+        check_cuda(cudaMemcpyAsync(h_res, d_res, sizeof(*h_res), cudaMemcpyDeviceToHost, stream));
+        check_cuda(cudaMemcpyAsync(host_scratch, d_output, out_bytes, cudaMemcpyDeviceToHost, stream));
+        check_cuda(cudaStreamSynchronize(stream));
+        require(h_res->status == FG_BAD_DATA && h_res->written == 0,
+                "Corrupt async device decode did not report FG_BAD_DATA");
+        for (size_t i = 0; i < out_bytes; ++i) {
+            require(host_scratch[i] == 0x5a, "Corrupt async device decode leaked bytes into d_output");
+        }
+        flip_byte ^= 1;
+        check_cuda(cudaMemcpy((unsigned char *)d_archive + 16, &flip_byte, 1, cudaMemcpyHostToDevice));
+        /* Verify decoder recovers cleanly on subsequent valid decode */
+        check_fulgur(fg_cuda_decompress(decoder, d_archive, arc_bytes, d_output, out_bytes, d_res, NULL));
+        check_cuda(cudaMemcpy(h_res, d_res, sizeof(*h_res), cudaMemcpyDeviceToHost));
+        require(h_res->status == FG_OK && h_res->written == out_bytes,
+                "Device decoder failed to recover after corrupt archive");
+    }
+
+    check_cuda(cudaFreeHost(h_res));
+    check_cuda(cudaFree(d_res));
 }
 
 int main(void) {
@@ -96,10 +161,11 @@ int main(void) {
 
     const size_t bytes = (16u << 20) + 524289u;
     const size_t capacity = fg_compress_bound(bytes);
-    void *device_input = NULL, *device_archive = NULL, *device_length = NULL;
+    void *device_input = NULL, *device_archive = NULL, *device_output = NULL, *device_length = NULL;
     void *pinned_input = NULL, *pinned_length = NULL;
     check_cuda(cudaMalloc(&device_input, bytes));
     check_cuda(cudaMalloc(&device_archive, capacity));
+    check_cuda(cudaMalloc(&device_output, bytes));
     check_cuda(cudaMalloc(&device_length, sizeof(size_t)));
     check_cuda(cudaMallocHost(&pinned_input, bytes));
     check_cuda(cudaMallocHost(&pinned_length, sizeof(size_t)));
@@ -129,6 +195,16 @@ int main(void) {
         size_t written = 1;
         check_fulgur(fg_decompress(archive, *archive_length, NULL, 0, &written));
         require(written == 0, "Empty CUDA archive produced bytes");
+        {
+            fg_cuda_decode_result *d_empty_res = NULL, h_empty_res;
+            check_cuda(cudaMalloc((void **)&d_empty_res, sizeof(*d_empty_res)));
+            check_fulgur(fg_cuda_decompress(decoder, device_archive, *archive_length, NULL, 0,
+                                            d_empty_res, NULL));
+            check_cuda(cudaMemcpy(&h_empty_res, d_empty_res, sizeof(h_empty_res), cudaMemcpyDeviceToHost));
+            require(h_empty_res.status == FG_OK && h_empty_res.written == 0,
+                    "Empty device-to-device decode failed");
+            check_cuda(cudaFree(d_empty_res));
+        }
 
         require(fg_cuda_compress(encoder, device_input, bytes, device_archive, capacity - 1,
                                  device_length, stream) == FG_NO_SPACE,
@@ -147,8 +223,10 @@ int main(void) {
         memset(decoded, 0xa5, bytes);
         check_fulgur(fg_cuda_decompress_host(decoder, archive, *archive_length, decoded, bytes,
                                              &written, &backend));
-        require(backend != FG_BACKEND_NONE && written == bytes && !memcmp(input, decoded, bytes),
+        require(backend == FG_BACKEND_CUDA && written == bytes && !memcmp(input, decoded, bytes),
                 "Host restoration differs from input");
+        check_device_decompress(decoder, device_archive, *archive_length, device_output, bytes,
+                                input, decoded, stream);
         fg_cuda_encoder_destroy(encoder);
     }
     fg_encoder *balanced = NULL;
@@ -190,12 +268,17 @@ int main(void) {
     require(backend == FG_BACKEND_CUDA && count == single && !memcmp(input, decoded, single),
             "Single-batch recovery failed");
     check_stream(decoder, balanced, input, bytes, decoded, archive, capacity);
+    fg_encoder *high_enc = NULL;
+    check_fulgur(fg_encoder_create_with_backend(&high_enc, FG_HIGH, FG_BACKEND_CUDA, -1));
+    check_stream(decoder, high_enc, input, bytes, decoded, archive, capacity);
+    fg_encoder_destroy(high_enc);
     fg_encoder_destroy(balanced);
     fg_cuda_decoder_destroy(decoder);
     check_cuda(cudaStreamDestroy(stream));
     check_cuda(cudaFreeHost(pinned_length));
     check_cuda(cudaFreeHost(pinned_input));
     check_cuda(cudaFree(device_length));
+    check_cuda(cudaFree(device_output));
     check_cuda(cudaFree(device_archive));
     check_cuda(cudaFree(device_input));
     free(archive);

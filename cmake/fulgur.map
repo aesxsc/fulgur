@@ -8,6 +8,7 @@
         fg_decompress;
         fg_decompress_stream;
         fg_decompress_stream_pipelined;
+        fg_inspect;
         fg_encoder_backend;
         fg_encoder_create;
         fg_encoder_create_with_backend;

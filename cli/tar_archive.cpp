@@ -17,6 +17,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <exception>
 #include <memory>
 #include <mutex>
@@ -25,6 +26,7 @@
 #include <new>
 #include <string_view>
 #include <thread>
+#include <tuple>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -315,6 +317,208 @@ bool portable_component(std::string_view name) {
     return true;
 }
 
+bool match_glob_exact(std::string_view pat, std::string_view str) {
+    const size_t m = pat.size(), n = str.size();
+    std::vector<unsigned char> prev(n + 1, 0), curr(n + 1, 0);
+    prev[0] = 1;
+    size_t i = 0;
+    while (i < m) {
+        std::fill(curr.begin(), curr.end(), 0);
+        if (pat[i] == '*' && i + 1 < m && pat[i + 1] == '*') {
+            // '**' matches zero or more of any character (including '/').
+            // Collapse consecutive '*' and optional trailing '/' if preceded by start or '/'.
+            const bool can_skip_slash = (i == 0 || pat[i - 1] == '/');
+            while (i < m && pat[i] == '*') ++i;
+            bool run = false;
+            for (size_t j = 0; j <= n; ++j) {
+                if (prev[j]) run = true;
+                if (run) curr[j] = 1;
+            }
+            if (can_skip_slash && i < m && pat[i] == '/') {
+                // Allow '**/x' to match 'x' directly at the current position.
+                for (size_t j = 0; j <= n; ++j) {
+                    if (prev[j]) curr[j] = 1;
+                    if (j > 0 && str[j - 1] == '/' && curr[j - 1]) curr[j] = 1;
+                }
+                // Match '/' explicitly too by letting next step consume '/'?
+                // Instead, consume '/' right here: curr[j] is true if prev[k] for some k<=j
+                // where either k == j (zero dirs skipped) or str[j-1] == '/'.
+                std::fill(curr.begin(), curr.end(), 0);
+                bool seen = false;
+                for (size_t j = 0; j <= n; ++j) {
+                    if (prev[j]) {
+                        curr[j] = 1;
+                        seen = true;
+                    } else if (seen && j > 0 && str[j - 1] == '/') {
+                        curr[j] = 1;
+                    }
+                }
+                ++i;
+            }
+        } else if (pat[i] == '*') {
+            // '*' matches zero or more non-'/' characters.
+            bool run = false;
+            for (size_t j = 0; j <= n; ++j) {
+                if (j > 0 && str[j - 1] == '/') run = false;
+                if (prev[j]) run = true;
+                if (run) curr[j] = 1;
+            }
+            ++i;
+        } else if (pat[i] == '?') {
+            for (size_t j = 1; j <= n; ++j) {
+                if (prev[j - 1] && str[j - 1] != '/') curr[j] = 1;
+            }
+            ++i;
+        } else {
+            const char c = pat[i];
+            for (size_t j = 1; j <= n; ++j) {
+                if (prev[j - 1] && str[j - 1] == c) curr[j] = 1;
+            }
+            ++i;
+        }
+        prev.swap(curr);
+    }
+    return prev[n] != 0;
+}
+
+bool match_any(const std::vector<std::string> &patterns, std::string_view path) {
+    for (const auto &pat : patterns) {
+        if (glob_match(pat, path)) return true;
+    }
+    return false;
+}
+
+bool is_excluded(const Options &opt, std::string_view path) {
+    if (opt.excludes.empty()) return false;
+    if (match_any(opt.excludes, path)) return true;
+    // Also exclude descendants of any excluded directory (e.g. --exclude build excludes build/a.o).
+    size_t pos = 0;
+    while ((pos = path.find('/', pos)) != std::string_view::npos) {
+        if (match_any(opt.excludes, path.substr(0, pos))) return true;
+        ++pos;
+    }
+    return false;
+}
+
+bool is_included(const Options &opt, std::string_view path) {
+    return opt.includes.empty() || match_any(opt.includes, path);
+}
+
+bool safe_symlink_target(const fs::path &relative_link, std::string_view target, size_t min_depth = 0) {
+    if (target.empty() || target.size() > 4096) return false;
+    if (target.front() == '/' || target.front() == '\\') return false;
+    if (target.size() >= 2 &&
+        ((target[0] >= 'A' && target[0] <= 'Z') || (target[0] >= 'a' && target[0] <= 'z')) &&
+        target[1] == ':')
+        return false;
+    for (const unsigned char c : target) {
+        if (c < 32 || c == 127 || c == '\\') return false;
+    }
+    // Depth of the directory containing the symlink inside the archive root.
+    size_t depth = 0;
+    const auto parent = relative_link.parent_path();
+    for (const auto &part : parent) {
+        if (!part.empty() && part != ".") ++depth;
+    }
+    if (depth < min_depth) return false;
+    std::string_view rest = target;
+    while (!rest.empty()) {
+        const size_t slash = rest.find('/');
+        const auto part = rest.substr(0, slash);
+        if (part.empty()) return false;
+        if (part == ".") {
+            // stay at current depth
+        } else if (part == "..") {
+            if (depth <= min_depth) return false; // Escapes allowed root!
+            --depth;
+        } else {
+            if (!portable_component(part)) return false;
+            ++depth;
+        }
+        if (slash == rest.npos) break;
+        rest.remove_prefix(slash + 1);
+        if (rest.empty()) break; // Trailing slash on symlink to directory is fine.
+    }
+    return true;
+}
+
+bool strip_path(const fs::path &relative, unsigned strip, fs::path &out) {
+    if (strip == 0) {
+        out = relative;
+        return true;
+    }
+    out.clear();
+    unsigned skipped = 0;
+    for (const auto &part : relative) {
+        if (skipped < strip) {
+            ++skipped;
+        } else {
+            out /= part;
+        }
+    }
+    return !out.empty();
+}
+
+std::string format_mode(unsigned type, unsigned perm) {
+    std::string s(10, '-');
+    if (type == AE_IFDIR) s[0] = 'd';
+    else if (type == AE_IFLNK) s[0] = 'l';
+    static constexpr unsigned bits[9] = {0400, 0200, 0100, 0040, 0020, 0010, 0004, 0002, 0001};
+    static constexpr char ch[9] = {'r', 'w', 'x', 'r', 'w', 'x', 'r', 'w', 'x'};
+    for (int i = 0; i < 9; ++i) {
+        if (perm & bits[i]) s[i + 1] = ch[i];
+    }
+    return s;
+}
+
+std::string format_utc_time(int64_t seconds) {
+    const time_t t = static_cast<time_t>(seconds);
+    std::tm tm{};
+#ifdef _WIN32
+    if (gmtime_s(&tm, &t) != 0) return "1970-01-01 00:00:00";
+#else
+    if (!gmtime_r(&t, &tm)) return "1970-01-01 00:00:00";
+#endif
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d %02d:%02d:%02d",
+                  tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+                  tm.tm_hour, tm.tm_min, tm.tm_sec);
+    return buf;
+}
+
+#ifndef _WIN32
+using DirKey = std::pair<dev_t, ino_t>;
+bool dir_key(const fs::path &path, DirKey &out) {
+    struct stat st{};
+    if (::stat(path.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) return false;
+    out = {st.st_dev, st.st_ino};
+    return true;
+}
+#else
+struct DirKey {
+    uint64_t vol = 0, idx_hi = 0, idx_lo = 0;
+    bool operator<(const DirKey &o) const {
+        return std::tie(vol, idx_hi, idx_lo) < std::tie(o.vol, o.idx_hi, o.idx_lo);
+    }
+    bool operator==(const DirKey &o) const {
+        return vol == o.vol && idx_hi == o.idx_hi && idx_lo == o.idx_lo;
+    }
+};
+bool dir_key(const fs::path &path, DirKey &out) {
+    HANDLE h = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    BY_HANDLE_FILE_INFORMATION info{};
+    const bool ok = GetFileInformationByHandle(h, &info) != 0 &&
+                    (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    CloseHandle(h);
+    if (!ok) return false;
+    out = {info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow};
+    return true;
+}
+#endif
+
 fs::path pathname(std::string_view name, bool directory) {
     if (directory && !name.empty() && name.back() == '/') name.remove_suffix(1);
     if (name.empty() || name.size() > 4096 || name.back() == '/')
@@ -358,14 +562,16 @@ public:
 #endif
     }
 
-    uint64_t metadata(const fs::path &path, bool directory, archive_entry *entry) {
+    uint64_t metadata(const fs::path &path, bool directory, bool dereference, archive_entry *entry) {
 #ifdef _WIN32
-        // Inspect the opened object so a replaced final component cannot be followed.
+        // Inspect the opened object so a replaced final component cannot be followed unless dereference is enabled.
+        const DWORD flags = FILE_FLAG_BACKUP_SEMANTICS | (dereference ? 0u : FILE_FLAG_OPEN_REPARSE_POINT);
         file = CreateFileW(path.c_str(), directory ? FILE_READ_ATTRIBUTES : GENERIC_READ,
                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                           OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+                           OPEN_EXISTING, flags, nullptr);
         if (file == INVALID_HANDLE_VALUE || GetFileType(file) != FILE_TYPE_DISK ||
-            initial.query(file) || (initial.basic.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+            initial.query(file) ||
+            (!dereference && (initial.basic.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) ||
             directory == initial.regular())
             throw std::runtime_error("cannot open ordinary archive source");
         const int64_t modified = initial.basic.LastWriteTime.QuadPart;
@@ -376,7 +582,8 @@ public:
         const unsigned mode = initial.basic.FileAttributes & FILE_ATTRIBUTE_READONLY ? 0555 : 0777;
         archive_entry_set_perm(entry, mode);
 #else
-        file = ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+        const int flags = O_RDONLY | O_NONBLOCK | O_CLOEXEC | (dereference ? 0 : O_NOFOLLOW);
+        file = ::open(path.c_str(), flags);
         if (file < 0 || initial.query(file) || initial.basic.st_size < 0 ||
             (directory ? !S_ISDIR(initial.basic.st_mode) : !initial.regular()))
             throw std::runtime_error("cannot open ordinary archive source");
@@ -407,20 +614,50 @@ public:
     }
 };
 
-bool archive_path(archive *tar, const fs::path &source, const fs::path &relative,
-                  std::array<char, block_size> &buffer) {
-    const auto status = fs::symlink_status(source);
-    const bool directory = fs::is_directory(status);
+void emit_symlink_entry(archive *tar, const fs::path &source, const fs::path &relative,
+                        Stats &stats) {
     const auto name = archive_name(relative);
-    if (!ordinary(source, status))
-        throw std::runtime_error("archive member is a symbolic link or special file: " + name);
+    pathname(name, false);
+    std::error_code ec;
+    const auto target_path = fs::read_symlink(source, ec);
+    if (ec) throw std::runtime_error("cannot read symbolic link: " + name);
+    const auto target = archive_name(target_path);
+    const size_t min_depth = relative.has_parent_path() ? 1u : 0u;
+    if (!safe_symlink_target(relative, target, min_depth))
+        throw std::runtime_error("unsafe symbolic link target (must stay within archive root): " + name + " -> " + target);
+    const std::unique_ptr<archive_entry, decltype(&archive_entry_free)> item(archive_entry_new(), archive_entry_free);
+    if (!item) throw std::bad_alloc();
+    archive_entry_set_pathname_utf8(item.get(), name.c_str());
+    archive_entry_set_filetype(item.get(), AE_IFLNK);
+    archive_entry_set_symlink_utf8(item.get(), target.c_str());
+    archive_entry_set_size(item.get(), 0);
+    archive_entry_set_perm(item.get(), 0777);
+#ifndef _WIN32
+    struct stat st{};
+    if (::lstat(source.c_str(), &st) == 0) {
+#if defined(__APPLE__)
+        archive_entry_set_mtime(item.get(), st.st_mtimespec.tv_sec, st.st_mtimespec.tv_nsec);
+#else
+        archive_entry_set_mtime(item.get(), st.st_mtim.tv_sec, st.st_mtim.tv_nsec);
+#endif
+    }
+#endif
+    require(tar, archive_write_header(tar, item.get()));
+    require(tar, archive_write_finish_entry(tar));
+    ++stats.members;
+}
+
+void emit_ordinary_entry(archive *tar, const fs::path &source, const fs::path &relative,
+                         bool directory, bool dereference,
+                         std::array<char, block_size> &buffer, Stats &stats) {
+    const auto name = archive_name(relative);
     pathname(name, directory);
     const std::unique_ptr<archive_entry, decltype(&archive_entry_free)> item(archive_entry_new(), archive_entry_free);
     if (!item) throw std::bad_alloc();
     archive_entry_set_pathname_utf8(item.get(), name.c_str());
     archive_entry_set_filetype(item.get(), directory ? AE_IFDIR : AE_IFREG);
     ArchiveSource input;
-    const uint64_t size = input.metadata(source, directory, item.get());
+    const uint64_t size = input.metadata(source, directory, dereference, item.get());
     if (size > uint64_t(INT64_MAX)) throw std::runtime_error("source file too large for tar");
     archive_entry_set_size(item.get(), static_cast<la_int64_t>(size));
     require(tar, archive_write_header(tar, item.get()));
@@ -436,12 +673,84 @@ bool archive_path(archive *tar, const fs::path &source, const fs::path &relative
         }
         if (input.read(buffer.data(), 1, name) || !input.unchanged(name))
             throw std::runtime_error("archive source changed during compression: " + name);
+        stats.total_bytes += size;
     }
     require(tar, archive_write_finish_entry(tar));
-    return directory;
+    ++stats.members;
 }
 
-void encode_tar(TarInput &pipe, const std::vector<fs::path> &inputs) {
+void archive_tree(archive *tar, const fs::path &source, const fs::path &relative,
+                  const Options &opt, std::array<char, block_size> &buffer,
+                  std::vector<DirKey> &ancestors, Stats &stats) {
+    const auto name = archive_name(relative);
+    if (is_excluded(opt, name)) {
+        ++stats.skipped;
+        return;
+    }
+    const auto lstatus = fs::symlink_status(source);
+    const bool is_link = fs::is_symlink(lstatus);
+    if (is_link) {
+        if (opt.symlinks) {
+            if (!is_included(opt, name)) {
+                ++stats.skipped;
+                return;
+            }
+            emit_symlink_entry(tar, source, relative, stats);
+            return;
+        }
+        if (!opt.dereference) {
+            throw std::runtime_error("archive member is a symbolic link or special file: " + name);
+        }
+    }
+    const auto status = opt.dereference ? fs::status(source) : lstatus;
+    const bool directory = fs::is_directory(status);
+    const bool regular = fs::is_regular_file(status);
+    if (!directory && !regular)
+        throw std::runtime_error("archive member is a symbolic link or special file: " + name);
+    if (!opt.dereference && !ordinary(source, lstatus))
+        throw std::runtime_error("archive member is a symbolic link or special file: " + name);
+
+    if (!directory) {
+        if (!is_included(opt, name)) {
+            ++stats.skipped;
+            return;
+        }
+        emit_ordinary_entry(tar, source, relative, false, opt.dereference, buffer, stats);
+        return;
+    }
+
+    // Directory: check cycle when dereferencing.
+    DirKey key{};
+    bool pushed_key = false;
+    if (opt.dereference) {
+        if (!dir_key(source, key))
+            throw std::runtime_error("cannot inspect archive directory: " + name);
+        if (std::find(ancestors.begin(), ancestors.end(), key) != ancestors.end())
+            throw std::runtime_error("symbolic link cycle detected: " + name);
+        ancestors.push_back(key);
+        pushed_key = true;
+    }
+    struct PopGuard {
+        std::vector<DirKey> &a;
+        bool active;
+        ~PopGuard() { if (active) a.pop_back(); }
+    } pop_guard{ancestors, pushed_key};
+
+    if (opt.includes.empty() || is_included(opt, name)) {
+        emit_ordinary_entry(tar, source, relative, true, opt.dereference, buffer, stats);
+    }
+
+    std::vector<fs::directory_entry> entries;
+    for (const auto &entry : fs::directory_iterator(source)) entries.push_back(entry);
+    std::sort(entries.begin(), entries.end(), [](const fs::directory_entry &a, const fs::directory_entry &b) {
+        return a.path().filename() < b.path().filename();
+    });
+    for (const auto &child : entries) {
+        archive_tree(tar, child.path(), relative / child.path().filename(), opt, buffer, ancestors, stats);
+    }
+}
+
+void encode_tar(TarInput &pipe, const std::vector<fs::path> &inputs, const Options &opt, Stats &stats) {
 #ifdef __linux__
     const ArchiveLocale locale;
 #endif
@@ -452,15 +761,13 @@ void encode_tar(TarInput &pipe, const std::vector<fs::path> &inputs) {
     require(tar.get(), archive_write_open(tar.get(), &pipe, nullptr, tar_write, nullptr));
     std::array<char, block_size> buffer;
     std::set<fs::path> names;
+    std::vector<DirKey> ancestors;
     for (const auto &input : inputs) {
         const fs::path source = fs::absolute(input).lexically_normal();
         const fs::path filename = source.filename().empty() ? source.parent_path().filename() : source.filename();
         if (!names.insert(filename).second)
             throw std::runtime_error("archive inputs must have distinct base names");
-        if (archive_path(tar.get(), source, filename, buffer)) {
-            for (const auto &child : fs::recursive_directory_iterator(source))
-                archive_path(tar.get(), child.path(), filename / child.path().lexically_relative(source), buffer);
-        }
+        archive_tree(tar.get(), source, filename, opt, buffer, ancestors, stats);
     }
     require(tar.get(), archive_write_close(tar.get()));
 }
@@ -573,7 +880,7 @@ public:
 };
 
 void decode_tar(Pipe &pipe, Action action, const fs::path &staging,
-                fg_write_fn list_writer, void *list_output) {
+                fg_write_fn list_writer, void *list_output, const Options &opt, Stats &stats) {
 #ifdef __linux__
     const ArchiveLocale locale;
 #endif
@@ -582,11 +889,13 @@ void decode_tar(Pipe &pipe, Action action, const fs::path &staging,
     if (!tar) throw std::bad_alloc();
     require(tar.get(), archive_read_support_format_tar(tar.get()));
     require(tar.get(), archive_read_open(tar.get(), &source, nullptr, tar_read, nullptr));
+    const bool write_disk = (action == Action::extract && !opt.to_stdout);
     const std::unique_ptr<archive, decltype(&archive_write_free)> disk(
-        action == Action::extract ? archive_write_disk_new() : nullptr, archive_write_free);
-    if (action == Action::extract && !disk) throw std::bad_alloc();
+        write_disk ? archive_write_disk_new() : nullptr, archive_write_free);
+    if (write_disk && !disk) throw std::bad_alloc();
     constexpr int directory_options = ARCHIVE_EXTRACT_TIME | ARCHIVE_EXTRACT_PERM |
                                       ARCHIVE_EXTRACT_SECURE_NODOTDOT | ARCHIVE_EXTRACT_SECURE_SYMLINKS;
+    bool json_first = true;
     for (;;) {
         archive_entry *entry = nullptr;
         const int next = archive_read_next_header(tar.get(), &entry);
@@ -594,25 +903,86 @@ void decode_tar(Pipe &pipe, Action action, const fs::path &staging,
         require(tar.get(), next);
         const auto type = archive_entry_filetype(entry);
         const bool directory = type == AE_IFDIR;
+        const bool symlink = type == AE_IFLNK;
         const auto size = archive_entry_size(entry);
-        if ((!directory && type != AE_IFREG) || archive_entry_symlink(entry) ||
+        const bool allow_symlink = symlink && (action != Action::extract || opt.symlinks);
+        if ((!directory && type != AE_IFREG && !allow_symlink) ||
+            (!symlink && archive_entry_symlink(entry)) ||
             archive_entry_hardlink(entry) || archive_entry_sparse_count(entry) ||
-            size < 0 || (directory && size != 0))
+            size < 0 || ((directory || symlink) && size != 0))
             throw std::runtime_error("unsupported tar member type");
         const char *name = archive_entry_pathname_utf8(entry);
         if (!name) throw std::runtime_error("invalid UTF-8 tar pathname");
-        const auto relative = pathname(name, directory);
-        const auto member = archive_name(relative);
+        const auto raw_relative = pathname(name, directory);
+        const auto raw_member = archive_name(raw_relative);
+
+        std::string link_target;
+        if (symlink) {
+            const char *lt = archive_entry_symlink_utf8(entry);
+            if (!lt) lt = archive_entry_symlink(entry);
+            if (!lt || !safe_symlink_target(raw_relative, lt))
+                throw std::runtime_error("unsafe symbolic link target in archive: " + raw_member);
+            link_target = lt;
+        }
+
+        // Apply --strip-components and --include / --exclude filters.
+        fs::path relative;
+        bool selected = true;
+        if (action != Action::test) {
+            if (is_excluded(opt, raw_member) ||
+                (!opt.includes.empty() && !directory && !is_included(opt, raw_member)) ||
+                (!opt.includes.empty() && directory && !is_included(opt, raw_member))) {
+                selected = false;
+            }
+            if (selected && !strip_path(raw_relative, opt.strip_components, relative)) {
+                selected = false;
+            }
+            if (selected && symlink && !safe_symlink_target(relative, link_target)) {
+                throw std::runtime_error("unsafe symbolic link target after --strip-components: " + raw_member);
+            }
+        } else {
+            relative = raw_relative;
+        }
+
+        const auto member = selected ? archive_name(relative) : raw_member;
         RestoredFile output(member);
-        if (action == Action::list) {
-            char field[32];
-            std::snprintf(field, sizeof field, "%12lld ", static_cast<long long>(size));
-            auto line = field + member;
-            line += directory ? "/\n" : "\n";
+        if (selected && action == Action::list) {
+            std::string line;
+            if (opt.json) {
+                if (!json_first) line += ",\n";
+                json_first = false;
+                const char *tstr = directory ? "dir" : (symlink ? "symlink" : "file");
+                char mode_buf[16];
+                std::snprintf(mode_buf, sizeof(mode_buf), "%04o",
+                              unsigned(archive_entry_perm(entry) & 0777));
+                line += "    {\"path\":\"" + json_escape(member) + "\",\"type\":\"" + tstr +
+                        "\",\"size\":" + std::to_string(static_cast<long long>(size)) +
+                        ",\"mode\":\"" + mode_buf + "\",\"mtime\":" +
+                        std::to_string(static_cast<long long>(archive_entry_mtime(entry)));
+                if (symlink) line += ",\"target\":\"" + json_escape(link_target) + "\"";
+                line += "}";
+            } else if (opt.verbose_list) {
+                char buf[64];
+                const auto mstr = format_mode(unsigned(type), unsigned(archive_entry_perm(entry) & 0777));
+                const auto tstr = format_utc_time(static_cast<int64_t>(archive_entry_mtime(entry)));
+                std::snprintf(buf, sizeof(buf), "%s %12lld %s ", mstr.c_str(),
+                              static_cast<long long>(size), tstr.c_str());
+                line = std::string(buf) + member;
+                if (directory) line += "/";
+                else if (symlink) line += " -> " + link_target;
+                line += "\n";
+            } else {
+                char field[32];
+                std::snprintf(field, sizeof field, "%12lld ", static_cast<long long>(size));
+                line = field + member;
+                if (directory) line += "/";
+                else if (symlink) line += " -> " + link_target;
+                line += "\n";
+            }
             if (list_writer(list_output, line.data(), line.size()) != FG_OK)
                 throw ArchiveWriteError("cannot write archive listing");
         }
-        if (disk) {
+        if (selected && disk) {
             const auto target = staging / relative;
             std::error_code error;
             const auto existing = fs::symlink_status(target, error);
@@ -621,8 +991,29 @@ void decode_tar(Pipe &pipe, Action action, const fs::path &staging,
             const bool existing_directory = directory && fs::is_directory(existing) && ordinary(target, existing);
             if (fs::exists(existing) && !existing_directory)
                 throw std::runtime_error("archive member conflicts with a previous path: " + member);
-            if (!directory) output.open(target);
-            else {
+            if (symlink) {
+                const auto parent = target.parent_path();
+                auto existing_p = parent;
+                while (existing_p != existing_p.root_path() &&
+                       fs::symlink_status(existing_p, error).type() == fs::file_type::not_found)
+                    existing_p = existing_p.parent_path();
+                const bool safe_parent = !error && safe_ancestors(existing_p, error);
+                if (safe_parent && existing_p != parent) fs::create_directories(parent, error);
+                if (!safe_parent || error)
+                    throw ArchiveWriteError("cannot prepare parent of symbolic link " + member +
+                                            (error ? ": " + error.message() : ""));
+#ifdef _WIN32
+                fs::create_symlink(fs::u8path(link_target), target, error);
+                if (error)
+                    throw ArchiveWriteError("cannot create symbolic link " + member + ": " + error.message());
+#else
+                if (::symlink(link_target.c_str(), target.c_str()) != 0)
+                    throw ArchiveWriteError("cannot create symbolic link " + member + ": " +
+                                            std::error_code(errno, std::generic_category()).message());
+#endif
+            } else if (!directory) {
+                output.open(target);
+            } else {
                 // Earlier members may have created this directory implicitly.
                 // The disk writer skips metadata on existing paths with NO_OVERWRITE.
                 const int options = directory_options | (existing_directory ? ARCHIVE_EXTRACT_NO_AUTODIR
@@ -648,13 +1039,25 @@ void decode_tar(Pipe &pipe, Action action, const fs::path &staging,
             require(tar.get(), status);
             if (offset != consumed || offset > size || length > uintmax_t(size - offset))
                 throw std::runtime_error("tar member data exceeds its size");
-            if (disk && !directory) output.write(chunk, length);
+            if (selected && !directory && !symlink) {
+                if (disk) output.write(chunk, length);
+                else if (action == Action::extract && opt.to_stdout) {
+                    if (list_writer(list_output, chunk, length) != FG_OK)
+                        throw ArchiveWriteError("cannot write extracted member to stdout");
+                }
+            }
             consumed += static_cast<la_int64_t>(length);
         }
         if (consumed != size) throw std::runtime_error("incomplete tar member");
-        if (disk) {
+        if (selected && disk && !symlink) {
             if (directory) require_disk(disk.get(), archive_write_finish_entry(disk.get()));
             else output.finish(entry);
+        }
+        if (selected) {
+            ++stats.members;
+            stats.total_bytes += static_cast<uint64_t>(size);
+        } else {
+            ++stats.skipped;
         }
     }
     // libarchive accepts absent end markers and may read past them into this buffer.
@@ -685,6 +1088,43 @@ void decode_tar(Pipe &pipe, Action action, const fs::path &staging,
 
 bool has_magic(const unsigned char *header, size_t size) {
     return size == magic_size && std::memcmp(header, signature, magic_size) == 0;
+}
+
+bool glob_match(std::string_view pattern, std::string_view path) {
+    if (match_glob_exact(pattern, path)) return true;
+    // If pattern contains no '/', also match against basename (like tar --exclude='*.o').
+    if (pattern.find('/') == std::string_view::npos) {
+        const size_t slash = path.rfind('/');
+        if (slash != std::string_view::npos) {
+            return match_glob_exact(pattern, path.substr(slash + 1));
+        }
+    }
+    return false;
+}
+
+std::string json_escape(std::string_view text) {
+    std::string out;
+    out.reserve(text.size() + 8);
+    for (const unsigned char c : text) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c < 0x20) {
+                    char buf[8];
+                    std::snprintf(buf, sizeof(buf), "\\u%04x", unsigned(c));
+                    out += buf;
+                } else {
+                    out.push_back(static_cast<char>(c));
+                }
+        }
+    }
+    return out;
 }
 
 bool safe_ancestors(const fs::path &path, std::error_code &error) {
@@ -729,13 +1169,14 @@ bool contains(const fs::path &root, const fs::path &path) {
 
 fg_status create(const std::vector<fs::path> &inputs, const Compression &compression,
                  fg_write_fn writer, void *user, uint64_t &tar_bytes, std::string &error,
-                 bool &codec_failed) {
+                 bool &codec_failed, const Options &options, Stats *stats_out) {
     codec_failed = false;
     auto result = writer(user, signature, sizeof signature);
     if (result != FG_OK) return result;
     TarInput pipe;
+    Stats local_stats{};
     PipeWorker worker(pipe, FG_IO_ERROR, [&] {
-        encode_tar(pipe, inputs);
+        encode_tar(pipe, inputs, options, local_stats);
         pipe.finish(FG_OK);
     });
     struct Context {
@@ -783,13 +1224,14 @@ fg_status create(const std::vector<fs::path> &inputs, const Compression &compres
         codec_failed = false;
     }
     tar_bytes = pipe.transferred();
+    if (stats_out) *stats_out = local_stats;
     return result;
 }
 
-fg_status read(decltype(&fg_decompress_stream) decompress, fg_read_fn reader, void *user,
+fg_status read(const Decompressor &decompressor, fg_read_fn reader, void *user,
                Action action,
                const fs::path &staging, std::string &error,
-               fg_write_fn writer, void *output) {
+               fg_write_fn writer, void *output, const Options &options, Stats *stats_out) {
     unsigned char header[sizeof signature];
     size_t received = 0;
     while (received < sizeof header) {
@@ -827,10 +1269,13 @@ fg_status read(decltype(&fg_decompress_stream) decompress, fg_read_fn reader, vo
             auto &prefix = *static_cast<Prefix *>(opaque);
             return prefix.write(prefix.output, data, size);
         };
-        return decompress(replay, discard, &state);
+        return decompressor.run(decompressor.ctx, replay, discard, &state);
     }
     Pipe pipe;
-    PipeWorker worker(pipe, FG_BAD_DATA, [&] { decode_tar(pipe, action, staging, writer, output); });
+    Stats local_stats{};
+    PipeWorker worker(pipe, FG_BAD_DATA, [&] {
+        decode_tar(pipe, action, staging, writer, output, options, local_stats);
+    });
     struct Context { Pipe *pipe; fg_read_fn read; void *user; } state{&pipe, reader, user};
     auto source = [](void *opaque, void *dst, size_t cap, size_t *count) {
         auto &ctx = *static_cast<Context *>(opaque);
@@ -839,8 +1284,9 @@ fg_status read(decltype(&fg_decompress_stream) decompress, fg_read_fn reader, vo
     auto target = [](void *opaque, const void *data, size_t size) {
         return Pipe::push(static_cast<Context *>(opaque)->pipe, data, size);
     };
-    auto result = decompress(source, target, &state);
+    auto result = decompressor.run(decompressor.ctx, source, target, &state);
     const bool failed = worker.join(result, error);
+    if (stats_out) *stats_out = local_stats;
     return failed && (result == FG_OK || worker.failure_status(FG_BAD_DATA) == FG_NO_MEMORY)
         ? worker.failure_status(FG_BAD_DATA)
         : result;

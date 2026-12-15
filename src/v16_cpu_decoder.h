@@ -128,11 +128,15 @@ public:
         uint32_t t_extra_off[sb_tiles + 1u];
         unsigned sum_seqs = 0u, sum_lits = 0u, prev_extra = 0u;
         for (unsigned t = 0u; t < tile_count; ++t) {
+            const unsigned tile_raw = std::min(wire_tile_bytes, raw - t * wire_tile_bytes);
             t_seqs[t] = uint16_t(rd16(p));
             t_lits[t] = uint16_t(rd16(p + 2));
             t_extra_off[t] = rd32(p + 4);
             p += tile_dir_bytes;
-            if (t_extra_off[t] < prev_extra || t_extra_off[t] > extra_bytes) return FG_BAD_DATA;
+            if ((t == 0u && t_extra_off[t] != 0u) ||
+                t_extra_off[t] < prev_extra || t_extra_off[t] > extra_bytes ||
+                t_seqs[t] > tile_raw / 4u || t_lits[t] > tile_raw - 4u * unsigned(t_seqs[t]))
+                return FG_BAD_DATA;
             prev_extra = t_extra_off[t];
             sum_seqs += t_seqs[t];
             sum_lits += t_lits[t];
@@ -158,8 +162,9 @@ public:
             if (!lit_storage) return FG_NO_MEMORY;
             byte *lout = lit_storage.get();
             for (unsigned g = 0u; g < lit_groups; ++g) {
+                const size_t remaining = size_t(end - p);
+                if (remaining < 128u || g_words[g] > (remaining - 128u) / 2u) return FG_BAD_DATA;
                 const size_t g_bytes = 128u + size_t(g_words[g]) * 2u;
-                if (size_t(end - p) < g_bytes) return FG_BAD_DATA;
                 uint32_t st[32];
                 for (unsigned l = 0u; l < 32u; ++l) {
                     st[l] = rd32(p + 4u * l);
@@ -265,8 +270,9 @@ public:
             const uint16_t *fr_ds = tables_->freq[model_dist], *st_ds = tables_->start[model_dist];
 
             for (unsigned g = 0u; g < ctrl_groups; ++g) {
+                const size_t remaining = size_t(end - p);
+                if (remaining < 128u || g_words[g] > (remaining - 128u) / 2u) return FG_BAD_DATA;
                 const size_t g_bytes = 128u + size_t(g_words[g]) * 2u;
-                if (size_t(end - p) < g_bytes) return FG_BAD_DATA;
                 uint32_t st[32];
                 for (unsigned l = 0u; l < 32u; ++l) {
                     st[l] = rd32(p + 4u * l);

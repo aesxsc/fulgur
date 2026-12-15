@@ -2,6 +2,7 @@
 import contextlib
 import errno
 import hashlib
+import json
 import os
 import signal
 import struct
@@ -502,5 +503,68 @@ with tempfile.TemporaryDirectory() as temporary:
                 )
             assert failure.returncode == 1, failure.stderr
             assert b"cannot write output:" in failure.stderr
+
+    # Exercise --info, --json, --rm/-k, and -r/--recursive workflows.
+    info_plain = run("--info", output).stdout.decode()
+    assert "FULG v" in info_plain and str(len(payload)) in info_plain, info_plain
+    info_json = json.loads(run("--info", "--json", output).stdout.decode())
+    assert info_json["format"] == "FULG" and info_json["decoded_bytes"] == len(payload)
+    assert info_json["checked"] is False and info_json["records"] >= 1
+
+    checked_file = root / "checked-info.fg"
+    checked_file.write_bytes(checked)
+    checked_json = json.loads(run("--info", "--json", checked_file).stdout.decode())
+    assert checked_json["format"] == "FULG" and checked_json["checked"] is True
+    assert checked_json["decoded_bytes"] == len(payload)
+    bad_checked = root / "bad-checked.fg"
+    bad_checked.write_bytes(checked[:-1] + bytes([checked[-1] ^ 1]))
+    run("--info", bad_checked, expected=1)
+    fbw_info = json.loads(run("--info", "--json", "-", input_data=fbw).stdout.decode())
+    assert fbw_info["format"] == "FBW" and fbw_info["decoded_bytes"] is None
+    run("--backend", "cpu", "--json", "-c", source, expected=2)
+
+    j_src = root / "json-src.bin"
+    j_src.write_bytes(payload * 50)
+    j_comp = json.loads(run("--backend", "cpu", "--json", j_src).stdout.decode())
+    assert j_comp["action"] == "compress" and j_comp["input_bytes"] == len(payload) * 50
+    j_test = json.loads(run("--test", "--json", j_src.with_name("json-src.bin.fg")).stdout.decode())
+    assert j_test["action"] == "test" and j_test["ok"] is True
+    j_dec = json.loads(run("-d", "-f", "--json", j_src.with_name("json-src.bin.fg")).stdout.decode())
+    assert j_dec["action"] == "decompress" and j_dec["output_bytes"] == len(payload) * 50
+    j_batch = json.loads(run("--test", "--json", output, checked_file).stdout.decode())
+    assert isinstance(j_batch, list) and len(j_batch) == 2
+
+    rm_src = root / "remove-me.dat"
+    rm_src.write_bytes(payload * 10)
+    rm_fg = root / "remove-me.dat.fg"
+    run("--backend", "cpu", "--rm", "--keep", rm_src, expected=2)
+    run("--backend", "cpu", "--rm", "-c", rm_src, expected=2)
+    run("--rm", "--test", output, expected=2)
+    rm_fg.write_bytes(b"existing")
+    run("--backend", "cpu", "--rm", rm_src, expected=1)
+    assert rm_src.exists() and rm_fg.read_bytes() == b"existing"
+    rm_fg.unlink()
+    run("--backend", "cpu", "--rm", rm_src)
+    assert not rm_src.exists() and rm_fg.exists()
+    rm_bad = root / "remove-bad.dat.fg"
+    rm_bad.write_bytes(rm_fg.read_bytes()[:-1])
+    run("-d", "--rm", rm_bad, expected=1)
+    assert rm_bad.exists()
+    run("-d", "--rm", rm_fg)
+    assert not rm_fg.exists() and rm_src.read_bytes() == payload * 10
+
+    rec_dir = root / "recursive-tree"
+    (rec_dir / "sub").mkdir(parents=True)
+    f1 = rec_dir / "a.txt"
+    f2 = rec_dir / "sub" / "b.txt"
+    f1.write_bytes(b"alpha" * 200)
+    f2.write_bytes(b"beta" * 300)
+    run("--backend", "cpu", "-r", "--rm", rec_dir)
+    assert not f1.exists() and not f2.exists()
+    assert (rec_dir / "a.txt.fg").exists() and (rec_dir / "sub" / "b.txt.fg").exists()
+    run("-r", "--test", rec_dir)
+    run("-r", "-d", "--rm", rec_dir)
+    assert f1.read_bytes() == b"alpha" * 200 and f2.read_bytes() == b"beta" * 300
+    assert not (rec_dir / "a.txt.fg").exists()
 
     assert not list(root.glob(".fulgur-*.tmp"))

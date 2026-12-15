@@ -25,6 +25,21 @@ typedef enum fg_preset { FG_FAST = 1, FG_BALANCED = 2, FG_HIGH = 3, FG_MAX_RATIO
 typedef enum fg_backend {
     FG_BACKEND_NONE = 0, FG_BACKEND_AUTO, FG_BACKEND_CPU, FG_BACKEND_CUDA
 } fg_backend;
+typedef enum fg_format {
+    FG_FORMAT_UNKNOWN = 0, FG_FORMAT_FULG = 1, FG_FORMAT_FBW = 2, FG_FORMAT_FGAR = 3
+} fg_format;
+enum {
+    FG_FRAME_CHECKED = 1u << 0,     /* wrapped in FGIC XXH3-128 envelope */
+    FG_FRAME_SIZE_KNOWN = 1u << 1   /* decoded_size is exact (complete FULG frame) */
+};
+typedef struct fg_frame_info {
+    uint32_t struct_size;           /* caller sets sizeof(fg_frame_info) before call */
+    uint32_t format;                /* fg_format value */
+    uint32_t version;               /* format version byte/number */
+    uint32_t flags;                 /* bitmask of FG_FRAME_* */
+    uint64_t decoded_size;          /* uncompressed bytes if FG_FRAME_SIZE_KNOWN, else 0 */
+    uint64_t record_count;          /* number of data records scanned (FULG) */
+} fg_frame_info;
 
 /* Legacy CUDA-only constructor. Device -1 selects the default device. */
 FG_API fg_status fg_encoder_create(fg_encoder **encoder, fg_preset preset, int device);
@@ -46,6 +61,12 @@ FG_API fg_status fg_compress(fg_encoder *encoder, const void *src, size_t size,
                             void *dst, size_t capacity, size_t *written);
 FG_API fg_status fg_decompress(const void *src, size_t size, void *dst,
                               size_t capacity, size_t *written);
+/* Allocation-free structural inspection of a Fulgur buffer (FULG, FBW, FGAR,
+   and optional FGIC checked envelope). Validates framing and FGIC digest if
+   present, without verifying inner payload checksums. Caller must initialize
+   info->struct_size = sizeof(fg_frame_info). On failure, info is zeroed
+   (preserving struct_size). */
+FG_API fg_status fg_inspect(const void *src, size_t size, fg_frame_info *info);
 
 /* Read must report <= capacity bytes or return an error. Zero means EOF.
    Write must consume the entire span or return an error. Returning an error
