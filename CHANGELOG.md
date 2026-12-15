@@ -1,6 +1,17 @@
 # Changelog
 
-## 0.1.0-beta.2 (unreleased)
+## 0.1.0-beta.3
+
+- CUDA builds now include GPU restoration by default. Use
+  `fulgur -d -v --backend cuda file.fg` to request it and see which backend ran.
+- CUDA encoders can write v16. Use a beta.3 or newer reader for these files,
+  including on machines without a GPU.
+- Inspect files with `--info`, request JSON summaries with `--json`, and
+  process a directory as individual files with `--recursive`.
+- The C SDK adds `fg_inspect` and CUDA device-to-device decompression.
+  CMake consumers can request the `CUDA` and `CUDADevice` components.
+
+## 0.1.0-beta.2
 
 First Linux beta. This release provides a CPU-only runtime, a CUDA
 runtime and a C SDK for each. Archives produced by either runtime

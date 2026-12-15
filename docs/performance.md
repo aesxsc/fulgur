@@ -1,5 +1,45 @@
 # Performance
 
+## Linux beta.3
+
+CUDA High wrote **56.2 MB less** than Zstandard 6 across 33 files (4.60 GB).
+It stored less in 12 of 14 categories. Executables and small files favored
+Zstandard, which also restored faster in every category. LZ4 led both speed
+columns. Fast beat its encoding rate on audio and databases.
+
+![Archive size versus encoding and restoration speed. CUDA High stores 58.45% of input and LZ4 restores at 2.19 GB/s.](../assets/performance-beta3.svg)
+
+Higher points store fewer bytes. Points farther right run faster.
+Rates below are in MB/s. The first three columns use byte totals.
+The last three give each category equal weight, with equal votes for
+files within each category. Those columns use arithmetic means of
+stored fractions and geometric means of rates at both steps.
+
+| Encoder | Stored | Encode | Restore | Equal categories stored | Encode | Restore |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fast, auto | 73.44% | 1,526 | 984 | 66.12% | 833 | 982 |
+| CPU High | 60.75% | 962 | 1,208 | 51.93% | 569 | 940 |
+| CUDA Balanced | 59.02% | 508 | 928 | 48.78% | 98 | 658 |
+| CUDA High | 58.45% | 601 | 924 | 48.16% | 116 | 674 |
+| LZ4 1 | 72.12% | 1,687 | 2,189 | 65.58% | 1,031 | 1,180 |
+| Zstandard 1 | 64.63% | 1,573 | 1,785 | 53.91% | 862 | 1,083 |
+| Zstandard 3 | 61.17% | 1,345 | 1,574 | 51.89% | 619 | 1,007 |
+| Zstandard 6 | 59.67% | 924 | 1,641 | 50.36% | 382 | 1,030 |
+
+Each encode and restore starts a fresh process on a Ryzen 9 5900XT
+with an RTX 4070 Ti SUPER. The beta.3 CUDA executable selects the
+restore backend automatically. Zstandard 1.6.0 and LZ4 1.11.1 use
+`-T0`. Inputs were prehashed, archives and restored files written to
+tmpfs, and restored bytes checked outside timing. Rates use per-file
+median times from three rounds. CUDA High encoded at 573–600 MB/s
+across whole rounds and Zstandard 6 at 921–937 MB/s. Small differences
+are inconclusive. The v2 holdout includes some earlier holdout files.
+
+[All 792 trials](../bench/public/beta3-cli.json) ·
+[Replay and per-file report](../bench/BETA-REPLAY.md#linux-beta3)
+
+## Earlier measurements · beta.1
+
 How often do you start the encoder? On the same 15 files, High compressed
 at **798 MB/s** in separate processes, **2,475 MB/s** in a single batch
 and **4,622 MB/s** with a warm CUDA encoder and host buffers. The three

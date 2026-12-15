@@ -32,7 +32,9 @@ if [[ -d /previous ]]; then
     fi
 fi
 "${manager[@]}" install "${localfile[@]}"
-fulgur --version
+cli_version=$(fulgur --version)
+echo "$cli_version"
+[[ $cli_version == "fulgur "* ]]
 if [[ -d /previous ]]; then
     if [[ $dev == libfulgur-dev ]]; then
         [[ $(dpkg-query -W -f='${Version}' fulgur) == "$(dpkg-deb -f "${localfile[0]}" Version)" ]]
@@ -59,6 +61,7 @@ sha256sum photos/os | sed 's|photos/os$|restored|' | sha256sum -c -
 "${manager[@]}" remove fulgur
 if [[ ${1:-} == sdk ]]; then
     "${manager[@]}" install "$dev"
+    [[ $(pkg-config --modversion fulgur) == "${cli_version#fulgur }" ]]
     cat >demo.c <<'C'
 #include <fulgur.h>
 int main(void) {return !fg_compress_bound(32);}
@@ -69,10 +72,18 @@ C
 cmake_minimum_required(VERSION 3.22)
 project(Probe C)
 find_package(Fulgur CONFIG REQUIRED)
+if(NOT Fulgur_VERSION STREQUAL EXPECT_NUMERIC)
+    message(FATAL_ERROR "SDK version differs from installed CLI")
+endif()
+# The beta.2 SDK only provided a numeric CMake version.
+if(NOT EXPECT_RELEASE STREQUAL "0.1.0-beta.2" AND NOT Fulgur_VERSION_STRING STREQUAL EXPECT_RELEASE)
+    message(FATAL_ERROR "SDK prerelease identifier differs from installed CLI")
+endif()
 add_executable(consumer demo.c)
 target_link_libraries(consumer PRIVATE Fulgur::fulgur)
 CMAKE
-    cmake -S . -B build
+    release=${cli_version#fulgur }
+    cmake -S . -B build "-DEXPECT_RELEASE=$release" "-DEXPECT_NUMERIC=${release%%-*}"
     cmake --build build
     build/consumer
     "${manager[@]}" remove "$dev"

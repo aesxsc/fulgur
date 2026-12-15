@@ -35,6 +35,8 @@ if grep -Fxq 'FULGUR_CUDA:BOOL=ON' "$cache"; then
         fail 'The CUDA package requires GPU max-ratio support.'
     grep -Eq '^FULGUR_CUDA_NOTICE:FILEPATH=.+' "$cache" ||
         fail 'Set FULGUR_CUDA_NOTICE to the CUDA Toolkit license.'
+    grep -Eq '^FULGUR_LIBCUBWT_SOURCE_DIR:PATH=.+' "$cache" ||
+        fail 'Build CUDA packages from libcubwt source to include its objects and notices.'
     flavor=cuda
 fi
 
@@ -71,9 +73,20 @@ trap 'rm -rf -- "$staging"' EXIT
 umask 022
 cmake --install "$build_dir" --prefix "$staging/$name" --strip "${components[@]}"
 install -m 755 -- "$release_dir/install-linux.sh" "$staging/$name/install.sh"
+notices=(libarchive-COPYING)
+if [[ $flavor == cuda ]]; then
+    notices+=(NVIDIA-CUDA-LICENSE libcubwt/AUTHORS libcubwt/LICENSE
+              Apache-2.0.txt libsais-Apache-2.0-LLVM.txt)
+fi
+for notice in "${notices[@]}"; do
+    [[ -s "$staging/$name/share/doc/Fulgur/$notice" ]] ||
+        fail "Missing or empty package notice: $notice"
+done
 if [[ ${3:-} == --sdk && $flavor == cuda ]]; then
     [[ -f "$staging/$name/include/fulgur_cuda.h" ]] ||
         fail 'CUDA SDK packages require FULGUR_CUDA_DEVICE_API=ON so the device-buffer header is shipped.'
+    install -Dm644 -t "$staging/$name/examples/cuda" -- \
+        "$release_dir/../examples/cuda/"{CMakeLists.txt,roundtrip.c}
 fi
 tar -C "$staging" --sort=name --format=ustar --owner=0 --group=0 --numeric-owner \
     --mtime="@${SOURCE_DATE_EPOCH:-0}" -cf - "$name" |

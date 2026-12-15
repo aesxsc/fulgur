@@ -133,7 +133,10 @@ Choose
 .BI \-\-backend " backend"
 Choose
 .BR auto " (the default), " cpu ", or " cuda
-for compression.
+for compression and restoration.
+CPU builds accept auto and cpu. Run
+.B fulgur \-\-help
+to see whether the build supports CUDA encoding and GPU restoration.
 With
 .B auto
 small jobs can use software to avoid CUDA startup.
@@ -142,10 +145,29 @@ when the input paths and output are named.
 Use
 .B cuda
 to require GPU compression.
-Decoding uses the CPU.
+With GPU decoding enabled, automatic restoration tries CUDA for regular inputs of at least
+128 MiB. Explicit CUDA selection requires a working GPU decoder.
+Individual records can still use the CPU.
 .TP
 .BI \-\-device " index"
-Require compression on the specified CUDA device.
+Select a CUDA device for compression or restoration.
+.TP
+.BR \-r ", " \-\-recursive
+Process files in a directory individually. Skip .fg files when compressing
+and select them when restoring, inspecting or testing.
+.TP
+.BR \-k ", " \-\-keep
+Keep source files (default).
+.TP
+.B \-\-rm
+Remove each input file after successfully publishing its output.
+.TP
+.B \-\-info
+Inspect metadata without restoring the contents.
+.TP
+.B \-\-json
+Print machine-readable results on standard output. Incompatible with
+binary output to the same stream.
 .TP
 .BR \-f ", " \-\-force
 Replace an existing output file on success.
@@ -157,7 +179,7 @@ Files named as inputs in the same batch are protected.
 Suppress verbose reporting.
 .TP
 .BR \-v ", " \-\-verbose
-Show the compression backend, byte counts, ratio, throughput, and elapsed time.
+Show the backend, byte counts, ratio, throughput, and elapsed time.
 .TP
 .BR \-h ", " \-\-help
 Show the available options.

@@ -1,6 +1,6 @@
 pkgbase = fulgur-cuda-bin
 	pkgdesc = Lossless compression CLI with CUDA encoding and portable CPU decoding
-	pkgver = 0.1.0beta.2
+	pkgver = 0.1.0beta.3
 	pkgrel = 1
 	arch = x86_64
 	license = BSD-3-Clause
@@ -9,11 +9,11 @@ pkgbase = fulgur-cuda-bin
 	license = LicenseRef-NVIDIA-CUDA
 	depends = glibc>=2.34
 	optdepends = nvidia-utils: GPU compression
-	provides = fulgur=0.1.0beta.2
+	provides = fulgur=0.1.0beta.3
 	conflicts = fulgur
 	options = !strip
 	options = !debug
-	source = Fulgur-0.1.0-beta.2-linux-x86_64-cuda.tar.gz
-	sha256sums = 55e3eea27b9a7e8a13e7ae2b6b4b3f642c62d3783f3b2bcbf4a3f776f74ef566
+	source = Fulgur-0.1.0-beta.3-linux-x86_64-cuda.tar.gz
+	sha256sums = 03ec2611809397d3ec33322014d03cdf21f0c2725ccf769f2eab0b4edf24877a
 
 pkgname = fulgur-cuda-bin

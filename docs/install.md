@@ -7,7 +7,7 @@
 | **SDK** | C headers and libraries for your application |
 
 Both runtimes can compress and restore on the CPU. The CUDA CLI needs a
-compatible NVIDIA driver for GPU encoding. The CUDA SDK also needs a
+compatible NVIDIA driver for GPU encoding and restoration. The CUDA SDK also needs a
 compatible CUDA Toolkit at link time.
 
 ## Standalone executables
@@ -28,7 +28,7 @@ with `install -Dm755 "$file" ~/.local/bin/fulgur`.
 
 The CPU executable is statically linked with glibc and runs without a system libc. The CUDA executable
 uses the glibc 2.34+ loader, libc and libm. It runs on the CPU without a
-GPU and needs an NVIDIA driver for GPU encoding. Neither CLI needs the
+GPU and needs an NVIDIA driver for GPU encoding and restoration. Neither CLI needs the
 CUDA Toolkit. Keep the Linux notices file with redistributed binaries.
 
 ## Native packages
@@ -47,7 +47,7 @@ detects damage but cannot authenticate a compromised download site.
 Run the check in the download directory, substituting the exact filename.
 
 ```bash
-file=fulgur_0.1.0-beta.2-1_amd64.deb
+file=fulgur_0.1.0-beta.3-1_amd64.deb
 sha256sum -- "$file" | cmp - "$file.sha256" && sudo apt install "./$file"
 ```
 
@@ -71,7 +71,7 @@ and matching `.sha256` file to the same directory. Use `cuda` in the filename
 for the CUDA package.
 
 ```sh
-archive=Fulgur-0.1.0-beta.2-linux-x86_64-cpu.tar.gz
+archive=Fulgur-0.1.0-beta.3-linux-x86_64-cpu.tar.gz
 if read -r expected _ < "$archive.sha256" &&
     checksum=$(sha256sum < "$archive") &&
     [ "${checksum%% *}" = "$expected" ]; then
@@ -146,7 +146,7 @@ Download the SDK archive and its matching `.sha256` file. Use `cuda` in
 the filename for the CUDA SDK.
 
 ```sh
-archive=Fulgur-0.1.0-beta.2-linux-x86_64-cpu-sdk.tar.gz
+archive=Fulgur-0.1.0-beta.3-linux-x86_64-cpu-sdk.tar.gz
 if read -r expected _ < "$archive.sha256" &&
     checksum=$(sha256sum < "$archive") &&
     [ "${checksum%% *}" = "$expected" ]; then

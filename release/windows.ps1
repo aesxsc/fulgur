@@ -52,6 +52,7 @@ foreach ($generator in $generators) {
     try {
         cpack --config $config -C Release -G $generator -B $outputDir `
             -D "CPACK_PACKAGE_FILE_NAME=$name" @packageOptions
+        if ($LASTEXITCODE -ne 0) { throw "CPack $generator failed with exit code $LASTEXITCODE" }
     } catch {
         if ($generator -eq 'NSIS64') {
             $logPattern = Join-Path $outputDir '_CPack_Packages/*/NSIS64/NSISOutput.log'

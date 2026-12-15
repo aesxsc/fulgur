@@ -577,15 +577,23 @@ std::error_code publish_file(Staging &from, const fs::path &to, bool force) {
 }
 
 const char help[] =
+#ifdef FG_CUDA
     "fulgur  /  GPU-native lossless compression\n"
+#else
+    "fulgur  /  lossless compression (CPU build)\n"
+#endif
     "\n"
     "Usage: fulgur [options] [--] FILE...\n"
     "       fulgur [options] -\n"
     "       fulgur bench [options]        Run verified benchmarks (-b, --benchmark)\n"
     "       fulgur bench --help           Benchmark options. Use -- bench for a file.\n"
     "\n"
-    "Compress to .fg and keep the original (use --rm to remove after verified write).\n"
+    "Compress to .fg and keep the original (use --rm to remove after success).\n"
+#ifdef FG_CUDA_DEVICE_API
     "Restore on the CPU or GPU (--backend cuda). Use - once to read stdin.\n"
+#else
+    "Restore on the CPU. Use - once to read stdin.\n"
+#endif
     "Use -- before dash-prefixed paths or ./- for a file named -.\n"
 #ifdef FG_ARCHIVE
     "Directories become .tar.fg archives (or use -r to compress files individually).\n"
@@ -624,12 +632,19 @@ const char help[] =
     "  -o PATH                  Set the output path. Use - for binary stdout\n"
     "  -f, --force              Replace an existing output file\n"
     "  -k, --keep               Keep source files (default)\n"
-    "      --rm                 Remove source file after verified destination write\n"
+    "      --rm                 Remove source file after publishing the output\n"
     "  -r, --recursive          Process regular files inside directories individually\n"
     "\nCompression and backends\n"
     "  -l, --level PRESET       fast (default), balanced, high, or max-ratio\n"
+#ifdef FG_CUDA
+#ifndef FG_BWT
+    "                           max-ratio requires the CPU in this build\n"
+#endif
     "      --backend NAME       auto (default), cpu, or cuda\n"
     "      --device INDEX       Require CUDA on the selected device\n"
+#else
+    "      --backend NAME       auto (default) or cpu\n"
+#endif
     "      --stream-checksum    Add a checksum covering the whole stream\n"
     "\nReporting\n"
     "      --json               Emit machine-readable JSON summary to stdout\n"
@@ -1532,7 +1547,7 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
         path_error(target, "cannot publish destination", publish_error);
         return false;
     }
-    // Remove source regular file ONLY after verified atomic destination publication.
+    // Remove the source only after publishing the destination.
     if (opt.remove_source && !from_stdin && !to_stdout && !is_archive) {
         input.reset(); // Close handle before unlink (required on Windows).
         std::error_code rm_error;
@@ -1547,10 +1562,11 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
     const char *backend = opt.decode
         ? (decoder.used_backend == FG_BACKEND_CUDA ? "cuda" : "cpu")
         : (fg_encoder_backend(encoder.get()) == FG_BACKEND_CUDA ? "cuda" : "cpu");
+    const auto raw_bytes = opt.decode ? io.output_bytes : input_bytes;
+    const double mbps = seconds > 0 ? double(raw_bytes) / seconds / 1e6 : 0.0;
+    const double ratio = input_bytes ? 100.0 * double(io.output_bytes) / double(input_bytes) : 0.0;
     if (opt.json) {
         char sec_buf[32], mbps_buf[32], ratio_buf[32];
-        const double mbps = seconds > 0 ? double(opt.decode ? io.output_bytes : input_bytes) / seconds / 1e6 : 0.0;
-        const double ratio = input_bytes ? 100.0 * double(io.output_bytes) / double(input_bytes) : 0.0;
         std::snprintf(sec_buf, sizeof(sec_buf), "%.6f", seconds);
         std::snprintf(mbps_buf, sizeof(mbps_buf), "%.2f", mbps);
         std::snprintf(ratio_buf, sizeof(ratio_buf), "%.2f", ratio);
@@ -1577,8 +1593,7 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
         std::fprintf(stderr, "%s [%s]: %llu%s -> %zu bytes in %.3f s (%.2f MB/s, %.2f%% of input)\n",
                      name.c_str(), backend, static_cast<unsigned long long>(input_bytes),
                      is_archive ? " tar bytes" : " bytes", io.output_bytes, seconds,
-                     seconds > 0 ? double(input_bytes) / seconds / 1e6 : 0,
-                     input_bytes ? 100.0 * double(io.output_bytes) / double(input_bytes) : 0);
+                     mbps, ratio);
     }
     return true;
 }

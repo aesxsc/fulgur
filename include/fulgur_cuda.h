@@ -8,6 +8,7 @@ extern "C" {
 #endif
 
 /* Experimental device-buffer SDK, available with FULGUR_CUDA_DEVICE_API. */
+struct CUstream_st;
 typedef struct fg_cuda_decoder fg_cuda_decoder;
 
 /* Reusable CUDA decoder context. Create, call and destroy on the same current
@@ -59,7 +60,6 @@ FG_API fg_status fg_cuda_decompress(fg_cuda_decoder *decoder, const void *src, s
                                     struct CUstream_st *stream);
 
 typedef struct fg_cuda_encoder fg_cuda_encoder;
-struct CUstream_st;
 
 /* Select one to eight reusable work queues and the Fast, Balanced or High
    preset. Workspaces are allocated as needed, one per active queue. Device -1

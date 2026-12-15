@@ -12,7 +12,9 @@ Use `fulgur -- bench` to compress a file called `bench`.
 
 The standard run targets 22 seconds across all available paths. CPU and
 CUDA run sequentially. Auto skips absent CUDA hardware. A requested CUDA
-backend or device must be available. The extended run targets 180 seconds
+backend or device must be available. Run `fulgur bench --help` to check
+which encoders were compiled in. CUDA Max Ratio requires `FULGUR_BWT=ON`.
+The extended run targets 180 seconds
 and includes Max Ratio. Selecting Max Ratio alone defaults to 90 seconds.
 Use `--duration` for a shared target in whole seconds (1–600). Noninterruptible
 codec calls and calibration may overrun a short target. Ctrl-C stops at

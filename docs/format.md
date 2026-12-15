@@ -136,8 +136,8 @@ base-128 integers of up to four bytes.
 ## Version 12 CUDA High records
 
 Both decoder APIs accept version 12 streams with striped shared rANS
-records, direct rANS, structured entropy and legacy records. CUDA High
-writes v12 by default.
+records, direct rANS, structured entropy and legacy records. Current CUDA builds
+write v16 by default for Balanced and High.
 
 Bit 21 marks a striped shared rANS record, and bit 20 marks a table
 installation on such a record. A three-byte installation header gives the

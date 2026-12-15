@@ -1,5 +1,30 @@
 # Replaying beta comparisons
 
+## Linux beta.3
+
+Use Python 3.11+ with `psutil`, the CUDA standalone executable, a supported
+GPU, Zstandard 1.6.0 and LZ4 1.11.1 on PATH. Allow at least 2 GB free on
+`/dev/shm` and space for the 4.60 GB holdout and downloaded originals.
+Use `--check-only` to test the tools, CUDA encoding and scratch space
+without downloading anything. The full replay fetches missing inputs,
+checks their hashes and runs three rounds. Run it on an idle machine.
+Each output must restore byte for byte. If host activity invalidates
+a run, the command exits with status 75 and leaves the requested output
+absent. See `out/benchmark-conditions/` for diagnostics.
+
+```sh
+python3 bench/public/replay-beta3.py ./fulgur-linux-x86_64-cuda results.json
+python3 bench/report.py results.json
+```
+
+For an offline breakdown use `python3 bench/report.py bench/public/beta3-cli.json`.
+Run `python3 bench/public/draw-size.py` to regenerate the figures from the
+published results. The [manifest](real-general-v2-holdout-manifest.json)
+lists the sources, licenses and transformations. Some inputs also appear
+in the earlier holdout. Keep the editions separate.
+
+## Earlier comparisons
+
 Use binaries built from the same source as the tested packages. Install
 Python 3.11 or later and its `psutil` module for resource diagnostics. Keep
 competitor binaries outside Git. Record their versions and supply their exact

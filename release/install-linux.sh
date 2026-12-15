@@ -59,6 +59,12 @@ if "$remove"; then
 fi
 
 "$package/bin/fulgur" --version >/dev/null
+for file in $runtime_files; do
+    if [ ! -f "$package/$file" ]; then
+        printf 'Missing runtime file: %s\n' "$package/$file" >&2
+        exit 1
+    fi
+done
 for file in $runtime_files $optional_files; do
     if [ -f "$package/$file" ] && { [ -e "$prefix/$file" ] || [ -L "$prefix/$file" ]; }; then
         if ! owned "$file" && { [ ! -f "$prefix/$file" ] || [ -L "$prefix/$file" ] ||
@@ -69,23 +75,51 @@ for file in $runtime_files $optional_files; do
     fi
 done
 install -d -- "$prefix/bin" "$prefix/share/man/man1" "$prefix/$doc"
-new_manifest=$(mktemp -- "$prefix/$doc/.install-sha256.XXXXXXXX")
-trap 'rm -f -- "$new_manifest"' EXIT
+# Stage beside each destination so upgrades work across separate bin and
+# share mounts. Finish every copy before replacing any installed file.
+bin_stage= man_stage= doc_stage=
+cleanup() {
+    for stage in "$bin_stage" "$man_stage" "$doc_stage"; do
+        if [ -n "$stage" ]; then rm -rf -- "$stage"; fi
+    done
+}
+trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
+bin_stage=$(mktemp -d -- "$prefix/bin/.fulgur.XXXXXXXX")
+man_stage=$(mktemp -d -- "$prefix/share/man/man1/.fulgur.XXXXXXXX")
+doc_stage=$(mktemp -d -- "$prefix/$doc/.fulgur.XXXXXXXX")
+new_manifest=$doc_stage/.install-sha256
 
-# Publish the CLI after its documentation and notices.
-for file in ${runtime_files#bin/fulgur } $optional_files bin/fulgur; do
+stage_for() {
+    case $1 in
+        bin/*) stage=$bin_stage ;;
+        share/man/*) stage=$man_stage ;;
+        *) stage=$doc_stage ;;
+    esac
+}
+
+publish_order="${runtime_files#bin/fulgur } $optional_files bin/fulgur"
+for file in $publish_order; do
     if [ -f "$package/$file" ]; then
+        stage_for "$file"
         mode=644
         if [ "$file" = bin/fulgur ]; then mode=755; fi
+        install -Dm "$mode" -- "$package/$file" "$stage/$file"
+        (cd -- "$stage" && sha256sum -- "$file") >> "$new_manifest"
+    fi
+done
+chmod 644 -- "$new_manifest"
+
+# Publish the CLI after its documentation and notices.
+for file in $publish_order; do
+    stage_for "$file"
+    if [ -f "$stage/$file" ]; then
         install -d -- "$prefix/${file%/*}"
-        install -m "$mode" -- "$package/$file" "$prefix/$file"
-        (cd -- "$prefix" && sha256sum -- "$file") >> "$new_manifest"
+        mv -fT -- "$stage/$file" "$prefix/$file"
     elif [ -f "$prefix/$file" ] && owned "$file"; then
         rm -- "$prefix/$file"
     fi
 done
-chmod 644 -- "$new_manifest"
 mv -fT -- "$new_manifest" "$manifest"
 rmdir -- "$prefix/$doc/libcubwt" 2>/dev/null || :
 printf 'Installed %s\n' "$prefix/bin/fulgur"

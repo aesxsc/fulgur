@@ -3,7 +3,7 @@ set -euo pipefail
 export LC_ALL=C
 
 usage() {
-    printf 'Usage: %s RUNTIME_TAR_GZ [--max-glibc VERSION]\n' "$0" >&2
+    printf 'Usage: %s RUNTIME_TAR_GZ [--max-glibc VERSION] [--portable-cuda] [--require-gpu]\n' "$0" >&2
     exit 2
 }
 
@@ -12,20 +12,31 @@ fail() {
     exit 1
 }
 
+[[ $# -gt 0 ]] || usage
+runtime=$1
+shift
 max_glibc=
-case $# in
-    1) ;;
-    3)
-        [[ $2 == --max-glibc && $3 =~ ^[0-9]+(\.[0-9]+)+$ ]] || usage
-        max_glibc=$3
-        ;;
-    *) usage ;;
-esac
-archive=${1##*/}
+portable_cuda=0
+require_gpu=0
+while (( $# )); do
+    case $1 in
+        --max-glibc)
+            [[ $# -ge 2 && $2 =~ ^[0-9]+(\.[0-9]+)+$ ]] || usage
+            max_glibc=$2
+            shift 2 ;;
+        --require-gpu) require_gpu=1; shift ;;
+        --portable-cuda) portable_cuda=1; shift ;;
+        *) usage ;;
+    esac
+done
+archive=${runtime##*/}
 [[ $archive =~ ^Fulgur-([0-9]+\.[0-9]+\.[0-9]+(-[a-z]+\.[0-9]+)?)-linux-x86_64-(cpu|cuda)\.tar\.gz$ ]] || usage
 version=${BASH_REMATCH[1]}
 name=${archive%.tar.gz}
-package_dir=$(cd -- "$(dirname -- "$1")" && pwd)
+cuda=0
+[[ $name != *-cuda ]] || cuda=1
+(( cuda || (!portable_cuda && !require_gpu) )) || usage
+package_dir=$(cd -- "$(dirname -- "$runtime")" && pwd)
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
@@ -73,6 +84,19 @@ for notice in third-party.md xxhash-BSD-2-Clause.txt; do
     cmp -- "$root/licenses/$notice" "$sdk/share/doc/Fulgur/$notice"
     cmp -- "$root/licenses/$notice" "$installed/share/doc/Fulgur/$notice"
 done
+notices=(libarchive-COPYING)
+if (( cuda )); then
+    notices+=(NVIDIA-CUDA-LICENSE libcubwt/AUTHORS libcubwt/LICENSE)
+    for notice in Apache-2.0.txt libsais-Apache-2.0-LLVM.txt; do
+        cmp -- "$root/licenses/$notice" "$installed/share/doc/Fulgur/$notice"
+        notices+=("$notice")
+    done
+fi
+for notice in "${notices[@]}"; do
+    file="$installed/share/doc/Fulgur/$notice"
+    [[ -s $file ]] || fail "Missing or empty notice: $notice"
+    cmp -- "$file" "$sdk/share/doc/Fulgur/$notice"
+done
 for document in CHANGELOG.md docs/usage.md docs/benchmark.md docs/build.md docs/install.md docs/format.md; do
     cmp -- "$root/$document" "$installed/share/doc/Fulgur/${document##*/}"
     cmp -- "$root/$document" "$sdk/share/doc/Fulgur/${document##*/}"
@@ -89,6 +113,21 @@ cmp -- "$installed/bin/fulgur" "$custom/bin/fulgur"
 HOME="$home" "$installed/install.sh"
 cmp -- "$installed/share/man/man1/fulgur.1" "$home/.local/share/man/man1/fulgur.1"
 diff -r --exclude=.install-sha256 -- "$installed/share/doc/Fulgur" "$home/.local/share/doc/Fulgur"
+# Exercise an actual short write during upgrade, even when running as root.
+# Ignore SIGXFSZ so install reports EFBIG instead of terminating the shell.
+cp -a -- "$custom" "$scratch/before"
+mkdir -- "$scratch/upgrade"
+cp -a -- "$installed"/{bin,share,install.sh} "$scratch/upgrade/"
+printf '%s\n' 'Updated documentation' >> "$scratch/upgrade/share/doc/Fulgur/build.md"
+[[ $(stat -c %s "$installed/bin/fulgur") -gt 131072 ]]
+if (trap '' XFSZ; ulimit -f 128 && "$scratch/upgrade/install.sh" "$custom") 2>"$scratch/short-write"; then
+    fail 'Upgrade accepted a truncated executable'
+fi
+grep -F 'bin/fulgur' "$scratch/short-write" | grep -F 'File too large'
+diff -r -- "$scratch/before" "$custom"
+[[ $("$custom/bin/fulgur" --version) == "fulgur $version" ]]
+"$installed/install.sh" "$custom"
+diff -r -- "$scratch/before" "$custom"
 printf '%s\n' 'Custom notes' > "$custom/share/doc/Fulgur/local-notes.txt"
 printf '%s\n' 'Edited manual' > "$custom/share/man/man1/fulgur.1"
 if "$installed/install.sh" "$custom"; then
@@ -115,8 +154,9 @@ if [[ -n $max_glibc ]]; then
 fi
 [[ $("$exe" --version) == "fulgur $version" ]] ||
     fail "The installed CLI version does not match $archive"
-cuda=0
-[[ $name != *-cuda ]] || cuda=1
+if (( portable_cuda )); then
+    python3 "$root/tests/linux_cuda_images.py" "$exe" "$sdk/lib/libfulgur.a"
+fi
 [[ ! -e "$installed/lib/pkgconfig/fulgur.pc" ]]
 if (( cuda )); then
     [[ ! -e "$sdk/lib/pkgconfig/fulgur.pc" ]]
@@ -131,15 +171,41 @@ cp -- "$root/tests/c_api.c" "$scratch/consumer/"
 cat > "$scratch/consumer/CMakeLists.txt" <<'CMAKE'
 cmake_minimum_required(VERSION 3.26)
 project(FulgurConsumer LANGUAGES C)
-find_package(Fulgur CONFIG REQUIRED PATHS "${FULGUR_SDK_PREFIX}" NO_DEFAULT_PATH)
+find_package(Fulgur CONFIG REQUIRED OPTIONAL_COMPONENTS CUDA CUDADevice
+             PATHS "${FULGUR_SDK_PREFIX}" NO_DEFAULT_PATH)
+if(NOT Fulgur_VERSION_STRING STREQUAL EXPECT_VERSION)
+    message(FATAL_ERROR "SDK version '${Fulgur_VERSION_STRING}' differs from '${EXPECT_VERSION}'")
+endif()
+if(EXPECT_CUDA)
+    if(NOT Fulgur_CUDA_FOUND OR NOT Fulgur_CUDADevice_FOUND)
+        message(FATAL_ERROR "CUDA SDK must provide both CUDA components")
+    endif()
+elseif(Fulgur_CUDA_FOUND OR Fulgur_CUDADevice_FOUND)
+    message(FATAL_ERROR "CPU SDK advertised CUDA support")
+endif()
 add_executable(consumer c_api.c)
 target_compile_features(consumer PRIVATE c_std_11)
 target_link_libraries(consumer PRIVATE Fulgur::fulgur)
 CMAKE
 cmake -S "$scratch/consumer" -B "$scratch/consumer-build" -G Ninja \
-    -DCMAKE_BUILD_TYPE=Release "-DFULGUR_SDK_PREFIX=$sdk"
+    -DCMAKE_BUILD_TYPE=Release "-DFULGUR_SDK_PREFIX=$sdk" "-DEXPECT_CUDA=$cuda" "-DEXPECT_VERSION=$version"
 cmake --build "$scratch/consumer-build"
 "$scratch/consumer-build/consumer"
+if (( cuda )); then
+    for file in CMakeLists.txt roundtrip.c; do
+        cmp -- "$root/examples/cuda/$file" "$sdk/examples/cuda/$file"
+    done
+    cmake -S "$sdk/examples/cuda" -B "$scratch/device-build" -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release "-DFulgur_DIR=$sdk/lib/cmake/Fulgur" -DCMAKE_C_FLAGS="-Wall -Werror"
+    cmake --build "$scratch/device-build"
+    status=0
+    "$scratch/device-build/device_roundtrip" || status=$?
+    if (( status == 77 && !require_gpu )); then
+        printf 'Skipped CUDA device execution. The SDK consumer compiled and linked only.\n'
+    elif (( status )); then
+        fail "Installed CUDA SDK device round trip failed (exit $status)"
+    fi
+fi
 
 mkdir -- "$scratch/quickstart"
 awk -v directory="$scratch/quickstart" '

@@ -2,12 +2,12 @@ cmake_minimum_required(VERSION 3.26)
 project(Fulgur VERSION 0.1.0 LANGUAGES C CXX)
 include(GNUInstallDirs)
 include(CMakeDependentOption)
-set(FULGUR_VERSION "${PROJECT_VERSION}-beta.2")
+set(FULGUR_VERSION "${PROJECT_VERSION}-beta.3")
 option(FULGUR_CUDA "Build the CUDA encoder and decoder alongside the software codec" OFF)
 cmake_dependent_option(FULGUR_CUDA_DEVICE_API "Build the CUDA device-buffer and GPU-decoder SDK"
     ON "FULGUR_CUDA" OFF)
 option(FULGUR_CPU_V10 "Use the version 10 software High encoder (disable to write v7)" ON)
-cmake_dependent_option(FULGUR_CUDA_V12 "Use the version 12/16 CUDA High encoder (disable to write v7)"
+cmake_dependent_option(FULGUR_CUDA_V12 "Use v16 for CUDA Balanced and High (disable to write v7)"
     ON "FULGUR_CUDA" OFF)
 option(FULGUR_FRONTIER_PARSER "Use experimental parallel wavefront parser and segment emitter for FG_HIGH" OFF)
 option(FULGUR_BENCHMARK "Build native CUDA timing harness (static build)" OFF)
@@ -304,6 +304,9 @@ if(BUILD_TESTING)
     set_tests_properties(benchmark_faults PROPERTIES FAIL_REGULAR_EXPRESSION "schema")
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
+        add_test(NAME cli_help COMMAND ${Python3_EXECUTABLE}
+                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_help.py $<TARGET_FILE:fulgur>
+                 "$<BOOL:${FULGUR_CUDA}>" "$<BOOL:${FULGUR_CUDA_DEVICE_API}>" "$<BOOL:${FULGUR_BWT}>")
         add_test(NAME cli_benchmark COMMAND ${Python3_EXECUTABLE}
                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_benchmark.py $<TARGET_FILE:fulgur>)
         add_test(NAME cli_workflow COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_workflow.py
@@ -331,7 +334,7 @@ if(BUILD_TESTING)
         find_package(Python3 COMPONENTS Interpreter QUIET)
         if(Python3_Interpreter_FOUND)
             add_test(NAME cli_backend COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_backend.py
-                     $<TARGET_FILE:fulgur>)
+                     $<TARGET_FILE:fulgur> $<BOOL:${FULGUR_CUDA_DEVICE_API}>)
             if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 # Force partial CUDA failures through the real CLI's automatic
                 # CPU retry and transactional output path.

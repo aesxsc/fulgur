@@ -38,15 +38,22 @@ constexpr const char *paths[] = {"buffer", "checked", "device"};
 struct Options {
     fg_backend backend = FG_BACKEND_AUTO;
     int level = 0, device = -1, duration = 0;
-    bool extended = false, json = false, verbose = false;
+    bool help = false, extended = false, json = false, verbose = false;
 };
 
 const char usage[] =
     "Usage: fulgur bench [options]   (also -b or --benchmark)\n"
+#ifdef FG_CUDA
     "  --backend auto|cpu|cuda   Run all available encoders or just one\n"
     "  --device N                Select CUDA device N (requires CUDA)\n"
+#else
+    "  --backend auto|cpu        Run the CPU encoder\n"
+#endif
     "  -l, --level PRESET        fast, balanced, high or max-ratio\n"
-    "  --duration SECONDS        Total time target, 1..600 (default 22)\n"
+#if defined(FG_CUDA) && !defined(FG_BWT)
+    "                            max-ratio requires the CPU in this build\n"
+#endif
+    "  --duration SECONDS        Total target, 1..600 (22 s, max-ratio alone 90 s)\n"
     "  --extended                Larger workload including Max Ratio (180 s)\n"
     "  -v, --verbose             Per-workload sizes and rates for every row\n"
     "  --json                    Write only versioned JSON to stdout\n"
@@ -69,7 +76,8 @@ Options parse(const std::vector<std::string> &args) {
                 throw std::invalid_argument("invalid number for " + arg);
             return n;
         };
-        if (arg == "--device") opt.device = number();
+        if (arg == "-h" || arg == "--help") opt.help = true;
+        else if (arg == "--device") opt.device = number();
         else if (arg == "--duration") {
             opt.duration = number();
             if (!opt.duration || opt.duration > 600)
@@ -491,12 +499,12 @@ void json(const Report &r);
 int run(const std::vector<std::string> &args, const std::atomic<int> &stop) {
     auto start = Clock::now();
     try {
-        if (args.size() == 3 && (args[2] == "-h" || args[2] == "--help")) {
+        Report r;
+        r.opt = parse(args);
+        if (r.opt.help) {
             std::puts(usage);
             return 0;
         }
-        Report r;
-        r.opt = parse(args);
         execute(r, stop, start);
         r.rss = peak_rss();
         r.elapsed = since(start);

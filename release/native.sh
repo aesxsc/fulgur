@@ -3,27 +3,47 @@
 set -euo pipefail
 export LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=1797120000
 umask 022
-assets=$(realpath -e "${1:?usage: native.sh ASSETS NEW_OUTPUT}")
-mkdir -- "${2:?missing output directory}"
-output=$(realpath "$2")
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-version=0.1.0~beta.2
+usage() {
+    echo "Usage: $0 ASSETS NEW_OUTPUT [VERSION CPU_SHA256 CUDA_SHA256 CPU_SDK_SHA256]" >&2
+    exit 2
+}
+(( $# == 2 || $# == 6 )) || usage
+release=0.1.0-beta.3
+cpu=0e0149e21d1e20c6bad3121b96484e46efc683e942a21f54f4dfb62a747c4896
+cuda=03ec2611809397d3ec33322014d03cdf21f0c2725ccf769f2eab0b4edf24877a
+sdk=f1eff85dcd4e094f363bfa31ca9507d2ddbb6f8165b106aa9c68bcac1ce306bd
+if (( $# == 6 )); then
+    [[ $3 =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]] || usage
+    for digest in "$4" "$5" "$6"; do
+        [[ $digest =~ ^[0-9a-f]{64}$ ]] || usage
+    done
+    release=$3 cpu=$4 cuda=$5 sdk=$6
+fi
+version=${release/-/\~}
 revision=${REVISION:-1}
 [[ ${MAINTAINER_EMAIL:?set a public packaging contact} =~ ^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9.-]+$ ]]
 [[ $revision =~ ^[1-9][0-9]*$ ]]
-base=Fulgur-0.1.0-beta.2-linux-x86_64
+assets=$(realpath -e "$1")
+output=$(realpath -m "$2")
+base=Fulgur-$release-linux-x86_64
 cd "$assets"
 sha256sum -c - <<CHECK
-437ccdd0fb3b28c20201e11465af841bc471db552e6c9cf9f71a2cebf7b50eb4  $base-cpu.tar.gz
-55e3eea27b9a7e8a13e7ae2b6b4b3f642c62d3783f3b2bcbf4a3f776f74ef566  $base-cuda.tar.gz
-acbfe868cac0490fce3e6c19b52a0a2cdcf62a05cb604621105082811863484f  $base-cpu-sdk.tar.gz
+$cpu  $base-cpu.tar.gz
+$cuda  $base-cuda.tar.gz
+$sdk  $base-cpu-sdk.tar.gz
 CHECK
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
 for flavor in cpu cuda cpu-sdk; do
     tar -C "$work" -xzf "$base-$flavor.tar.gz"
 done
 cd "$work"
 cmp "$base-cpu/bin/fulgur" "$base-cpu-sdk/bin/fulgur"
+grep -Fxq "Version: $release" "$base-cpu-sdk/lib/pkgconfig/fulgur.pc" || {
+    echo "CPU SDK version does not match $release" >&2
+    exit 1
+}
+mkdir -- "$output"
 for name in fulgur fulgur-cuda libfulgur-dev; do
     root=$work/$name
     usr=$root/usr

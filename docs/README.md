@@ -1,7 +1,7 @@
 # Using Fulgur
 
 [Install the CLI](install.md) · [Build from source](build.md) ·
-[Built-in benchmark](benchmark.md) · [Link the C SDK](build.md#sdk-quick-start) · [Beta notes](../release/notes/v0.1.0-beta.2.md)
+[Built-in benchmark](benchmark.md) · [Link the C SDK](build.md#sdk-quick-start) · [Beta.2 notes](../release/notes/v0.1.0-beta.2.md) · [Beta.3 changes](../release/notes/v0.1.0-beta.3.md)
 
 ## What’s inside an archive?
 

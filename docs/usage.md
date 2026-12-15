@@ -28,6 +28,20 @@ succeeds if other users need access.
 Compress stable files or use a filesystem snapshot. Fulgur aborts if it
 detects a named source file changing during compression.
 
+Use `-r` to process a directory one file at a time. Compression skips
+`.fg` files in the tree. Restoration, inspection and testing select them.
+
+```sh
+fulgur -r logs/
+fulgur -r --test logs/
+fulgur --info --json report.bin.fg
+```
+
+`--rm` removes each source after its destination is published. The default
+is `--keep`. Use `--json` for a summary on stdout, or `-v` for diagnostics
+on stderr. File compression and restoration report MB/s in uncompressed
+bytes per second divided by one million.
+
 ## Archive a directory
 
 ```text
@@ -118,7 +132,11 @@ arguments. A handled interrupt returns 130. A handled SIGTERM on Linux returns
 `-l` to trade speed and memory for compression. Use `-v` to see which backend
 handled a compression job and how many bytes were processed.
 
-With `--backend auto`, regular-file jobs use software when their total size
+Run `fulgur --help` to see which backends your build supports. CPU builds
+accept `auto` and `cpu` for all four presets. CUDA encoding at `max-ratio`
+requires a build with `FULGUR_BWT=ON`.
+
+In CUDA builds with `--backend auto`, regular-file jobs use software when their total size
 is at most 1 GiB in Fast or Balanced and 96 MiB in High on systems reporting
 at least 16 hardware threads. With fewer threads the limits are 64 MiB in
 Fast, 32 MiB in Balanced and 4 MiB in High. Directory
@@ -126,6 +144,9 @@ archives and stdin streams use their own backend selection.
 After a GPU failure, file and directory compression can retry on the CPU
 when the input paths and output are named.
 Use `--backend cuda` to require accelerated encoding or `--backend cpu` to
-select software explicitly. Decoding runs on the CPU for both archive types.
+select software explicitly. With GPU decoding enabled, auto tries CUDA on restore
+for regular inputs of at least 128 MiB. Use `fulgur -d -v --backend cuda file.fg`
+to request it explicitly. The CUDA decoder can restore individual records
+on the CPU. The reported backend is `cuda` if any range ran on the GPU.
 
 See the [format guide](format.md) for stream and directory archive details.

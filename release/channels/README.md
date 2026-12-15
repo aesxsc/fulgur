@@ -2,6 +2,8 @@
 
 These local x86-64 recipes install the CPU CLI, manual, headers and library.
 Neither requires CUDA. They are independent of Homebrew Core and nixpkgs.
+Both recipes pin beta.2. Use the matching beta.2 assets even when running
+the examples from a newer source checkout.
 Run the examples from the source root with `ASSETS` set to the absolute path
 of the directory containing the [verified release files](../../docs/install.md).
 

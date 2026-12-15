@@ -183,7 +183,67 @@ def draw_overview():
           "The device and host samples differ. Batch jobs use RAM-backed files.", elements)
 
 
+def draw_beta3():
+    import sys
+    sys.path.insert(0, str(ROOT / "bench"))
+    from report import measure, validate_cpu_v2
+
+    result = json.loads((ROOT / "bench/public/beta3-cli.json").read_bytes())
+    validate_cpu_v2(result)
+    # Use the same axes on both panels. Each mark is an attained operating point.
+    names = {
+        "auto-fast": ("Fast", "encode"),
+        "cpu-high": ("CPU High", "encode"),
+        "cuda-balanced": ("GPU Bal.", "encode"),
+        "cuda-high": ("GPU High", "encode"),
+        "lz4-1-auto": ("LZ4", "restore"),
+        "zstd1-auto": ("Zstd 1", "restore"),
+        "zstd3-auto": ("Zstd 3", "restore"),
+        "zstd6-auto": ("Zstd 6", "restore"),
+    }
+    if names.keys() != result["configurations"].keys():
+        raise ValueError("unexpected beta.3 configurations")
+    offsets = {
+        "auto-fast": ((10, 7), (-10, 6)),
+        "cpu-high": ((-10, 31), (-10, 31)),
+        "cuda-balanced": ((-6, 15), (-10, 15)),
+        "cuda-high": ((5, -11), (-10, -10)),
+        "lz4-1-auto": ((10, -5), (-10, 5)),
+        "zstd1-auto": ((10, 5), (9, 5)),
+        "zstd3-auto": ((10, 5), (10, 8)),
+        "zstd6-auto": ((10, -5), (10, -7)),
+    }
+    elements = [label(9, 25, "Stored", "note"), label(79, 25, "Encode", "title"),
+                label(353, 25, "Restore", "title")]
+    for percent in (55, 60, 65, 70, 75):
+        y = 48 + (percent - 55) * 10
+        elements.append(label(41, y + 5, f"{percent}%", "note", "end"))
+        for start in (65, 353):
+            elements.append(bar(start, y, 264, 1, "grid"))
+    for start in (65, 353):
+        for tick in range(3):
+            x = start + tick * 110
+            elements.extend([bar(x, 46, 1, 218, "grid"),
+                             label(x, 284, str(tick), "note", "middle")])
+    for codec, (name, style) in names.items():
+        rows = [r for r in result["files"] if r["codec"] == codec]
+        size, enc, dec = measure(rows)
+        stored = 100 * size / sum(r["input"] for r in rows)
+        y = 48 + (stored - 55) * 10
+        for phase, rate in enumerate((enc, dec)):
+            x = 65 + phase * 288 + rate * .11
+            elements.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="3.5" class="{style}"/>')
+            dx, dy = offsets[codec][phase]
+            elements.append(label(round(x + dx), round(y + dy), name,
+                                  style, "start" if dx > 0 else "end"))
+    elements.append(label(320, 310, "Throughput in GB/s", "note", "middle"))
+    write("beta3", 324, "Linux beta.3 cold CLI throughput and archive size",
+          "Smaller stored percentages and higher rates are better. One process per file, automatic Fulgur restoration. "
+          "CUDA High writes the smallest total. LZ4 restores fastest.", elements)
+
+
 if __name__ == "__main__":
+    draw_beta3()
     draw_overview()
     draw_cli()
     draw_buffers(host=True)

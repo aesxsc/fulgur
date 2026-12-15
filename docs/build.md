@@ -51,6 +51,8 @@ Set `FULGUR_ARCHIVE=OFF` for a library and stream CLI without libarchive.
 Set `BUILD_SHARED_LIBS=ON` for a shared library. To consume the installed
 library, call `find_package(Fulgur CONFIG REQUIRED)` and link
 `Fulgur::fulgur`. Pass the installation prefix in `CMAKE_PREFIX_PATH`.
+CMake reports the numeric version in `Fulgur_VERSION` and the full release
+identifier, including any prerelease suffix, in `Fulgur_VERSION_STRING`.
 The static SDK links the standard library selected when Fulgur was built,
 typically libstdc++ on Linux. Make that runtime available to the consumer's
 linker. A C-only CMake project can use the SDK directly.
@@ -67,6 +69,7 @@ On Linux, verify the SDK tarball's checksum, extract it, and use the
 directory containing `include/fulgur.h` as the SDK prefix. The SDK ships
 the static library, CMake package files, CLI, documentation and license
 notices. Use the CPU SDK if your application does not need GPU compression.
+The CPU example below works with CMake 3.22 on Ubuntu 22.04.
 The static CUDA SDK needs a compatible toolkit at link time.
 
 The Linux shared library exports the functions declared in `fulgur.h`.
@@ -83,7 +86,7 @@ Create a separate directory for your application and save these two files there.
 `CMakeLists.txt`
 
 ```cmake
-cmake_minimum_required(VERSION 3.26)
+cmake_minimum_required(VERSION 3.22)
 project(FulgurExample LANGUAGES C)
 find_package(Fulgur CONFIG REQUIRED)
 add_executable(roundtrip roundtrip.c)
@@ -134,10 +137,11 @@ int main(void) {
 ```
 
 Configure from the application directory. Replace the prefix below with the
-absolute path to your Fulgur installation.
+absolute path to your Fulgur installation. Omit `-DCMAKE_PREFIX_PATH` for
+a system package installed under `/usr`.
 
 ```sh
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="/path/to/fulgur-sdk"
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="/path/to/fulgur-sdk"
 cmake --build build
 ./build/roundtrip
 ```
@@ -285,9 +289,10 @@ instead bundle the matching redistributable via `FULGUR_CUDA_RUNTIME_DLL`.
 Both runtime packages support software compression and decompression on systems
 without NVIDIA hardware or a CUDA Toolkit.
 
-CUDA builds use the v12 encoder for the High preset by default. The CPU
-decoder reads v12 archives without a GPU or CUDA runtime. Set
-`-DFULGUR_CUDA_V12=OFF` when writing for a v7-only reader.
+By default the CUDA encoder writes v7 for Fast and v16 for Balanced and
+High. The CPU decoder reads both, as well as older v12 files. For a v7-only
+reader, build with `-DFULGUR_CUDA_V12=OFF` and explicitly select CUDA with
+Fast, Balanced or High. The option retains its historical name.
 
 For repeated CUDA High calls to `fg_compress` with host input, a CUDA
 application can allocate reusable page-locked input buffers with
@@ -296,22 +301,46 @@ allocation across calls and keep the input valid until `fg_compress`
 returns. This can reduce upload time for large inputs. Ordinary host
 buffers work with the same API, including when using the software backend.
 
-Set `-DFULGUR_CUDA_DEVICE_API=ON` in a CUDA build to enable the experimental
-device-buffer SDK. Install the development files and include `fulgur_cuda.h`
+CUDA builds enable the experimental device-buffer SDK by default. Set
+`-DFULGUR_CUDA_DEVICE_API=OFF` to omit it and the GPU decoder. In a CMake
+consumer, use `find_package(Fulgur CONFIG REQUIRED COMPONENTS CUDADevice)`
+to require the device API, or request `CUDA` for GPU encoding alone.
+With `OPTIONAL_COMPONENTS CUDA CUDADevice`, check `Fulgur_CUDA_FOUND` and
+`Fulgur_CUDADevice_FOUND` before compiling optional paths. These flags
+describe the installed library, independent of the machine's GPU.
+
+Install the development files and include `fulgur_cuda.h`
 from a C or C++ CUDA application linked to `Fulgur::fulgur`. The SDK accepts
 device input, writes complete FULG archives into a caller-provided device
-buffer, and can order work on the caller's CUDA stream. The caller chooses one
-to eight reusable queues. Each active queue uses its own device workspace.
+buffer, and can order work on the caller's CUDA stream. Choose Fast,
+Balanced or High and one to eight reusable queues. Max Ratio requires the
+host-buffer or streaming API. Each active queue uses its own device workspace.
 The header describes buffer alignment, ownership and completion. The ordinary
 `fulgur.h` API remains available in both software and CUDA builds.
+
+The C example in `examples/cuda/roundtrip.c` keeps compressed data
+on the GPU and verifies all three presets. From the source tree or a Linux
+CUDA SDK containing the example, point CMake at the extracted SDK root.
+
+```sh
+cmake -S examples/cuda -B build/device -DCMAKE_PREFIX_PATH="/path/to/fulgur-cuda-sdk"
+cmake --build build/device
+./build/device/device_roundtrip
+```
 
 For repeated host-buffer restoration, create a decoder with
 `fg_cuda_decoder_create`, call `fg_cuda_decompress_host` once per archive,
 then call `fg_cuda_decoder_destroy`. Keep the same device current throughout.
-Each context reserves about 48 MiB of device memory and 32 MiB of pinned
-host memory. It accelerates eligible independent v7 records and uses the
-portable decoder for other archives. The optional backend output tells
+The base context reserves about 48 MiB on the device and 32 MiB of pinned
+host memory. GPU restoration supports eligible v7, v16 and v64 records.
+The larger decoder workspace can use about 504 MiB of device memory.
+Other records use the portable decoder. The optional backend output tells
 you which path ran. For occasional restores, `fg_decompress` avoids GPU setup.
+
+For device buffers, pass a device-side `fg_cuda_decode_result` to
+`fg_cuda_decompress`. With a non-default stream, check submission status,
+wait for stream completion and check the result's `status` before using
+`written`. A null stream requests synchronous completion.
 
 Use `fg_cuda_decompress_stream` with the same decoder for callback-based
 input and output. It accepts ordinary and checked streams, overlaps two
@@ -450,8 +479,19 @@ alongside it. Run the check on the oldest supported distribution. Use
 
 ```bash
 bash tests/linux_package_install.sh \
-    "$native/packages/Fulgur-0.1.0-beta.2-linux-x86_64-cpu.tar.gz" --max-glibc 2.34
+    "$native/packages/Fulgur-0.1.0-beta.3-linux-x86_64-cpu.tar.gz" --max-glibc 2.34
+bash tests/linux_package_install.sh \
+    "$native/packages/Fulgur-0.1.0-beta.3-linux-x86_64-cuda.tar.gz" --max-glibc 2.34 --portable-cuda --require-gpu
 ```
+
+Use `--require-gpu` on the release GPU host to require device execution.
+Omit it on packaging hosts without a suitable GPU. The device example
+still has to compile and link, and the check reports skipped execution.
+
+Run the CUDA check with the toolkit’s `cuobjdump` on PATH. The
+`--portable-cuda` check looks for native images for SM 75, 80, 89, 90 and
+120 plus SM 75 PTX in the CLI and each CUDA object in the SDK. Omit it
+for builds targeting only your local GPU.
 
 ## Decoder checks
 

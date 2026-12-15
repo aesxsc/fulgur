@@ -58,6 +58,7 @@ def resolve_zstd(override):
 
 ZSTD3_MODES = {"zstd3-single": "--single-thread", "zstd3-t1": "-T1",
                "zstd3-auto": "-T0", "zstd3-t32": "-T32"}
+ZSTD_AUTO = {f"zstd{level}-auto": level for level in (1, 6, 9, 15, 19)}
 LZMA2_MODES = ("lzma2-1", "lzma2-on", "lzma2-32")
 LZMA2_CHUNKS = {"lzma2-chunk32m": 32, "lzma2-chunk64m": 64}
 LZ4_LEVELS = {"lz4-1-auto": 1, "lz4-9-auto": 9}
@@ -67,6 +68,8 @@ DEFAULT_CPU_CONFIGURATIONS = (*ZSTD3_MODES, *LZMA2_MODES)
 def cpu_configurations(zstd, zip7, lz4):
     controls = {label: (zstd, ["-q", "-3", "--check", mode])
                 for label, mode in ZSTD3_MODES.items()}
+    controls.update((label, (zstd, ["-q", f"-{level}", "--check", "-T0"]))
+                    for label, level in ZSTD_AUTO.items())
     controls.update((label, (zip7, lzma2_flags(label.removeprefix("lzma2-"))))
                     for label in LZMA2_MODES)
     for label, chunk in LZMA2_CHUNKS.items():
@@ -95,6 +98,11 @@ def main():
                         help="append an encoder option to the Fulgur command, e.g. --fulgur-arg=--quiet")
     parser.add_argument("--fulgur-backend", choices=["auto", "cpu", "cuda"],
                         help="select the encoding backend (default: CUDA)")
+    parser.add_argument("--fulgur-point", action="append",
+                        choices=[f"{backend}-{level}" for backend in ("auto", "cpu", "cuda")
+                                 for level in ("fast", "balanced", "high", "max-ratio")
+                                 if backend != "cuda" or level != "max-ratio"],
+                        help="rotate explicit backend-preset pairs instead of --fulgur-backend and --preset")
     parser.add_argument("--bsc", type=Path)
     parser.add_argument("--bsc-configuration", action="append", metavar="NAME",
                         help="select a block-sort configuration, repeat to rotate several")
@@ -124,7 +132,7 @@ def main():
     parser.add_argument("--memory-limit-mib", type=int, default=1024,
                         help="per-archive cap for --memory-output (default: 1024 MiB)")
     parser.add_argument("--cpu-configuration", action="append",
-                        choices=(*DEFAULT_CPU_CONFIGURATIONS, *LZMA2_CHUNKS, *LZ4_LEVELS),
+                        choices=(*DEFAULT_CPU_CONFIGURATIONS, *ZSTD_AUTO, *LZMA2_CHUNKS, *LZ4_LEVELS),
                         help="select a CPU reference in the CPU or Fulgur suite, repeat to rotate several")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--stop-after", type=int,
@@ -144,6 +152,10 @@ def main():
         parser.error("--cpu-configuration requires the CPU or Fulgur suite")
     if (args.fulgur_arg or args.fulgur_backend) and args.suite != "fulgur":
         parser.error("--fulgur-arg and --fulgur-backend require the Fulgur suite")
+    if args.fulgur_point and (len(set(args.fulgur_point)) != len(args.fulgur_point) or args.fulgur_arg):
+        parser.error("use distinct --fulgur-point values without --fulgur-arg overrides")
+    if args.fulgur_point and (args.suite != "fulgur" or args.fulgur_backend or args.preset):
+        parser.error("--fulgur-point requires the Fulgur suite without --fulgur-backend or --preset")
     if any(flag.split('=', 1)[0] == '--backend' for flag in args.fulgur_arg):
         parser.error("select the encoder with --fulgur-backend")
     if args.pipe_diagnostics and not args.memory_output:
@@ -194,9 +206,15 @@ def main():
             flags = []  # Historical Fulgur builds encoded only with CUDA.
         else:
             parser.error("this Fulgur build has no selectable CPU encoder")
-        fulgur_labels = args.preset or ("fast", "balanced")
-        for preset in fulgur_labels:
-            configurations[preset] = (encoder, ["-q", "-l", preset, *flags, *args.fulgur_arg])
+        if args.fulgur_point and not flags:
+            parser.error("--fulgur-point requires a selectable backend")
+        fulgur_labels = args.fulgur_point or args.preset or ("fast", "balanced")
+        for label in fulgur_labels:
+            preset, options = label, flags
+            if args.fulgur_point:
+                selected_backend, preset = label.split("-", 1)
+                options = ["--backend", selected_backend]
+            configurations[label] = (encoder, ["-q", "-l", preset, *options, *args.fulgur_arg])
         selected = args.cpu_configuration or []
         if args.with_zstd3:
             selected = ["zstd3-auto", "zstd3-t32", *selected]
@@ -224,8 +242,7 @@ def main():
                 parser.error(f"unknown block-sort configuration: {', '.join(sorted(unknown))}")
             configurations = {name: configurations[name] for name in args.bsc_configuration}
     else:
-        for level in (1, 6, 9, 15, 19):
-            configurations[f"zstd{level}-auto"] = (zstd, ["-q", f"-{level}", "--check", "-T0"])
+        configurations.update((name, controls[name]) for name in ZSTD_AUTO)
         configurations.update((name, controls[name]) for name in LZ4_LEVELS)
         configurations["deflate-7zip-on"] = (zip7, ["a", "-tzip", "-mx=5", "-mm=Deflate",
             "-mmt=on", "-mtm=off", "-mtc=off", "-mta=off", "-bb0", "-y"])
@@ -339,7 +356,8 @@ def run_corpus(args, configurations, fulgur_labels, zstd, zip7, lz4, libdeflate,
         for repeat in range(args.runs):
             for index, row in enumerate(rows):
                 name = row["name"]
-                source = corpus / name
+                # Zstandard skips symlinked corpus members unless forced.
+                source = (corpus / name).resolve(strict=True)
                 rotation = (repeat + index) % len(names)
                 for label in names[rotation:] + names[:rotation]:
                     if (name, label, repeat) in completed:

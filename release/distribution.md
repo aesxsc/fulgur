@@ -17,8 +17,14 @@ They do not measure GPU performance. Windows validation is independent.
 
 ## Standalone Linux builds
 
-Run [standalone.sh](standalone.sh) with Bash in an empty Ubuntu 22.04 x86-64
-directory. Pass the directory containing the release source and CUDA runtime
+Extract the release's Linux relink kit. For beta.2, run `chmod u+x relink`
+after extraction to enter the directory. To relink the supplied objects,
+follow `relink/README`.
+
+For a full rebuild, use the kit's `relink/standalone.sh`. Its checksums
+identify the exact source and CUDA inputs for that release. Run the script
+with Bash from an empty directory on Ubuntu 22.04 x86-64. Pass the directory
+containing the release source and CUDA runtime
 tarballs, then a directory containing `libarchive-3.8.11.tar.gz` and the
 four glibc files named in the script from the [Debian package pool](https://deb.debian.org/debian/pool/main/g/glibc/).
 Use GCC 11.4.0 and libc6-dev 2.35-0ubuntu3.19 for compilation. The final link uses
@@ -39,7 +45,17 @@ bash release/native.sh assets repeat
 cmp packages/SHA256SUMS repeat/SHA256SUMS
 ```
 
-The script pins the archive hashes and build timestamp. It preserves the
+On main, the two-argument form uses the beta.3 pins. The frozen beta.3
+source predates these pins. When building from that tarball or packaging
+another release, pass
+the version without a leading `v` and the three SHA-256 values from its
+reviewed manifest, in runtime CPU, runtime CUDA and CPU SDK order.
+
+```sh
+bash release/native.sh assets packages "$version" "$cpu_sha" "$cuda_sha" "$sdk_sha"
+```
+
+The script verifies the inputs and fixes the build timestamp. It preserves the
 binaries and puts the RPM library under `/usr/lib64`. Increment the packaging
 revision when replacing a published package. Use `DEB_ONLY=1` for a
 contact-only change. Compare unsigned files before signing.

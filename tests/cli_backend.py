@@ -89,11 +89,16 @@ with tempfile.TemporaryDirectory() as directory:
         gpu_out = root / "gpu-decode-out.bin"
         gpu_src.write_bytes(gpu_sample)
         call("--backend", "cuda", "-l", "high", "-o", gpu_fg, gpu_src)
-        dec_res = call("-v", "-d", "--backend", "cuda", "-o", gpu_out, gpu_fg)
-        assert b" [cuda]:" in dec_res.stderr, dec_res.stderr
-        assert gpu_out.read_bytes() == gpu_sample
-        test_res = call("-v", "-t", "--backend", "cuda", gpu_fg)
-        assert b" [cuda]:" in test_res.stderr, test_res.stderr
+        if sys.argv[2:] == ["0"]:
+            result = call("-d", "--backend", "cuda", "-c", gpu_fg, check=False)
+            assert result.returncode == 2 and b"no CUDA decoder" in result.stderr
+            assert call("-d", "-c", gpu_fg).stdout == gpu_sample
+        else:
+            dec_res = call("-v", "-d", "--backend", "cuda", "-o", gpu_out, gpu_fg)
+            assert b" [cuda]:" in dec_res.stderr, dec_res.stderr
+            assert gpu_out.read_bytes() == gpu_sample
+            test_res = call("-v", "-t", "--backend", "cuda", gpu_fg)
+            assert b" [cuda]:" in test_res.stderr, test_res.stderr
 
     if sys.platform == "linux":
         # Automatic mode must keep working when a CUDA build runs without an

@@ -1,0 +1,26 @@
+"""Check compiled capabilities without initializing a device or starting a benchmark."""
+import subprocess
+import sys
+
+exe = sys.argv[1]
+cuda, decoder, bwt = (flag == "1" for flag in sys.argv[2:])
+
+
+def help_text(*args):
+    result = subprocess.run([exe, *args], check=True, capture_output=True, timeout=5)
+    assert not result.stderr, result.stderr
+    return result.stdout
+
+
+main = help_text("--help")
+bench = help_text("bench", "--help")
+assert b"Usage: fulgur bench" in bench
+assert (b"Restore on the CPU or GPU" in main) == decoder
+assert (b"auto (default), cpu, or cuda" in main) == cuda
+assert (b"auto|cpu|cuda" in bench) == cuda
+for output in (main, bench):
+    assert (b"--device" in output) == cuda
+    assert b"max-ratio" in output
+    assert (b"max-ratio requires the CPU" in output) == (cuda and not bwt)
+for alias in ("bench", "-b", "--benchmark"):
+    assert help_text(alias, "--backend", "cpu", "-h") == bench
