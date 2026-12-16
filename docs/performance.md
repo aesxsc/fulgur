@@ -1,15 +1,14 @@
 # Performance
 
-## Linux beta.3
+## Single-file command line (33 files · 4.60 GB)
 
 CUDA High wrote **56.2 MB less** than Zstandard 6 across 33 files (4.60 GB).
 It stored less in 12 of 14 categories. Executables and small files favored
 Zstandard, which also restored faster in every category. LZ4 led both speed
 columns. Fast beat its encoding rate on audio and databases.
 
-![Archive size versus encoding and restoration speed. CUDA High stores 58.45% of input and LZ4 restores at 2.19 GB/s.](../assets/performance-beta3.svg)
+![Single-file command-line performance across 33 real files (4.60 GB). CUDA High stores 58.45% of input; LZ4 restores at 2.19 GB/s.](../assets/performance-beta3.svg)
 
-Higher points store fewer bytes. Points farther right run faster.
 Rates below are in MB/s. The first three columns use byte totals.
 The last three give each category equal weight, with equal votes for
 files within each category. Those columns use arithmetic means of
@@ -27,7 +26,7 @@ stored fractions and geometric means of rates at both steps.
 | Zstandard 6 | 59.67% | 924 | 1,641 | 50.36% | 382 | 1,030 |
 
 Each encode and restore starts a fresh process on a Ryzen 9 5900XT
-with an RTX 4070 Ti SUPER. The beta.3 CUDA executable selects the
+with an RTX 4070 Ti SUPER. The CUDA executable selects the
 restore backend automatically. Zstandard 1.6.0 and LZ4 1.11.1 use
 `-T0`. Inputs were prehashed, archives and restored files written to
 tmpfs, and restored bytes checked outside timing. Rates use per-file
@@ -38,7 +37,7 @@ are inconclusive. The v2 holdout includes some earlier holdout files.
 [All 792 trials](../bench/public/beta3-cli.json) ·
 [Replay and per-file report](../bench/BETA-REPLAY.md#linux-beta3)
 
-## Earlier measurements · beta.1
+## Throughput by execution boundary
 
 How often do you start the encoder? On the same 15 files, High compressed
 at **798 MB/s** in separate processes, **2,475 MB/s** in a single batch
@@ -148,7 +147,7 @@ within 0.2% of Zstandard's size with lower throughput. On the two
 incompressible inputs, Zstandard encoded almost 5.4 times as fast as
 High for a 0.2% size difference.
 
-Short, separate CLI invocations are a weak fit for the beta. Across 32
+Process startup dominates small-file compression. Across 32
 real files under 64 KiB, Fast encoded at 2.4 MB/s versus 3.9 MB/s for
 Zstandard and 6.3 MB/s for LZ4. Fast's median first output took 2.59 ms,
 versus 1.70 ms and 1.01 ms. The 18 fixed 4 KiB or 64 KiB blocks from
@@ -241,6 +240,23 @@ can exploit repetition across files and would answer a different question.
 
 [Named small-file trials](../bench/public/beta1-lzma2.json)
 
+## Verified GPU architectures
+
+Every native CUDA target compiled into release binaries has been tested on
+physical NVIDIA hardware with full test suites, `compute-sanitizer memcheck`,
+and cross-architecture byte-exact wire verification:
+
+| Architecture | Compute capability | Verified hardware | Notes |
+| --- | --- | --- | --- |
+| Turing | SM 7.5 | 2× GTX 1660 SUPER (6 GiB) | Minimum supported CC 7.5; multi-GPU device selection and context preservation |
+| Ampere | SM 8.0 | A100 PCIe (40 GiB) | Datacenter HBM2e; bit-identical archives |
+| Ada Lovelace | SM 8.9 | RTX 4070 Ti SUPER (16 GiB) | Reference benchmark host above |
+| Hopper | SM 9.0 | H100 PCIe (80 GiB) | Datacenter HBM3; 12.9 GB/s SDK decode, 17.0 GB/s device decode (`fulgur bench`) |
+| Blackwell | SM 12.0 | RTX 5090 (32 GiB) | PCIe Gen 5; up to 49.1 GB/s device decode on real-file scaling tests |
+
+All five generations produce bit-for-bit identical archives and restore
+portably on CPU-only builds.
+
 ## Reproduce the comparisons
 
 The Linux replays used a Ryzen 9 5900XT, 32 logical CPUs, an RTX 4070 Ti
@@ -249,6 +265,11 @@ nvCOMP 6.1.0.15 and 7-Zip 26.06. The linked reports include executable
 hashes and individual trials. Use the pinned manifests to replay the
 same inputs and check the reconstructed bytes. The 15 development
 categories and eight frozen holdout categories use separate sources.
+
+| Measurement set | Tested Fulgur release | Report |
+| --- | --- | --- |
+| Single-file CLI (33 files, 4.60 GB) | `v0.1.0-beta.3` | [`beta3-cli.json`](../bench/public/beta3-cli.json) |
+| Warm host, device, batch, streaming & small files (15 files, 3.54 GB) | `v0.1.0-beta.1` | [`beta1-*.json`](../bench/public/) |
 
 [Dataset sources and licenses](../bench/GENERAL-V1.md) ·
 [Replay commands](../bench/BETA-REPLAY.md) ·

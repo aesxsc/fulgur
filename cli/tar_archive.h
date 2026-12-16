@@ -43,8 +43,6 @@ struct Stats {
 
 constexpr size_t magic_size = 4;
 bool has_magic(const unsigned char *header, size_t size);
-bool glob_match(std::string_view pattern, std::string_view path);
-std::string json_escape(std::string_view text);
 fg_status create(const std::vector<std::filesystem::path> &inputs, const Compression &compression,
                  fg_write_fn writer, void *user, uint64_t &tar_bytes, std::string &error,
                  bool &codec_failed, const Options &options = {}, Stats *stats = nullptr);

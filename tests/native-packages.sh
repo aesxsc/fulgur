@@ -24,23 +24,44 @@ REPO
     dev=fulgur-devel
     localfile=(/packages/fulgur-0*.rpm)
 fi
+installed_cpu_version() {
+    if [[ $dev == libfulgur-dev ]]; then
+        dpkg-query -W -f='${Version}' fulgur
+    else
+        rpm -q fulgur
+    fi
+}
+
+cpu_package_version() {
+    if [[ $dev == libfulgur-dev ]]; then
+        dpkg-deb -f "$1" Version
+    else
+        rpm -qp "$1"
+    fi
+}
+
 if [[ -d /previous ]]; then
     if [[ $dev == libfulgur-dev ]]; then
-        "${manager[@]}" install /previous/fulgur_*.deb
+        previous=(/previous/fulgur_*.deb)
     else
-        "${manager[@]}" install /previous/fulgur-0*.rpm
+        previous=(/previous/fulgur-0*.rpm)
     fi
+    [[ ${#previous[@]} == 1 ]]
+    "${manager[@]}" install "${previous[0]}"
+    old_version=$(installed_cpu_version)
+    [[ $old_version == "$(cpu_package_version "${previous[0]}")" ]]
+    fulgur --version
+    "${manager[@]}" upgrade fulgur
+else
+    "${manager[@]}" install fulgur
 fi
-"${manager[@]}" install "${localfile[@]}"
 cli_version=$(fulgur --version)
 echo "$cli_version"
 [[ $cli_version == "fulgur "* ]]
+new_version=$(installed_cpu_version)
+[[ $new_version == "$(cpu_package_version "${localfile[0]}")" ]]
 if [[ -d /previous ]]; then
-    if [[ $dev == libfulgur-dev ]]; then
-        [[ $(dpkg-query -W -f='${Version}' fulgur) == "$(dpkg-deb -f "${localfile[0]}" Version)" ]]
-    else
-        [[ $(rpm -q fulgur) == "$(rpm -qp "${localfile[0]}")" ]]
-    fi
+    [[ $old_version != "$new_version" ]]
 fi
 mkdir photos
 cp /etc/os-release photos/os
@@ -50,6 +71,7 @@ fulgur -a --stream-checksum -o photos.tar.fg photos
 "${manager[@]}" remove fulgur
 test ! -e /usr/bin/fulgur
 "${manager[@]}" install fulgur-cuda
+[[ $(fulgur --version) == "$cli_version" ]]
 fulgur -x -o unpacked photos.tar.fg
 sha256sum photos/os photos/os.fg > expected
 (cd unpacked && sha256sum -c ../expected)
@@ -64,9 +86,28 @@ if [[ ${1:-} == sdk ]]; then
     [[ $(pkg-config --modversion fulgur) == "${cli_version#fulgur }" ]]
     cat >demo.c <<'C'
 #include <fulgur.h>
-int main(void) {return !fg_compress_bound(32);}
+#include <stdlib.h>
+#include <string.h>
+
+int main(void) {
+    const char input[] = "Fulgur SDK install check";
+    char restored[sizeof input];
+    size_t written = 0, size = 0;
+    size_t capacity = fg_compress_bound(sizeof input);
+    void *archive = malloc(capacity);
+    fg_encoder *encoder = NULL;
+    fg_status status = fg_encoder_create_with_backend(&encoder, FG_FAST, FG_BACKEND_CPU, -1);
+    if (status == FG_OK && archive)
+        status = fg_compress(encoder, input, sizeof input, archive, capacity, &written);
+    if (status == FG_OK && archive)
+        status = fg_decompress(archive, written, restored, sizeof restored, &size);
+    if (encoder)
+        fg_encoder_destroy(encoder);
+    free(archive);
+    return status != FG_OK || size != sizeof input || memcmp(input, restored, sizeof input);
+}
 C
-    cc demo.c $(pkg-config --static --cflags --libs fulgur) -o demo
+    cc demo.c $(pkg-config --cflags --libs fulgur) -o demo
     ./demo
     cat >CMakeLists.txt <<'CMAKE'
 cmake_minimum_required(VERSION 3.22)

@@ -1,87 +1,142 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="960" viewBox="0 0 640 324" role="img" aria-labelledby="title desc">
-<title id="title">Linux beta.3 cold CLI throughput and archive size</title>
-<desc id="desc">Smaller stored percentages and higher rates are better. One process per file, automatic Fulgur restoration. CUDA High writes the smallest total. LZ4 restores fastest.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="540" viewBox="0 0 1120 540" role="img" aria-labelledby="title desc">
+<title id="title">Single-file command-line performance across 33 real files</title>
+<desc id="desc">Eight encoders compared on 33 files (4.60 GB) with one fresh process per file. CUDA High produces the smallest total archive; LZ4 is fastest.</desc>
 <style>
-text { font-family: system-ui, sans-serif; font-size: 16px; font-variant-numeric: tabular-nums; fill: #172045 }
-.title { font-weight: 650 }
-.encode { fill: #484fd5 }
-.restore { fill: #008275 }
-.loss { fill: #b14924 }
-.note { fill: #57647c }
-.grid { fill: #dce2ef }
-.bg { fill: #f6f8fd }
+text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif; font-variant-numeric: tabular-nums; fill: #0f172a }
+.title { font-size: 24px; font-weight: 700; letter-spacing: -0.01em }
+.section { font-size: 18px; font-weight: 700 }
+.sub { font-size: 14px; fill: #475569 }
+.head { font-size: 14px; font-weight: 700; fill: #334155 }
+.head-sub { font-size: 12px; font-weight: 500; fill: #64748b }
+.row { font-size: 15px; font-weight: 500 }
+.row-hi { font-size: 15px; font-weight: 700 }
+.val { font-size: 14px; font-weight: 600 }
+.val-hi { font-size: 14px; font-weight: 700 }
+.tag { font-size: 12px; font-weight: 600; fill: #64748b }
+.foot { font-size: 13px; fill: #475569 }
+.enc { fill: #2563eb }
+.dec { fill: #0d9488 }
+.sto { fill: #d97706 }
+.win { fill: #2563eb }
+.loss { fill: #dc2626 }
+.bg { fill: #f8fafc; stroke: #e2e8f0; stroke-width: 1 }
+.row-tint { fill: #eff6ff }
+.zebra { fill: #f1f5f9 }
+.track { fill: #e2e8f0 }
+.grid { fill: #e2e8f0 }
+.axis { fill: #94a3b8 }
 @media (prefers-color-scheme: dark) {
-  text { fill: #f4f6ff }
-  .encode { fill: #a6a4ff }
-  .restore { fill: #55d9c9 }
-  .loss { fill: #ffad7c }
-  .note { fill: #bac5db }
-  .grid { fill: #343e58 }
-  .bg { fill: #13192a }
+  text { fill: #f1f5f9 }
+  .sub, .foot { fill: #94a3b8 }
+  .head { fill: #cbd5e1 }
+  .head-sub, .tag { fill: #94a3b8 }
+  .enc, .win { fill: #60a5fa }
+  .dec { fill: #2dd4bf }
+  .sto { fill: #fbbf24 }
+  .loss { fill: #f87171 }
+  .bg { fill: #0f172a; stroke: #1e293b; stroke-width: 1 }
+  .row-tint { fill: #172554 }
+  .zebra { fill: #162033 }
+  .track { fill: #1e293b }
+  .grid { fill: #1e293b }
+  .axis { fill: #64748b }
 }
 </style>
-<rect x="0.00" y="0" width="640.00" height="324" rx="14" class="bg"/>
-<text x="9" y="25" class="note" text-anchor="start">Stored</text>
-<text x="79" y="25" class="title" text-anchor="start">Encode</text>
-<text x="353" y="25" class="title" text-anchor="start">Restore</text>
-<text x="41" y="53" class="note" text-anchor="end">55%</text>
-<rect x="65.00" y="48" width="264.00" height="1" rx="0" class="grid"/>
-<rect x="353.00" y="48" width="264.00" height="1" rx="0" class="grid"/>
-<text x="41" y="103" class="note" text-anchor="end">60%</text>
-<rect x="65.00" y="98" width="264.00" height="1" rx="0" class="grid"/>
-<rect x="353.00" y="98" width="264.00" height="1" rx="0" class="grid"/>
-<text x="41" y="153" class="note" text-anchor="end">65%</text>
-<rect x="65.00" y="148" width="264.00" height="1" rx="0" class="grid"/>
-<rect x="353.00" y="148" width="264.00" height="1" rx="0" class="grid"/>
-<text x="41" y="203" class="note" text-anchor="end">70%</text>
-<rect x="65.00" y="198" width="264.00" height="1" rx="0" class="grid"/>
-<rect x="353.00" y="198" width="264.00" height="1" rx="0" class="grid"/>
-<text x="41" y="253" class="note" text-anchor="end">75%</text>
-<rect x="65.00" y="248" width="264.00" height="1" rx="0" class="grid"/>
-<rect x="353.00" y="248" width="264.00" height="1" rx="0" class="grid"/>
-<rect x="65.00" y="46" width="1.00" height="218" rx="0" class="grid"/>
-<text x="65" y="284" class="note" text-anchor="middle">0</text>
-<rect x="175.00" y="46" width="1.00" height="218" rx="0" class="grid"/>
-<text x="175" y="284" class="note" text-anchor="middle">1</text>
-<rect x="285.00" y="46" width="1.00" height="218" rx="0" class="grid"/>
-<text x="285" y="284" class="note" text-anchor="middle">2</text>
-<rect x="353.00" y="46" width="1.00" height="218" rx="0" class="grid"/>
-<text x="353" y="284" class="note" text-anchor="middle">0</text>
-<rect x="463.00" y="46" width="1.00" height="218" rx="0" class="grid"/>
-<text x="463" y="284" class="note" text-anchor="middle">1</text>
-<rect x="573.00" y="46" width="1.00" height="218" rx="0" class="grid"/>
-<text x="573" y="284" class="note" text-anchor="middle">2</text>
-<circle cx="232.8" cy="232.4" r="3.5" class="encode"/>
-<text x="243" y="239" class="encode" text-anchor="start">Fast</text>
-<circle cx="461.2" cy="232.4" r="3.5" class="encode"/>
-<text x="451" y="238" class="encode" text-anchor="end">Fast</text>
-<circle cx="170.8" cy="105.5" r="3.5" class="encode"/>
-<text x="161" y="136" class="encode" text-anchor="end">CPU High</text>
-<circle cx="485.8" cy="105.5" r="3.5" class="encode"/>
-<text x="476" y="136" class="encode" text-anchor="end">CPU High</text>
-<circle cx="120.9" cy="88.2" r="3.5" class="encode"/>
-<text x="115" y="103" class="encode" text-anchor="end">GPU Bal.</text>
-<circle cx="455.1" cy="88.2" r="3.5" class="encode"/>
-<text x="445" y="103" class="encode" text-anchor="end">GPU Bal.</text>
-<circle cx="131.1" cy="82.5" r="3.5" class="encode"/>
-<text x="136" y="71" class="encode" text-anchor="start">GPU High</text>
-<circle cx="454.6" cy="82.5" r="3.5" class="encode"/>
-<text x="445" y="72" class="encode" text-anchor="end">GPU High</text>
-<circle cx="250.6" cy="219.2" r="3.5" class="restore"/>
-<text x="261" y="214" class="restore" text-anchor="start">LZ4</text>
-<circle cx="593.7" cy="219.2" r="3.5" class="restore"/>
-<text x="584" y="224" class="restore" text-anchor="end">LZ4</text>
-<circle cx="238.1" cy="144.3" r="3.5" class="restore"/>
-<text x="248" y="149" class="restore" text-anchor="start">Zstd 1</text>
-<circle cx="549.3" cy="144.3" r="3.5" class="restore"/>
-<text x="558" y="149" class="restore" text-anchor="start">Zstd 1</text>
-<circle cx="212.9" cy="109.7" r="3.5" class="restore"/>
-<text x="223" y="115" class="restore" text-anchor="start">Zstd 3</text>
-<circle cx="526.1" cy="109.7" r="3.5" class="restore"/>
-<text x="536" y="118" class="restore" text-anchor="start">Zstd 3</text>
-<circle cx="166.7" cy="94.7" r="3.5" class="restore"/>
-<text x="177" y="90" class="restore" text-anchor="start">Zstd 6</text>
-<circle cx="533.5" cy="94.7" r="3.5" class="restore"/>
-<text x="544" y="88" class="restore" text-anchor="start">Zstd 6</text>
-<text x="320" y="310" class="note" text-anchor="middle">Throughput in GB/s</text>
+<rect x="0.5" y="0.5" width="1119.0" height="539.0" rx="14" class="bg"/>
+<text x="32.0" y="46.0" class="title" text-anchor="start">Single-file command-line performance</text>
+<text x="32.0" y="70.0" class="sub" text-anchor="start">33 real files · 4.60 GB · Fresh process per file · RAM-backed output · Median of 3 runs · Ryzen 9 5900XT + RTX 4070 Ti SUPER</text>
+<text x="42.0" y="102.0" class="head" text-anchor="start">Encoder</text>
+<text x="250.0" y="102.0" class="head" text-anchor="start">Encode ↑</text>
+<text x="250.0" y="118.0" class="head-sub" text-anchor="start">MB/s (0–1,800)</text>
+<text x="555.0" y="102.0" class="head" text-anchor="start">Restore ↑</text>
+<text x="555.0" y="118.0" class="head-sub" text-anchor="start">MB/s (0–2,400)</text>
+<text x="865.0" y="102.0" class="head" text-anchor="start">Stored ↓</text>
+<text x="865.0" y="118.0" class="head-sub" text-anchor="start">% of input</text>
+<rect x="32.0" y="128.0" width="1056.0" height="1.0" class="grid"/>
+<rect x="32.0" y="136.0" width="1056.0" height="38.0" rx="6" class="row-tint"/>
+<text x="42.0" y="159.0" class="row-hi" text-anchor="start">Fulgur CUDA High</text>
+<rect x="250.0" y="149.0" width="185.0" height="12.0" rx="3" class="track"/>
+<rect x="250.0" y="149.0" width="61.8" height="12.0" rx="3" class="enc"/>
+<text x="445.0" y="159.0" class="val-hi" text-anchor="start">601</text>
+<rect x="555.0" y="149.0" width="185.0" height="12.0" rx="3" class="track"/>
+<rect x="555.0" y="149.0" width="71.2" height="12.0" rx="3" class="dec"/>
+<text x="750.0" y="159.0" class="val-hi" text-anchor="start">924</text>
+<rect x="865.0" y="149.0" width="145.0" height="12.0" rx="3" class="track"/>
+<rect x="865.0" y="149.0" width="84.7" height="12.0" rx="3" class="sto"/>
+<text x="1020.0" y="159.0" class="val-hi" text-anchor="start">58.45%</text>
+<rect x="32.0" y="180.0" width="1056.0" height="38.0" rx="6" class="row-tint"/>
+<text x="42.0" y="203.0" class="row-hi" text-anchor="start">Fulgur CUDA Balanced</text>
+<rect x="250.0" y="193.0" width="185.0" height="12.0" rx="3" class="track"/>
+<rect x="250.0" y="193.0" width="52.2" height="12.0" rx="3" class="enc"/>
+<text x="445.0" y="203.0" class="val-hi" text-anchor="start">508</text>
+<rect x="555.0" y="193.0" width="185.0" height="12.0" rx="3" class="track"/>
+<rect x="555.0" y="193.0" width="71.5" height="12.0" rx="3" class="dec"/>
+<text x="750.0" y="203.0" class="val-hi" text-anchor="start">928</text>
+<rect x="865.0" y="193.0" width="145.0" height="12.0" rx="3" class="track"/>
+<rect x="865.0" y="193.0" width="85.6" height="12.0" rx="3" class="sto"/>
+<text x="1020.0" y="203.0" class="val-hi" text-anchor="start">59.02%</text>
+<rect x="32.0" y="224.0" width="1056.0" height="38.0" rx="6" class="row-tint"/>
+<text x="42.0" y="247.0" class="row-hi" text-anchor="start">Fulgur CPU High</text>
+<rect x="250.0" y="237.0" width="185.0" height="12.0" rx="3" class="track"/>
+<rect x="250.0" y="237.0" width="98.8" height="12.0" rx="3" class="enc"/>
+<text x="445.0" y="247.0" class="val-hi" text-anchor="start">962</text>
+<rect x="555.0" y="237.0" width="185.0" height="12.0" rx="3" class="track"/>
+<rect x="555.0" y="237.0" width="93.1" height="12.0" rx="3" class="dec"/>
+<text x="750.0" y="247.0" class="val-hi" text-anchor="start">1,208</text>
+<rect x="865.0" y="237.0" width="145.0" height="12.0" rx="3" class="track"/>
+<rect x="865.0" y="237.0" width="88.1" height="12.0" rx="3" class="sto"/>
+<text x="1020.0" y="247.0" class="val-hi" text-anchor="start">60.75%</text>
+<rect x="32.0" y="268.0" width="1056.0" height="38.0" rx="6" class="row-tint"/>
+<text x="42.0" y="291.0" class="row-hi" text-anchor="start">Fulgur Fast (auto)</text>
+<rect x="250.0" y="281.0" width="185.0" height="12.0" rx="3" class="track"/>
+<rect x="250.0" y="281.0" width="156.8" height="12.0" rx="3" class="enc"/>
+<text x="445.0" y="291.0" class="val-hi" text-anchor="start">1,526</text>
+<rect x="555.0" y="281.0" width="185.0" height="12.0" rx="3" class="track"/>
+<rect x="555.0" y="281.0" width="75.8" height="12.0" rx="3" class="dec"/>
+<text x="750.0" y="291.0" class="val-hi" text-anchor="start">984</text>
+<rect x="865.0" y="281.0" width="145.0" height="12.0" rx="3" class="track"/>
+<rect x="865.0" y="281.0" width="106.5" height="12.0" rx="3" class="sto"/>
+<text x="1020.0" y="291.0" class="val-hi" text-anchor="start">73.44%</text>
+<text x="42.0" y="335.0" class="row" text-anchor="start">Zstandard 6 (-T0)</text>
+<rect x="250.0" y="325.0" width="185.0" height="12.0" rx="3" class="track"/>
+<rect x="250.0" y="325.0" width="95.0" height="12.0" rx="3" class="enc"/>
+<text x="445.0" y="335.0" class="val" text-anchor="start">924</text>
+<rect x="555.0" y="325.0" width="185.0" height="12.0" rx="3" class="track"/>
+<rect x="555.0" y="325.0" width="126.5" height="12.0" rx="3" class="dec"/>
+<text x="750.0" y="335.0" class="val" text-anchor="start">1,641</text>
+<rect x="865.0" y="325.0" width="145.0" height="12.0" rx="3" class="track"/>
+<rect x="865.0" y="325.0" width="86.5" height="12.0" rx="3" class="sto"/>
+<text x="1020.0" y="335.0" class="val" text-anchor="start">59.67%</text>
+<text x="42.0" y="379.0" class="row" text-anchor="start">Zstandard 3 (-T0)</text>
+<rect x="250.0" y="369.0" width="185.0" height="12.0" rx="3" class="track"/>
+<rect x="250.0" y="369.0" width="138.2" height="12.0" rx="3" class="enc"/>
+<text x="445.0" y="379.0" class="val" text-anchor="start">1,345</text>
+<rect x="555.0" y="369.0" width="185.0" height="12.0" rx="3" class="track"/>
+<rect x="555.0" y="369.0" width="121.3" height="12.0" rx="3" class="dec"/>
+<text x="750.0" y="379.0" class="val" text-anchor="start">1,574</text>
+<rect x="865.0" y="369.0" width="145.0" height="12.0" rx="3" class="track"/>
+<rect x="865.0" y="369.0" width="88.7" height="12.0" rx="3" class="sto"/>
+<text x="1020.0" y="379.0" class="val" text-anchor="start">61.17%</text>
+<text x="42.0" y="423.0" class="row" text-anchor="start">Zstandard 1 (-T0)</text>
+<rect x="250.0" y="413.0" width="185.0" height="12.0" rx="3" class="track"/>
+<rect x="250.0" y="413.0" width="161.7" height="12.0" rx="3" class="enc"/>
+<text x="445.0" y="423.0" class="val" text-anchor="start">1,573</text>
+<rect x="555.0" y="413.0" width="185.0" height="12.0" rx="3" class="track"/>
+<rect x="555.0" y="413.0" width="137.6" height="12.0" rx="3" class="dec"/>
+<text x="750.0" y="423.0" class="val" text-anchor="start">1,785</text>
+<rect x="865.0" y="413.0" width="145.0" height="12.0" rx="3" class="track"/>
+<rect x="865.0" y="413.0" width="93.7" height="12.0" rx="3" class="sto"/>
+<text x="1020.0" y="423.0" class="val" text-anchor="start">64.63%</text>
+<text x="42.0" y="467.0" class="row" text-anchor="start">LZ4 1 (-T0)</text>
+<rect x="250.0" y="457.0" width="185.0" height="12.0" rx="3" class="track"/>
+<rect x="250.0" y="457.0" width="173.4" height="12.0" rx="3" class="enc"/>
+<text x="445.0" y="467.0" class="val" text-anchor="start">1,687</text>
+<rect x="555.0" y="457.0" width="185.0" height="12.0" rx="3" class="track"/>
+<rect x="555.0" y="457.0" width="168.7" height="12.0" rx="3" class="dec"/>
+<text x="750.0" y="467.0" class="val" text-anchor="start">2,189</text>
+<rect x="865.0" y="457.0" width="145.0" height="12.0" rx="3" class="track"/>
+<rect x="865.0" y="457.0" width="104.6" height="12.0" rx="3" class="sto"/>
+<text x="1020.0" y="467.0" class="val" text-anchor="start">72.12%</text>
+<rect x="32.0" y="496.0" width="1056.0" height="1.0" class="grid"/>
+<text x="32.0" y="520.0" class="foot" text-anchor="start">CUDA High stored 56.2 MB less than Zstandard 6 (12 of 14 categories). LZ4 and Zstandard led cold process-per-file throughput.</text>
 </svg>

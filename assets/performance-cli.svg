@@ -1,72 +1,141 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="960" viewBox="0 0 640 520" role="img" aria-labelledby="title desc">
-<title id="title">Archive size by workload</title>
-<desc id="desc">Percent change against Zstandard 3. Negative values mean smaller Fulgur archives.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="694" viewBox="0 0 1120 694" role="img" aria-labelledby="title desc">
+<title id="title">Archive size by file type: Fulgur High vs Zstandard 3</title>
+<desc id="desc">Diverging bar chart of 15 development file categories comparing Fulgur High against Zstandard 3.</desc>
 <style>
-text { font-family: system-ui, sans-serif; font-size: 16px; font-variant-numeric: tabular-nums; fill: #172045 }
-.title { font-weight: 650 }
-.encode { fill: #484fd5 }
-.restore { fill: #008275 }
-.loss { fill: #b14924 }
-.note { fill: #57647c }
-.grid { fill: #dce2ef }
-.bg { fill: #f6f8fd }
+text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif; font-variant-numeric: tabular-nums; fill: #0f172a }
+.title { font-size: 24px; font-weight: 700; letter-spacing: -0.01em }
+.section { font-size: 18px; font-weight: 700 }
+.sub { font-size: 14px; fill: #475569 }
+.head { font-size: 14px; font-weight: 700; fill: #334155 }
+.head-sub { font-size: 12px; font-weight: 500; fill: #64748b }
+.row { font-size: 15px; font-weight: 500 }
+.row-hi { font-size: 15px; font-weight: 700 }
+.val { font-size: 14px; font-weight: 600 }
+.val-hi { font-size: 14px; font-weight: 700 }
+.tag { font-size: 12px; font-weight: 600; fill: #64748b }
+.foot { font-size: 13px; fill: #475569 }
+.enc { fill: #2563eb }
+.dec { fill: #0d9488 }
+.sto { fill: #d97706 }
+.win { fill: #2563eb }
+.loss { fill: #dc2626 }
+.bg { fill: #f8fafc; stroke: #e2e8f0; stroke-width: 1 }
+.row-tint { fill: #eff6ff }
+.zebra { fill: #f1f5f9 }
+.track { fill: #e2e8f0 }
+.grid { fill: #e2e8f0 }
+.axis { fill: #94a3b8 }
 @media (prefers-color-scheme: dark) {
-  text { fill: #f4f6ff }
-  .encode { fill: #a6a4ff }
-  .restore { fill: #55d9c9 }
-  .loss { fill: #ffad7c }
-  .note { fill: #bac5db }
-  .grid { fill: #343e58 }
-  .bg { fill: #13192a }
+  text { fill: #f1f5f9 }
+  .sub, .foot { fill: #94a3b8 }
+  .head { fill: #cbd5e1 }
+  .head-sub, .tag { fill: #94a3b8 }
+  .enc, .win { fill: #60a5fa }
+  .dec { fill: #2dd4bf }
+  .sto { fill: #fbbf24 }
+  .loss { fill: #f87171 }
+  .bg { fill: #0f172a; stroke: #1e293b; stroke-width: 1 }
+  .row-tint { fill: #172554 }
+  .zebra { fill: #162033 }
+  .track { fill: #1e293b }
+  .grid { fill: #1e293b }
+  .axis { fill: #64748b }
 }
 </style>
-<rect x="0.00" y="0" width="640.00" height="520" rx="14" class="bg"/>
-<text x="20" y="32" class="title" text-anchor="start">Fulgur High vs. Zstandard 3</text>
-<text x="620" y="32" class="note" text-anchor="end">Archive size</text>
-<rect x="20.00" y="47" width="600.00" height="1" rx="0" class="grid"/>
-<rect x="470.00" y="56" width="1.00" height="446" rx="0" class="note"/>
-<text x="20" y="75" class="" text-anchor="start">SQLite</text>
-<rect x="159.56" y="63" width="310.44" height="12" rx="2" class="encode"/>
-<text x="620" y="75" class="encode title" text-anchor="end">−19.4%</text>
-<text x="20" y="105" class="" text-anchor="start">SDR</text>
-<rect x="185.47" y="93" width="284.53" height="12" rx="2" class="encode"/>
-<text x="620" y="105" class="encode title" text-anchor="end">−17.8%</text>
-<text x="20" y="135" class="" text-anchor="start">Genome</text>
-<rect x="280.12" y="123" width="189.88" height="12" rx="2" class="encode"/>
-<text x="620" y="135" class="encode title" text-anchor="end">−11.9%</text>
-<text x="20" y="165" class="" text-anchor="start">Web</text>
-<rect x="412.24" y="153" width="57.76" height="12" rx="2" class="encode"/>
-<text x="620" y="165" class="encode title" text-anchor="end">−3.6%</text>
-<text x="20" y="195" class="" text-anchor="start">Camera RAW</text>
-<rect x="462.44" y="183" width="7.56" height="12" rx="2" class="encode"/>
-<text x="620" y="195" class="encode title" text-anchor="end">−0.5%</text>
-<text x="20" y="225" class="" text-anchor="start">PDF</text>
-<rect x="466.47" y="213" width="3.53" height="12" rx="2" class="encode"/>
-<text x="620" y="225" class="encode title" text-anchor="end">−0.2%</text>
-<text x="20" y="255" class="" text-anchor="start">Debug symbols</text>
-<rect x="466.63" y="243" width="3.37" height="12" rx="2" class="encode"/>
-<text x="620" y="255" class="encode title" text-anchor="end">−0.2%</text>
-<text x="20" y="285" class="" text-anchor="start">Disk image</text>
-<rect x="467.12" y="273" width="2.88" height="12" rx="2" class="encode"/>
-<text x="620" y="285" class="encode title" text-anchor="end">−0.2%</text>
-<text x="20" y="315" class="" text-anchor="start">Analytics</text>
-<rect x="467.54" y="303" width="2.46" height="12" rx="2" class="encode"/>
-<text x="620" y="315" class="encode title" text-anchor="end">−0.2%</text>
-<text x="20" y="345" class="" text-anchor="start">Geospatial</text>
-<rect x="469.00" y="333" width="1.00" height="12" rx="2" class="encode"/>
-<text x="620" y="345" class="encode title" text-anchor="end">−0.1%</text>
-<text x="20" y="375" class="" text-anchor="start">Small files</text>
-<text x="620" y="375" class="note title" text-anchor="end">0.0%</text>
-<text x="20" y="405" class="" text-anchor="start">Office</text>
-<rect x="470.00" y="393" width="10.54" height="12" rx="2" class="loss"/>
-<text x="620" y="405" class="loss title" text-anchor="end">+0.7%</text>
-<text x="20" y="435" class="" text-anchor="start">Game assets</text>
-<rect x="470.00" y="423" width="39.33" height="12" rx="2" class="loss"/>
-<text x="620" y="435" class="loss title" text-anchor="end">+2.5%</text>
-<text x="20" y="465" class="" text-anchor="start">Font</text>
-<rect x="470.00" y="453" width="54.04" height="12" rx="2" class="loss"/>
-<text x="620" y="465" class="loss title" text-anchor="end">+3.4%</text>
-<text x="20" y="495" class="" text-anchor="start">Packet capture</text>
-<rect x="470.00" y="483" width="62.43" height="12" rx="2" class="loss"/>
-<text x="620" y="495" class="loss title" text-anchor="end">+3.9%</text>
+<rect x="0.5" y="0.5" width="1119.0" height="693.0" rx="14" class="bg"/>
+<text x="32.0" y="46.0" class="title" text-anchor="start">Archive size by file type</text>
+<text x="32.0" y="70.0" class="sub" text-anchor="start">Fulgur High vs Zstandard 3 (-T0) · 15 development files · 3.54 GB · Negative means smaller Fulgur archive</text>
+<text x="42.0" y="108.0" class="head" text-anchor="start">File type</text>
+<text x="310.0" y="108.0" class="head" text-anchor="end">Fulgur</text>
+<text x="410.0" y="108.0" class="head" text-anchor="end">Zstd 3</text>
+<text x="757.0" y="108.0" class="head-sub" text-anchor="end">← Fulgur smaller</text>
+<text x="775.0" y="108.0" class="head" text-anchor="middle">0%</text>
+<text x="793.0" y="108.0" class="head-sub" text-anchor="start">Zstandard smaller →</text>
+<text x="1078.0" y="108.0" class="head" text-anchor="end">Difference</text>
+<rect x="32.0" y="118.0" width="1056.0" height="1.0" class="grid"/>
+<rect x="32.0" y="129.0" width="1056.0" height="30.0" rx="4" class="zebra"/>
+<rect x="32.0" y="197.0" width="1056.0" height="30.0" rx="4" class="zebra"/>
+<rect x="32.0" y="265.0" width="1056.0" height="30.0" rx="4" class="zebra"/>
+<rect x="32.0" y="333.0" width="1056.0" height="30.0" rx="4" class="zebra"/>
+<rect x="32.0" y="401.0" width="1056.0" height="30.0" rx="4" class="zebra"/>
+<rect x="32.0" y="469.0" width="1056.0" height="30.0" rx="4" class="zebra"/>
+<rect x="32.0" y="537.0" width="1056.0" height="30.0" rx="4" class="zebra"/>
+<rect x="32.0" y="605.0" width="1056.0" height="30.0" rx="4" class="zebra"/>
+<rect x="775.0" y="124.0" width="1.5" height="514.0" class="axis"/>
+<text x="42.0" y="148.0" class="row" text-anchor="start">SQLite database</text>
+<text x="310.0" y="148.0" class="val" text-anchor="end">46.4%</text>
+<text x="410.0" y="148.0" class="val" text-anchor="end">57.6%</text>
+<rect x="503.4" y="137.0" width="271.6" height="12.0" rx="3" class="win"/>
+<text x="1078.0" y="148.0" class="val-hi win" text-anchor="end">−19.4%</text>
+<text x="42.0" y="182.0" class="row" text-anchor="start">SDR recording</text>
+<text x="310.0" y="182.0" class="val" text-anchor="end">44.7%</text>
+<text x="410.0" y="182.0" class="val" text-anchor="end">54.4%</text>
+<rect x="526.0" y="171.0" width="249.0" height="12.0" rx="3" class="win"/>
+<text x="1078.0" y="182.0" class="val-hi win" text-anchor="end">−17.8%</text>
+<text x="42.0" y="216.0" class="row" text-anchor="start">Genomic (FASTA)</text>
+<text x="310.0" y="216.0" class="val" text-anchor="end">27.4%</text>
+<text x="410.0" y="216.0" class="val" text-anchor="end">31.1%</text>
+<rect x="608.9" y="205.0" width="166.1" height="12.0" rx="3" class="win"/>
+<text x="1078.0" y="216.0" class="val-hi win" text-anchor="end">−11.9%</text>
+<text x="42.0" y="250.0" class="row" text-anchor="start">Web archive</text>
+<text x="310.0" y="250.0" class="val" text-anchor="end">13.7%</text>
+<text x="410.0" y="250.0" class="val" text-anchor="end">14.2%</text>
+<rect x="724.5" y="239.0" width="50.5" height="12.0" rx="3" class="win"/>
+<text x="1078.0" y="250.0" class="val-hi win" text-anchor="end">−3.6%</text>
+<text x="42.0" y="284.0" class="row" text-anchor="start">Camera RAW</text>
+<text x="310.0" y="284.0" class="val" text-anchor="end">98.6%</text>
+<text x="410.0" y="284.0" class="val" text-anchor="end">99.1%</text>
+<rect x="768.4" y="273.0" width="6.6" height="12.0" rx="3" class="win"/>
+<text x="1078.0" y="284.0" class="val-hi win" text-anchor="end">−0.5%</text>
+<text x="42.0" y="318.0" class="row" text-anchor="start">PDF</text>
+<text x="310.0" y="318.0" class="val" text-anchor="end">84.6%</text>
+<text x="410.0" y="318.0" class="val" text-anchor="end">84.8%</text>
+<rect x="771.9" y="307.0" width="3.1" height="12.0" rx="3" class="win"/>
+<text x="1078.0" y="318.0" class="val-hi win" text-anchor="end">−0.2%</text>
+<text x="42.0" y="352.0" class="row" text-anchor="start">Debug symbols</text>
+<text x="310.0" y="352.0" class="val" text-anchor="end">82.8%</text>
+<text x="410.0" y="352.0" class="val" text-anchor="end">83.0%</text>
+<rect x="772.0" y="341.0" width="3.0" height="12.0" rx="3" class="win"/>
+<text x="1078.0" y="352.0" class="val-hi win" text-anchor="end">−0.2%</text>
+<text x="42.0" y="386.0" class="row" text-anchor="start">Disk image (ISO)</text>
+<text x="310.0" y="386.0" class="val" text-anchor="end">98.7%</text>
+<text x="410.0" y="386.0" class="val" text-anchor="end">98.9%</text>
+<rect x="772.5" y="375.0" width="2.5" height="12.0" rx="3" class="win"/>
+<text x="1078.0" y="386.0" class="val-hi win" text-anchor="end">−0.2%</text>
+<text x="42.0" y="420.0" class="row" text-anchor="start">Analytics (Parquet)</text>
+<text x="310.0" y="420.0" class="val" text-anchor="end">99.5%</text>
+<text x="410.0" y="420.0" class="val" text-anchor="end">99.6%</text>
+<rect x="772.8" y="409.0" width="2.2" height="12.0" rx="3" class="win"/>
+<text x="1078.0" y="420.0" class="val-hi win" text-anchor="end">−0.2%</text>
+<text x="42.0" y="454.0" class="row" text-anchor="start">Geospatial</text>
+<text x="310.0" y="454.0" class="val" text-anchor="end">99.9%</text>
+<text x="410.0" y="454.0" class="val" text-anchor="end">100.0%</text>
+<rect x="774.1" y="443.0" width="0.9" height="12.0" rx="3" class="win"/>
+<text x="1078.0" y="454.0" class="val-hi win" text-anchor="end">−0.1%</text>
+<text x="42.0" y="488.0" class="row" text-anchor="start">Small files</text>
+<text x="310.0" y="488.0" class="val" text-anchor="end">42.0%</text>
+<text x="410.0" y="488.0" class="val" text-anchor="end">42.0%</text>
+<text x="1078.0" y="488.0" class="tag" text-anchor="end">0.0%</text>
+<text x="42.0" y="522.0" class="row" text-anchor="start">Office archive</text>
+<text x="310.0" y="522.0" class="val" text-anchor="end">49.2%</text>
+<text x="410.0" y="522.0" class="val" text-anchor="end">48.9%</text>
+<rect x="775.0" y="511.0" width="9.2" height="12.0" rx="3" class="loss"/>
+<text x="1078.0" y="522.0" class="val-hi loss" text-anchor="end">+0.7%</text>
+<text x="42.0" y="556.0" class="row" text-anchor="start">Game assets</text>
+<text x="310.0" y="556.0" class="val" text-anchor="end">37.8%</text>
+<text x="410.0" y="556.0" class="val" text-anchor="end">36.9%</text>
+<rect x="775.0" y="545.0" width="34.4" height="12.0" rx="3" class="loss"/>
+<text x="1078.0" y="556.0" class="val-hi loss" text-anchor="end">+2.5%</text>
+<text x="42.0" y="590.0" class="row" text-anchor="start">Font</text>
+<text x="310.0" y="590.0" class="val" text-anchor="end">84.7%</text>
+<text x="410.0" y="590.0" class="val" text-anchor="end">81.9%</text>
+<rect x="775.0" y="579.0" width="47.3" height="12.0" rx="3" class="loss"/>
+<text x="1078.0" y="590.0" class="val-hi loss" text-anchor="end">+3.4%</text>
+<text x="42.0" y="624.0" class="row" text-anchor="start">Packet capture</text>
+<text x="310.0" y="624.0" class="val" text-anchor="end">33.7%</text>
+<text x="410.0" y="624.0" class="val" text-anchor="end">32.5%</text>
+<rect x="775.0" y="613.0" width="54.6" height="12.0" rx="3" class="loss"/>
+<text x="1078.0" y="624.0" class="val-hi loss" text-anchor="end">+3.9%</text>
+<rect x="32.0" y="650.0" width="1056.0" height="1.0" class="grid"/>
+<text x="32.0" y="674.0" class="foot" text-anchor="start">Stored columns show % of uncompressed input. Difference = (Fulgur bytes / Zstandard bytes − 1) × 100. Overall Fulgur High saved 3.8%.</text>
 </svg>

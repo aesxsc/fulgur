@@ -34,6 +34,17 @@ reject_config '-DFULGUR_CUDA_V12=ON' "${cuda_config[@]}" -e '1i FULGUR_CUDA_V12:
 reject_config '-DFULGUR_CUDA_DEVICE_API=ON' "${cuda_config[@]}" \
     -e '1i FULGUR_CUDA_V12:BOOL=Yes' -e '1i FULGUR_CUDA_DEVICE_API:BOOL=0'
 
+# Reconfiguring can update CPack metadata while leaving an old binary in place.
+cp "$source_cache" "$scratch/CMakeCache.txt"
+ln -s "$(realpath -- "$1/fulgur")" "$scratch/fulgur"
+sed -i 's/^set(CPACK_PACKAGE_VERSION ".*")$/set(CPACK_PACKAGE_VERSION "99.0.0")/' "$scratch/CPackConfig.cmake"
+if bash "$root/release/linux.sh" "$scratch" "$scratch/out" 2>"$scratch/error"; then
+    echo 'Packaged a stale executable' >&2
+    exit 1
+fi
+grep -Fq 'does not report fulgur 99.0.0' "$scratch/error" || { cat "$scratch/error" >&2; exit 1; }
+[[ ! -e "$scratch/out" ]]
+
 for mask in 022 077; do
     (
         umask "$mask"

@@ -17,6 +17,7 @@ parser.add_argument("exe", type=Path)
 parser.add_argument("device_api", nargs="?", choices=("0", "1"), default="1")
 parser.add_argument("--require-gpu", action="store_true")
 parser.add_argument("--balanced-version", type=int, choices=(7, 17), default=17)
+parser.add_argument("--cpu-high-version", type=int, choices=(7, 10), default=10)
 parser.add_argument("--high-version", type=int, choices=(7, 18), default=18)
 args = parser.parse_args()
 EXE = args.exe.resolve()
@@ -40,6 +41,10 @@ with tempfile.TemporaryDirectory() as directory:
     missing = call(*unavailable, source, check=False)
     assert missing.returncode == 1 and b"cannot open input" in missing.stderr, missing.stderr
     source.write_bytes(b"input")
+    for flags in ((), ("-qv",), ("--backend=cpu",)):
+        assert not call(*flags, "-c", source).stderr
+    report = call("-v", "--json", "-o", root / "report.fg", source)
+    assert not report.stderr and json.loads(report.stdout)["backend"] == "cpu"
     archive = source.with_suffix(".fg")
     archive.write_bytes(b"existing archive")
     occupied = call(*unavailable, source, check=False)
@@ -51,25 +56,44 @@ with tempfile.TemporaryDirectory() as directory:
     assert archive.read_bytes() == b"existing archive"
     assert not list(root.glob(".fulgur-*.tmp"))
 
-    fast_limit = 64 << 20
-    balanced_limit = 32 << 20
-    # Use the CLI's own hardware-concurrency result. Processor counts
-    # reported by Python can differ under affinity and processor groups.
-    with source.open("wb") as stream:
-        stream.truncate(fast_limit + 1)
-    probe = call("-v", "-c", source)
-    wide = b" [cpu]:" in probe.stderr
-    high_limit = (96 if wide else 4) << 20
-    for preset, limit in (("fast", fast_limit), ("balanced", balanced_limit), ("high", high_limit)):
-        expected = bytes(limit)
+    # Count a sparse second input toward the batch size. Its occupied destination
+    # stops the CLI before it reads up to 1 GiB of padding.
+    first = root / "first"
+    first.write_bytes(b"x")
+    first_archive = first.with_suffix(".fg")
+
+    def within_limit(preset, total):
         with source.open("wb") as stream:
-            stream.truncate(limit)
-        auto = call("-v", "-l", preset, "-c", source)
-        check_stream(auto, b"cpu", expected)
-        assert call("-q", "--backend", "cpu", "-l", preset, "-c", source).stdout == auto.stdout
+            stream.truncate(total - 1)
+        result = call("-v", "-l", preset, first, source, check=False)
+        assert result.returncode == 1 and b"destination exists" in result.stderr, result.stderr
+        assert call("-dc", first_archive).stdout == b"x"
+        first_archive.unlink()
+        if b"auto backend: cpu (within the regular-file size threshold)" in result.stderr:
+            return True
+        assert (b"auto backend: cuda" in result.stderr or
+                b"auto backend: cpu (CUDA unavailable" in result.stderr), result.stderr
+        return False
+
+    if sys.platform == "linux" and hasattr(os, "sched_getaffinity"):
+        wide = len(os.sched_getaffinity(0)) >= 16
+    else:
+        # Python and C++ can report different thread counts across processor groups.
+        wide = within_limit("high", (4 << 20) + 1)
+    for preset, limit_mib in (("fast", 1024 if wide else 64),
+                              ("balanced", 256 if wide else 32),
+                              ("high", 256 if wide else 4)):
+        assert within_limit(preset, limit_mib << 20), preset
+        assert not within_limit(preset, (limit_mib << 20) + 1), preset
 
     expected = bytes(2 << 20)
     source.write_bytes(expected)
+    default = call("-v", "-c", source)
+    check_stream(default, b"cpu", expected)
+    assert default.stdout == call("--backend", "cpu", "-l", "high", "-c", source).stdout
+    info = json.loads(call("--info", "--json", "-", data=default.stdout).stdout)
+    assert info["checked"] and info["version"] == args.cpu_high_version, info
+
     auto_env = os.environ.copy()
     auto_env["FULGUR_AUTO_LIMIT_MIB"] = "1"
     forced = call("-v", "--backend", "cuda", "-l", "high", "-c", source, check=False)
@@ -77,9 +101,17 @@ with tempfile.TemporaryDirectory() as directory:
         sys.exit(f"Required CUDA compression failed: {forced.stderr.decode(errors='replace').strip()}")
     if forced.returncode == 0:
         check_stream(forced, b"cuda", expected)
+        assert b"auto backend:" not in forced.stderr
+        default = call("-v", "-c", source, env=auto_env)
+        check_stream(default, b"cuda", expected)
+        assert default.stdout == forced.stdout
+        info = json.loads(call("--info", "--json", "-", data=default.stdout).stdout)
+        assert info["checked"] and info["version"] == args.high_version, info
         check_stream(call("-v", "-l", "high", "-c", "-", data=expected), b"cuda", expected)
         source.write_bytes(expected + b"b")
-        check_stream(call("-v", "-l", "high", "-c", source, env=auto_env), b"cuda", expected + b"b")
+        selected = call("-v", "-l", "high", "-c", source, env=auto_env)
+        check_stream(selected, b"cuda", expected + b"b")
+        assert b"auto backend: cuda" in selected.stderr
         with source.open("rb") as redirected:
             check_stream(call("-v", "-l", "high", stdin=redirected, env=auto_env),
                          b"cuda", expected + b"b")
@@ -108,19 +140,11 @@ with tempfile.TemporaryDirectory() as directory:
         for data, backend in ((expected[:-1], b"cpu"), (expected, b"cuda")):
             source.write_bytes(data)
             result = call("-v", "-f", "-l", "high", source, second, env=batch_env)
+            assert result.stderr.count(b"auto backend: " + backend) == 1, result.stderr
             assert result.stderr.count(b" [" + backend + b"]:") == 2, result.stderr
             for original in (source, second):
                 archive = original.with_suffix(".fg")
                 assert call("-q", "-d", "-c", archive).stdout == original.read_bytes()
-
-        # Fast's cutoff also applies when no preset is given.
-        route = b"cpu" if wide else b"cuda"
-        with source.open("wb") as stream:
-            stream.truncate(fast_limit + 1)
-        check_stream(call("-v", "-c", source), route, bytes(fast_limit + 1))
-        with source.open("wb") as stream:
-            stream.truncate(balanced_limit + 1)
-        check_stream(call("-v", "-l", "balanced", "-c", source), route, bytes(balanced_limit + 1))
 
         # Check the writer generation, then exercise explicit GPU restoration.
         gpu_sample = (bytes(range(251)) * 6000)  # ~1.5 MiB (> 512 KiB GPU decode threshold)
@@ -130,7 +154,7 @@ with tempfile.TemporaryDirectory() as directory:
                                          ("balanced", args.balanced_version),
                                          ("high", args.high_version)):
             gpu_fg = root / f"{preset}.fg"
-            call("--backend", "cuda", "-l", preset, "--stream-checksum", "-o", gpu_fg, gpu_src)
+            call("--backend", "cuda", "-l", preset, "-o", gpu_fg, gpu_src)
             info = json.loads(call("--info", "--json", gpu_fg).stdout)
             assert info["format"] == "FULG" and info["version"] == expected_version, info
             assert info["checked"] and info["decoded_bytes"] == len(gpu_sample), info
@@ -143,6 +167,7 @@ with tempfile.TemporaryDirectory() as directory:
                 gpu_out = root / f"{preset}.bin"
                 dec_res = call("-v", "-d", "--backend", "cuda", "-o", gpu_out, gpu_fg)
                 assert b" [cuda]:" in dec_res.stderr, dec_res.stderr
+                assert b"bytes restored in" in dec_res.stderr and b"% of input" not in dec_res.stderr
                 assert gpu_out.read_bytes() == gpu_sample
                 test_res = call("-v", "-t", "--backend", "cuda", gpu_fg)
                 assert b" [cuda]:" in test_res.stderr, test_res.stderr
@@ -153,17 +178,17 @@ with tempfile.TemporaryDirectory() as directory:
         no_device_env = auto_env.copy()
         no_device_env["CUDA_VISIBLE_DEVICES"] = ""
         no_device_source = root / "no-device-input"
-        for preset, size in (("fast", fast_limit + 1),
-                             ("balanced", balanced_limit + 1),
-                             ("high", high_limit + 1),
-                             ("max-ratio", (64 << 10) + 1)):
+        for preset in ("fast", "balanced", "high", "max-ratio"):
+            size = (64 << 10) + 1 if preset == "max-ratio" else (1 << 20) + 1
             with no_device_source.open("wb") as stream:
                 stream.truncate(size)
-            options = () if preset == "fast" else ("-l", preset)
+            options = () if preset == "high" else ("-l", preset)
             expected = call("-q", "--backend", "cpu", *options, "-c", no_device_source).stdout
             automatic = call("-v", *options, "-c", no_device_source,
                              env=no_device_env)
             assert b" [cpu]:" in automatic.stderr, automatic.stderr
+            if preset != "max-ratio":
+                assert b"auto backend: cpu (CUDA unavailable" in automatic.stderr
             assert automatic.stdout == expected
             assert call("-q", "-d", "-c", "-", data=automatic.stdout,
                         env=no_device_env).stdout == bytes(size)

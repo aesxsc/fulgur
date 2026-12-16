@@ -122,7 +122,6 @@ static void check_host_encoder_context(int devices, const unsigned char *input, 
     require(fg_encoder_create(&encoder, FG_FAST, devices) == FG_GPU_ERROR && !encoder,
             "The host encoder accepted a nonexistent CUDA device");
     check_current_context(alternate);
-    cudaGetLastError();
     check_fulgur(fg_encoder_create(&encoder, FG_FAST, 0));
     check_current_context(alternate);
     require(fg_encoder_backend(encoder) == FG_BACKEND_CUDA, "Expected host CUDA encoding");
@@ -478,7 +477,7 @@ int main(void) {
     /* Seven compressible ranges force the host pipeline to wrap, then
        switch the same context to the wider device schedule and back. */
     const size_t large = (48u << 20) + 524289u;
-    const size_t bound = fg_compress_bound(large);
+    const size_t bound = fg_compress_checked_bound(large);
     unsigned char *source = malloc(large), *restored = malloc(large), *packed = malloc(bound);
     require(source && restored && packed, "Unable to allocate host pipeline test buffers");
     for (size_t i = 0; i < large; ++i)
@@ -486,7 +485,10 @@ int main(void) {
     /* Recycle both checked-stream upload slots before switching to buffers. */
     check_stream(decoder, high_enc, source, large, restored, packed, bound);
     size_t size = 0;
-    check_fulgur(fg_compress(high_enc, source, large, packed, bound, &size));
+    check_fulgur(fg_compress_checked(high_enc, source, large, packed, bound, &size));
+    check_fulgur(fg_decompress(packed, size, restored, large, &count));
+    require(count == large && !memcmp(source, restored, large),
+            "Portable restoration of a checked CUDA host buffer differs from input");
     for (unsigned pass = 0; pass < 2; ++pass) {
         memset(restored, 0xa5, large);
         check_fulgur(fg_cuda_decompress_host(decoder, packed, size, restored, large, &count, &backend));

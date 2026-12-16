@@ -2066,6 +2066,13 @@ size_t fg_compress_bound(size_t size) {
     return size > SIZE_MAX - framing ? 0 : size + framing;
 }
 
+static constexpr size_t checked_overhead = sizeof fg_checksum::header + fg_checksum::footer_size;
+
+size_t fg_compress_checked_bound(size_t size) {
+    const size_t bound = fg_compress_bound(size);
+    return bound && bound <= SIZE_MAX - checked_overhead ? bound + checked_overhead : 0;
+}
+
 static const byte *fulg_encoding_magic(fg_preset preset, bool cuda) {
 #if defined(FG_RESIDENT_SHARED_RANS) && defined(FG_CONTENT_ANCHORS)
     if (cuda && preset == FG_HIGH) return v16::magic_v18;
@@ -2157,6 +2164,28 @@ fg_status fg_compress(fg_encoder *encoder, const void *src, size_t size,
 #endif
     std::memcpy(output + offset, end, end_size);
     *written = offset + end_size;
+    return FG_OK;
+}
+
+fg_status fg_compress_checked(fg_encoder *encoder, const void *src, size_t size,
+                              void *dst, size_t capacity, size_t *written) {
+    if (!written) return FG_INVALID_ARGUMENT;
+    *written = 0;
+    if (!encoder || (!src && size) || (!dst && capacity)) return FG_INVALID_ARGUMENT;
+    if (capacity < checked_overhead) return FG_NO_SPACE;
+
+    auto *output = static_cast<byte *>(dst);
+    constexpr size_t header_size = sizeof fg_checksum::header;
+    size_t encoded = 0;
+    const auto status = fg_compress(encoder, src, size, output + header_size,
+                                    capacity - checked_overhead, &encoded);
+    if (status != FG_OK) return status;
+
+    std::memcpy(output, fg_checksum::header, header_size);
+    const size_t covered = header_size + encoded;
+    const auto footer = fg_checksum::canonical(XXH3_128bits(output, covered));
+    std::memcpy(output + covered, footer.digest, fg_checksum::footer_size);
+    *written = covered + fg_checksum::footer_size;
     return FG_OK;
 }
 
@@ -2513,100 +2542,178 @@ static std::optional<fg_status> restore_runs(const byte *input, size_t size, byt
     return FG_OK;
 }
 
-fg_status fg_inspect(const void *src, size_t size, fg_frame_info *info) {
-    if (!info || info->struct_size < sizeof(fg_frame_info)) return FG_INVALID_ARGUMENT;
-    const uint32_t sz = info->struct_size;
-    std::memset(info, 0, sizeof(fg_frame_info));
-    info->struct_size = sz;
-    if (!src && size) return FG_INVALID_ARGUMENT;
-    if (!src || size < 4u) return FG_BAD_DATA;
+namespace {
+// Never read ahead across a frame boundary. This lets both formats consume
+// exactly the bytes covered by FGIC, even on nonseekable inputs.
+struct Inspection {
+    fg_read_fn reader;
+    void *user;
+    XXH3_state_t digest{};
+    bool checked = false;
 
-    const auto *p = static_cast<const byte *>(src);
-    if (size >= 8u && std::memcmp(p, "FGAR", 4) == 0) {
-        if (p[4] != 1u || p[5] != 0u || p[6] != 0u || p[7] != 0u) return FG_UNSUPPORTED;
-        info->format = FG_FORMAT_FGAR;
-        info->version = p[4];
-        // Inspect inner compressed stream if present (optional FGIC + FULG/FBW).
-        if (size > 8u) {
-            fg_frame_info inner{};
-            inner.struct_size = sizeof(inner);
-            const auto st = fg_inspect(p + 8u, size - 8u, &inner);
-            if (st != FG_OK) {
-                std::memset(info, 0, sizeof(fg_frame_info));
-                info->struct_size = sz;
-                return st;
+    static fg_status pull(void *opaque, void *dst, size_t capacity, size_t *got) {
+        auto &self = *static_cast<Inspection *>(opaque);
+        *got = 0;
+        const auto status = self.reader(self.user, dst, capacity, got);
+        if (status != FG_OK) return status;
+        if (*got > capacity) return FG_IO_ERROR;
+        if (self.checked && *got && XXH3_128bits_update(&self.digest, dst, *got) != XXH_OK)
+            return FG_IO_ERROR;
+        return FG_OK;
+    }
+
+    fg_status exact(byte *dst, size_t size) {
+        while (size) {
+            size_t got;
+            const auto status = pull(this, dst, size, &got);
+            if (status != FG_OK) return status;
+            if (!got) return FG_BAD_DATA;
+            dst += got;
+            size -= got;
+        }
+        return FG_OK;
+    }
+
+    fg_status fulg(unsigned version, fg_frame_info &frame) {
+        unsigned history = 0, remaining = 0;
+        byte scratch[16384];
+        for (;;) {
+            auto status = exact(scratch, record);
+            if (status != FG_OK) return status;
+            const Record rec(scratch, version);
+            if (!rec.valid(history)) return FG_BAD_DATA;
+            if (!rec.raw) return remaining ? FG_BAD_DATA : FG_OK;
+            unsigned packed = rec.packed;
+            if (remaining) {
+                if (!rec.linked || rec.shared_tables) return FG_BAD_DATA;
+                --remaining;
+            } else if (rec.shared_rans) {
+                const unsigned header = rec.is_v18 ? v16::v18_group_header_bytes : shared_rans_group_header;
+                if (!rec.shared_tables || packed < header) return FG_BAD_DATA;
+                status = exact(scratch, header);
+                if (status != FG_OK) return status;
+                packed -= header;
+                // CpuGroup and the older shared rANS decoder use the same span limit.
+                if (!scratch[0] || scratch[0] > shared_rans_group_records) return FG_BAD_DATA;
+                remaining = scratch[0] - 1u;
             }
-            info->flags = inner.flags;
-            info->decoded_size = inner.decoded_size;
-            info->record_count = inner.record_count;
+            if (!rec.linked && !rec.context_group) history = 0;
+            if (rec.raw > UINT64_MAX - frame.decoded_size) return FG_BAD_DATA;
+            frame.decoded_size += rec.raw;
+            history += rec.raw;
+            ++frame.record_count;
+            while (packed) {
+                const auto chunk = std::min<unsigned>(packed, sizeof scratch);
+                status = exact(scratch, chunk);
+                if (status != FG_OK) return status;
+                packed -= chunk;
+            }
         }
-        return FG_OK;
     }
 
-    uint32_t flags = 0u;
-    if (fg_checksum::has_magic(p, size)) {
-        constexpr size_t header_size = sizeof(fg_checksum::header);
-        if (size < header_size) return FG_BAD_DATA;
-        if (std::memcmp(p, fg_checksum::header, header_size) != 0) return FG_UNSUPPORTED;
-        if (size < header_size + fg_checksum::footer_size) return FG_BAD_DATA;
-        const size_t covered = size - fg_checksum::footer_size;
-        const auto footer = fg_checksum::canonical(XXH3_128bits(p, covered));
-        if (std::memcmp(p + covered, footer.digest, fg_checksum::footer_size) != 0)
-            return FG_BAD_DATA;
-        p += header_size;
-        size = covered - header_size;
-        flags |= FG_FRAME_CHECKED;
-    }
-
-    if (size >= sizeof(fbw_magic) && std::memcmp(p, fbw_magic, 3) == 0) {
-        if (p[3] != 51u && p[3] != 53u) return FG_UNSUPPORTED;
-        info->format = FG_FORMAT_FBW;
-        info->version = p[3];
-        info->flags = flags;
-        return FG_OK;
-    }
-
-    if (size < sizeof(magic)) return FG_BAD_DATA;
-    const auto mstat = read_magic(p);
-    if (mstat != FG_OK) return mstat;
-    const unsigned version = get32(p + 4);
-    size_t pos = sizeof(magic);
-    uint64_t total_raw = 0u, records = 0u;
-    unsigned history = 0u;
-    unsigned group_remaining = 0u;
-    bool ended = false;
-    while (size - pos >= record) {
-        const Record rec(p + pos, version);
-        pos += record;
-        if (!rec.valid(history) || rec.packed > size - pos) return FG_BAD_DATA;
-        if (rec.raw == 0u) {
-            if (pos != size || group_remaining != 0u) return FG_BAD_DATA;
-            ended = true;
-            break;
+    fg_status scan(fg_frame_info &frame, bool &archive) {
+        byte header[8];
+        auto status = exact(header, 4);
+        if (status != FG_OK) return status;
+        archive = std::memcmp(header, "FGAR", 4) == 0;
+        if (archive) {
+            status = exact(header + 4, 4);
+            if (status != FG_OK) return status;
+            if (get32(header + 4) != 1) return FG_UNSUPPORTED;
+            status = exact(header, 4);
+            if (status != FG_OK) return status;
         }
-        if (group_remaining != 0u) {
-            if (!rec.linked || rec.shared_tables) return FG_BAD_DATA;
-            --group_remaining;
-        } else if (rec.shared_rans) {
-            if (!rec.shared_tables || rec.packed < 3u) return FG_BAD_DATA;
-            const unsigned span = p[pos];
-            if (!span || span > shared_rans_group_records) return FG_BAD_DATA;
-            group_remaining = span - 1u;
+        if (fg_checksum::has_magic(header, 4)) {
+            status = exact(header + 4, 4);
+            if (status != FG_OK) return status;
+            if (std::memcmp(header, fg_checksum::header, sizeof header)) return FG_UNSUPPORTED;
+            if (XXH3_128bits_reset(&digest) != XXH_OK ||
+                XXH3_128bits_update(&digest, header, sizeof header) != XXH_OK) return FG_IO_ERROR;
+            checked = true;
+            frame.flags = FG_FRAME_CHECKED;
+            status = exact(header, 4);
+            if (status != FG_OK) return status;
         }
-        if (!rec.linked && !rec.context_group) history = 0u;
-        if (rec.raw > UINT64_MAX - total_raw) return FG_BAD_DATA;
-        total_raw += rec.raw;
-        history += rec.raw;
-        ++records;
-        pos += rec.packed;
+        if (!std::memcmp(header, fbw_magic, 3)) {
+            status = exact(header + 4, sizeof(fbw_magic) - 4);
+            if (status != FG_OK) return status;
+            frame.format = FG_FORMAT_FBW;
+            frame.version = header[3];
+            status = fbw_inspect(header, pull, this);
+        } else {
+            if (std::memcmp(header, magic, 4)) return FG_BAD_DATA;
+            status = exact(header + 4, 4);
+            if (status != FG_OK) return status;
+            status = read_magic(header);
+            if (status != FG_OK) return status;
+            frame.format = FG_FORMAT_FULG;
+            frame.version = get32(header + 4);
+            frame.flags |= FG_FRAME_SIZE_KNOWN;
+            status = fulg(frame.version, frame);
+        }
+        if (status != FG_OK) return status;
+        if (checked) {
+            checked = false;
+            const auto expected = fg_checksum::canonical(XXH3_128bits_digest(&digest));
+            byte footer[fg_checksum::footer_size];
+            status = exact(footer, sizeof footer);
+            if (status != FG_OK) return status;
+            if (std::memcmp(footer, expected.digest, sizeof footer)) return FG_BAD_DATA;
+        }
+        size_t extra;
+        status = pull(this, header, 1, &extra);
+        if (status != FG_OK) return status;
+        return extra ? FG_BAD_DATA : FG_OK;
     }
-    if (!ended) return FG_BAD_DATA;
-    info->format = FG_FORMAT_FULG;
-    info->version = version;
-    info->flags = flags | FG_FRAME_SIZE_KNOWN;
-    info->decoded_size = total_raw;
-    info->record_count = records;
+};
+
+bool clear_frame(fg_frame_info *info) {
+    if (!info || info->struct_size < sizeof(*info)) return false;
+    const auto size = info->struct_size;
+    *info = {};
+    info->struct_size = size;
+    return true;
+}
+} // namespace
+
+fg_status fg_inspect_stream(fg_read_fn read, void *user, fg_frame_info *info, fg_frame_info *inner) {
+    if (!clear_frame(info) || (inner && !clear_frame(inner)) || inner == info || !read)
+        return FG_INVALID_ARGUMENT;
+    Inspection input{read, user};
+    fg_frame_info frame{};
+    bool archive;
+    const auto status = input.scan(frame, archive);
+    if (status != FG_OK) return status;
+    if (archive) {
+        if (inner) {
+            frame.struct_size = inner->struct_size;
+            *inner = frame;
+        }
+        frame.format = FG_FORMAT_FGAR;
+        frame.version = 1;
+    }
+    frame.struct_size = info->struct_size;
+    *info = frame;
     return FG_OK;
+}
+
+fg_status fg_inspect(const void *src, size_t size, fg_frame_info *info) {
+    struct Buffer {
+        const byte *data;
+        size_t left;
+    } input{static_cast<const byte *>(src), size};
+    const auto read = [](void *user, void *dst, size_t capacity, size_t *got) -> fg_status {
+        auto &buffer = *static_cast<Buffer *>(user);
+        if (!buffer.data && buffer.left) return FG_INVALID_ARGUMENT;
+        *got = std::min(capacity, buffer.left);
+        if (*got) {
+            std::memcpy(dst, buffer.data, *got);
+            buffer.data += *got;
+            buffer.left -= *got;
+        }
+        return FG_OK;
+    };
+    return fg_inspect_stream(read, &input, info, nullptr);
 }
 
 fg_status fg_decompress(const void *src, size_t size, void *dst, size_t capacity, size_t *written) {

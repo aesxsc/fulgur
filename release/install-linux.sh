@@ -2,9 +2,10 @@
 set -eu
 
 usage() {
-    printf 'Usage: %s [--uninstall] [PREFIX]\nManage the CLI, manual and documentation under PREFIX (default: ~/.local).\n' "$0"
+    printf 'Usage: %s [--uninstall] [PREFIX]\nManage the Fulgur package under PREFIX (default: ~/.local).\n' "$0"
 }
 
+package_kind=runtime
 remove=false
 case ${1-} in
     -h|--help) usage; exit 0 ;;
@@ -19,31 +20,92 @@ prefix=${1:-${HOME:?Set HOME or supply an installation prefix}/.local}
 package=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 doc=share/doc/Fulgur
 manifest=$prefix/$doc/.install-sha256
-runtime_files="bin/fulgur share/man/man1/fulgur.1 $doc/CHANGELOG.md $doc/build.md $doc/install.md
+pending=$manifest.pending
+runtime_files="bin/fulgur share/man/man1/fulgur.1
+share/bash-completion/completions/fulgur share/zsh/site-functions/_fulgur
+share/fish/vendor_completions.d/fulgur.fish
+$doc/CHANGELOG.md $doc/build.md $doc/install.md
 $doc/format.md $doc/usage.md $doc/benchmark.md $doc/LICENSE $doc/third-party.md $doc/xxhash-BSD-2-Clause.txt"
 optional_files="$doc/libarchive-COPYING $doc/NVIDIA-CUDA-LICENSE $doc/Apache-2.0.txt
 $doc/libsais-Apache-2.0-LLVM.txt $doc/libcubwt/AUTHORS $doc/libcubwt/LICENSE"
+sdk_common="include/fulgur.h lib/libfulgur.a lib/cmake/Fulgur/FulgurConfig.cmake
+lib/cmake/Fulgur/FulgurConfigVersion.cmake lib/cmake/Fulgur/FulgurTargets.cmake
+lib/cmake/Fulgur/FulgurTargets-release.cmake
+$doc/examples/stream/CMakeLists.txt $doc/examples/stream/stream.c"
+cpu_sdk=lib/pkgconfig/fulgur.pc
+cuda_sdk="include/fulgur_cuda.h lib/pkgconfig/fulgur-cuda.pc $doc/examples/cuda/CMakeLists.txt $doc/examples/cuda/roundtrip.c"
 
-# The manifest only establishes ownership of known paths with matching bytes.
-# Never interpret a path supplied by the manifest as an argument to rm.
-owned() {
-    [ -f "$manifest" ] && [ ! -L "$manifest" ] && [ -f "$prefix/$1" ] && [ ! -L "$prefix/$1" ] &&
-        grep -Fqx -- "$(cd -- "$prefix" && sha256sum -- "$1")" "$manifest"
-}
+case $package_kind in
+    cpu-sdk) sdk_files="$sdk_common $cpu_sdk"; other_sdk_files=$cuda_sdk ;;
+    cuda-sdk) sdk_files="$sdk_common $cuda_sdk"; other_sdk_files=$cpu_sdk ;;
+    runtime) sdk_files=; other_sdk_files= ;;
+esac
 
-for directory in "$doc" "$doc/libcubwt"; do
+for directory in "$doc" "$doc/libcubwt" \
+    share/bash-completion share/bash-completion/completions \
+    share/zsh share/zsh/site-functions \
+    share/fish share/fish/vendor_completions.d; do
     if [ -L "$prefix/$directory" ]; then
         printf 'Expected a directory at %s\n' "$prefix/$directory" >&2
         exit 1
     fi
 done
 
+if ! "$remove"; then mkdir -p -- "$prefix"; fi
+if [ ! -d "$prefix" ]; then
+    printf 'No Fulgur tarball installation registered under %s\n' "$prefix" >&2
+    exit 1
+fi
+# Lock the directory itself so there is no lock file to remove or replace.
+exec 9< "$prefix"
+if ! flock -x 9; then
+    printf 'Cannot lock installation prefix %s. Use a local filesystem prefix.\n' "$prefix" >&2
+    exit 1
+fi
+for file in "$manifest" "$pending"; do
+    if [ -L "$file" ] || { [ -e "$file" ] && [ ! -f "$file" ]; }; then
+        printf 'Expected a regular file at %s\n' "$file" >&2
+        exit 1
+    fi
+done
+registered_sdk=false
+for file in "$manifest" "$pending"; do
+    if [ -f "$file" ] && grep -Eq '^[0-9a-f]{64}  include/fulgur[.]h$' "$file"; then
+        registered_sdk=true
+    fi
+done
+
+# Only known paths with matching bytes are managed. An interrupted install
+# can leave files from either manifest at their final paths.
+owned() {
+    [ -f "$prefix/$1" ] && [ ! -L "$prefix/$1" ] || return 1
+    checksum_line=$(cd -- "$prefix" && sha256sum -- "$1") || return 1
+    for ownership in "$manifest" "$pending"; do
+        if [ -f "$ownership" ] && grep -Fqx -- "$checksum_line" "$ownership"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+if [ -n "$sdk_files" ] || "$registered_sdk"; then
+    for directory in include lib lib/cmake lib/cmake/Fulgur lib/pkgconfig \
+        "$doc/examples" "$doc/examples/stream" "$doc/examples/cuda"; do
+        if [ -L "$prefix/$directory" ]; then
+            printf 'Expected a directory at %s\n' "$prefix/$directory" >&2
+            exit 1
+        fi
+    done
+fi
+
 if "$remove"; then
-    if [ ! -f "$manifest" ] || [ -L "$manifest" ]; then
+    if [ ! -f "$manifest" ] && [ ! -f "$pending" ]; then
         printf 'No Fulgur tarball installation registered under %s\n' "$prefix" >&2
         exit 1
     fi
-    for file in $runtime_files $optional_files; do
+    files="$runtime_files $optional_files"
+    if "$registered_sdk"; then files="$files $sdk_common $cpu_sdk $cuda_sdk"; fi
+    for file in $files; do
         if [ -f "$prefix/$file" ] || [ -L "$prefix/$file" ]; then
             if owned "$file"; then
                 rm -- "$prefix/$file"
@@ -52,16 +114,38 @@ if "$remove"; then
             fi
         fi
     done
-    rm -- "$manifest"
-    rmdir -- "$prefix/$doc/libcubwt" "$prefix/$doc" 2>/dev/null || :
+    for file in "$pending" "$manifest"; do
+        if [ -f "$file" ]; then rm -- "$file"; fi
+    done
+    rmdir -- "$prefix/$doc/examples/cuda" "$prefix/$doc/examples/stream" \
+        "$prefix/$doc/examples" "$prefix/$doc/libcubwt" "$prefix/$doc" \
+        "$prefix/share/bash-completion/completions" "$prefix/share/bash-completion" \
+        "$prefix/share/zsh/site-functions" "$prefix/share/zsh" \
+        "$prefix/share/fish/vendor_completions.d" "$prefix/share/fish" 2>/dev/null || :
     printf 'Removed Fulgur installation from %s\n' "$prefix"
     exit 0
 fi
 
+if [ "$package_kind" = runtime ] && "$registered_sdk"; then
+    printf 'An SDK is installed under %s. Use an SDK installer to upgrade it.\n' "$prefix" >&2
+    exit 1
+fi
 "$package/bin/fulgur" --version >/dev/null
 for file in $runtime_files; do
     if [ ! -f "$package/$file" ]; then
         printf 'Missing runtime file: %s\n' "$package/$file" >&2
+        exit 1
+    fi
+done
+for file in $sdk_files; do
+    if [ ! -f "$package/$file" ] || [ ! -s "$package/$file" ]; then
+        printf 'Missing or empty SDK file: %s\n' "$package/$file" >&2
+        exit 1
+    fi
+done
+for file in $sdk_files $other_sdk_files; do
+    if { [ -e "$prefix/$file" ] || [ -L "$prefix/$file" ]; } && ! owned "$file"; then
+        printf 'Existing SDK file is outside this Fulgur installation or has been modified: %s\n' "$prefix/$file" >&2
         exit 1
     fi
 done
@@ -74,52 +158,65 @@ for file in $runtime_files $optional_files; do
         fi
     fi
 done
-install -d -- "$prefix/bin" "$prefix/share/man/man1" "$prefix/$doc"
-# Stage beside each destination so upgrades work across separate bin and
-# share mounts. Finish every copy before replacing any installed file.
-bin_stage= man_stage= doc_stage=
+mkdir -p -- "$prefix/$doc"
+# Finish every copy before replacing any installed file. Stage in each
+# destination directory so moves work across mount points within a prefix.
+manifest_stage=$(mktemp -d -- "$prefix/$doc/.fulgur.XXXXXXXX")
+stage_name=${manifest_stage##*/}
+staged_dirs=$doc
 cleanup() {
-    for stage in "$bin_stage" "$man_stage" "$doc_stage"; do
-        if [ -n "$stage" ]; then rm -rf -- "$stage"; fi
+    for directory in $staged_dirs; do
+        rm -rf -- "$prefix/$directory/$stage_name"
     done
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
-bin_stage=$(mktemp -d -- "$prefix/bin/.fulgur.XXXXXXXX")
-man_stage=$(mktemp -d -- "$prefix/share/man/man1/.fulgur.XXXXXXXX")
-doc_stage=$(mktemp -d -- "$prefix/$doc/.fulgur.XXXXXXXX")
-new_manifest=$doc_stage/.install-sha256
+new_manifest=$manifest_stage/.install-sha256
 
-stage_for() {
-    case $1 in
-        bin/*) stage=$bin_stage ;;
-        share/man/*) stage=$man_stage ;;
-        *) stage=$doc_stage ;;
-    esac
-}
-
-publish_order="${runtime_files#bin/fulgur } $optional_files bin/fulgur"
+publish_order="${runtime_files#bin/fulgur } $optional_files $sdk_files bin/fulgur"
 for file in $publish_order; do
     if [ -f "$package/$file" ]; then
-        stage_for "$file"
+        directory=${file%/*}
+        destination=$prefix/$directory/$stage_name
+        case " $staged_dirs " in
+            *" $directory "*) ;;
+            *)
+                mkdir -p -- "$prefix/$directory"
+                mkdir -m 700 -- "$destination"
+                staged_dirs="$staged_dirs $directory"
+                ;;
+        esac
         mode=644
         if [ "$file" = bin/fulgur ]; then mode=755; fi
-        install -Dm "$mode" -- "$package/$file" "$stage/$file"
-        (cd -- "$stage" && sha256sum -- "$file") >> "$new_manifest"
+        install -m "$mode" -- "$package/$file" "$destination/${file##*/}"
+        digest=$(sha256sum < "$destination/${file##*/}")
+        printf '%s  %s\n' "${digest%% *}" "$file" >> "$new_manifest"
     fi
 done
 chmod 644 -- "$new_manifest"
+if [ -f "$pending" ]; then
+    if ! cmp -s -- "$new_manifest" "$pending"; then
+        printf 'An install was interrupted under %s. Rerun it with the same package or uninstall first.\n' "$prefix" >&2
+        exit 1
+    fi
+else
+    # Publish the intended ownership before replacing the first payload.
+    mv -fT -- "$new_manifest" "$pending"
+fi
 
-# Publish the CLI after its documentation and notices.
+# Publish the CLI after its documentation, notices and SDK.
 for file in $publish_order; do
-    stage_for "$file"
-    if [ -f "$stage/$file" ]; then
-        install -d -- "$prefix/${file%/*}"
-        mv -fT -- "$stage/$file" "$prefix/$file"
+    staged=$prefix/${file%/*}/$stage_name/${file##*/}
+    if [ -f "$staged" ]; then
+        mv -fT -- "$staged" "$prefix/$file"
     elif [ -f "$prefix/$file" ] && owned "$file"; then
         rm -- "$prefix/$file"
     fi
 done
-mv -fT -- "$new_manifest" "$manifest"
-rmdir -- "$prefix/$doc/libcubwt" 2>/dev/null || :
+for file in $other_sdk_files; do
+    if owned "$file"; then rm -- "$prefix/$file"; fi
+done
+mv -fT -- "$pending" "$manifest"
+rmdir -- "$prefix/$doc/examples/cuda" "$prefix/$doc/libcubwt" 2>/dev/null || :
 printf 'Installed %s\n' "$prefix/bin/fulgur"
+if [ -n "$sdk_files" ]; then printf 'Installed SDK under %s\n' "$prefix"; fi

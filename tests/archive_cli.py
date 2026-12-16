@@ -258,13 +258,26 @@ def main(root):
         assert b"expected a Fulgur directory archive" in failure.stderr, failure.stderr
     assert not (root / "not-a-directory-archive").exists()
 
-    call("-a", "-o", packed, tree, extra)
+    # Exercise the default preset and automatic small-archive probe even when
+    # the rest of this suite uses explicit encoder options.
+    small = root / "small.tar.fg"
+    automatic = json.loads(call("--json", "-a", "-o", small, tree, extra, exe=EXE))
+    assert automatic["backend"] == "cpu", automatic
+    call("--test", small, exe=DECODER)
+
+    report = json.loads(call("--json", "-a", "-o", packed, tree, extra))
+    assert report["action"] == "archive" and report["stored_pct"] == report["ratio_pct"]
+    assert packed.read_bytes()[8:12] == b"FGIC"
+    for flag in ("--stream-checksum", "--no-stream-checksum"):
+        for action in ("--list", "--extract"):
+            result = subprocess.run([DECODER, action, flag, packed], capture_output=True)
+            assert result.returncode == 2 and b"require compression" in result.stderr
     if os.name == "posix":
         assert packed.stat().st_mode & 0o077 == 0
     expected_version = os.environ.get("FG_TEST_ARCHIVE_VERSION")
     if expected_version:
         with packed.open("rb") as archive:
-            assert archive.read(16) == b"FGAR\x01\x00\x00\x00FULG" + struct.pack("<I", int(expected_version))
+            assert archive.read(24)[16:] == b"FULG" + struct.pack("<I", int(expected_version))
     listing = call("--list", packed, exe=DECODER)
     assert "café.txt" in listing.decode("utf-8") and b"extra.txt" in listing
     call("-t", packed, exe=DECODER)
@@ -305,9 +318,13 @@ def main(root):
         assert inside_link.is_symlink() and outside_file.read_bytes() == b"untouched"
         assert not list(tree.glob(".fulgur-*.tmp"))
         inside_link.unlink()
-    call(tree)
     automatic = tree.with_name(tree.name + ".tar.fg")
+    call("--rm", tree, ok=False)
+    assert source.read_bytes() == body and not automatic.exists()
+    call(tree)
     implicit = root / "implicit"
+    call("-d", "--rm", "-o", implicit, automatic, exe=DECODER, ok=False)
+    assert automatic.is_file() and not implicit.exists()
     call("-d", "-o", implicit, automatic, exe=DECODER)
     assert (implicit / tree.name / source.name).read_bytes() == body
 
@@ -436,7 +453,10 @@ def main(root):
     call("-t", broken, exe=DECODER, ok=False)
     assert not list(root.glob(".fulgur-*.tmp"))
 
-    corrupted = bytearray(packed.read_bytes())
+    unchecked = root / "unchecked.tar.fg"
+    call("--no-stream-checksum", "-a", "-o", unchecked, tree, extra)
+    call("--test", unchecked, exe=DECODER)
+    corrupted = bytearray(unchecked.read_bytes())
     assert corrupted[8:12] == b"FULG"
     corrupted[24] ^= 1  # First FULG record's checksum after the wrapper and stream header.
     damaged = root / "checksum.tar.fg"
@@ -507,7 +527,11 @@ def main(root):
     # --strip-components, -O/--to-stdout, opt-in --symlinks, -L/--dereference.
     fgar_info = json.loads(call("--info", "--json", packed, exe=DECODER).decode("utf-8"))
     assert fgar_info["format"] == "FGAR" and fgar_info["version"] == 1
-    assert fgar_info["decoded_bytes"] > 0
+    assert fgar_info["decoded_bytes"] > 0 and fgar_info["checked"]
+    assert fgar_info["stored_pct"] == report["stored_pct"]
+    version = struct.unpack_from("<I", packed.read_bytes(), 20)[0]
+    assert fgar_info["inner_format"] == "FULG" and fgar_info["inner_version"] == version
+    assert f"FGAR v1 (FULG v{version}) (checked)" in call("--info", packed, exe=DECODER).decode()
 
     verbose_list = call("--list", "-v", packed, exe=DECODER).decode("utf-8")
     assert "café.txt" in verbose_list and ("-r--r--r--" in verbose_list or "-rw" in verbose_list)
@@ -523,7 +547,7 @@ def main(root):
     (filt_tree / "src" / "skip.tmp").write_bytes(b"temp\n")
     (filt_tree / "build" / "out.o").write_bytes(b"obj\n")
     filt_arc = root / "filt.tar.fg"
-    call("-a", "--exclude", "build", "--exclude", "*.tmp", "-o", filt_arc, filt_tree)
+    call("--exclude", "build", "--exclude", "*.tmp", "-o", filt_arc, filt_tree)
     filt_listing = call("--list", filt_arc, exe=DECODER).decode("utf-8")
     assert "keep.c" in filt_listing and "skip.tmp" not in filt_listing and "out.o" not in filt_listing
 
@@ -531,13 +555,18 @@ def main(root):
     full_arc = root / "full-filt.tar.fg"
     call("-a", "-o", full_arc, filt_tree)
     sel_out = root / "sel-out"
-    call("-x", "--include", "**/*.c", "--strip-components", "2", "-o", sel_out, full_arc, exe=DECODER)
+    call("-x", "--include=**/*.c", "--strip-components=2", "-o", sel_out, full_arc, exe=DECODER)
     assert (sel_out / "keep.c").read_bytes() == b"int main(){return 0;}\n"
     assert not (sel_out / "skip.tmp").exists() and not (sel_out / "build").exists()
+    auto_out = root / "auto-filtered"
+    call("-d", "--include", "*.c", "-o", auto_out, full_arc, exe=DECODER)
+    assert (auto_out / "filt" / "src" / "keep.c").read_bytes() == b"int main(){return 0;}\n"
+    assert not (auto_out / "filt" / "src" / "skip.tmp").exists()
 
     # -O / --to-stdout streams selected regular member directly
     streamed = call("-x", "-O", "--include", "*.c", full_arc, exe=DECODER)
     assert streamed == b"int main(){return 0;}\n"
+    assert call("-xO", "--include", "*.c", full_arc, exe=DECODER) == streamed
 
     # --strip-components collision must fail cleanly
     coll_tar = io.BytesIO()

@@ -3,6 +3,17 @@
 `fulgur FILE` writes `FILE.fg` and keeps the original. Named output is
 published after success. For a quick option list, run `fulgur --help`.
 The installed Linux reference is `man fulgur`.
+Run `fulgur -V` or `fulgur --version` to check the build version.
+
+Long options that take a value accept a space or an equals sign, including
+in `fulgur bench`. For example, `--level high`, `--level=high` and `-lhigh`
+select the same preset. Use named presets instead of numbers.
+
+For files and streams, `--output=FILE`, `-o FILE` and `-oFILE` set the
+destination. You can group short flags as in `-dc`. Within a group, `-l`
+or `-o` takes the rest of the argument as its value, or the next argument
+if nothing follows. For example, `fulgur -qclhigh input` compresses quietly
+to stdout and `fulgur -doresult input.fg` restores to `result`.
 
 [Files](#compress-and-restore-files) · [Directories](#archive-a-directory) ·
 [Integrity](#verify-an-archive) · [Pipes](#streams-and-scripts) ·
@@ -19,14 +30,31 @@ cmp report.bin report.restored
 ```
 
 Compression leaves source files in place (`-k`/`--keep`, the default). Pass
-`--rm` to remove regular source files only after the destination has been
-flushed, verified, and atomically published. Pass `-r`/`--recursive` to
-compress, inspect, test, or restore regular files inside directory trees
+`--rm` to remove regular source files after Fulgur syncs and publishes the
+replacement. If syncing fails, Fulgur reports the error and keeps the source.
+`--rm` requires regular files. Directory archiving and extraction keep their inputs.
+Use `-r`/`--recursive` to compress, inspect, test, or restore files in a tree
 individually instead of bundling them into a `.tar.fg` archive. Pass multiple
 files to process each in one invocation. Use `--info` to inspect archive
 metadata without decompressing, and `--json` for machine-readable output across
 `--info`, `--list`, `--test`, compression, decompression, archiving, and
 extraction.
+
+`--info` reads files and pipes through EOF with bounded memory. It checks
+framing and verifies the whole-stream checksum when present. For FGAR it
+shows the inner format and version (`inner_format` and `inner_version` in
+JSON). Use `--test` to decode and check the contents.
+
+Compression, archiving, decompression and inspection report `stored_pct` in
+JSON. This is 100 times compressed bytes divided by decoded bytes, or
+`null` for empty or unknown decoded sizes. Archives use the decoded tar size.
+The existing `ratio_pct` uses output divided by input for codec operations
+and compressed divided by decoded for inspection. Verbose decompression
+reports restored bytes, elapsed time and throughput.
+
+When an attempted operation fails, its JSON record contains `path` and
+`"ok": false`. Batch results stay in input order. Error messages still go
+to stderr, and the exit status signals failure.
 Replacing an existing output file requires `--force`.
 Files named as inputs in the same batch are protected even with `--force`.
 On POSIX filesystems that support permission bits, named output files
@@ -38,17 +66,33 @@ detects a named source file changing during compression.
 
 Use `-r` to process a directory one file at a time. Compression skips
 `.fg` files in the tree. Restoration, inspection and testing select them.
+Use `--include GLOB` and `--exclude GLOB` to select files by path relative
+to each input directory. Explicit file arguments match by basename. An
+excluded directory is skipped with all its contents. If a selected tree
+cannot be scanned, Fulgur reports the error before processing the batch.
 
 ```sh
-fulgur -r logs/
+fulgur -r --include '*.log' --exclude cache logs/
 fulgur -r --test logs/
 fulgur --info --json report.bin.fg
 ```
 
-`--rm` removes each source after its destination is published. The default
-is `--keep`. Use `--json` for a summary on stdout, or `-v` for diagnostics
+Use `--output-dir-flat` to send individual outputs to an existing directory.
+It uses the input basenames, adding `.fg` on compression and removing it on
+restoration. Exact duplicate output names are rejected before processing.
+For directory archives, use `--extract -o DIRECTORY` instead.
+
+```sh
+mkdir -p packed restored
+fulgur --output-dir-flat packed app.log server.log
+fulgur -d --output-dir-flat restored packed/*.fg
+```
+
+Use `--json` for a summary on stdout, or `-v` for diagnostics
 on stderr. File compression and restoration report MB/s in uncompressed
 bytes per second divided by one million.
+JSON displays invalid UTF-8 bytes in filenames as `U+FFFD`. File operations
+use the original filename bytes.
 
 ## Archive a directory
 
@@ -93,10 +137,12 @@ tar structure and whether each member has a safe relative path. Extraction
 additionally checks for conflicts between member paths on the destination
 filesystem and requires enough free space and permission to write there.
 
-Use `fulgur --stream-checksum report.bin` to include a checksum of the full
-compressed stream. Testing and restoring automatically verify it, including
-the order and presence of records. The option works with file, directory and
-pipe input. Checked archives require a version that reads the checked-stream format.
+The CLI adds an FGIC whole-stream checksum by default for files, pipes,
+batches and directory archives. Testing and restoring verify the presence
+and order of records. Use `--no-stream-checksum` for older readers that
+require unwrapped streams. Per-record checksums still apply.
+`--stream-checksum` explicitly enables the default. The two switches are
+mutually exclusive and apply only to compression and archive creation.
 When decoding to standard output, check the exit status before keeping the
 restored bytes. With a named destination, verification finishes before the
 destination is created or replaced.
@@ -114,13 +160,14 @@ If you need an independent checksum to compare after storage or transfer, use
 fulgur < report.bin > report.bin.fg
 fulgur --test < report.bin.fg
 fulgur -d < report.bin.fg > report.restored
+fulgur -dc app.2.log.fg app.1.log.fg app.log.fg > app.combined.log
 ```
 
-With no named input, Fulgur reads from a pipe or a redirected file.
+With no input argument or a single `-`, Fulgur reads from standard input.
 Compression and decompression then write to stdout by default. Use `-o PATH`
-to write to a file. To explicitly select stdin, use `-` once as an input
-path and give a destination with `-c` or `-o` when needed. Use `-c` or `-o -`
-to send a named input's binary result to stdout. Diagnostics go to stderr.
+to write to a file, or `-c` or `-o -` to write to stdout. With `-d`, these
+stdout options restore inputs in argument order and stop at the first error.
+A `-` in the list reads stdin at that position. Diagnostics go to stderr.
 Check the exit status before using output from an operation. A failed stream can leave
 partial data in a pipe or shell redirection. If a downstream reader closes
 early, Fulgur reports an output error and exits with status 1. A failed or
@@ -148,27 +195,38 @@ arguments. A handled interrupt returns 130. A handled SIGTERM on Linux returns
 
 ## Compression choices
 
-`fast` is the default preset. Select `balanced`, `high` or `max-ratio` with
-`-l` to trade speed and memory for compression. Use `-v` to see which backend
-handled a compression job and how many bytes were processed.
+The CLI defaults to `high`. Use `-l fast` or `-l balanced` for more speed
+or `-l max-ratio` for maximum compression. Use `-v` to see which backend
+handled a compression job and how many bytes were processed. In CUDA builds,
+`-v` also explains automatic encoder selection on stderr, including when
+small inputs favor the CPU or CUDA is unavailable. Both `-q` and `--json`
+suppress this explanation.
 
 Run `fulgur --help` to see which backends your build supports. CPU builds
 accept `auto` and `cpu` for all four presets. CUDA encoding at `max-ratio`
 requires a build with `FULGUR_BWT=ON`.
 
-In CUDA builds with `--backend auto`, regular-file jobs use software when their total size
-is at most 768 MiB with at least 16 available hardware threads. Linux uses the
-calling thread’s CPU affinity mask. With fewer threads the limits are 64 MiB
-in Fast, 32 MiB in Balanced and 4 MiB in High. These limits also apply to
+In CUDA builds with `--backend auto`, regular-file jobs use the CPU up to
+and including the following total input sizes. Linux counts threads using
+the calling thread’s CPU affinity mask.
+
+| Available threads | `high` | `balanced` | `fast` |
+| --- | ---: | ---: | ---: |
+| 16 or more | 256 MiB | 256 MiB | 1,024 MiB |
+| Fewer than 16 | 4 MiB | 32 MiB | 64 MiB |
+
+Above these limits, auto tries CUDA. The limits also apply to
 the unread portion of a regular file redirected to stdin. Pipes have an
 unknown size and use the standard stream backend selection.
 After a GPU failure, file and directory compression can retry on the CPU
-when the input paths and output are named.
+with a named output and either named inputs or a regular file redirected to stdin.
 Use `--backend cuda` to require accelerated encoding or `--backend cpu` to
 select software explicitly. With GPU decoding enabled, auto tries CUDA on restore
-for regular compressed inputs of at least 1,280 MiB. If CUDA fails with a device
-or allocation error, auto can restart a regular-file restore to a named output
-on the CPU. Use
+for regular compressed inputs of at least 1,280 MiB, including regular files
+redirected to stdin. If CUDA fails with a device or allocation error, auto
+can retry on the CPU for named output, integrity tests and JSON listings.
+Retry requires a seekable regular input. Text listings and extracted bytes
+sent directly to stdout are emitted in a single pass. Use
 `fulgur -d -v --backend cuda file.fg` to request it explicitly. The CUDA
 decoder copies and verifies verbatim ranges on the CPU. The reported
 backend is `cuda` if any range ran on the GPU. Portable pipelined stream restore uses up

@@ -58,6 +58,30 @@ extern "C" fg_status injected_cuda_decompress_stream(fg_cuda_decoder *decoder, f
     const char *fault = std::getenv("FULGUR_TEST_CUDA_DECODE_FAILURE");
     if (!fault) return fg_cuda_decompress_stream(decoder, read, write, user, backend);
     *backend = FG_BACKEND_NONE;
+    if (std::strncmp(fault, "archive-", 8) == 0) {
+        struct DecodeFault {
+            fg_read_fn read;
+            fg_write_fn write;
+            void *user;
+            size_t remaining;
+            fg_status failure;
+        } state{read, write, user, 384 << 10,
+                std::strcmp(fault, "archive-memory") == 0 ? FG_NO_MEMORY : FG_GPU_ERROR};
+        auto source = [](void *opaque, void *dst, size_t capacity, size_t *count) {
+            auto &state = *static_cast<DecodeFault *>(opaque);
+            return state.read(state.user, dst, capacity, count);
+        };
+        auto target = [](void *opaque, const void *src, size_t size) {
+            auto &state = *static_cast<DecodeFault *>(opaque);
+            // Emit a complete small TAR member and part of the next member.
+            const size_t bytes = size < state.remaining ? size : state.remaining;
+            const auto status = state.write(state.user, src, bytes);
+            if (status != FG_OK) return status;
+            state.remaining -= bytes;
+            return state.remaining ? FG_OK : state.failure;
+        };
+        return fg_decompress_stream(source, target, &state);
+    }
     char input[64];
     // Consume past the CLI's saved prefix so a retry must reset both the
     // FILE position and the replay bookkeeping.

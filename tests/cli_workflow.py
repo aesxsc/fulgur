@@ -59,6 +59,24 @@ def check_stdout_pipe_interrupt(root):
                     proc.kill()
 
 
+def check_info_interrupt(frame):
+    with subprocess.Popen([EXE, "--info", "-"], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        try:
+            proc.stdin.write(frame[:-1])
+            proc.stdin.flush()
+            deadline = time.monotonic() + 10
+            while "pipe_read" not in Path(f"/proc/{proc.pid}/wchan").read_text():
+                assert proc.poll() is None and time.monotonic() < deadline
+                time.sleep(0.01)
+            proc.send_signal(signal.SIGINT)
+            assert proc.wait(timeout=5) == 130  # The writer stays open.
+            assert not proc.stdout.read() and b"interrupted" in proc.stderr.read()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
 def check_historical_streams(root):
     # Frozen output from the original CUDA CLI writers on Ada.
     phrase = b"Fulgur historical archive compatibility.\x00\xff\n"
@@ -169,6 +187,47 @@ def check_forced_publication(root, shim, payload, compressed):
         assert not list(root.glob(".fulgur-*.tmp"))
 
 
+def check_source_removal_sync(root, shim, payload):
+    source = root / "sync-input"
+    target = source.with_suffix(".fg")
+    source.write_bytes(payload)
+    target.write_bytes(b"previous destination")
+    with open(shim, "rb") as library:
+        fd = library.fileno()
+        env = os.environ.copy()
+        env["LD_PRELOAD"] = f"{env.get('LD_PRELOAD', '')} /proc/self/fd/{fd}".strip()
+        env["ASAN_OPTIONS"] = env.get("ASAN_OPTIONS", "") + ":verify_asan_link_order=0"
+
+        def invoke(fault, *options):
+            return subprocess.run(
+                [EXE, "-q", "-f", "--backend", "cpu", *options, "-o", target, source],
+                capture_output=True, env={**env, "FG_FAULT_SYNC": fault},
+                pass_fds=(fd,), timeout=10,
+            )
+
+        failed = invoke("file", "--rm")
+        assert failed.returncode == 1 and b"cannot sync output (source kept)" in failed.stderr, failed
+        assert target.read_bytes() == b"previous destination"
+        assert source.read_bytes() == payload
+        assert not list(root.glob(".fulgur-*.tmp"))
+
+        for fault, status, message in (
+            ("directory", 1, b"cannot sync destination directory (source kept)"),
+            ("interrupt", 130, b"interrupted (source kept)"),
+        ):
+            failed = invoke(fault, "--rm")
+            assert failed.returncode == status and message in failed.stderr, failed
+            assert source.read_bytes() == payload
+            assert run("-d", "-c", target).stdout == payload
+            assert not list(root.glob(".fulgur-*.tmp"))
+
+        for fault in ("file", "directory"):
+            kept = invoke(fault)
+            assert kept.returncode == 0, kept
+            assert source.read_bytes() == payload
+            assert run("-d", "-c", target).stdout == payload
+
+
 with tempfile.TemporaryDirectory() as temporary:
     root = Path(temporary)
     help_output = run("--help").stdout.decode()
@@ -181,13 +240,28 @@ with tempfile.TemporaryDirectory() as temporary:
     invalid = run("--definitely-invalid", expected=2)
     assert invalid.stdout == b""
     assert b"unknown option: --definitely-invalid" in invalid.stderr and b"See --help" in invalid.stderr
+    assert run("-qh").stdout.decode() == help_output
+    for flag in ("-dhZ", "-dcZ", "-qb"):
+        invalid = run(flag, expected=2)
+        assert not invalid.stdout and f"unknown option: {flag}".encode() in invalid.stderr
+
+    for flag in ("-ql", "-qo", "--output=", "--level=", "--backend=", "--device=",
+                 "--output-dir-flat=", "--include=", "--exclude=", "--strip-components=",
+                 "--json=true", "--verbose=1", "--quiet=", "--force=no", "--info=yes",
+                 "--help=yes", "--version=1", "--stream-checksum=0", "--no-stream-checksum=1"):
+        invalid = run(flag, expected=2)
+        assert invalid.stderr and not invalid.stdout, flag
+    for flag in ("-0", "-9", "-19"):
+        error = run(flag, expected=2)
+        assert b"numeric levels" in error.stderr and b"--level" in error.stderr and b"fast" in error.stderr
+    assert b"--device requires CUDA" in run("--backend=cpu", "--device=0", "-", expected=2).stderr
 
     check_historical_streams(root)
 
     # Exercise both prefix replay paths in the small regular-file window.
     sample = bytes(b & 15 for b in hashlib.shake_128(b"partial restart").digest((1 << 20) + 73))
     packed, restored = root / "partial.fg", root / "partial.out"
-    for level, extra in (("fast", []), ("high", []), ("high", ["--stream-checksum"])):
+    for level, extra in (("fast", []), ("high", []), ("high", ["--no-stream-checksum"])):
         frame = run("--backend", "cpu", "-l", level, *extra, "-c", "-", input_data=sample).stdout
         assert 256 << 10 <= len(frame) < 2 << 20
         packed.write_bytes(frame)
@@ -218,12 +292,31 @@ with tempfile.TemporaryDirectory() as temporary:
     encoded = run("-q", "--backend", "cpu", "-c", "-", input_data=payload).stdout
     restored = run("-q", "-d", "-c", "-", input_data=encoded).stdout
     assert restored == payload
+    assert run("-qdc", "-", input_data=encoded).stdout == payload
+    assert run("-tc", input_data=encoded, expected=2).stdout == b""
+
+    for level in ("fast", "balanced", "high", "max-ratio"):
+        reference = run("--backend=cpu", "--level=" + level, "--output=-", "-", input_data=payload).stdout
+        if level == "high":
+            assert encoded == reference
+        assert run("--backend", "cpu", "-l" + level, "-o-", "-", input_data=payload).stdout == reference
+        assert run("-qcl" + level, "--backend=cpu", "-", input_data=payload).stdout == reference
+        assert run("-do-", "-", input_data=reference).stdout == payload
+    run("--backend=cpu", "-ql", "fast", "--output=one=two.fg", "-", input_data=payload, cwd=root)
+    run("-qdo", "copy=1", "one=two.fg", cwd=root)
+    run("-doother=copy", "one=two.fg", cwd=root)
+    run("-d", "--output", "third", "one=two.fg", cwd=root)
+    for output in ("copy=1", "other=copy", "third"):
+        assert (root / output).read_bytes() == payload
 
     # Filters take redirected stdin by default, while explicit paths win.
     implicit = run("-q", "--backend", "cpu", input_data=payload).stdout
     assert implicit == encoded
     assert run("-q", "-d", input_data=implicit).stdout == payload
     assert run("--test", input_data=implicit).stdout == b""
+    assert run("-q", "--backend", "cpu", "-", input_data=payload).stdout == encoded
+    assert run("-q", "-d", "-", input_data=encoded).stdout == payload
+    assert b"--json conflicts with binary stdout" in run("--json", "-", input_data=payload, expected=2).stderr
     named = run("-q", "--backend", "cpu", "-c", empty, input_data=payload).stdout
     assert run("-q", "-d", input_data=named).stdout == b""
     implicit_source = root / "implicit.fg"
@@ -234,21 +327,25 @@ with tempfile.TemporaryDirectory() as temporary:
     assert implicit_destination.read_bytes() == payload
     with open(os.devnull, "rb") as stream:
         assert b"missing input" in run(stdin=stream, expected=2).stderr
-    assert b"standard input requires -c or -o" in run("-", input_data=payload, expected=2).stderr
+    assert b"standard input requires -c or -o" in run("-", empty, input_data=payload, expected=2).stderr
     if POSIX_TARGET:
         terminal, stdout = os.openpty()
         try:
-            rejected = subprocess.run([EXE], input=payload, stdout=stdout, stderr=subprocess.PIPE)
-            assert rejected.returncode == 2
-            assert b"refusing binary output to a terminal" in rejected.stderr
+            for args in ([], ["-"]):
+                rejected = subprocess.run([EXE, *args], input=payload, stdout=stdout, stderr=subprocess.PIPE)
+                assert rejected.returncode == 2
+                assert b"refusing binary output to a terminal" in rejected.stderr
         finally:
             os.close(stdout)
             os.close(terminal)
 
-    for name, argument in (("-input", "-input"), ("-", "./-")):
+    for name, argument in (("-input", "-input"), ("-dc", "-dc"), ("-9", "-9"),
+                           ("-19", "-19"), ("--level=fast", "--level=fast"), ("bench", "bench"), ("-", "./-")):
         (root / name).write_bytes(payload)
         run("-q", "--backend", "cpu", "--level", "fast", "--", argument, cwd=root)
-        assert run("-d", "-c", "--", name + ".fg", cwd=root).stdout == payload
+        assert run("-dc", "--", name + ".fg", cwd=root).stdout == payload
+    run("-qd", "-o", "-qdc", "empty.fg", cwd=root)
+    assert (root / "-qdc").read_bytes() == b""
 
     assert run("--test", "-", root / "empty.fg", input_data=encoded).stdout == b""
     invalid = run("--test", "-", "-", input_data=encoded, expected=2)
@@ -256,10 +353,35 @@ with tempfile.TemporaryDirectory() as temporary:
 
     checked = run("-q", "--backend", "cpu", "--stream-checksum", "-c", "-",
                   input_data=payload).stdout
-    assert checked[:4] == b"FGIC" and checked[8:-16] == encoded
+    plain = run("-q", "--backend", "cpu", "--no-stream-checksum", "-c", "-",
+                input_data=payload).stdout
+    assert plain.startswith(b"FULG") and checked[8:-16] == plain
+    assert encoded == checked and encoded.startswith(b"FGIC")
+    assert json.loads(run("--info", "--json", "-", input_data=plain).stdout)["checked"] is False
     assert run("--test", "-", input_data=checked).stdout == b""
     assert run("-q", "-d", "-c", "-", input_data=checked).stdout == payload
-    run("--test", "--stream-checksum", "-", expected=2)
+    first_frame = root / "first.fg"
+    first_frame.write_bytes(plain)
+    tail = bytes(range(256)) * 5
+    last_frame = root / "last.fg"
+    last_frame.write_bytes(run("-q", "--backend", "cpu", "--stream-checksum", "-c", "-",
+                               input_data=tail).stdout)
+    assert run("-d", "-c", first_frame, root / "empty.fg", last_frame).stdout == payload + tail
+    assert run("-dc", first_frame, root / "empty.fg", last_frame).stdout == payload + tail
+    assert run("-d", "-o", "-", last_frame, "-", first_frame, input_data=checked).stdout == tail + payload * 2
+    absent_frame = root / "missing-middle.fg"
+    failed = run("-d", "-c", first_frame, absent_frame, last_frame, expected=1)
+    assert failed.stdout == payload and b"missing-middle.fg" in failed.stderr
+    combined = root / "combined"
+    assert not run("-d", "-o", combined, first_frame, last_frame, expected=2).stdout
+    assert not combined.exists()
+    assert not run("-c", first_frame, last_frame, expected=2).stdout
+    for flag in ("--stream-checksum", "--no-stream-checksum"):
+        for action in ("-d", "--test", "--info"):
+            error = run(action, flag, "-", expected=2)
+            assert b"require compression" in error.stderr
+    run("--stream-checksum", "--no-stream-checksum", "-", expected=2)
+    run("--no-stream-checksum", "--stream-checksum", "-", expected=2)
     saved = root / "preserve"
     saved.write_bytes(payload)
     for corrupt in (checked[:-1], checked + b"x", checked[:-1] + bytes([checked[-1] ^ 1])):
@@ -297,8 +419,8 @@ with tempfile.TemporaryDirectory() as temporary:
     verified = run("--test", "-v", output)
     assert verified.stdout == b"" and b"compressed bytes verified" in verified.stderr
     assert run("-t", "-", input_data=original_archive).stdout == b""
-    assert original_archive[:4] == b"FULG"
-    damaged = bytearray(original_archive)
+    assert original_archive == checked
+    damaged = bytearray(plain)
     damaged[16] ^= 1  # The checksum of the first record follows its length fields.
     for invalid_stream in (damaged, original_archive[:-1], original_archive + b"x", b""):
         failure = run("--test", "-", input_data=invalid_stream, expected=1)
@@ -433,10 +555,12 @@ with tempfile.TemporaryDirectory() as temporary:
 
         if Path("/proc/self/wchan").is_file():
             check_stdout_pipe_interrupt(root)
+            check_info_interrupt(original_archive)
 
         file_fault = os.environ.get("FG_TEST_FILE_FAULT")
         if file_fault and Path("/proc/self/fd").is_dir():
             check_forced_publication(root, file_fault, payload, original_archive)
+            check_source_removal_sync(root, file_fault, payload)
 
         def disallow_file_writes():
             signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
@@ -461,7 +585,7 @@ with tempfile.TemporaryDirectory() as temporary:
         fifo = root / "input.fg.fifo"
         fifo_restored = root / "fifo-restored"
         os.mkfifo(fifo)
-        for operation in (("-d", "-o", fifo_restored), ("--test",)):
+        for operation in (("-d", "-o", fifo_restored), ("--test",), ("--info", "--json")):
             proc = subprocess.Popen(
                 [EXE, "-q", *operation, fifo], stdout=subprocess.PIPE, stderr=subprocess.PIPE
             )
@@ -479,7 +603,11 @@ with tempfile.TemporaryDirectory() as temporary:
                 with os.fdopen(writer, "wb") as stream:
                     stream.write(original_archive)
                 stdout, stderr = proc.communicate(timeout=5)
-                assert proc.returncode == 0 and stdout == b"", stderr
+                assert proc.returncode == 0, stderr
+                if operation[0] == "--info":
+                    assert json.loads(stdout)["decoded_bytes"] == len(payload)
+                else:
+                    assert stdout == b""
             finally:
                 if proc.poll() is None:
                     proc.kill()
@@ -502,7 +630,7 @@ with tempfile.TemporaryDirectory() as temporary:
 
         for args, diagnostic in (
             (("--backend", "cpu", "-c", source), b"cannot write output:"),
-            (("-d", "-o", "-", large_archive), b"cannot write output:"),
+            (("-d", "-o", "-", large_archive, "never-open.fg"), b"cannot write output:"),
         ):
             reader, writer = os.pipe()
             os.close(reader)
@@ -510,6 +638,7 @@ with tempfile.TemporaryDirectory() as temporary:
                 failure = subprocess.run([EXE, *args], stdout=closed_pipe,
                                          stderr=subprocess.PIPE, timeout=10)
             assert failure.returncode == 1 and diagnostic in failure.stderr, failure.stderr
+            assert b"never-open.fg" not in failure.stderr
 
         if Path("/dev/full").exists():
             with open("/dev/full", "wb") as full:
@@ -535,18 +664,121 @@ with tempfile.TemporaryDirectory() as temporary:
     assert "FULG v" in info_plain and str(len(payload)) in info_plain, info_plain
     info_json = json.loads(run("--info", "--json", output).stdout.decode())
     assert info_json["format"] == "FULG" and info_json["decoded_bytes"] == len(payload)
-    assert info_json["checked"] is False and info_json["records"] >= 1
+    assert info_json["checked"] is True and info_json["records"] == 1
+    assert "1 record)" in info_plain and "inner_format" not in info_json
+    assert info_json["stored_pct"] == info_json["ratio_pct"]
+    assert json.loads(run("--info", "--json", root / "empty.fg").stdout)["stored_pct"] is None
+    verbose = run("-d", "-v", "-c", output)
+    assert verbose.stdout == payload and b"bytes restored in" in verbose.stderr
+    assert b"% of input" not in verbose.stderr
+
+    if POSIX_TARGET:
+        no_matches = root / "empty-report"
+        no_matches.mkdir()
+        reports = (
+            ("--info", output),
+            ("--info", "--json", output),
+            ("--test", "--json", output, output),
+            ("--test", "--json", "-r", no_matches),
+            ("--test", "--json", *([output] * 80)),
+        )
+        for args in reports:
+            reader, writer = os.pipe()
+            os.close(reader)
+            with os.fdopen(writer, "wb") as closed_pipe:
+                failure = subprocess.run([EXE, *args], stdout=closed_pipe,
+                                         stderr=subprocess.PIPE, timeout=10)
+            assert failure.returncode == 1 and b"cannot write standard output:" in failure.stderr, failure
+            if Path("/dev/full").exists():
+                with open("/dev/full", "wb") as full:
+                    failure = subprocess.run([EXE, *args], stdout=full,
+                                             stderr=subprocess.PIPE, timeout=10)
+                assert failure.returncode == 1 and b"cannot write standard output:" in failure.stderr, failure
 
     checked_file = root / "checked-info.fg"
     checked_file.write_bytes(checked)
     checked_json = json.loads(run("--info", "--json", checked_file).stdout.decode())
     assert checked_json["format"] == "FULG" and checked_json["checked"] is True
     assert checked_json["decoded_bytes"] == len(payload)
+
+    # One validator for files, redirected ranges and nonseekable pipes above 16 MiB.
+    raw_size = 17 << 20
+    large_checked = run("-q", "--backend", "cpu", "-l", "fast", "-c",
+                        input_data=hashlib.shake_128(b"large inspection").digest(raw_size)).stdout
+    assert len(large_checked) > 16 << 20
+    redirected_info = root / "redirected-info.fg"
+    redirected_info.write_bytes(large_checked)
+    expected_info = json.loads(run("--info", "--json", redirected_info).stdout)
+    assert expected_info["checked"] is True and expected_info["decoded_bytes"] == raw_size
+    assert expected_info["compressed_bytes"] == len(large_checked)
+    expected_info["path"] = "-"
+    with redirected_info.open("rb") as stream:
+        assert json.loads(run("--info", "--json", stdin=stream).stdout) == expected_info
+    prefix = b"skip this prefix before inspecting\n"
+    with redirected_info.open("wb") as stream:
+        stream.write(prefix)
+        stream.write(large_checked)
+    with redirected_info.open("rb") as stream:
+        stream.seek(len(prefix))
+        assert json.loads(run("--info", "--json", "-", stdin=stream).stdout) == expected_info
+    assert json.loads(run("--info", "--json", "-", input_data=large_checked).stdout) == expected_info
+    corrupt = large_checked[:-1] + bytes([large_checked[-1] ^ 1])
+    redirected_info.write_bytes(corrupt)
+    run("--info", redirected_info, expected=1)
+    run("--info", "-", input_data=corrupt, expected=1)
+    del corrupt
+    for header in (b"FULG" + struct.pack("<I", 9999), b"FBW3\x12\x19"):
+        redirected_info.write_bytes(header + large_checked)
+        run("--info", redirected_info, expected=1)
+
+    # Split CPU Fast output at unlinked v7 records. Each range can
+    # still decode without its neighbors, so only FGIC detects these edits.
+    assert large_checked[:16] == b"FGIC\x03\0\0\0" + frame
+    boundaries = []
+    pos = 16
+    while pos < len(large_checked) - 28:
+        field = struct.unpack_from("<I", large_checked, pos + 4)[0]
+        if not field & (1 << 30):
+            boundaries.append(pos)
+        pos += 12 + (field & ((1 << 27) - 1))
+    assert pos == len(large_checked) - 28 and len(boundaries) >= 2
+    cut = boundaries[1]
+    first_range, rest = large_checked[16:cut], large_checked[cut:pos]
+    digest = large_checked[-16:]
+    del large_checked
+    for changed in (rest, rest + first_range):
+        bare = frame + changed + end
+        run("--test", "-", input_data=bare)
+        wrapped = b"FGIC\x03\0\0\0" + bare + digest
+        run("--test", "-", input_data=wrapped, expected=1)
+        run("--info", "-", input_data=wrapped, expected=1)
+        del bare, wrapped
+    del changed, first_range, rest
+
     bad_checked = root / "bad-checked.fg"
     bad_checked.write_bytes(checked[:-1] + bytes([checked[-1] ^ 1]))
     run("--info", bad_checked, expected=1)
     fbw_info = json.loads(run("--info", "--json", "-", input_data=fbw).stdout.decode())
     assert fbw_info["format"] == "FBW" and fbw_info["decoded_bytes"] is None
+    assert fbw_info["stored_pct"] is None
+    fbw_args = ("--backend", "cpu", "-l", "max-ratio", "-c", "-")
+    checked_fbw = run(*fbw_args, input_data=payload).stdout
+    plain_fbw = run("--no-stream-checksum", *fbw_args, input_data=payload).stdout
+    assert plain_fbw.startswith(b"FBW") and checked_fbw[8:-16] == plain_fbw
+    assert json.loads(run("--info", "--json", "-", input_data=checked_fbw).stdout)["checked"]
+    run("--info", "-", input_data=checked_fbw[:-1], expected=1)
+    wrapper = b"FGAR\x01\0\0\0"
+    for malformed in (wrapper, wrapper * 2 + plain, fbw[:6], fbw[:-1], fbw + b"x",
+                      b"FBW5\x13\x1a" + bytes(4), b"FULG" + struct.pack("<I", 9999) + end):
+        run("--info", "-", input_data=malformed, expected=1)
+    # A table install spanning 33 otherwise well-framed records exceeds
+    # the decoder limit, even with all 32 linked continuations present.
+    install = struct.pack("<III", 64, (1 << 21) | (1 << 20) | 16, 0)
+    continuation = struct.pack("<III", 64, (1 << 30) | (1 << 21) | 16, 0) + bytes(16)
+    for version in (16, 17, 18):
+        header = b"FULG" + struct.pack("<I", version)
+        group = install + bytes([33, 1]) + bytes(14) + continuation * 32
+        run("--info", "-", input_data=header + group + end, expected=1)
     run("--backend", "cpu", "--json", "-c", source, expected=2)
 
     j_src = root / "json-src.bin"
@@ -557,8 +789,35 @@ with tempfile.TemporaryDirectory() as temporary:
     assert j_test["action"] == "test" and j_test["ok"] is True
     j_dec = json.loads(run("-d", "-f", "--json", j_src.with_name("json-src.bin.fg")).stdout.decode())
     assert j_dec["action"] == "decompress" and j_dec["output_bytes"] == len(payload) * 50
+    assert j_comp["stored_pct"] == j_comp["ratio_pct"] == j_dec["stored_pct"]
+    assert j_dec["stored_pct"] == round(100 * j_dec["input_bytes"] / j_dec["output_bytes"], 2)
+    assert j_dec["ratio_pct"] == round(100 * j_dec["output_bytes"] / j_dec["input_bytes"], 2)
     j_batch = json.loads(run("--test", "--json", output, checked_file).stdout.decode())
     assert isinstance(j_batch, list) and len(j_batch) == 2
+    missing = root / "missing.fg"
+    failed = run("--test", "--json", missing, expected=1)
+    failure = {"path": str(missing), "ok": False}
+    assert json.loads(failed.stdout) == failure and b"cannot open input" in failed.stderr
+    another = root / "another-missing.fg"
+    batch = json.loads(run("--test", "--json", missing, checked_file, another, expected=1).stdout)
+    assert batch[0] == failure and batch[2] == {"path": str(another), "ok": False}
+    assert batch[1]["ok"] is True and batch[1]["path"] == str(checked_file)
+    failed = run("--backend", "cpu", "--json", missing, expected=1)
+    assert json.loads(failed.stdout) == failure and b"cannot open input" in failed.stderr
+
+    if POSIX_TARGET:
+        original_name = b'bytes-\xc0\xaf-\xed\xa0\x80-\xf4\x90\x80\x80-\xff-"\\\t\x01-' + "東京⚡🗜".encode("utf-8")
+        original = os.fsencode(root) + b"/" + original_name
+        with open(original, "wb") as file:
+            file.write(payload)
+        record = json.loads(run("--backend", "cpu", "--json", "--rm", original).stdout)
+        display_name = 'bytes-\ufffd\ufffd-\ufffd\ufffd\ufffd-\ufffd\ufffd\ufffd\ufffd-\ufffd-"\\\t\x01-東京⚡🗜'
+        assert record["source"].endswith("/" + display_name)
+        assert record["destination"] == record["source"] + ".fg"
+        assert not os.path.exists(original) and os.path.isfile(original + b".fg")
+        run("-d", "--rm", original + b".fg")
+        with open(original, "rb") as file:
+            assert file.read() == payload
 
     rm_src = root / "remove-me.dat"
     rm_src.write_bytes(payload * 10)
@@ -579,6 +838,16 @@ with tempfile.TemporaryDirectory() as temporary:
     run("-d", "--rm", rm_fg)
     assert not rm_fg.exists() and rm_src.read_bytes() == payload * 10
 
+    if POSIX_TARGET:
+        fifo = root / "remove.fg"
+        os.mkfifo(fifo)
+        for options in ((), ("-d",)):
+            result = subprocess.run([EXE, "--backend", "cpu", "--rm", *options, fifo],
+                                    capture_output=True, timeout=5)
+            assert result.returncode == 1 and b"--rm requires a regular file" in result.stderr
+            assert fifo.is_fifo()
+            assert not (root / "remove.fg.fg").exists() and not (root / "remove").exists()
+
     rec_dir = root / "recursive-tree"
     (rec_dir / "sub").mkdir(parents=True)
     f1 = rec_dir / "a.txt"
@@ -592,5 +861,114 @@ with tempfile.TemporaryDirectory() as temporary:
     run("-r", "-d", "--rm", rec_dir)
     assert f1.read_bytes() == b"alpha" * 200 and f2.read_bytes() == b"beta" * 300
     assert not (rec_dir / "a.txt.fg").exists()
+
+    scratch = rec_dir / "sub" / "scratch.tmp"
+    scratch.write_bytes(b"leave this file alone")
+    excluded = rec_dir / "sub" / "cache"
+    excluded.mkdir()
+    cached = excluded / "cache.txt"
+    cached.write_bytes(b"leave this directory alone")
+    run("-r", "--include=**/*.txt", "--exclude=sub/cache", "--rm",
+        "--backend", "cpu", rec_dir)
+    assert not f1.exists() and not f2.exists()
+    assert scratch.read_bytes() == b"leave this file alone"
+    assert cached.read_bytes() == b"leave this directory alone"
+    assert not scratch.with_suffix(".tmp.fg").exists() and not cached.with_suffix(".txt.fg").exists()
+    rec_records = json.loads(run("-r", "--test", "--include", "sub/*.fg", "--json", rec_dir).stdout)
+    assert rec_records["path"] == str(f2.with_suffix(".txt.fg"))
+    run("-r", "-d", "--exclude", "a.txt.fg", "--rm", rec_dir)
+    assert not f1.exists() and f2.read_bytes() == b"beta" * 300
+    run("-r", "-d", "--rm", rec_dir)
+    assert f1.read_bytes() == b"alpha" * 200
+    assert json.loads(run("-r", "--exclude", "a.txt", "--json", "--rm", f1).stdout) == []
+    assert f1.exists() and not f1.with_suffix(".txt.fg").exists()
+
+    flat = root / "flat archives"
+    flat.mkdir()
+    restored = root / "flat restores"
+    restored.mkdir()
+    first = flat / "a.txt.fg"
+    second = flat / "b.txt.fg"
+    summary = json.loads(run("--backend", "cpu", "--json", "--output-dir-flat", flat, f1, f2).stdout)
+    assert [Path(item["destination"]) for item in summary] == [first, second]
+    assert set(flat.iterdir()) == {first, second}
+    assert not f1.with_suffix(".txt.fg").exists() and not f2.with_suffix(".txt.fg").exists()
+    run("-d", f"--output-dir-flat={restored}", first, second)
+    assert (restored / f1.name).read_bytes() == f1.read_bytes()
+    assert (restored / f2.name).read_bytes() == f2.read_bytes()
+    run("-d", "--output-dir-flat", restored, first, expected=1)
+    run("-d", "-f", "--output-dir-flat", restored, first)
+    run("--output-dir-flat", root / "missing directory", f1, expected=1)
+    run("-r", "--exclude", "*", "--output-dir-flat", root / "missing directory", f1, expected=1)
+    assert json.loads(run("-r", "--exclude", "*", "--json", "--output-dir-flat", flat, f1).stdout) == []
+    run("--output-dir-flat", flat, rec_dir, expected=1)
+    run("--output-dir-flat", flat, "-", input_data=b"data", expected=2)
+    run("--output-dir-flat", flat, "-c", f1, expected=2)
+    run("--output-dir-flat", flat, "-o", root / "conflict", f1, expected=2)
+    run("--output-dir-flat", flat, "--test", first, expected=2)
+    run("-d", "--output-dir-flat", restored, f1, expected=1)
+
+    collision = rec_dir / "sub" / f1.name
+    collision.write_bytes(b"a different file with the same basename")
+    failure = run("--backend", "cpu", "-f", "--rm", "--output-dir-flat", flat,
+                  f2, f1, collision, expected=1)
+    assert b"multiple inputs have the same output filename" in failure.stderr
+    assert f1.exists() and f2.exists() and collision.exists()
+    assert set(flat.iterdir()) == {first, second}
+    collision.unlink()
+
+    # Filesystems that fold case can alias names beyond the exact-name preflight.
+    upper = rec_dir / "UPPER.txt"
+    lower = rec_dir / "sub" / "upper.txt"
+    upper.write_bytes(b"upper")
+    lower.write_bytes(b"lower")
+    folded = (flat / "A.txt.fg").exists()
+    run("--backend", "cpu", "-f", "--rm", "--output-dir-flat", flat, upper, lower,
+        expected=1 if folded else 0)
+    assert not upper.exists() and lower.exists() == folded
+    assert run("-d", "-c", flat / "UPPER.txt.fg").stdout == b"upper"
+    if not folded:
+        assert run("-d", "-c", flat / "upper.txt.fg").stdout == b"lower"
+        (flat / "upper.txt.fg").unlink()
+    (flat / "UPPER.txt.fg").unlink()
+    if folded:
+        assert lower.read_bytes() == b"lower"
+        lower.unlink()
+
+    run("--backend", "cpu", "-f", "-r", "--include", "*.txt", "--exclude", "sub/cache",
+        "--output-dir-flat", flat, rec_dir)
+    assert set(flat.iterdir()) == {first, second}
+    if "--archive" in help_output:
+        tree_archive = root / "flat-input.tar.fg"
+        run("--backend", "cpu", "-a", "-o", tree_archive, f1)
+        run("-d", "--output-dir-flat", restored, tree_archive, expected=1)
+        assert not (restored / "flat-input.tar").exists()
+    run("-d", "-f", "--rm", "--output-dir-flat", restored, first, second)
+    assert not list(flat.iterdir())
+    assert (restored / f1.name).read_bytes() == f1.read_bytes()
+    assert (restored / f2.name).read_bytes() == f2.read_bytes()
+
+    unsupported = run("--exclude", "*.tmp", "--rm", scratch, expected=2)
+    assert b"--include/--exclude" in unsupported.stderr and scratch.exists()
+    run("--test", "--exclude", "*.tmp", output, expected=2)
+    run("-d", "--include", "*.txt", "-o", root / "filtered", output,
+        expected=1 if "--archive" in help_output else 2)
+    assert not (root / "filtered").exists()
+
+    if POSIX_TARGET:
+        inaccessible = rec_dir / "sub"
+        inaccessible.chmod(0)
+        try:
+            if not os.access(inaccessible, os.R_OK | os.X_OK):
+                failed = run("--backend", "cpu", "-r", "--rm", f1, rec_dir, expected=1)
+                assert b"directory traversal failed" in failed.stderr and b"sub" in failed.stderr
+                assert f1.read_bytes() == b"alpha" * 200
+                assert not f1.with_suffix(".txt.fg").exists()
+                run("--backend", "cpu", "-r", "--exclude", "sub", rec_dir)
+                assert f1.with_suffix(".txt.fg").exists()
+        finally:
+            inaccessible.chmod(0o700)
+        assert f2.read_bytes() == b"beta" * 300
+        assert not f2.with_suffix(".txt.fg").exists()
 
     assert not list(root.glob(".fulgur-*.tmp"))

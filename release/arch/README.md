@@ -8,6 +8,8 @@
 Both install `/usr/bin/fulgur` and `man fulgur` on x86-64. Choose one.
 The CUDA package preserves the prebuilt executable. GPU encoding needs
 a compatible NVIDIA driver. Use the separate CUDA SDK for development.
+Downstream Arch packages can depend on `fulgur-cli` to accept either
+edition, or on `libfulgur.so` for applications linked to the CPU library.
 
 ## Build and install
 

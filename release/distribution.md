@@ -55,10 +55,15 @@ reviewed manifest, in runtime CPU, runtime CUDA and CPU SDK order.
 bash release/native.sh assets packages "$version" "$cpu_sha" "$cuda_sha" "$sdk_sha"
 ```
 
-The script verifies the inputs and fixes the build timestamp. It preserves the
-binaries and puts the RPM library under `/usr/lib64`. Increment the packaging
-revision when replacing a published package. Use `DEB_ONLY=1` for a
-contact-only change. Compare unsigned files before signing.
+The script verifies the input checksums and checks the CLI and SDK versions.
+For development rehearsals, pass the full version, such as `0.1.0-dev.4`.
+Both package formats use `~` for the prerelease suffix so the final release
+sorts later. Keep `dev` snapshots out of the beta feed. They sort after
+`beta` packages with the same numeric version. The script fixes the build
+timestamp, preserves the binaries and installs the RPM library under
+`/usr/lib64`. Increment the packaging revision when replacing a published
+package. Use `DEB_ONLY=1` for a DEB-only build. Compare unsigned files before
+signing.
 
 ## Sign a snapshot
 

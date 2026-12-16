@@ -39,7 +39,8 @@ if(FULGUR_CUDA)
     find_package(CUDAToolkit REQUIRED)
 endif()
 find_package(Threads REQUIRED)
-add_library(libfulgur src/codec.cpp src/bwt.cpp src/cpu_encoder.cpp)
+add_library(libfulgur src/codec.cpp src/bwt.cpp src/cpu_encoder.cpp src/version.cpp)
+set_property(SOURCE src/version.cpp PROPERTY COMPILE_DEFINITIONS FULGUR_VERSION_STRING="${FULGUR_VERSION}")
 # Linux bindings and plugins embed the static SDK in shared objects.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT BUILD_SHARED_LIBS AND NOT DEFINED CMAKE_POSITION_INDEPENDENT_CODE)
     set_property(TARGET libfulgur PROPERTY POSITION_INDEPENDENT_CODE ON)
@@ -80,7 +81,7 @@ else()
         if(runtime_name MATCHES "^(lib)?(stdc[+][+]|c[+][+])$")
             target_link_libraries(libfulgur PUBLIC "$<$<LINK_LANGUAGE:C>:${CMAKE_MATCH_2}>")
             set(fulgur_cxx_runtime "${CMAKE_MATCH_2}")
-            list(APPEND FULGUR_PC_PRIVATE_LIBS "-l${CMAKE_MATCH_2}")
+            list(APPEND FULGUR_PC_STATIC_LIBS "-l${CMAKE_MATCH_2}")
         endif()
     endforeach()
 endif()
@@ -93,6 +94,7 @@ target_compile_features(libfulgur PRIVATE cxx_std_17)
 if(BUILD_SHARED_LIBS)
     target_compile_definitions(libfulgur PUBLIC FG_SHARED PRIVATE FG_BUILDING)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set_target_properties(libfulgur PROPERTIES CXX_VISIBILITY_PRESET hidden)
         set(fulgur_export_map "${CMAKE_CURRENT_SOURCE_DIR}/cmake/fulgur.map")
         target_link_options(libfulgur PRIVATE "LINKER:--version-script,${fulgur_export_map}")
         set_property(TARGET libfulgur APPEND PROPERTY LINK_DEPENDS "${fulgur_export_map}")
@@ -203,7 +205,6 @@ if(FULGUR_BUILD_CLI)
         endif()
     endforeach()
     target_compile_features(fulgur PRIVATE cxx_std_17)
-    target_compile_definitions(fulgur PRIVATE FULGUR_VERSION_STRING="${FULGUR_VERSION}")
     target_link_libraries(fulgur PRIVATE libfulgur)
     if(FULGUR_CUDA)
         target_compile_definitions(fulgur PRIVATE FG_CUDA)
@@ -266,27 +267,56 @@ install(EXPORT FulgurTargets NAMESPACE Fulgur:: DESTINATION ${CMAKE_INSTALL_LIBD
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/FulgurConfig.cmake" "${CMAKE_CURRENT_BINARY_DIR}/FulgurConfigVersion.cmake"
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/Fulgur COMPONENT Development)
 install(FILES include/fulgur.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} COMPONENT Development)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT FULGUR_CUDA)
+install(FILES examples/stream/CMakeLists.txt examples/stream/stream.c
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/Fulgur/examples/stream COMPONENT Development)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # Resolve paths from the installed .pc file so unpacked SDKs can move.
     set(FULGUR_PC_INCLUDEDIR "${CMAKE_INSTALL_FULL_INCLUDEDIR}")
+    set(fulgur_pc_include_prefix "")
     if(NOT IS_ABSOLUTE "${CMAKE_INSTALL_INCLUDEDIR}")
         file(RELATIVE_PATH FULGUR_PC_INCLUDEDIR "${CMAKE_INSTALL_FULL_LIBDIR}/pkgconfig"
              "${CMAKE_INSTALL_FULL_INCLUDEDIR}")
-        string(PREPEND FULGUR_PC_INCLUDEDIR "\${pcfiledir}/")
-    else()
-        string(REPLACE " " "\\ " FULGUR_PC_INCLUDEDIR "${FULGUR_PC_INCLUDEDIR}")
+        # Quote only the relocation variable. pkgconf already escapes its
+        # expansion; pkg-config needs the quotes to preserve spaces.
+        set(fulgur_pc_include_prefix "\"\${pcfiledir}\"/")
     endif()
-    if(NOT BUILD_SHARED_LIBS)
-        list(APPEND FULGUR_PC_PRIVATE_LIBS -lm -pthread)
-        list(REMOVE_DUPLICATES FULGUR_PC_PRIVATE_LIBS)
+    string(REPLACE " " "\\ " FULGUR_PC_INCLUDEDIR "${FULGUR_PC_INCLUDEDIR}")
+    string(PREPEND FULGUR_PC_INCLUDEDIR "${fulgur_pc_include_prefix}")
+    if(NOT FULGUR_CUDA)
+        if(NOT BUILD_SHARED_LIBS)
+            # These SDKs only install an archive. Consumers using ordinary
+            # pkg-config lookups still need its link dependencies.
+            list(APPEND FULGUR_PC_STATIC_LIBS -lm -pthread)
+            list(REMOVE_DUPLICATES FULGUR_PC_STATIC_LIBS)
+        endif()
+        string(JOIN " " FULGUR_PC_LINK_FLAGS -lfulgur ${FULGUR_PC_STATIC_LIBS})
+        configure_file(cmake/fulgur.pc.in fulgur.pc @ONLY)
+        install(FILES "${CMAKE_CURRENT_BINARY_DIR}/fulgur.pc"
+                DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig COMPONENT Development)
+    elseif(FULGUR_CUDA_DEVICE_API)
+        set(FULGUR_CUDA_PC_CFLAGS "-I\${cuda_root}/include")
+        if(BUILD_SHARED_LIBS)
+            set(FULGUR_CUDA_PC_LINK_FLAGS "-lfulgur")
+        else()
+            set(fulgur_cuda_pc_libs -lfulgur "-L\${cuda_root}/lib64")
+            if(CMAKE_CUDA_RUNTIME_LIBRARY STREQUAL "Shared")
+                list(APPEND fulgur_cuda_pc_libs -lcudart)
+            else()
+                list(APPEND fulgur_cuda_pc_libs -lcudart_static -ldl -lrt)
+            endif()
+            list(APPEND fulgur_cuda_pc_libs ${FULGUR_PC_STATIC_LIBS} -lm -pthread)
+            list(REMOVE_DUPLICATES fulgur_cuda_pc_libs)
+            string(JOIN " " FULGUR_CUDA_PC_LINK_FLAGS ${fulgur_cuda_pc_libs})
+        endif()
+        configure_file(cmake/fulgur-cuda.pc.in fulgur-cuda.pc @ONLY)
+        install(FILES "${CMAKE_CURRENT_BINARY_DIR}/fulgur-cuda.pc"
+                DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig COMPONENT Development)
     endif()
-    string(JOIN " " FULGUR_PC_PRIVATE_LINK_FLAGS ${FULGUR_PC_PRIVATE_LIBS})
-    configure_file(cmake/fulgur.pc.in fulgur.pc @ONLY)
-    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/fulgur.pc"
-            DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig COMPONENT Development)
 endif()
 if(FULGUR_CUDA_DEVICE_API)
     install(FILES include/fulgur_cuda.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} COMPONENT Development)
+    install(FILES examples/cuda/CMakeLists.txt examples/cuda/roundtrip.c
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/Fulgur/examples/cuda COMPONENT Development)
 endif()
 foreach(component IN ITEMS Runtime Development)
     install(FILES LICENSE licenses/third-party.md licenses/xxhash-BSD-2-Clause.txt
@@ -297,6 +327,15 @@ if(FULGUR_BUILD_CLI)
             DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/Fulgur COMPONENT Runtime)
     if(UNIX)
         install(FILES docs/fulgur.1 DESTINATION ${CMAKE_INSTALL_MANDIR}/man1 COMPONENT Runtime)
+        install(FILES completions/fulgur.bash
+                DESTINATION ${CMAKE_INSTALL_DATADIR}/bash-completion/completions
+                RENAME fulgur COMPONENT Runtime)
+        install(FILES completions/_fulgur
+                DESTINATION ${CMAKE_INSTALL_DATADIR}/zsh/site-functions
+                COMPONENT Runtime)
+        install(FILES completions/fulgur.fish
+                DESTINATION ${CMAKE_INSTALL_DATADIR}/fish/vendor_completions.d
+                COMPONENT Runtime)
     endif()
 endif()
 if(FULGUR_CUDA AND FULGUR_CUDA_NOTICE)
@@ -324,6 +363,10 @@ if(BUILD_TESTING)
     add_test(NAME cpu_roundtrip COMMAND fg_test --cpu)
     add_executable(fg_c_api_test tests/c_api.c)
     target_compile_features(fg_c_api_test PRIVATE c_std_11)
+    target_compile_definitions(fg_c_api_test PRIVATE FG_TEST_VERSION="${FULGUR_VERSION}"
+        FG_TEST_CUDA=$<BOOL:${FULGUR_CUDA}>
+        FG_TEST_CUDA_DEVICE=$<BOOL:${FULGUR_CUDA_DEVICE_API}>
+        FG_TEST_CUDA_MAX_RATIO=$<BOOL:${FULGUR_BWT}>)
     target_link_libraries(fg_c_api_test PRIVATE libfulgur)
     add_test(NAME c_api COMMAND fg_c_api_test)
     # Check target generation without rebuilding the codec in every test run.
@@ -337,6 +380,7 @@ if(BUILD_TESTING)
         if(BUILD_SHARED_LIBS)
             add_test(NAME installed_shared_sdk COMMAND "${CMAKE_COMMAND}"
                      "-DCONFIG=$<CONFIG>" "-DGENERATOR=${CMAKE_GENERATOR}"
+                     "-DC_COMPILER=${CMAKE_C_COMPILER}"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/installed_shared_sdk.cmake")
         endif()
     endif()
@@ -344,7 +388,6 @@ if(BUILD_TESTING)
     if(FULGUR_BUILD_CLI)
         add_executable(fg_bench_fault tests/bench_fault.cpp)
         target_compile_features(fg_bench_fault PRIVATE cxx_std_17)
-        target_compile_definitions(fg_bench_fault PRIVATE FULGUR_VERSION_STRING="${FULGUR_VERSION}")
         target_link_libraries(fg_bench_fault PRIVATE libfulgur)
         if(WIN32)
             target_link_libraries(fg_bench_fault PRIVATE psapi)
@@ -356,6 +399,8 @@ if(BUILD_TESTING)
         add_test(NAME cli_help COMMAND ${Python3_EXECUTABLE}
                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_help.py $<TARGET_FILE:fulgur>
                  "$<BOOL:${FULGUR_CUDA}>" "$<BOOL:${FULGUR_CUDA_DEVICE_API}>" "$<BOOL:${FULGUR_BWT}>")
+        add_test(NAME cli_completions COMMAND ${Python3_EXECUTABLE}
+                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_completions.py $<TARGET_FILE:fulgur>)
         add_test(NAME cli_benchmark COMMAND ${Python3_EXECUTABLE}
                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_benchmark.py $<TARGET_FILE:fulgur>)
         add_test(NAME cli_workflow COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_workflow.py
@@ -384,14 +429,13 @@ if(BUILD_TESTING)
             add_test(NAME cli_backend COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_backend.py
                      $<TARGET_FILE:fulgur> $<BOOL:${FULGUR_CUDA_DEVICE_API}>
                      --balanced-version $<IF:$<BOOL:${FULGUR_CUDA_V12}>,17,7>
+                     --cpu-high-version $<IF:$<BOOL:${FULGUR_CPU_V10}>,10,7>
                      --high-version $<IF:$<BOOL:${FULGUR_CUDA_V12}>,18,7>)
             if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 # Force partial CUDA failures through the real CLI's automatic
                 # CPU retry and transactional output path.
                 add_executable(fulgur_retry_test cli/benchmark.cpp tests/cli_retry_main.cpp tests/cli_retry_fault.cpp)
                 target_compile_features(fulgur_retry_test PRIVATE cxx_std_17)
-                target_compile_definitions(fulgur_retry_test PRIVATE
-                    FULGUR_VERSION_STRING="${FULGUR_VERSION}")
                 set_source_files_properties(tests/cli_retry_main.cpp PROPERTIES COMPILE_DEFINITIONS FG_CUDA)
                 target_link_libraries(fulgur_retry_test PRIVATE libfulgur)
                 if(WIN32)

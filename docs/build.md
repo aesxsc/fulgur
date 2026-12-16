@@ -53,6 +53,11 @@ library, call `find_package(Fulgur CONFIG REQUIRED)` and link
 `Fulgur::fulgur`. Pass the installation prefix in `CMAKE_PREFIX_PATH`.
 CMake reports the numeric version in `Fulgur_VERSION` and the full release
 identifier, including any prerelease suffix, in `Fulgur_VERSION_STRING`.
+At runtime, `fg_version_string()` reports the loaded library's version.
+Use `fg_build_features()` to check whether it includes CUDA encoding,
+the CUDA device-buffer and decoder API, or CUDA Max Ratio. These flags
+describe the build. Encoder or decoder creation checks whether a GPU can
+actually run the requested operation.
 The static SDK links the standard library selected when Fulgur was built,
 typically libstdc++ on Linux. Make that runtime available to the consumer's
 linker. A C-only CMake project can use the SDK directly.
@@ -65,8 +70,8 @@ older consumers that require v7 from the High writer. Both builds read v10.
 
 ## Library-only builds
 
-With current source, use `-DFULGUR_BUILD_CLI=OFF` to build and install the SDK
-without libarchive. Add `-DBUILD_TESTING=OFF` to skip the library tests.
+Use `-DFULGUR_BUILD_CLI=OFF` to build and install the SDK without libarchive.
+Add `-DBUILD_TESTING=OFF` to skip the library tests.
 
 To build Fulgur inside an application, place the source under `vendor/fulgur`
 and link the same target as the installed SDK.
@@ -78,8 +83,7 @@ target_link_libraries(my_app PRIVATE Fulgur::fulgur)
 
 Embedded builds default to the library alone. The parent project owns tests,
 installation and packaging, including distribution of the license notices.
-Set `FULGUR_CUDA=ON` to enable GPU support. These build defaults were added
-after beta.3.
+Set `FULGUR_CUDA=ON` to enable GPU support.
 
 ## SDK quick start
 
@@ -90,11 +94,10 @@ notices. Use the CPU SDK if your application does not need GPU compression.
 The CPU example below works with CMake 3.22 on Ubuntu 22.04.
 The static CUDA SDK needs a compatible toolkit at link time.
 
-Linux source builds now produce position-independent library code by
-default. To embed Fulgur in a plugin or language extension using the
-beta.3 release, rebuild from the beta.3 source with
-`-DCMAKE_POSITION_INDEPENDENT_CODE=ON`. The prebuilt beta.3 static
-libraries can fail to link into shared objects.
+Linux source builds produce position-independent library code (`-fPIC`) by
+default so the static library can be linked into shared objects, plugins, and
+language extensions. If using an older static SDK built without PIC, rebuild
+from source with `-DCMAKE_POSITION_INDEPENDENT_CODE=ON`.
 
 The Linux shared library exports the functions declared in `fulgur.h`.
 CUDA builds with `FULGUR_CUDA_DEVICE_API=ON` also install
@@ -127,10 +130,8 @@ target_link_libraries(roundtrip PRIVATE Fulgur::fulgur)
 
 int main(void) {
     const char input[] = "Hello from Fulgur";
-    char restored[sizeof input];
     size_t compressed_size = 0;
-    size_t restored_size = 0;
-    size_t capacity = fg_compress_bound(sizeof input);
+    size_t capacity = fg_compress_checked_bound(sizeof input);
     void *compressed = capacity ? malloc(capacity) : NULL;
     if (!compressed) {
         fputs("Cannot allocate compression buffer\n", stderr);
@@ -140,23 +141,44 @@ int main(void) {
     fg_encoder *encoder = NULL;
     fg_status status = fg_encoder_create_with_backend(&encoder, FG_FAST, FG_BACKEND_CPU, -1);
     if (status == FG_OK) {
-        status = fg_compress(encoder, input, sizeof input, compressed, capacity, &compressed_size);
+        status = fg_compress_checked(encoder, input, sizeof input, compressed, capacity, &compressed_size);
         fg_encoder_destroy(encoder);
     }
-    if (status == FG_OK)
-        status = fg_decompress(compressed, compressed_size, restored, sizeof restored, &restored_size);
-    free(compressed);
 
+    fg_frame_info info = {0};
+    info.struct_size = sizeof info;
+    if (status == FG_OK)
+        status = fg_inspect(compressed, compressed_size, &info);
     if (status != FG_OK) {
         fprintf(stderr, "%s\n", fg_status_string(status));
+        free(compressed);
         return EXIT_FAILURE;
     }
-    if (restored_size != sizeof input || memcmp(input, restored, sizeof input) != 0) {
-        fputs("Restored bytes differ from input\n", stderr);
+    const size_t output_limit = 1u << 20;
+    if (info.format != FG_FORMAT_FULG || !(info.flags & FG_FRAME_SIZE_KNOWN) ||
+        info.decoded_size > output_limit) {
+        fputs("Unsupported frame or restored size\n", stderr);
+        free(compressed);
         return EXIT_FAILURE;
     }
-    puts(restored);
-    return EXIT_SUCCESS;
+    size_t decoded_size = (size_t)info.decoded_size;
+    char *restored = malloc(decoded_size ? decoded_size : 1);
+    if (!restored) {
+        fputs("Cannot allocate restoration buffer\n", stderr);
+        free(compressed);
+        return EXIT_FAILURE;
+    }
+    size_t restored_size = 0;
+    status = fg_decompress(compressed, compressed_size, restored, decoded_size, &restored_size);
+    int match = status == FG_OK && restored_size == sizeof input &&
+                memcmp(input, restored, sizeof input) == 0;
+    if (match)
+        puts(restored);
+    else
+        fputs("Could not restore the original bytes\n", stderr);
+    free(restored);
+    free(compressed);
+    return match ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 ```
 
@@ -181,17 +203,39 @@ Copy-Item -LiteralPath "$sdk/bin/fulgur.dll" -Destination build
 ```
 
 The application prints `Hello from Fulgur` after verifying the byte-for-byte
-roundtrip.
+roundtrip. The decoder gets the restored size from the frame and checks it
+against the application's 1 MiB limit before allocating memory. Use streaming
+when the frame has no declared size or the output is too large for one buffer.
 
-The example knows the original size and supplies that capacity to the
-decoder. For large inputs or an unknown restored size, use the streaming
-callbacks documented in `include/fulgur.h` under your SDK prefix. Set a
-suitable output limit in the write callback before accepting untrusted data.
+### Stream a file
 
-`fg_compress_bound` returns zero if the required capacity cannot fit in
-`size_t`. With valid input, buffer operations report `FG_NO_SPACE` when the
-destination is too small. Any failure sets the reported size to zero. Discard
-the destination contents after a failed buffer operation.
+The [checked-stream example](../examples/stream/stream.c) uses file callbacks
+and bounded codec buffers. Current SDKs include the complete CMake project
+under `share/doc/Fulgur/examples/stream`. It also builds from `examples/stream`
+in the source tree.
+
+```sh
+cmake -S "$sdk/share/doc/Fulgur/examples/stream" -B build/stream -DCMAKE_PREFIX_PATH="$sdk"
+cmake --build build/stream
+./build/stream/stream encode input.bin > input.fg
+./build/stream/stream decode input.fg > restored.bin
+cmp input.bin restored.bin
+```
+
+Use the SDK prefix for `$sdk`. Native packages place the example under
+their own documentation directory. Confirm decoding succeeded before
+using the output.
+
+Set a suitable output limit in the write callback before accepting untrusted
+data. The callbacks are documented in `include/fulgur.h` under your SDK prefix.
+
+Use `fg_compress_checked` with `fg_compress_checked_bound` to write the same
+checksummed format as CLI `--stream-checksum` directly into a host buffer.
+The same decoder reads both forms. Both capacity bounds return zero if the
+required capacity cannot fit in `size_t`. With valid input, buffer operations
+report `FG_NO_SPACE` when the destination is too small. Any failure sets the
+reported size to zero. Discard the destination contents after a failed buffer
+operation.
 
 Streaming callbacks run on the calling thread and can report an error to
 abort. A failed operation can leave a partial stream in your output sink.
@@ -260,9 +304,19 @@ staging file. If either step fails, discard the staging file.
 
 ## Build with pkg-config
 
-For the Linux CPU SDK, point `PKG_CONFIG_PATH` at the directory containing
-`fulgur.pc` if the package manager installed it outside the system search
-path or if you unpacked the SDK. The download places it under `lib/pkgconfig`.
+Point `PKG_CONFIG_PATH` at the SDK's `lib/pkgconfig` directory if it is not in
+the system search path. The Linux CPU SDK installs `fulgur.pc`, and the Linux
+CUDA SDK installs `fulgur-cuda.pc` (override `cuda_root` via
+`--define-variable=cuda_root=/opt/cuda` if your CUDA toolkit is outside
+`/usr/local/cuda`).
+
+## Python bindings
+
+`bindings/python/` builds a zero-dependency CPython extension (`fulgur`) via
+`scikit-build-core` and CMake, either directly from the repository tree or
+against an installed SDK (`-Ccmake.define.Fulgur_DIR=...`). See
+[bindings/python/README.md](../bindings/python/README.md) for host buffer,
+NumPy, and `__cuda_array_interface__` usage.
 
 ```sh
 export PKG_CONFIG_PATH="/path/to/fulgur-sdk/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
@@ -270,12 +324,11 @@ pkg-config --modversion fulgur
 ```
 
 For example, this Makefile builds the same `roundtrip.c` against the CPU SDK.
-Use a tab to indent the recipe. The static SDK needs the C++ runtime used to
-build Fulgur.
+Use a tab to indent the recipe. Both SDK variants use the same command.
 
 ```make
 roundtrip: roundtrip.c
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(shell pkg-config --cflags fulgur) $< -o $@ $(LDFLAGS) $(shell pkg-config --static --libs fulgur)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(shell pkg-config --cflags fulgur) $< -o $@ $(LDFLAGS) $(shell pkg-config --libs fulgur)
 ```
 
 Use the CMake package for the CUDA SDK.
@@ -317,10 +370,9 @@ Both runtime packages support software compression and decompression on systems
 without NVIDIA hardware or a CUDA Toolkit.
 
 By default the CUDA encoder writes v7 for Fast, v17 for Balanced and v18 for
-High. CPU and CUDA decoders read all three as well as older v12 and v16
-files. Beta.3 readers cannot decode v17 or v18. For a v7-only reader, build
-with `-DFULGUR_CUDA_V12=OFF` and explicitly select CUDA with Fast, Balanced
-or High. The option retains its historical name.
+High. CPU and CUDA decoders read all three as well as earlier v12 and v16
+files. Older readers that predate v17/v18 cannot decode those formats; for a
+v7-only reader, build with `-DFULGUR_CUDA_V12=OFF` (historical option name).
 
 For repeated CUDA High calls to `fg_compress` with host input, a CUDA
 application can allocate reusable page-locked input buffers with
@@ -352,12 +404,12 @@ host-buffer or streaming API. Each active queue uses its own device workspace.
 The header describes buffer alignment, ownership and completion. The ordinary
 `fulgur.h` API remains available in both software and CUDA builds.
 
-The C example in `examples/cuda/roundtrip.c` keeps compressed data
-on the GPU and verifies all three presets. From the source tree or a Linux
-CUDA SDK containing the example, point CMake at the extracted SDK root.
+The [device round trip](../examples/cuda/roundtrip.c) keeps compressed data
+on the GPU and verifies all three presets. Installed CUDA SDKs place it under
+`share/doc/Fulgur/examples/cuda` (or `examples/cuda` in the source tree).
 
 ```sh
-cmake -S examples/cuda -B build/device -DCMAKE_PREFIX_PATH="/path/to/fulgur-cuda-sdk"
+cmake -S "$sdk/share/doc/Fulgur/examples/cuda" -B build/device -DCMAKE_PREFIX_PATH="$sdk"
 cmake --build build/device
 ./build/device/device_roundtrip
 ```
@@ -525,9 +577,9 @@ alongside it. Run the check on the oldest supported distribution. Use
 
 ```bash
 bash tests/linux_package_install.sh \
-    "$native/packages/Fulgur-0.1.0-dev.4-linux-x86_64-cpu.tar.gz" --max-glibc 2.34
+    "$native/packages/Fulgur-<version>-linux-x86_64-cpu.tar.gz" --max-glibc 2.34
 bash tests/linux_package_install.sh \
-    "$native/packages/Fulgur-0.1.0-dev.4-linux-x86_64-cuda.tar.gz" --max-glibc 2.34 --portable-cuda --require-gpu
+    "$native/packages/Fulgur-<version>-linux-x86_64-cuda.tar.gz" --max-glibc 2.34 --portable-cuda --require-gpu
 ```
 
 Use `--require-gpu` on the release GPU host to verify CUDA compression

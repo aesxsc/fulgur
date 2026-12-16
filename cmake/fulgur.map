@@ -1,7 +1,10 @@
 {
     global:
+        fg_build_features;
         fg_compress;
         fg_compress_bound;
+        fg_compress_checked;
+        fg_compress_checked_bound;
         fg_compress_stream;
         fg_compress_stream_checked;
         fg_compress_stream_pipelined;
@@ -9,11 +12,13 @@
         fg_decompress_stream;
         fg_decompress_stream_pipelined;
         fg_inspect;
+        fg_inspect_stream;
         fg_encoder_backend;
         fg_encoder_create;
         fg_encoder_create_with_backend;
         fg_encoder_destroy;
         fg_status_string;
+        fg_version_string;
         fg_cuda_*;
     local:
         *;

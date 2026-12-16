@@ -1,86 +1,127 @@
 # ![Fulgur](assets/fulgur-masthead.svg)
 
-**Lossless compression on the CPU or an NVIDIA GPU.** Fulgur packs files,
-directories and streams into `.fg` archives. Every archive opens on a CPU.
+Fulgur is a lossless compressor for files, directories and streams, with a CLI
+and a standalone C library. It runs on NVIDIA GPUs and CPUs. Every archive
+compressed on a GPU restores byte-for-byte on a CPU without CUDA or an NVIDIA
+driver.
 
-[**Linux beta.3 · 33 files**](docs/performance.md#linux-beta3) · CUDA High wrote
-**2.1% fewer bytes** than Zstandard 6. Zstandard encoded faster, 924 vs 601 MB/s.
+[Download](#download--linux-x86-64) · [Quick start](#quick-start) ·
+[Performance](#performance) · [C & CUDA SDK](#c--cuda-sdk) ·
+[Build from source](docs/build.md)
 
-[![Fulgur High vs the comparison codec, GB/s and percent of input stored. Device 5.25 at 57.3% vs LZ4 5.10 at 77.4%. Host 4.62 at 64.7% vs LZ4 2.84 at 81.0%. Batch 2.48 at 64.7% vs Zstandard 1.53 at 67.3%.](assets/performance-overview.svg)](docs/performance.md)
+## Performance
 
-*Beta.1 · RTX 4070 Ti SUPER · Ryzen 9 5900XT · [7 device samples](docs/performance.md#data-already-on-the-gpu) ·
-[15 files, warm transfers included](docs/performance.md#reused-encoders-on-host-buffers) ·
-[15 files on RAM disk](docs/performance.md#one-command-for-many-files)*
+Throughput depends on encoder reuse, data transfers and process startup. All
+measurements below verify byte-exact reconstruction; timing boundaries are
+documented per workload.
 
-nvCOMP decoded faster on the GPU. Zstandard led in batch decoding and
-[separate CLI invocations](docs/performance.md#from-the-command-line).
+[![Fulgur performance overview: warm GPU host compression vs nvCOMP and cold single-file CLI vs Zstandard and LZ4.](assets/performance-overview.svg)](docs/performance.md)
 
-## Download · Linux x86-64
+On warm host memory buffers (15 real files, 3.54 GB, host–GPU transfers
+included), Fulgur High encodes **2.6× faster** than nvCOMP Zstandard and
+**1.6× faster** than nvCOMP LZ4 with smaller archives than all three nvCOMP
+codecs, while restoring on the CPU. In single-process batch mode (15 files on
+RAM disk), Fulgur High runs at **2.48 GB/s** (64.7% stored) vs Zstandard 3 at
+1.53 GB/s (67.3%). On cold process-per-file CLI runs (33 files, 4.60 GB),
+CUDA High stores **56.2 MB less** than Zstandard 6 (12 of 14 categories), while
+Zstandard and LZ4 lead cold single-file throughput.
 
-**Upgrade readers first.** CUDA Balanced and High write v16 in beta.3, and
-v17 (Balanced) / v18 (High) in current source builds. To read v17 or v18,
-build the CPU or CUDA reader from [current source](docs/build.md#software-build).
-
-| | CPU | NVIDIA GPU |
-| --- | --- | --- |
-| **Standalone** | [**Static executable**](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.3/fulgur-linux-x86_64-static) | [**CUDA executable**](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.3/fulgur-linux-x86_64-cuda) |
-| Debian · Ubuntu | [CPU .deb](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.3/fulgur_0.1.0-beta.3-1_amd64.deb) | [CUDA .deb](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.3/fulgur-cuda_0.1.0-beta.3-1_amd64.deb) |
-| Fedora · Rocky | [CPU .rpm](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.3/fulgur-0.1.0-beta.3-1.x86_64.rpm) | [CUDA .rpm](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.3/fulgur-cuda-0.1.0-beta.3-1.x86_64.rpm) |
-| Arch Linux | [CPU package](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.3/fulgur-0.1.0beta.3-2-x86_64.pkg.tar.zst) | [CUDA package](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.3/fulgur-cuda-bin-0.1.0beta.3-2-x86_64.pkg.tar.zst) |
-| C SDK | [CPU SDK](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.3/Fulgur-0.1.0-beta.3-linux-x86_64-cpu-sdk.tar.gz) | [CUDA SDK](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.3/Fulgur-0.1.0-beta.3-linux-x86_64-cuda-sdk.tar.gz) |
-
-The static executable runs without shared libraries. The CUDA executable needs
-glibc 2.34+ and a compatible NVIDIA driver for GPU compression and restoration.
-
-[Install](docs/install.md#standalone-executables) · [Checksums](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.3/SHA256SUMS) ·
-[Notices](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.3/Fulgur-0.1.0-beta.3-linux-NOTICES.txt) · [All release assets](https://github.com/aesxsc/fulgur/releases/tag/v0.1.0-beta.3) · [Build from source](docs/build.md)
+[Full benchmarks, device-memory results, per-file breakdowns and replay scripts](docs/performance.md)
 
 ## Quick start
 
+Compress, inspect, verify and restore a file:
+
 ```sh
-fulgur data.csv
+fulgur -l balanced data.csv
+fulgur --info data.csv.fg
+fulgur --test data.csv.fg
 fulgur -d -o restored.csv data.csv.fg
+cmp data.csv restored.csv
 ```
+
+Original files are kept by default (`-k`), existing destinations are protected
+unless `-f` is given, and streams carry whole-stream XXH3-128 checksums.
+
+Automatic backend selection uses the CPU on smaller single-file jobs to avoid
+CUDA startup overhead. Force GPU execution with `--backend cuda`:
 
 ```sh
-fulgur -a -o photos.tar.fg photos/
-fulgur --list photos.tar.fg
-fulgur -x -o restored photos.tar.fg
+fulgur --backend cuda -l high -v dataset.bin
 ```
 
-**Batch compression** · One process, one archive per file.
+| Task | Command |
+| --- | --- |
+| Compress one file | `fulgur data.csv` |
+| Choose speed or ratio | `fulgur -l fast data.csv` · `fulgur -l high data.csv` |
+| Compress many files in one process | `fulgur -l high monday.db tuesday.db wednesday.db` |
+| Pack and extract a directory | `fulgur -a -o photos.tar.fg photos/` · `fulgur -x -o restored photos.tar.fg` |
+| List archive contents | `fulgur --list -v photos.tar.fg` |
+| Inspect metadata without decoding | `fulgur --info photos.tar.fg` |
+| Stream through pipes | `fulgur < data.bin > data.bin.fg` · `fulgur -dc a.fg b.fg > joined.bin` |
+| Local hardware benchmark | `fulgur bench` |
 
-```sh
-fulgur -l high monday.db tuesday.db wednesday.db
-```
+`fulgur bench` runs a ~22-second self-contained diagnostic across CPU and CUDA
+paths on generated data and verifies every restored byte.
 
 [CLI reference](docs/usage.md) · [Streams and pipes](docs/usage.md#streams-and-scripts) ·
-[Archive integrity](docs/usage.md#verify-an-archive)
+[Integrity](docs/usage.md#verify-an-archive) · [Benchmark guide](docs/benchmark.md)
 
-## [Benchmark](docs/benchmark.md)
+## Download · Linux x86-64
 
-```sh
-fulgur bench
-```
+CPU and CUDA editions share the `.fg` format. The static CPU executable has no
+shared-library dependencies. The CUDA executable requires glibc 2.34+ and a
+compatible NVIDIA driver for GPU acceleration (verified across Turing through
+Blackwell, SM 7.5–12.0, including multi-GPU hosts), and falls back to the CPU
+when no GPU is present.
 
-Compare CPU and CUDA encoding on the same generated inputs. Every archive
-is decoded and checked byte for byte.
+| Package | CPU | NVIDIA GPU |
+| --- | --- | --- |
+| **Standalone** | [**Static executable**](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.3/fulgur-linux-x86_64-static) | [**CUDA executable**](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.3/fulgur-linux-x86_64-cuda) |
+| Debian · Ubuntu | [CPU `.deb`](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.3/fulgur_0.1.0-beta.3-1_amd64.deb) | [CUDA `.deb`](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.3/fulgur-cuda_0.1.0-beta.3-1_amd64.deb) |
+| Fedora · Rocky | [CPU `.rpm`](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.3/fulgur-0.1.0-beta.3-1.x86_64.rpm) | [CUDA `.rpm`](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.3/fulgur-cuda-0.1.0-beta.3-1.x86_64.rpm) |
+| Arch Linux | [CPU package](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.3/fulgur-0.1.0beta.3-2-x86_64.pkg.tar.zst) | [CUDA package](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.3/fulgur-cuda-bin-0.1.0beta.3-2-x86_64.pkg.tar.zst) |
+| C SDK | [CPU SDK](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.3/Fulgur-0.1.0-beta.3-linux-x86_64-cpu-sdk.tar.gz) | [CUDA SDK](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.3/Fulgur-0.1.0-beta.3-linux-x86_64-cuda-sdk.tar.gz) |
 
-## C SDK
+[Install and verify](docs/install.md#standalone-executables) ·
+[SHA256SUMS](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.3/SHA256SUMS) ·
+[Notices](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-beta.3/Fulgur-0.1.0-beta.3-linux-NOTICES.txt) ·
+[All downloads](https://github.com/aesxsc/fulgur/releases/tag/v0.1.0-beta.3) ·
+[Build from source](docs/build.md)
+
+## C & CUDA SDK
+
+Link Fulgur from C or C++ with CMake or `pkg-config`. The software library
+builds without CUDA.
 
 ```cmake
 find_package(Fulgur CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE Fulgur::fulgur)
 ```
 
-Use [`fulgur.h`](include/fulgur.h) for reusable encoders, memory buffers
-and streaming callbacks. [`fulgur_cuda.h`](include/fulgur_cuda.h) writes
-compressed data directly to device memory on your CUDA stream.
+- **Host buffers** ([`fulgur.h`](include/fulgur.h)) — Reusable encoders,
+  checked buffers and structural inspection (`fg_inspect`, `fg_inspect_stream`).
+- **Streaming I/O** ([`fulgur.h`](include/fulgur.h)) — Synchronous read/write
+  callbacks with pipelined CPU/CUDA execution and bounded memory.
+- **CUDA device buffers** ([`fulgur_cuda.h`](include/fulgur_cuda.h)) —
+  Zero-copy compression and decompression between GPU allocations on a
+  caller-provided `cudaStream_t`.
 
-[Complete C example](docs/build.md#sdk-quick-start) · [Archive format](docs/format.md) ·
-[Benchmarks](docs/performance.md) · [Release notes](release/notes/v0.1.0-beta.3.md)
+[C SDK quick start](docs/build.md#sdk-quick-start) ·
+[pkg-config](docs/build.md#build-with-pkg-config) ·
+[Format specification](docs/format.md)
 
----
+## Format compatibility
+
+Newer Fulgur readers decode all earlier `.fg` formats. Upgrade readers before
+enabling a writer that uses a newer format version (current source builds write
+`v17` for CUDA Balanced and `v18` for CUDA High, which require a current source
+reader rather than the prebuilt downloads above).
+
+Run `fulgur --info archive.fg` to inspect format version, inner archive codec,
+checksum status and decoded size without extracting.
 
 [BSD 3-Clause](LICENSE) · [Third-party notices](licenses/third-party.md) ·
-[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+[Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+## Credits
+• [@aeeravsar](https://github.com/aeeravsar) (Sponsor)

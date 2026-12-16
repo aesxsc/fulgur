@@ -1,0 +1,133 @@
+# bash completion for fulgur                                -*- shell-script -*-
+
+_fulgur_complete() {
+    local cur prev words cword split=false eq_prefix=""
+    if declare -F _init_completion >/dev/null 2>&1; then
+        _init_completion -s -n := || return
+    else
+        cur=${COMP_WORDS[COMP_CWORD]}
+        prev=${COMP_WORDS[COMP_CWORD-1]}
+        words=("${COMP_WORDS[@]}")
+        cword=$COMP_CWORD
+        if [[ $prev == = && cword -ge 2 ]]; then
+            prev=${words[cword-2]}
+            split=true
+        elif [[ $cur == --*=* ]]; then
+            prev=${cur%%=*}
+            eq_prefix="${prev}="
+            cur=${cur#*=}
+            split=true
+        fi
+    fi
+
+    local presets="fast balanced high max-ratio"
+    local backends="auto cpu cuda"
+    local devices="0 1 2 3"
+    local bench_opts="-l --level --backend --device --duration --extended -v --verbose --json -h --help"
+    local main_opts="
+        -d --decompress -t --test --info
+        -a --archive -x --extract --list --strip-components -O --to-stdout --symlinks -L --dereference
+        -c --stdout -o --output --output-dir-flat -f --force -k --keep --rm -r --recursive --include --exclude
+        -l --level --backend --device --stream-checksum --no-stream-checksum
+        --json -q --quiet -v --verbose -h --help -V --version
+        -b --benchmark bench
+    "
+
+    local i is_bench=false end_opts=false archive_input=false
+    if (( cword >= 2 )); then
+        case ${words[1]} in
+            bench|-b|--benchmark) is_bench=true ;;
+        esac
+    fi
+    for (( i = 1; i < cword; ++i )); do
+        case ${words[i]} in
+            --) end_opts=true; break ;;
+            -d|--decompress|-t|--test|--info|-x|--extract|--list) archive_input=true ;;
+        esac
+    done
+
+    if $is_bench; then
+        case $prev in
+            -l|--level)
+                COMPREPLY=($(compgen -P "$eq_prefix" -W "$presets" -- "$cur"))
+                return
+                ;;
+            --backend)
+                COMPREPLY=($(compgen -P "$eq_prefix" -W "$backends" -- "$cur"))
+                return
+                ;;
+            --device)
+                COMPREPLY=($(compgen -P "$eq_prefix" -W "$devices" -- "$cur"))
+                return
+                ;;
+            --duration)
+                COMPREPLY=($(compgen -P "$eq_prefix" -W "5 10 22 60 90 180" -- "$cur"))
+                return
+                ;;
+        esac
+        if $split; then
+            return
+        fi
+        COMPREPLY=($(compgen -W "$bench_opts" -- "$cur"))
+        return
+    fi
+
+    if ! $end_opts; then
+        case $prev in
+            -l|--level)
+                COMPREPLY=($(compgen -P "$eq_prefix" -W "$presets" -- "$cur"))
+                return
+                ;;
+            --backend)
+                COMPREPLY=($(compgen -P "$eq_prefix" -W "$backends" -- "$cur"))
+                return
+                ;;
+            --device)
+                COMPREPLY=($(compgen -P "$eq_prefix" -W "$devices" -- "$cur"))
+                return
+                ;;
+            --strip-components)
+                COMPREPLY=($(compgen -P "$eq_prefix" -W "0 1 2 3" -- "$cur"))
+                return
+                ;;
+            --output-dir-flat)
+                COMPREPLY=($(compgen -P "$eq_prefix" -d -- "$cur"))
+                return
+                ;;
+            -o|--output)
+                COMPREPLY=($(compgen -P "$eq_prefix" -f -- "$cur"))
+                return
+                ;;
+            --include|--exclude)
+                return
+                ;;
+        esac
+        if $split; then
+            return
+        fi
+        if [[ $cur == -l* && $cur != -l ]]; then
+            local pfx=-l val=${cur#-l}
+            COMPREPLY=($(compgen -P "$pfx" -W "$presets" -- "$val"))
+            return
+        fi
+        if [[ $cur == -* ]]; then
+            COMPREPLY=($(compgen -W "$main_opts" -- "$cur"))
+            return
+        fi
+        if (( cword == 1 )) && [[ -z $cur || bench == "$cur"* ]]; then
+            COMPREPLY=($(compgen -W "bench" -- "$cur"))
+        fi
+    fi
+
+    if $archive_input; then
+        local archives=($(compgen -f -X '!*.@(fg|tar.fg)' -- "$cur"))
+        local dirs=($(compgen -d -- "$cur"))
+        if (( ${#archives[@]} + ${#dirs[@]} > 0 )); then
+            COMPREPLY+=("${archives[@]}" "${dirs[@]}")
+            return
+        fi
+    fi
+    COMPREPLY+=($(compgen -f -- "$cur"))
+}
+
+complete -o filenames -o bashdefault -F _fulgur_complete fulgur

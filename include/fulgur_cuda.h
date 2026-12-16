@@ -79,8 +79,9 @@ FG_API fg_status fg_cuda_encoder_create(fg_cuda_encoder **encoder, fg_preset pre
 FG_API void fg_cuda_encoder_destroy(fg_cuda_encoder *encoder);
 
 /* Compress into a complete FULG archive. Input, output and length must be
-   disjoint allocations in the encoder device's primary CUDA context. Select
-   that device before submitting with a stream.
+   disjoint allocations in the encoder device's primary CUDA context.
+   That context must be current. A synchronous call on the default device
+   also accepts a thread with no current CUDA context.
    Input needs 16-byte alignment, output 4-byte alignment, and the length
    natural size_t alignment. Input can be NULL when size is zero. Capacity
    must cover fg_compress_bound(size).

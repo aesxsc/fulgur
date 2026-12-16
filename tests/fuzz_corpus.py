@@ -19,7 +19,7 @@ def verify_seed(writer, path, archive, expected):
 
 def encode_seed(writer, preset, version, source):
     archive = subprocess.run(
-        [writer, "-q", "--backend", "cpu", "-l", preset, "-c", "-"],
+        [writer, "-q", "--backend", "cpu", "-l", preset, "--no-stream-checksum", "-c", "-"],
         input=source, stdout=subprocess.PIPE, check=True,
     ).stdout
     if not archive.startswith(b"FULG" + version.to_bytes(4, "little")):

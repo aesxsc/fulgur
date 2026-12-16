@@ -1,61 +1,176 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="960" viewBox="0 0 640 264" role="img" aria-labelledby="title desc">
-<title id="title">Fulgur High encoding speed and compressed size</title>
-<desc id="desc">Fulgur High is the top bar in each pair. Smaller percentages mean smaller archives. The device and host samples differ. Batch jobs use RAM-backed files.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="816" viewBox="0 0 1120 816" role="img" aria-labelledby="title desc">
+<title id="title">Fulgur performance overview: warm GPU host compression and cold single-file CLI</title>
+<desc id="desc">Two-panel comparison. Top: warm GPU host compression on 15 files (3.54 GB) vs nvCOMP. Bottom: cold process-per-file CLI on 33 files (4.60 GB) vs Zstandard and LZ4.</desc>
 <style>
-text { font-family: system-ui, sans-serif; font-size: 16px; font-variant-numeric: tabular-nums; fill: #172045 }
-.title { font-weight: 650 }
-.encode { fill: #484fd5 }
-.restore { fill: #008275 }
-.loss { fill: #b14924 }
-.note { fill: #57647c }
-.grid { fill: #dce2ef }
-.bg { fill: #f6f8fd }
+text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif; font-variant-numeric: tabular-nums; fill: #0f172a }
+.title { font-size: 24px; font-weight: 700; letter-spacing: -0.01em }
+.section { font-size: 18px; font-weight: 700 }
+.sub { font-size: 14px; fill: #475569 }
+.head { font-size: 14px; font-weight: 700; fill: #334155 }
+.head-sub { font-size: 12px; font-weight: 500; fill: #64748b }
+.row { font-size: 15px; font-weight: 500 }
+.row-hi { font-size: 15px; font-weight: 700 }
+.val { font-size: 14px; font-weight: 600 }
+.val-hi { font-size: 14px; font-weight: 700 }
+.tag { font-size: 12px; font-weight: 600; fill: #64748b }
+.foot { font-size: 13px; fill: #475569 }
+.enc { fill: #2563eb }
+.dec { fill: #0d9488 }
+.sto { fill: #d97706 }
+.win { fill: #2563eb }
+.loss { fill: #dc2626 }
+.bg { fill: #f8fafc; stroke: #e2e8f0; stroke-width: 1 }
+.row-tint { fill: #eff6ff }
+.zebra { fill: #f1f5f9 }
+.track { fill: #e2e8f0 }
+.grid { fill: #e2e8f0 }
+.axis { fill: #94a3b8 }
 @media (prefers-color-scheme: dark) {
-  text { fill: #f4f6ff }
-  .encode { fill: #a6a4ff }
-  .restore { fill: #55d9c9 }
-  .loss { fill: #ffad7c }
-  .note { fill: #bac5db }
-  .grid { fill: #343e58 }
-  .bg { fill: #13192a }
+  text { fill: #f1f5f9 }
+  .sub, .foot { fill: #94a3b8 }
+  .head { fill: #cbd5e1 }
+  .head-sub, .tag { fill: #94a3b8 }
+  .enc, .win { fill: #60a5fa }
+  .dec { fill: #2dd4bf }
+  .sto { fill: #fbbf24 }
+  .loss { fill: #f87171 }
+  .bg { fill: #0f172a; stroke: #1e293b; stroke-width: 1 }
+  .row-tint { fill: #172554 }
+  .zebra { fill: #162033 }
+  .track { fill: #1e293b }
+  .grid { fill: #1e293b }
+  .axis { fill: #64748b }
 }
 </style>
-<rect x="0.00" y="0" width="640.00" height="264" rx="14" class="bg"/>
-<rect x="16.00" y="16" width="13.00" height="13" rx="3" class="encode"/>
-<text x="37" y="28" class="encode title" text-anchor="start">Fulgur High</text>
-<text x="168" y="28" class="title" text-anchor="start">Encode · GB/s ↑</text>
-<text x="403" y="28" class="title" text-anchor="start">Input stored ↓</text>
-<rect x="16.00" y="45" width="608.00" height="1" rx="0" class="grid"/>
-<text x="16" y="76" class="title" text-anchor="start">Device buffers</text>
-<text x="16" y="99" class="restore" text-anchor="start">nvCOMP LZ4</text>
-<rect x="168.00" y="63" width="152.12" height="14" rx="3" class="encode"/>
-<text x="328.12" y="76" class="encode title" text-anchor="start">5.25</text>
-<rect x="403.00" y="63" width="101.94" height="14" rx="3" class="encode"/>
-<text x="512.94" y="76" class="encode title" text-anchor="start">57.3%</text>
-<rect x="168.00" y="85" width="147.91" height="14" rx="3" class="restore"/>
-<text x="323.91" y="98" class="restore title" text-anchor="start">5.10</text>
-<rect x="403.00" y="85" width="137.83" height="14" rx="3" class="restore"/>
-<text x="548.83" y="98" class="restore title" text-anchor="start">77.4%</text>
-<rect x="16.00" y="117" width="608.00" height="1" rx="0" class="grid"/>
-<text x="16" y="148" class="title" text-anchor="start">Host buffers</text>
-<text x="16" y="171" class="restore" text-anchor="start">nvCOMP LZ4</text>
-<rect x="168.00" y="135" width="134.04" height="14" rx="3" class="encode"/>
-<text x="310.04" y="148" class="encode title" text-anchor="start">4.62</text>
-<rect x="403.00" y="135" width="115.16" height="14" rx="3" class="encode"/>
-<text x="526.16" y="148" class="encode title" text-anchor="start">64.7%</text>
-<rect x="168.00" y="157" width="82.47" height="14" rx="3" class="restore"/>
-<text x="258.47" y="170" class="restore title" text-anchor="start">2.84</text>
-<rect x="403.00" y="157" width="144.11" height="14" rx="3" class="restore"/>
-<text x="555.11" y="170" class="restore title" text-anchor="start">81.0%</text>
-<rect x="16.00" y="189" width="608.00" height="1" rx="0" class="grid"/>
-<text x="16" y="220" class="title" text-anchor="start">CLI batch</text>
-<text x="16" y="243" class="restore" text-anchor="start">Zstandard 3</text>
-<rect x="168.00" y="207" width="71.79" height="14" rx="3" class="encode"/>
-<text x="247.79" y="220" class="encode title" text-anchor="start">2.48</text>
-<rect x="403.00" y="207" width="115.16" height="14" rx="3" class="encode"/>
-<text x="526.16" y="220" class="encode title" text-anchor="start">64.7%</text>
-<rect x="168.00" y="229" width="44.42" height="14" rx="3" class="restore"/>
-<text x="220.42" y="242" class="restore title" text-anchor="start">1.53</text>
-<rect x="403.00" y="229" width="119.74" height="14" rx="3" class="restore"/>
-<text x="530.74" y="242" class="restore title" text-anchor="start">67.3%</text>
+<rect x="0.5" y="0.5" width="1119.0" height="815.0" rx="14" class="bg"/>
+<text x="32.0" y="46.0" class="title" text-anchor="start">Fulgur Performance Overview</text>
+<text x="32.0" y="70.0" class="sub" text-anchor="start">Linux x86-64 · AMD Ryzen 9 5900XT (32 threads) · NVIDIA RTX 4070 Ti SUPER · CUDA 13.5</text>
+<rect x="32.0" y="84.0" width="1056.0" height="1.0" class="grid"/>
+<text x="32.0" y="114.0" class="section" text-anchor="start">Warm GPU compression from host memory (vs nvCOMP 6.1)</text>
+<text x="32.0" y="134.0" class="sub" text-anchor="start">15 real files · 3.54 GB · Reused encoders · Host–GPU transfers included · Fulgur restores on CPU, nvCOMP on GPU</text>
+<text x="42.0" y="162.0" class="head" text-anchor="start">Encoder</text>
+<text x="250.0" y="162.0" class="head" text-anchor="start">Encode ↑</text>
+<text x="250.0" y="178.0" class="head-sub" text-anchor="start">GB/s (0–5)</text>
+<text x="555.0" y="162.0" class="head" text-anchor="start">Restore ↑</text>
+<text x="555.0" y="178.0" class="head-sub" text-anchor="start">GB/s (0–7)</text>
+<text x="865.0" y="162.0" class="head" text-anchor="start">Stored ↓</text>
+<text x="865.0" y="178.0" class="head-sub" text-anchor="start">% of input</text>
+<rect x="32.0" y="188.0" width="1056.0" height="1.0" class="grid"/>
+<rect x="32.0" y="196.0" width="1056.0" height="38.0" rx="6" class="row-tint"/>
+<text x="42.0" y="219.0" class="row-hi" text-anchor="start">Fulgur High</text>
+<rect x="250.0" y="209.0" width="185.0" height="12.0" rx="3" class="track"/>
+<rect x="250.0" y="209.0" width="171.0" height="12.0" rx="3" class="enc"/>
+<text x="445.0" y="219.0" class="val-hi" text-anchor="start">4.62</text>
+<rect x="555.0" y="209.0" width="170.0" height="12.0" rx="3" class="track"/>
+<rect x="555.0" y="209.0" width="71.6" height="12.0" rx="3" class="dec"/>
+<text x="735.0" y="219.0" class="val-hi" text-anchor="start">2.95 CPU</text>
+<rect x="865.0" y="209.0" width="145.0" height="12.0" rx="3" class="track"/>
+<rect x="865.0" y="209.0" width="93.8" height="12.0" rx="3" class="sto"/>
+<text x="1020.0" y="219.0" class="val-hi" text-anchor="start">64.7%</text>
+<text x="42.0" y="263.0" class="row" text-anchor="start">nvCOMP LZ4</text>
+<rect x="250.0" y="253.0" width="185.0" height="12.0" rx="3" class="track"/>
+<rect x="250.0" y="253.0" width="105.2" height="12.0" rx="3" class="enc"/>
+<text x="445.0" y="263.0" class="val" text-anchor="start">2.84</text>
+<rect x="555.0" y="253.0" width="170.0" height="12.0" rx="3" class="track"/>
+<rect x="555.0" y="253.0" width="157.5" height="12.0" rx="3" class="dec"/>
+<text x="735.0" y="263.0" class="val" text-anchor="start">6.49 GPU</text>
+<rect x="865.0" y="253.0" width="145.0" height="12.0" rx="3" class="track"/>
+<rect x="865.0" y="253.0" width="117.4" height="12.0" rx="3" class="sto"/>
+<text x="1020.0" y="263.0" class="val" text-anchor="start">81.0%</text>
+<text x="42.0" y="307.0" class="row" text-anchor="start">nvCOMP GDeflate 1</text>
+<rect x="250.0" y="297.0" width="185.0" height="12.0" rx="3" class="track"/>
+<rect x="250.0" y="297.0" width="94.8" height="12.0" rx="3" class="enc"/>
+<text x="445.0" y="307.0" class="val" text-anchor="start">2.56</text>
+<rect x="555.0" y="297.0" width="170.0" height="12.0" rx="3" class="track"/>
+<rect x="555.0" y="297.0" width="156.4" height="12.0" rx="3" class="dec"/>
+<text x="735.0" y="307.0" class="val" text-anchor="start">6.44 GPU</text>
+<rect x="865.0" y="297.0" width="145.0" height="12.0" rx="3" class="track"/>
+<rect x="865.0" y="297.0" width="110.6" height="12.0" rx="3" class="sto"/>
+<text x="1020.0" y="307.0" class="val" text-anchor="start">76.3%</text>
+<text x="42.0" y="351.0" class="row" text-anchor="start">nvCOMP Zstandard</text>
+<rect x="250.0" y="341.0" width="185.0" height="12.0" rx="3" class="track"/>
+<rect x="250.0" y="341.0" width="65.6" height="12.0" rx="3" class="enc"/>
+<text x="445.0" y="351.0" class="val" text-anchor="start">1.77</text>
+<rect x="555.0" y="341.0" width="170.0" height="12.0" rx="3" class="track"/>
+<rect x="555.0" y="341.0" width="143.1" height="12.0" rx="3" class="dec"/>
+<text x="735.0" y="351.0" class="val" text-anchor="start">5.89 GPU</text>
+<rect x="865.0" y="341.0" width="145.0" height="12.0" rx="3" class="track"/>
+<rect x="865.0" y="341.0" width="100.8" height="12.0" rx="3" class="sto"/>
+<text x="1020.0" y="351.0" class="val" text-anchor="start">69.5%</text>
+<rect x="32.0" y="386.0" width="1056.0" height="1.0" class="grid"/>
+<text x="32.0" y="416.0" class="section" text-anchor="start">Single-file command-line compression (vs Zstandard 1.6.0 &amp; LZ4 1.11.1)</text>
+<text x="32.0" y="436.0" class="sub" text-anchor="start">33 real files · 4.60 GB · Fresh process per file · RAM-backed output · Median of 3 runs per file</text>
+<text x="42.0" y="464.0" class="head" text-anchor="start">Encoder</text>
+<text x="250.0" y="464.0" class="head" text-anchor="start">Encode ↑</text>
+<text x="250.0" y="480.0" class="head-sub" text-anchor="start">MB/s (0–1,800)</text>
+<text x="555.0" y="464.0" class="head" text-anchor="start">Restore ↑</text>
+<text x="555.0" y="480.0" class="head-sub" text-anchor="start">MB/s (0–2,400)</text>
+<text x="865.0" y="464.0" class="head" text-anchor="start">Stored ↓</text>
+<text x="865.0" y="480.0" class="head-sub" text-anchor="start">% of input</text>
+<rect x="32.0" y="490.0" width="1056.0" height="1.0" class="grid"/>
+<rect x="32.0" y="498.0" width="1056.0" height="38.0" rx="6" class="row-tint"/>
+<text x="42.0" y="521.0" class="row-hi" text-anchor="start">Fulgur CUDA High</text>
+<rect x="250.0" y="511.0" width="185.0" height="12.0" rx="3" class="track"/>
+<rect x="250.0" y="511.0" width="61.8" height="12.0" rx="3" class="enc"/>
+<text x="445.0" y="521.0" class="val-hi" text-anchor="start">601</text>
+<rect x="555.0" y="511.0" width="185.0" height="12.0" rx="3" class="track"/>
+<rect x="555.0" y="511.0" width="71.2" height="12.0" rx="3" class="dec"/>
+<text x="750.0" y="521.0" class="val-hi" text-anchor="start">924</text>
+<rect x="865.0" y="511.0" width="145.0" height="12.0" rx="3" class="track"/>
+<rect x="865.0" y="511.0" width="84.7" height="12.0" rx="3" class="sto"/>
+<text x="1020.0" y="521.0" class="val-hi" text-anchor="start">58.45%</text>
+<rect x="32.0" y="542.0" width="1056.0" height="38.0" rx="6" class="row-tint"/>
+<text x="42.0" y="565.0" class="row-hi" text-anchor="start">Fulgur CPU High</text>
+<rect x="250.0" y="555.0" width="185.0" height="12.0" rx="3" class="track"/>
+<rect x="250.0" y="555.0" width="98.8" height="12.0" rx="3" class="enc"/>
+<text x="445.0" y="565.0" class="val-hi" text-anchor="start">962</text>
+<rect x="555.0" y="555.0" width="185.0" height="12.0" rx="3" class="track"/>
+<rect x="555.0" y="555.0" width="93.1" height="12.0" rx="3" class="dec"/>
+<text x="750.0" y="565.0" class="val-hi" text-anchor="start">1,208</text>
+<rect x="865.0" y="555.0" width="145.0" height="12.0" rx="3" class="track"/>
+<rect x="865.0" y="555.0" width="88.1" height="12.0" rx="3" class="sto"/>
+<text x="1020.0" y="565.0" class="val-hi" text-anchor="start">60.75%</text>
+<rect x="32.0" y="586.0" width="1056.0" height="38.0" rx="6" class="row-tint"/>
+<text x="42.0" y="609.0" class="row-hi" text-anchor="start">Fulgur Fast (auto)</text>
+<rect x="250.0" y="599.0" width="185.0" height="12.0" rx="3" class="track"/>
+<rect x="250.0" y="599.0" width="156.8" height="12.0" rx="3" class="enc"/>
+<text x="445.0" y="609.0" class="val-hi" text-anchor="start">1,526</text>
+<rect x="555.0" y="599.0" width="185.0" height="12.0" rx="3" class="track"/>
+<rect x="555.0" y="599.0" width="75.8" height="12.0" rx="3" class="dec"/>
+<text x="750.0" y="609.0" class="val-hi" text-anchor="start">984</text>
+<rect x="865.0" y="599.0" width="145.0" height="12.0" rx="3" class="track"/>
+<rect x="865.0" y="599.0" width="106.5" height="12.0" rx="3" class="sto"/>
+<text x="1020.0" y="609.0" class="val-hi" text-anchor="start">73.44%</text>
+<text x="42.0" y="653.0" class="row" text-anchor="start">Zstandard 6 (-T0)</text>
+<rect x="250.0" y="643.0" width="185.0" height="12.0" rx="3" class="track"/>
+<rect x="250.0" y="643.0" width="95.0" height="12.0" rx="3" class="enc"/>
+<text x="445.0" y="653.0" class="val" text-anchor="start">924</text>
+<rect x="555.0" y="643.0" width="185.0" height="12.0" rx="3" class="track"/>
+<rect x="555.0" y="643.0" width="126.5" height="12.0" rx="3" class="dec"/>
+<text x="750.0" y="653.0" class="val" text-anchor="start">1,641</text>
+<rect x="865.0" y="643.0" width="145.0" height="12.0" rx="3" class="track"/>
+<rect x="865.0" y="643.0" width="86.5" height="12.0" rx="3" class="sto"/>
+<text x="1020.0" y="653.0" class="val" text-anchor="start">59.67%</text>
+<text x="42.0" y="697.0" class="row" text-anchor="start">Zstandard 3 (-T0)</text>
+<rect x="250.0" y="687.0" width="185.0" height="12.0" rx="3" class="track"/>
+<rect x="250.0" y="687.0" width="138.2" height="12.0" rx="3" class="enc"/>
+<text x="445.0" y="697.0" class="val" text-anchor="start">1,345</text>
+<rect x="555.0" y="687.0" width="185.0" height="12.0" rx="3" class="track"/>
+<rect x="555.0" y="687.0" width="121.3" height="12.0" rx="3" class="dec"/>
+<text x="750.0" y="697.0" class="val" text-anchor="start">1,574</text>
+<rect x="865.0" y="687.0" width="145.0" height="12.0" rx="3" class="track"/>
+<rect x="865.0" y="687.0" width="88.7" height="12.0" rx="3" class="sto"/>
+<text x="1020.0" y="697.0" class="val" text-anchor="start">61.17%</text>
+<text x="42.0" y="741.0" class="row" text-anchor="start">LZ4 1 (-T0)</text>
+<rect x="250.0" y="731.0" width="185.0" height="12.0" rx="3" class="track"/>
+<rect x="250.0" y="731.0" width="173.4" height="12.0" rx="3" class="enc"/>
+<text x="445.0" y="741.0" class="val" text-anchor="start">1,687</text>
+<rect x="555.0" y="731.0" width="185.0" height="12.0" rx="3" class="track"/>
+<rect x="555.0" y="731.0" width="168.7" height="12.0" rx="3" class="dec"/>
+<text x="750.0" y="741.0" class="val" text-anchor="start">2,189</text>
+<rect x="865.0" y="731.0" width="145.0" height="12.0" rx="3" class="track"/>
+<rect x="865.0" y="731.0" width="104.6" height="12.0" rx="3" class="sto"/>
+<text x="1020.0" y="741.0" class="val" text-anchor="start">72.12%</text>
+<rect x="32.0" y="772.0" width="1056.0" height="1.0" class="grid"/>
+<text x="32.0" y="796.0" class="foot" text-anchor="start">Higher throughput is better. Lower stored % means a smaller archive. Every measurement verifies byte-exact reconstruction.</text>
 </svg>

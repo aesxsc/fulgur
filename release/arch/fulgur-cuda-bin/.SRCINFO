@@ -9,7 +9,7 @@ pkgbase = fulgur-cuda-bin
 	license = LicenseRef-NVIDIA-CUDA
 	depends = glibc>=2.34
 	optdepends = nvidia-utils: GPU compression
-	provides = fulgur=0.1.0beta.3
+	provides = fulgur-cli=0.1.0beta.3
 	conflicts = fulgur
 	options = !strip
 	options = !debug

@@ -12,7 +12,11 @@ def help_text(*args):
     return result.stdout
 
 
+assert help_text("-V") == help_text("--version")
 main = help_text("--help")
+assert b"fast, balanced, high (default), or max-ratio" in main
+assert b"-V, --version" in main and b"-o, --output PATH" in main
+assert b"--stream-checksum" in main and b"--no-stream-checksum" in main
 bench = help_text("bench", "--help")
 assert b"Usage: fulgur bench" in bench
 assert (b"Restore on the CPU or GPU" in main) == decoder
@@ -20,6 +24,7 @@ assert (b"auto (default), cpu, or cuda" in main) == cuda
 assert (b"auto|cpu|cuda" in bench) == cuda
 for output in (main, bench):
     assert (b"--device" in output) == cuda
+    assert b"--name=value" in output
     assert b"max-ratio" in output
     assert (b"max-ratio requires the CPU" in output) == (cuda and not bwt)
 for alias in ("bench", "-b", "--benchmark"):

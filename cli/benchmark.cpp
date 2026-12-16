@@ -58,18 +58,27 @@ const char usage[] =
     "  --extended                Larger workload including Max Ratio (180 s)\n"
     "  -v, --verbose             Per-workload sizes and rates for every row\n"
     "  --json                    Write only versioned JSON to stdout\n"
+    "Use -lfast or -l fast. Long options also accept --name=value.\n"
     "Use fulgur -- bench to compress a file named bench.\n";
 
 Options parse(const std::vector<std::string> &args) {
     Options opt;
     for (size_t i = 2; i < args.size(); ++i) {
         const auto &arg = args[i];
-        auto value = [&]() -> const std::string & {
-            if (++i >= args.size()) throw std::invalid_argument("missing value for " + arg);
-            return args[i];
+        if (arg.size() > 1 && arg[0] == '-' && arg.find_first_not_of("0123456789", 1) == std::string::npos)
+            throw std::invalid_argument("numeric levels are not supported. Use -l or --level with fast, balanced, high, or max-ratio");
+        const bool short_level = arg.compare(0, 2, "-l") == 0;
+        const auto eq = arg.find('=');
+        const auto option = arg.substr(0, eq);
+        auto value = [&]() -> std::string {
+            if (short_level && arg.size() > 2) return arg.substr(2);
+            if (eq != std::string::npos) {
+                if (eq + 1 < arg.size()) return arg.substr(eq + 1);
+            } else if (++i < args.size() && !args[i].empty()) return args[i];
+            throw std::invalid_argument("missing value for " + option);
         };
         auto number = [&]() {
-            const auto &s = value();
+            const auto s = value();
             int n;
             auto last = s.data() + s.size();
             auto parsed = std::from_chars(s.data(), last, n);
@@ -78,19 +87,19 @@ Options parse(const std::vector<std::string> &args) {
             return n;
         };
         if (arg == "-h" || arg == "--help") opt.help = true;
-        else if (arg == "--device") opt.device = number();
-        else if (arg == "--duration") {
+        else if (option == "--device") opt.device = number();
+        else if (option == "--duration") {
             opt.duration = number();
             if (!opt.duration || opt.duration > 600)
                 throw std::invalid_argument("duration must be between 1 and 600 seconds");
-        } else if (arg == "--backend") {
-            const auto &name = value();
+        } else if (option == "--backend") {
+            const auto name = value();
             if (name == "cpu") opt.backend = FG_BACKEND_CPU;
             else if (name == "cuda") opt.backend = FG_BACKEND_CUDA;
             else if (name == "auto") opt.backend = FG_BACKEND_AUTO;
             else throw std::invalid_argument("backend must be auto, cpu or cuda");
-        } else if (arg == "-l" || arg == "--level") {
-            const auto &name = value();
+        } else if (short_level || option == "--level") {
+            const auto name = value();
             for (opt.level = 1; opt.level <= 4 && name != levels[opt.level]; ++opt.level) {}
             if (opt.level > 4) throw std::invalid_argument("unknown preset: " + name);
         } else if (arg == "--extended") opt.extended = true;
@@ -635,7 +644,7 @@ void json(const Report &r) {
     const auto &g = r.gpu;
     auto &out = std::cout;
     out << std::setprecision(12) << std::boolalpha
-        << R"({"schema":1,"version":")" FULGUR_VERSION_STRING R"(","build":{"cpu":true)"
+        << R"({"schema":1,"version":)" << quote(fg_version_string()) << R"(,"build":{"cpu":true)"
 #ifdef FG_CUDA
         << ",\"cuda\":true"
 #else
@@ -760,7 +769,7 @@ void present(const Report &r) {
     const char *accent = color ? "\033[1;36m" : "";
     const char *reset = color ? "\033[0m" : "";
     const bool narrow = width < 77;
-    std::printf("%sFulgur " FULGUR_VERSION_STRING "%s   %s v1   %s %s\n", accent, reset,
+    std::printf("%sFulgur %s%s   %s v1   %s %s\n", accent, fg_version_string(), reset,
                 r.opt.extended ? "extended" : "standard", s.os.c_str(), s.arch.c_str());
     std::printf("CPU   %s\n", s.cpu.empty() ? "unknown" : s.cpu.c_str());
     if (s.cores) std::printf("      %u cores", s.cores);

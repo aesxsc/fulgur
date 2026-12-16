@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Repackage the audited beta payloads without relinking or stripping them.
+# Repackage audited runtime and SDK payloads without relinking or stripping them.
 set -euo pipefail
 export LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=1797120000
 umask 022
@@ -13,7 +13,7 @@ cpu=0e0149e21d1e20c6bad3121b96484e46efc683e942a21f54f4dfb62a747c4896
 cuda=03ec2611809397d3ec33322014d03cdf21f0c2725ccf769f2eab0b4edf24877a
 sdk=f1eff85dcd4e094f363bfa31ca9507d2ddbb6f8165b106aa9c68bcac1ce306bd
 if (( $# == 6 )); then
-    [[ $3 =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]] || usage
+    [[ $3 =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(dev|alpha|beta|rc)\.[0-9]+)?$ ]] || usage
     for digest in "$4" "$5" "$6"; do
         [[ $digest =~ ^[0-9a-f]{64}$ ]] || usage
     done
@@ -39,6 +39,13 @@ for flavor in cpu cuda cpu-sdk; do
 done
 cd "$work"
 cmp "$base-cpu/bin/fulgur" "$base-cpu-sdk/bin/fulgur"
+for flavor in cpu cuda; do
+    if ! actual=$("$base-$flavor/bin/fulgur" --version) || [[ $actual != "fulgur $release" ]]; then
+        printf 'The %s executable must report fulgur %s (got %s)\n' \
+            "$flavor" "$release" "${actual:-no version}" >&2
+        exit 1
+    fi
+done
 grep -Fxq "Version: $release" "$base-cpu-sdk/lib/pkgconfig/fulgur.pc" || {
     echo "CPU SDK version does not match $release" >&2
     exit 1
@@ -63,6 +70,9 @@ for name in fulgur fulgur-cuda libfulgur-dev; do
         section=libdevel
         cp -a "$base-cpu-sdk"/{include,lib} "$usr/"
         cp "$base-cpu-sdk/share/doc/Fulgur"/{LICENSE,xxhash-BSD-2-Clause.txt,build.md} "$doc/"
+        if [[ -d $base-cpu-sdk/share/doc/Fulgur/examples ]]; then
+            cp -a "$base-cpu-sdk/share/doc/Fulgur/examples" "$doc/"
+        fi
     else
         if [[ $name == fulgur ]]; then
             flavor=cpu

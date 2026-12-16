@@ -104,6 +104,41 @@ static int checked_stream(fg_encoder *encoder, const void *input, size_t size) {
            restored.written == 0 && restored.output[0] == 0x5a;
 }
 
+static int checked_buffer(fg_encoder *encoder, const void *input, size_t size) {
+    unsigned char archive[256];
+    struct stream_io restored = {0};
+    fg_frame_info info = {0};
+    info.struct_size = sizeof(info);
+    const size_t capacity = fg_compress_checked_bound(size);
+    size_t packed = SIZE_MAX;
+    if (capacity < size || capacity >= sizeof(archive)) return 0;
+    if (fg_compress_checked(encoder, input, size, NULL, 1, &packed) != FG_INVALID_ARGUMENT ||
+        packed != 0 ||
+        fg_compress_checked(encoder, NULL, size, archive, capacity, &packed) != FG_INVALID_ARGUMENT ||
+        fg_compress_checked(NULL, input, size, archive, capacity, &packed) != FG_INVALID_ARGUMENT ||
+        fg_compress_checked(encoder, input, size, archive, capacity, NULL) != FG_INVALID_ARGUMENT ||
+        fg_compress_checked(encoder, input, size, NULL, 0, &packed) != FG_NO_SPACE || packed != 0)
+        return 0;
+    if (fg_compress_checked(encoder, input, size, archive + 1, capacity, &packed) != FG_OK ||
+        fg_inspect(archive + 1, packed, &info) != FG_OK ||
+        !(info.flags & FG_FRAME_CHECKED) || info.decoded_size != size) return 0;
+    restored.input = archive + 1;
+    restored.size = packed;
+    if (fg_decompress_stream(read_fragment, collect, &restored) != FG_OK ||
+        restored.written != size || memcmp(input, restored.output, size) != 0) return 0;
+
+    const size_t empty_capacity = fg_compress_checked_bound(0);
+    if (!empty_capacity || empty_capacity > sizeof(archive) ||
+        fg_compress_checked(encoder, NULL, 0, archive, empty_capacity, &packed) != FG_OK ||
+        fg_decompress(archive, packed, NULL, 0, &restored.written) != FG_OK ||
+        restored.written != 0 || !packed) return 0;
+    const size_t empty_size = packed;
+    return fg_compress_checked(encoder, NULL, 0, archive, empty_size - 1, &packed) == FG_NO_SPACE &&
+           packed == 0 &&
+           fg_compress_checked(encoder, NULL, 0, archive, empty_size, &packed) == FG_OK &&
+           packed == empty_size;
+}
+
 struct large_stream {
     const unsigned char *input;
     size_t input_size, read;
@@ -180,7 +215,7 @@ static int fragmented_checked_stream(fg_encoder *encoder) {
 static int retry_large_checked_stream(fg_backend backend) {
     const size_t batch = 8u << 20;
     const size_t size = 4 * batch + 333;
-    const size_t capacity = fg_compress_bound(size) + 24;
+    const size_t capacity = fg_compress_checked_bound(size);
     fg_encoder *encoder = NULL;
     const fg_status created = fg_encoder_create_with_backend(&encoder, FG_HIGH, backend, -1);
     if (created != FG_OK) {
@@ -289,6 +324,10 @@ static int inspect_formats(const unsigned char *fulg, size_t fulg_size, size_t r
 
     /* FGAR directory archive wrapper (plain + checked) */
     memcpy(buf, "FGAR\x01\0\0\0", 8);
+    if (fg_inspect(buf, 8, &info) != FG_BAD_DATA || info.format != FG_FORMAT_UNKNOWN) return 0;
+    memcpy(buf + 8, buf, 8);
+    memcpy(buf + 16, fulg, fulg_size);
+    if (fg_inspect(buf, 16 + fulg_size, &info) != FG_BAD_DATA) return 0;
     memcpy(buf + 8, fulg, fulg_size);
     info.struct_size = sizeof(info);
     if (fg_inspect(buf, 8 + fulg_size, &info) != FG_OK) return 0;
@@ -305,6 +344,24 @@ static int inspect_formats(const unsigned char *fulg, size_t fulg_size, size_t r
             (FG_FRAME_CHECKED | FG_FRAME_SIZE_KNOWN) ||
         info.decoded_size != raw_size) return 0;
 
+    /* Fragmented reads across headers, records and the digest. */
+    fg_frame_info inner = {0};
+    inner.struct_size = sizeof(inner);
+    struct stream_io stream = {0};
+    stream.input = buf;
+    stream.size = 8 + checked.written;
+    if (fg_inspect_stream(read_fragment, &stream, &info, &inner) != FG_OK ||
+        stream.read != stream.size || info.format != FG_FORMAT_FGAR ||
+        inner.format != FG_FORMAT_FULG || inner.version != fulg[4] ||
+        inner.flags != info.flags || inner.decoded_size != raw_size) return 0;
+    stream.read = 0;
+    buf[stream.size - 1] ^= 1;
+    if (fg_inspect_stream(read_fragment, &stream, &info, &inner) != FG_BAD_DATA ||
+        info.format || inner.format || inner.struct_size != sizeof(inner)) return 0;
+    if (fg_inspect_stream(overread, NULL, &info, NULL) != FG_IO_ERROR ||
+        fg_inspect_stream(NULL, NULL, &info, NULL) != FG_INVALID_ARGUMENT ||
+        fg_inspect_stream(unused_read, NULL, &info, &info) != FG_INVALID_ARGUMENT) return 0;
+
     /* FBW format */
     static const unsigned char fbw[10] = {'F', 'B', 'W', 0x33, 0x12, 0x1a, 0, 0, 0, 0};
     info.struct_size = sizeof(info);
@@ -312,10 +369,38 @@ static int inspect_formats(const unsigned char *fulg, size_t fulg_size, size_t r
     if (info.format != FG_FORMAT_FBW || info.version != 0x33 ||
         (info.flags & FG_FRAME_SIZE_KNOWN) != 0 || info.decoded_size != 0) return 0;
 
+    if (fg_inspect(fbw, 6, &info) != FG_BAD_DATA ||
+        fg_inspect(fbw, 9, &info) != FG_BAD_DATA) return 0;
+    memcpy(buf, fbw, sizeof(fbw));
+    buf[3] = 53;
+    if (fg_inspect(buf, sizeof(fbw), &info) != FG_OK || info.version != 53) return 0;
+    buf[10] = 0;
+    if (fg_inspect(buf, 11, &info) != FG_BAD_DATA) return 0;
+    buf[4] = 17;
+    if (fg_inspect(buf, 10, &info) != FG_UNSUPPORTED) return 0;
+    buf[4] = 18;
+    buf[5] = 25;
+    if (fg_inspect(buf, 10, &info) != FG_UNSUPPORTED) return 0;
+    buf[5] = 26;
+    buf[6] = 1;
+    memset(buf + 10, 0, 9);
+    buf[10] = 1; /* Tiny transformed blocks require primary zero. */
+    if (fg_inspect(buf, 19, &info) != FG_BAD_DATA) return 0;
     return 1;
 }
 
 int main(int argc, char **argv) {
+#ifdef FG_TEST_VERSION
+    const uint32_t expected_features = (FG_TEST_CUDA ? FG_FEATURE_CUDA : 0u) |
+        (FG_TEST_CUDA_DEVICE ? FG_FEATURE_CUDA_DEVICE_API : 0u) |
+        (FG_TEST_CUDA_MAX_RATIO ? FG_FEATURE_CUDA_MAX_RATIO : 0u);
+    if (strcmp(fg_version_string(), FG_TEST_VERSION) != 0 ||
+        fg_build_features() != expected_features) {
+        fprintf(stderr, "Incorrect library metadata: '%s', features 0x%lx\n",
+                fg_version_string(), (unsigned long)fg_build_features());
+        return 1;
+    }
+#endif
     if (argc == 2 && strcmp(argv[1], "--cuda") == 0) {
         fg_encoder *probe = NULL;
         if (fg_encoder_create(&probe, FG_FAST, -1) != FG_OK) return 77;
@@ -330,9 +415,16 @@ int main(int argc, char **argv) {
     size_t restored_size = 0;
     fg_encoder *encoder = NULL;
 
-    if (fg_compress_bound(SIZE_MAX) != 0 || fg_compress_bound(SIZE_MAX - 1) != 0) {
-        return 5;
+    if (fg_compress_bound(SIZE_MAX) != 0 || fg_compress_bound(SIZE_MAX - 1) != 0 ||
+        fg_compress_checked_bound(SIZE_MAX) != 0) return 5;
+    // The last representable ordinary bound overflows with the checked envelope.
+    size_t low = 0, high = SIZE_MAX;
+    while (high - low > 1) {
+        const size_t middle = low + (high - low) / 2;
+        if (fg_compress_bound(middle)) low = middle;
+        else high = middle;
     }
+    if (fg_compress_checked_bound(low) != 0) return 5;
 
     if (fg_encoder_create_with_backend(&encoder, FG_BALANCED, FG_BACKEND_CPU, -1) != FG_OK ||
         encoder == NULL) {
@@ -379,6 +471,10 @@ int main(int argc, char **argv) {
     if (!inspect_formats(compressed, compressed_size, sizeof(input), encoder, input)) {
         fg_encoder_destroy(encoder);
         return 14;
+    }
+    if (!checked_buffer(encoder, input, sizeof(input))) {
+        fg_encoder_destroy(encoder);
+        return 15;
     }
     fg_encoder_destroy(encoder);
 

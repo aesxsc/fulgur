@@ -12,6 +12,7 @@ pkgbase = fulgur
 	depends = libarchive>=3.8
 	depends = libgcc
 	depends = libstdc++
+	provides = fulgur-cli=0.1.0beta.3
 	provides = libfulgur.so
 	source = fulgur-0.1.0-beta.3.tar.gz
 	sha256sums = 641932587555f788ffa17ba74fba586fb508fa283b50a105d171a98290045ef4

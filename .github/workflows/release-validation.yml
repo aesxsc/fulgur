@@ -106,7 +106,7 @@ jobs:
             $package = Get-ChildItem packages/Fulgur-*-windows-x64-cpu.zip
             Expand-Archive -LiteralPath $package.FullName -DestinationPath unpacked
             $cli = Get-ChildItem unpacked -Recurse -File -Filter fulgur.exe
-          } else {
+          } elseif ('${{ matrix.runner }}' -eq 'ubuntu-22.04') {
             bash tests/linux_package_reproducibility.sh build
             bash release/linux.sh build packages
             bash release/linux.sh build packages --sdk
@@ -114,6 +114,8 @@ jobs:
             New-Item -ItemType Directory unpacked | Out-Null
             tar -xzf $package.FullName -C unpacked
             $cli = Get-ChildItem unpacked -Recurse -File -Filter fulgur
+          } else {
+            $cli = Get-Item build/fulgur
           }
           foreach ($preset in 'fast', 'balanced', 'high', 'max-ratio') {
             & $cli.FullName -q --backend cpu -l $preset -o packed.fg README.md

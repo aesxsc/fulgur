@@ -3,9 +3,11 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static int has_descriptor_path(int fd, char path[PATH_MAX]) {
@@ -15,6 +17,27 @@ static int has_descriptor_path(int fd, char path[PATH_MAX]) {
     if (count < 0) return 0;
     path[count] = '\0';
     return 1;
+}
+
+int fsync(int fd) {
+    int (*next_fsync)(int) = dlsym(RTLD_NEXT, "fsync");
+    const char *fault = getenv("FG_FAULT_SYNC");
+    struct stat info;
+    if (fault && fstat(fd, &info) == 0) {
+        if (S_ISDIR(info.st_mode) && strcmp(fault, "interrupt") == 0) {
+            const int result = next_fsync(fd);
+            if (!result) raise(SIGINT);
+            return result;
+        }
+        char path[PATH_MAX];
+        if ((S_ISDIR(info.st_mode) && strcmp(fault, "directory") == 0) ||
+            (strcmp(fault, "file") == 0 && has_descriptor_path(fd, path) &&
+             strstr(path, "/.fulgur-") != NULL)) {
+            errno = EIO;
+            return -1;
+        }
+    }
+    return next_fsync(fd);
 }
 
 int close(int fd) {

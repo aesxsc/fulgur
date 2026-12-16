@@ -1693,7 +1693,12 @@ fg_status fg::gpu_create(GpuEncoder **encoder, fg_preset preset, int device) {
     if (device == -1) device = 0;
     cudaDeviceProp properties{};
     auto result = cudaGetDeviceProperties(&properties, device);
-    if (result != cudaSuccess) return status(result);
+    if (result != cudaSuccess) {
+        // Consume the error from a bad ordinal before it can be reported as
+        // a kernel launch failure by the next encoder on this thread.
+        if (result == cudaErrorInvalidDevice) cudaGetLastError();
+        return status(result);
+    }
     if (properties.major * 10 + properties.minor < 75) return FG_UNSUPPORTED;
     CudaContextScope current;
     CUcontext context = nullptr;

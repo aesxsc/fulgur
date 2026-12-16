@@ -213,7 +213,20 @@ struct StreamInput {
         return FG_OK;
     }
 
-    fg_status payload(Buffer &buffer, unsigned count) {
+    fg_status payload(Buffer *output, unsigned count) {
+        if (!output) {
+            byte scratch[16384];
+            while (count) {
+                const auto chunk = std::min<unsigned>(count, sizeof scratch);
+                size_t got;
+                const auto status = read(scratch, chunk, got);
+                if (status != FG_OK) return status;
+                if (got != chunk) return FG_BAD_DATA;
+                count -= chunk;
+            }
+            return FG_OK;
+        }
+        auto &buffer = *output;
         // A truncated large member should not allocate its advertised payload.
         while (count) {
             const auto previous = buffer.size();
@@ -235,15 +248,15 @@ struct StreamInput {
     }
 };
 
-fg_status stream_field(StreamInput &input, Buffer &buffer, unsigned &value) {
+fg_status stream_field(StreamInput &input, Buffer *buffer, unsigned &value) {
     const auto status = input.word(value);
     if (status != FG_OK) return status;
-    append_word(buffer, value);
+    if (buffer) append_word(*buffer, value);
     return FG_OK;
 }
 
-fg_status read_record(StreamInput &input, Buffer &buffer, unsigned raw, unsigned primary) {
-    buffer.clear();
+fg_status read_record(StreamInput &input, Buffer *buffer, unsigned raw, unsigned primary) {
+    if (buffer) buffer->clear();
     if (primary == verbatim_member) {
         unsigned integrity;
         auto status = stream_field(input, buffer, integrity);
@@ -310,6 +323,21 @@ struct StreamMember {
     }
 };
 } // namespace
+
+fg_status fbw_inspect(const byte *header, fg_read_fn reader, void *user) {
+    if (!read_fbw_header(header)) return FG_UNSUPPORTED;
+    StreamInput input{reader, user};
+    for (;;) {
+        unsigned raw, primary;
+        auto status = input.word(raw);
+        if (status != FG_OK || !raw) return status;
+        if (raw > block_size) return FG_BAD_DATA;
+        status = input.word(primary);
+        if (status != FG_OK) return status;
+        status = read_record(input, nullptr, raw, primary);
+        if (status != FG_OK) return status;
+    }
+}
 
 fg_status fbw_decompress(const void *src, size_t size, void *dst, size_t capacity,
                          size_t *written) {
@@ -394,7 +422,7 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
             auto &entry = batch[count];
             entry.raw = raw;
             entry.primary = primary;
-            status = read_record(input, entry.record, raw, primary);
+            status = read_record(input, &entry.record, raw, primary);
             if (status != FG_OK) {
                 const auto pending = flush();
                 return pending == FG_OK ? status : pending;

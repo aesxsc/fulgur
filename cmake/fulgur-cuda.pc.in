@@ -1,0 +1,9 @@
+libdir="${pcfiledir}"/..
+includedir=@FULGUR_PC_INCLUDEDIR@
+cuda_root=/usr/local/cuda
+
+Name: Fulgur CUDA
+Description: Lossless compression library with CUDA device-buffer and GPU-decoder SDK
+Version: @FULGUR_VERSION@
+Libs: -L${libdir} @FULGUR_CUDA_PC_LINK_FLAGS@
+Cflags: -I${includedir} @FULGUR_CUDA_PC_CFLAGS@

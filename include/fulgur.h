@@ -8,6 +8,8 @@
 #  else
 #    define FG_API __declspec(dllimport)
 #  endif
+#elif defined(FG_SHARED) && (defined(__GNUC__) || defined(__clang__))
+#  define FG_API __attribute__((visibility("default")))
 #else
 #  define FG_API
 #endif
@@ -25,6 +27,18 @@ typedef enum fg_preset { FG_FAST = 1, FG_BALANCED = 2, FG_HIGH = 3, FG_MAX_RATIO
 typedef enum fg_backend {
     FG_BACKEND_NONE = 0, FG_BACKEND_AUTO, FG_BACKEND_CPU, FG_BACKEND_CUDA
 } fg_backend;
+enum {
+    FG_FEATURE_CUDA = 1u << 0,             /* CUDA host encoding */
+    FG_FEATURE_CUDA_DEVICE_API = 1u << 1,  /* device buffers and CUDA decoding */
+    FG_FEATURE_CUDA_MAX_RATIO = 1u << 2    /* CUDA Max Ratio host encoding */
+};
+/* Version of the linked library, including any prerelease suffix. The string
+   remains valid while the library is loaded and must not be freed. */
+FG_API const char *fg_version_string(void);
+/* Compiled features, independent of the driver or available GPUs. Software
+   compression and restoration are always included. Ignore unknown bits. */
+FG_API uint32_t fg_build_features(void);
+
 typedef enum fg_format {
     FG_FORMAT_UNKNOWN = 0, FG_FORMAT_FULG = 1, FG_FORMAT_FBW = 2, FG_FORMAT_FGAR = 3
 } fg_format;
@@ -54,13 +68,19 @@ FG_API fg_status fg_encoder_create_with_backend(fg_encoder **encoder, fg_preset 
 /* Returns FG_BACKEND_NONE for NULL. */
 FG_API fg_backend fg_encoder_backend(const fg_encoder *encoder);
 FG_API void fg_encoder_destroy(fg_encoder *encoder);
-/* Returns zero if the capacity cannot be represented as size_t. */
+/* Capacity bounds for fg_compress and fg_compress_checked, respectively.
+   A bound returns zero if the capacity cannot be represented as size_t. */
 FG_API size_t fg_compress_bound(size_t size);
+FG_API size_t fg_compress_checked_bound(size_t size);
 
 /* Buffers must not overlap. Size outputs are zero on failure. A NULL buffer
    is accepted for zero capacity/size. Output may be partially written on error. */
 FG_API fg_status fg_compress(fg_encoder *encoder, const void *src, size_t size,
                             void *dst, size_t capacity, size_t *written);
+/* Adds a checksum covering the framing and encoded data. The result can be
+   restored by fg_decompress or the streaming decoder. */
+FG_API fg_status fg_compress_checked(fg_encoder *encoder, const void *src, size_t size,
+                                    void *dst, size_t capacity, size_t *written);
 FG_API fg_status fg_decompress(const void *src, size_t size, void *dst,
                               size_t capacity, size_t *written);
 /* Allocation-free structural inspection of a Fulgur buffer (FULG, FBW, FGAR,
@@ -77,6 +97,12 @@ FG_API fg_status fg_inspect(const void *src, size_t size, fg_frame_info *info);
    Compression may read ahead by one batch before writing the previous batch. */
 typedef fg_status (*fg_read_fn)(void *user, void *dst, size_t capacity, size_t *read);
 typedef fg_status (*fg_write_fn)(void *user, const void *src, size_t size);
+/* Same structural checks as fg_inspect, reading through EOF with bounded
+   storage. Optional inner receives the compressed frame metadata for FGAR
+   and remains zero for other formats. Initialize struct_size on both outputs
+   and use distinct objects. Read errors propagate unchanged. */
+FG_API fg_status fg_inspect_stream(fg_read_fn read, void *user, fg_frame_info *info,
+                                   fg_frame_info *inner);
 FG_API fg_status fg_compress_stream(fg_encoder *encoder, fg_read_fn read,
                                    fg_write_fn write, void *user);
 /* Allows up to two batches of read-ahead for CUDA FG_HIGH or one for

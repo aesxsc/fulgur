@@ -86,7 +86,10 @@ The installer copies the CLI to `~/.local/bin` and installs the manual and
 license notices under `~/.local/share`. Add `$HOME/.local/bin` to your shell's
 PATH if needed, then run `fulgur --version` or `man fulgur`. Re-running the
 installer upgrades the files in place. Pass a prefix as the first argument
-to install elsewhere.
+to install elsewhere. The installer uses `flock` from util-linux. Use a
+local prefix if your filesystem does not support the lock. If an install
+or upgrade is interrupted, rerun the same installer with the same prefix
+to finish it.
 
 Use the extracted installer to remove a per-user installation. It preserves
 files you have modified. Pass the same prefix if you installed elsewhere.
@@ -160,6 +163,18 @@ fi
 The extracted directory is the [CMake prefix](build.md#sdk-quick-start).
 It contains the CLI, headers and static library. The Linux CPU SDK also
 supports [pkg-config](build.md#build-with-pkg-config).
+
+If the SDK archive includes `install.sh`, run it to install the development
+files to a persistent Linux prefix (otherwise use the extracted directory
+directly as the CMake prefix):
+
+```sh
+"./${archive%.tar.gz}/install.sh" "$HOME/.local"
+```
+
+Use the SDK installer for upgrades, or pass `--uninstall` before the prefix
+to remove it. Point CMake at the destination prefix. Install the runtime in
+a separate prefix if you want to maintain it independently.
 
 The Linux CUDA SDK additionally includes `fulgur_cuda.h` for producing
 archives from device buffers on a caller-owned CUDA stream. Link that API

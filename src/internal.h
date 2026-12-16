@@ -34,6 +34,8 @@ constexpr byte fbw_magic[] = {'F', 'B', 'W', 53, 18, 26};
 constexpr unsigned fbw_block_size = 1u << fbw_magic[5];
 constexpr byte end[record] = {};
 
+// Consume through the FBW terminator. The enclosing frame owns the EOF check.
+fg_status fbw_inspect(const byte *header, fg_read_fn reader, void *user);
 fg_status fbw_decompress(const void *src, size_t size, void *dst, size_t capacity,
                          size_t *written);
 fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_fn writer,

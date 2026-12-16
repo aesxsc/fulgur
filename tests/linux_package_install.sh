@@ -104,10 +104,14 @@ for document in CHANGELOG.md docs/usage.md docs/benchmark.md docs/build.md docs/
 done
 for prefix in "$installed" "$sdk"; do
     cmp -- "$root/docs/fulgur.1" "$prefix/share/man/man1/fulgur.1"
+    cmp -- "$root/completions/fulgur.bash" "$prefix/share/bash-completion/completions/fulgur"
+    cmp -- "$root/completions/_fulgur" "$prefix/share/zsh/site-functions/_fulgur"
+    cmp -- "$root/completions/fulgur.fish" "$prefix/share/fish/vendor_completions.d/fulgur.fish"
 done
 
 cmp -- "$root/release/install-linux.sh" "$installed/install.sh"
-cmp -- "$installed/install.sh" "$sdk/install.sh"
+sed "s/^package_kind=runtime$/package_kind=${name##*-}-sdk/" "$installed/install.sh" |
+    cmp -- - "$sdk/install.sh"
 custom="$scratch/custom prefix"
 "$installed/install.sh" "$custom"
 cmp -- "$installed/bin/fulgur" "$custom/bin/fulgur"
@@ -124,7 +128,7 @@ printf '%s\n' 'Updated documentation' >> "$scratch/upgrade/share/doc/Fulgur/buil
 if (trap '' XFSZ; ulimit -f 128 && "$scratch/upgrade/install.sh" "$custom") 2>"$scratch/short-write"; then
     fail 'Upgrade accepted a truncated executable'
 fi
-grep -F 'bin/fulgur' "$scratch/short-write" | grep -F 'File too large'
+grep -F '/fulgur' "$scratch/short-write" | grep -F 'File too large'
 diff -r -- "$scratch/before" "$custom"
 [[ $("$custom/bin/fulgur" --version) == "fulgur $version" ]]
 "$installed/install.sh" "$custom"
@@ -141,6 +145,102 @@ fi
 if "$installed/install.sh" --uninstall "$custom"; then
     fail 'Uninstaller accepted an unmanaged prefix'
 fi
+
+sdk_package=$sdk
+sdk="$scratch/installed SDK"
+"$installed/install.sh" "$sdk"
+mv -- "$sdk_package/include/fulgur.h" "$scratch/fulgur.h"
+if "$sdk_package/install.sh" "$sdk"; then
+    fail 'Installer accepted an incomplete SDK'
+fi
+[[ ! -e "$sdk/include/fulgur.h" && ! -e "$sdk/lib/libfulgur.a" ]]
+cmp -- "$installed/bin/fulgur" "$sdk/bin/fulgur"
+mv -- "$scratch/fulgur.h" "$sdk_package/include/fulgur.h"
+
+# A byte-identical header belonging to another installation stays unmanaged.
+install -Dm644 -- "$sdk_package/include/fulgur.h" "$sdk/include/fulgur.h"
+if "$sdk_package/install.sh" "$sdk"; then
+    fail 'SDK installer adopted an unmanaged header'
+fi
+rm -- "$sdk/include/fulgur.h"
+mkdir -m 750 -- "$sdk/lib"
+cp -a -- "$sdk" "$scratch/before-sdk"
+[[ $(stat -c %s "$sdk_package/lib/libfulgur.a") -gt 131072 ]]
+if (trap '' XFSZ; ulimit -f 128 && "$sdk_package/install.sh" "$sdk") 2>"$scratch/short-write-sdk"; then
+    fail 'SDK upgrade accepted a truncated library'
+fi
+grep -F '/libfulgur.a' "$scratch/short-write-sdk" | grep -F 'File too large'
+diff -r -x include -x lib -- "$scratch/before-sdk" "$sdk"
+[[ -z $(find "$sdk/include" "$sdk/lib" -type f -print -quit) ]]
+"$sdk_package/install.sh" "$sdk"
+[[ $(stat -c %a -- "$sdk/lib") == 750 ]]
+diff -r -- "$sdk_package/include" "$sdk/include"
+diff -r -- "$sdk_package/lib" "$sdk/lib"
+examples=share/doc/Fulgur/examples
+[[ ! -e "$installed/$examples" ]]
+diff -r -- "$sdk_package/$examples" "$sdk/$examples"
+diff -r -- "$root/examples/stream" "$sdk/$examples/stream"
+if (( !cuda )); then [[ ! -e "$sdk/$examples/cuda" ]]; fi
+"$sdk_package/install.sh" "$sdk"
+printf '\n/* Local header edit */\n' >> "$sdk/include/fulgur.h"
+if "$installed/install.sh" "$sdk"; then
+    fail 'Runtime installer replaced an SDK installation'
+fi
+if "$sdk_package/install.sh" "$sdk"; then
+    fail 'SDK upgrade accepted a modified header'
+fi
+grep -F 'Local header edit' "$sdk/include/fulgur.h"
+cp -- "$sdk_package/include/fulgur.h" "$sdk/include/fulgur.h"
+
+move_bin="$scratch/interrupt-bin"
+mkdir -- "$move_bin"
+cat > "$move_bin/mv" <<'SH'
+#!/bin/sh
+"$FULGUR_TEST_MV" "$@" || exit "$?"
+if [ "$4" = "$FULGUR_TEST_DESTINATION" ]; then kill -TERM "$PPID"; fi
+SH
+chmod +x "$move_bin/mv"
+real_mv=$(command -v mv)
+interrupt_install() {
+    if PATH="$move_bin:$PATH" FULGUR_TEST_MV="$real_mv" \
+        FULGUR_TEST_DESTINATION="$2/$3" "$1/install.sh" "$2"; then
+        fail 'The injected interruption did not stop installation'
+    fi
+    [[ -f "$2/share/doc/Fulgur/.install-sha256.pending" && -f "$2/$3" ]]
+}
+
+# A first install has only the pending manifest. The runtime uninstaller
+# must discover and remove the SDK paths that were already published.
+partial="$scratch/interrupted SDK"
+interrupt_install "$sdk_package" "$partial" lib/libfulgur.a
+[[ ! -e "$partial/share/doc/Fulgur/.install-sha256" ]]
+"$installed/install.sh" --uninstall "$partial"
+[[ -z $(find "$partial" -type f -print -quit) ]]
+
+# When testing both flavors together, exercise replacement and removal of
+# their different discovery files in the same prefix.
+cuda_sdk_archive="$package_dir/Fulgur-$version-linux-x86_64-cuda-sdk.tar.gz"
+if (( !cuda )) && [[ -f $cuda_sdk_archive ]]; then
+    tar -xzf "$cuda_sdk_archive" -C "$scratch"
+    cuda_sdk_package="$scratch/Fulgur-$version-linux-x86_64-cuda-sdk"
+    interrupt_install "$cuda_sdk_package" "$sdk" lib/libfulgur.a
+    cmp -- "$cuda_sdk_package/lib/libfulgur.a" "$sdk/lib/libfulgur.a"
+    if "$sdk_package/install.sh" "$sdk" 2>"$scratch/wrong-retry"; then
+        fail 'Resumed an interrupted SDK upgrade using a different package'
+    fi
+    grep -F 'Rerun it with the same package or uninstall first' "$scratch/wrong-retry"
+    cmp -- "$cuda_sdk_package/lib/libfulgur.a" "$sdk/lib/libfulgur.a"
+    "$cuda_sdk_package/install.sh" "$sdk"
+    [[ ! -e "$sdk/share/doc/Fulgur/.install-sha256.pending" ]]
+    [[ -s "$sdk/include/fulgur_cuda.h" && -s "$sdk/lib/pkgconfig/fulgur-cuda.pc" && ! -e "$sdk/lib/pkgconfig/fulgur.pc" ]]
+    diff -r -- "$cuda_sdk_package/$examples" "$sdk/$examples"
+    cmp -- "$cuda_sdk_package/lib/libfulgur.a" "$sdk/lib/libfulgur.a"
+    "$sdk_package/install.sh" "$sdk"
+    [[ -s "$sdk/lib/pkgconfig/fulgur.pc" && ! -e "$sdk/lib/pkgconfig/fulgur-cuda.pc" && ! -e "$sdk/include/fulgur_cuda.h" ]]
+    [[ ! -e "$sdk/$examples/cuda" ]]
+    cmp -- "$sdk_package/lib/libfulgur.a" "$sdk/lib/libfulgur.a"
+fi
+
 exe="$home/.local/bin/fulgur"
 cmp -- "$exe" "$installed/bin/fulgur"
 cmp -- "$exe" "$sdk/bin/fulgur"
@@ -164,9 +264,9 @@ if (( require_gpu )); then
 else
     python3 "$root/tests/cli_benchmark.py" "$exe" --expect-build "${name##*-}"
 fi
-[[ ! -e "$installed/lib/pkgconfig/fulgur.pc" ]]
+[[ ! -e "$installed/lib/pkgconfig/fulgur.pc" && ! -e "$installed/lib/pkgconfig/fulgur-cuda.pc" ]]
 if (( cuda )); then
-    [[ ! -e "$sdk/lib/pkgconfig/fulgur.pc" ]]
+    [[ ! -e "$sdk/lib/pkgconfig/fulgur.pc" && -s "$sdk/lib/pkgconfig/fulgur-cuda.pc" ]]
     readelf -Ws "$sdk/lib/libfulgur.a" > "$scratch/sdk-symbols"
     if grep -E 'FILE[[:space:]]+LOCAL.*tmpxft_.*[.]cudafe1[.]cpp$' "$scratch/sdk-symbols"; then
         fail 'CUDA SDK contains process-specific NVCC file symbols'
@@ -202,7 +302,8 @@ endif()
 # The quick start below separately links an executable directly to the SDK.
 add_library(binding SHARED c_api.c)
 target_compile_features(binding PRIVATE c_std_11)
-target_compile_definitions(binding PRIVATE main=run_consumer)
+target_compile_definitions(binding PRIVATE main=run_consumer FG_TEST_VERSION="${EXPECT_VERSION}"
+    FG_TEST_CUDA=${EXPECT_CUDA} FG_TEST_CUDA_DEVICE=${EXPECT_CUDA} FG_TEST_CUDA_MAX_RATIO=${EXPECT_CUDA})
 target_link_libraries(binding PRIVATE Fulgur::fulgur)
 target_link_options(binding PRIVATE LINKER:-z,defs)
 add_executable(consumer driver.c)
@@ -216,10 +317,8 @@ if (( require_gpu )); then
     "$scratch/consumer-build/consumer" --cuda
 fi
 if (( cuda )); then
-    for file in CMakeLists.txt roundtrip.c; do
-        cmp -- "$root/examples/cuda/$file" "$sdk/examples/cuda/$file"
-    done
-    cmake -S "$sdk/examples/cuda" -B "$scratch/device-build" -G Ninja \
+    diff -r -- "$root/examples/cuda" "$sdk/$examples/cuda"
+    cmake -S "$sdk/$examples/cuda" -B "$scratch/device-build" -G Ninja \
         -DCMAKE_BUILD_TYPE=Release "-DFulgur_DIR=$sdk/lib/cmake/Fulgur" -DCMAKE_C_FLAGS="-Wall -Werror"
     cmake --build "$scratch/device-build"
     status=0
@@ -229,6 +328,18 @@ if (( cuda )); then
     elif (( status )); then
         fail "Installed CUDA SDK device round trip failed (exit $status)"
     fi
+fi
+
+cmake -S "$sdk/$examples/stream" -B "$scratch/stream-build" -G Ninja \
+    "-DCMAKE_PREFIX_PATH=$sdk" -DCMAKE_C_FLAGS="-Wall -Wextra -Werror"
+cmake --build "$scratch/stream-build"
+stream="$scratch/stream-build/stream"
+"$stream" encode "$exe" > "$scratch/encode.fg"
+"$exe" -d -c "$scratch/encode.fg" | cmp -- "$exe" -
+"$exe" --backend cpu --stream-checksum -c "$exe" > "$scratch/from-cli.fg"
+"$stream" decode "$scratch/from-cli.fg" | cmp -- "$exe" -
+if "$stream" decode "$scratch/from-cli.fg" > /dev/full; then
+    fail 'Stream example accepted an output failure'
 fi
 
 mkdir -- "$scratch/quickstart"
@@ -290,9 +401,29 @@ CMAKE
             [[ $(pkg-config --modversion fulgur) == "$version" ]]
             make -C "$scratch/quickstart" roundtrip
             [[ $("$scratch/quickstart/roundtrip") == "Hello from Fulgur" ]]
+            mkdir "$scratch/pkgconfig"
+            cp "$scratch/quickstart/roundtrip.c" "$scratch/pkgconfig/"
+            cat > "$scratch/pkgconfig/CMakeLists.txt" <<'CMAKE'
+cmake_minimum_required(VERSION 3.22)
+project(Consumer C)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(FULGUR REQUIRED IMPORTED_TARGET fulgur)
+add_executable(roundtrip roundtrip.c)
+target_link_libraries(roundtrip PRIVATE PkgConfig::FULGUR)
+CMAKE
+            cmake -S "$scratch/pkgconfig" -B "$scratch/pkgconfig-build" -G Ninja
+            cmake --build "$scratch/pkgconfig-build"
+            [[ $("$scratch/pkgconfig-build/roundtrip") == "Hello from Fulgur" ]]
         )
     else
         printf 'Skipping pkg-config consumer check. Install pkg-config and make to run it.\n'
     fi
 fi
-printf 'Installed CLI and relocated C SDK verified for %s\n' "$archive"
+printf '\n/* Local header edit */\n' >> "$sdk/include/fulgur.h"
+"$sdk_package/install.sh" --uninstall "$sdk"
+[[ ! -e "$sdk/bin/fulgur" && ! -e "$sdk/lib/libfulgur.a" &&
+    ! -e "$sdk/lib/cmake/Fulgur/FulgurConfig.cmake" && ! -e "$sdk/lib/pkgconfig/fulgur.pc" &&
+    ! -e "$sdk/include/fulgur_cuda.h" && ! -e "$sdk/$examples" &&
+    ! -e "$sdk/share/doc/Fulgur/.install-sha256" ]]
+grep -F 'Local header edit' "$sdk/include/fulgur.h"
+printf 'Installed CLI and C SDK verified for %s\n' "$archive"

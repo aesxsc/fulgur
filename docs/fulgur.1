@@ -33,10 +33,26 @@ Archives from either encoder restore on the CPU.
 The
 .B \-
 input reads standard input and may appear once.
-With no input path, Fulgur reads from a pipe or a redirected file.
-Compression and decompression then write to standard output unless
+Omit the input path to read from a pipe or a redirected file.
+With either spelling, compression and decompression write to standard output unless
 .B \-o
 selects a destination.
+.PP
+Long options with values accept a space or an equals sign, including in
+.BR bench .
+For example,
+.BR \-\-level=high ", " \-\-level\ high " and " \-lhigh
+select the same preset. Presets have names instead of numbers.
+.PP
+Combine short flags for file and stream commands, as in
+.BR \-dc .
+Within a group,
+.B \-l
+and
+.B \-o
+take the remaining characters as their value, or the next argument if none
+remain. Examples include
+.BR \-qclhigh " and " \-doFILE .
 Use
 .B \-\-
 before filenames that begin with a dash.
@@ -117,9 +133,12 @@ Pass
 to verify a stream from standard input.
 .TP
 .B \-\-stream-checksum
-Add a checksum covering the entire compressed stream.
-Testing and restoration verify it automatically.
-Checked archives require a version that reads the checked-stream format.
+Write an FGIC checksum covering the entire compressed stream (default).
+Testing and restoration verify it automatically, including record order.
+.TP
+.B \-\-no-stream-checksum
+Omit FGIC for older readers. Record checksums remain in place.
+These mutually exclusive switches apply only to compression and archive creation.
 .TP
 .B \-\-list
 List the members of a directory archive on standard output and verify it.
@@ -129,15 +148,15 @@ for mode, size, UTC timestamp and symlink targets.
 A failed or interrupted listing can leave partial output.
 .TP
 .BI \-\-include " glob"
-Include only archive members matching any given glob pattern
+Include only paths matching any given glob pattern
 .RB ( * ", " ? ", " ** ).
-Repeatable for
-.BR \-a ", " \-\-list ", and " \-x .
+Repeatable for recursive file selection, directory archive creation, listing
+and extraction.
 .TP
 .BI \-\-exclude " glob"
-Exclude archive members matching any given glob pattern.
-Repeatable for
-.BR \-a ", " \-\-list ", and " \-x .
+Exclude paths matching any given glob pattern.
+Repeatable for recursive file selection, directory archive creation, listing
+and extraction.
 .TP
 .BI \-\-strip\-components " count"
 Strip
@@ -161,9 +180,15 @@ Extract matching regular file contents from a directory archive to standard outp
 .TP
 .BR \-c ", " \-\-stdout
 Write compressed or restored bytes to standard output.
+With
+.BR \-d ,
+restore inputs in argument order and stop at the first error.
+An input of
+.B \-
+reads standard input at that position.
 A failed operation can leave partial data on standard output.
 .TP
-.BI \-o " path"
+.BR \-o " path, " \-\-output " path"
 Set the destination for one operation.
 Use
 .B \-
@@ -171,7 +196,7 @@ as the destination to write binary data to standard output.
 .TP
 .BR \-l ", " \-\-level " " \fIpreset\fR
 Choose
-.BR fast " (the default), " balanced ", " high ", or " max\-ratio .
+.BR fast ", " balanced ", " high " (the default), or " max\-ratio .
 .TP
 .BI \-\-backend " backend"
 Choose
@@ -182,7 +207,10 @@ CPU builds accept auto and cpu. Run
 to see whether the build supports CUDA encoding and GPU restoration.
 With
 .B auto
-small jobs can use software to avoid CUDA startup.
+and at least 16 available threads, regular-file compression uses the CPU
+for total input sizes up to 256 MiB at high or balanced and 1,024 MiB at fast.
+With fewer threads, the limits are 4 MiB at high, 32 MiB at balanced
+and 64 MiB at fast. Above these limits, CUDA builds try the GPU.
 File and directory compression can retry on the CPU after a GPU failure
 when the input paths and output are named.
 Use
@@ -200,19 +228,38 @@ Select a CUDA device for compression or restoration.
 .BR \-r ", " \-\-recursive
 Process files in a directory individually. Skip .fg files when compressing
 and select them when restoring, inspecting or testing.
+Patterns apply to paths relative to each input directory and to basenames
+of explicit file arguments. Excluded directories are skipped.
+If a selected tree cannot be scanned, exit before processing any files.
+.TP
+.BI \-\-output\-dir\-flat " directory"
+Write individual file outputs into an existing directory using their
+default output basenames. Works with recursive selection. Exact duplicate
+output names cause an error before processing. Restoring directory archives
+requires the usual extraction command.
 .TP
 .BR \-k ", " \-\-keep
 Keep source files (default).
 .TP
 .B \-\-rm
-Remove each input file after successfully publishing its output.
+Sync and publish each output before removing its regular input file. If
+syncing fails, report the error and keep the source. Directory archiving
+and extraction keep their inputs.
 .TP
 .B \-\-info
-Inspect metadata without restoring the contents.
+Read files or pipes through EOF with bounded memory. Check framing and
+any FGIC checksum without restoring contents. Show the inner format and
+version of FGAR archives. Use
+.B \-\-test
+to verify decoded contents.
 .TP
 .B \-\-json
-Print machine-readable results on standard output. Incompatible with
-binary output to the same stream.
+Print machine-readable results on standard output. Compression, archiving,
+restoration and inspection report stored_pct as 100 times compressed bytes
+divided by decoded bytes, or null for empty or unknown decoded sizes.
+FGAR inspection includes inner_format and inner_version. Incompatible with
+binary output to the same stream. Failed operations include the input
+path and an ok value of false. Diagnostics go to standard error.
 .TP
 .BR \-f ", " \-\-force
 Replace an existing output file on success.
@@ -224,12 +271,19 @@ Files named as inputs in the same batch are protected.
 Suppress verbose reporting.
 .TP
 .BR \-v ", " \-\-verbose
-Show the backend, byte counts, ratio, throughput, and elapsed time.
+Show the backend, byte counts, throughput and elapsed time.
+Compression also shows the percentage of input stored.
+In CUDA builds, verbose mode explains automatic encoder selection on
+standard error unless
+.B \-q
+or
+.B \-\-json
+is set.
 .TP
 .BR \-h ", " \-\-help
 Show the available options.
 .TP
-.B \-\-version
+.BR \-V ", " \-\-version
 Show the build version.
 .SH EXIT STATUS
 .TP
@@ -263,5 +317,5 @@ fulgur \-\-extract \-o restored project.tar.fg
 .fi
 .SS Restore to standard output
 .nf
-fulgur \-d \-c \- < report.bin.fg > report.streamed
+fulgur \-dc \- < report.bin.fg > report.streamed
 .fi

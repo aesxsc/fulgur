@@ -46,11 +46,19 @@ stream. The footer stores the high 64 bits followed by the low 64 bits,
 both big-endian. EOF must follow the footer. Nested envelopes and
 unrecognized header versions are invalid.
 
-The CLI writes this envelope when asked to use `--stream-checksum`. The
-library's `fg_compress_stream_checked` produces the same bytes when using
+The CLI writes this envelope by default (`--stream-checksum`).
+`--no-stream-checksum` writes FULG or FBW directly, retaining the outer
+FGAR header for directory archives. The C API keeps its existing defaults.
+The library's `fg_compress_stream_checked` produces the same bytes when using
 the same encoder and streaming mode. Both buffer and streaming decoders
 recognize the envelope automatically. Streamed output is verified when
 the decoder returns success.
+
+`fg_inspect`, `fg_inspect_stream` and CLI `--info` validate framing and
+any FGIC digest through EOF without decoding payloads. A bare FGAR header
+or nested FGAR is invalid. Inspection reports both versions for an archive.
+The CLI includes all wrappers in compressed bytes and uses the decoded
+tar size for `stored_pct`. FBW inspection leaves the decoded size unknown.
 
 ## FULG stream
 
@@ -139,8 +147,7 @@ base-128 integers of up to four bytes.
 ## Version 12 CUDA High records
 
 Both decoder APIs accept version 12 streams with striped shared rANS
-records, direct rANS, structured entropy and legacy records. Beta.3 CUDA builds
-write v16 by default for Balanced and High.
+records, direct rANS, structured entropy and legacy records.
 
 Bit 21 marks a striped shared rANS record, and bit 20 marks a table
 installation on such a record. A three-byte installation header gives the

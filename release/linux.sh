@@ -74,10 +74,18 @@ while IFS= read -r needed; do
         *) fail "Unexpected runtime dependency $needed. Link libstdc++ and libgcc statically." ;;
     esac
 done < <(sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' <<< "$dynamic")
+requirements=$(readelf -VW "$build_dir/fulgur")
+latest_glibc=$(awk '$2 == "Name:" && $3 ~ /^GLIBC_[0-9]+(\.[0-9]+)+$/ {sub(/^GLIBC_/, "", $3); print $3}' \
+    <<< "$requirements" | sort -V | tail -1)
+[[ -n $latest_glibc ]] || fail 'No versioned glibc dependency found in the release executable.'
+[[ $(printf '%s\n' "$latest_glibc" 2.34 | sort -V | tail -1) == 2.34 ]] ||
+    fail "Release executable requires glibc $latest_glibc. Build against the supported glibc 2.34 baseline."
 
 version=$(sed -n 's/^set(CPACK_PACKAGE_VERSION "\([^"]*\)")$/\1/p' "$config")
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-z]+\.[0-9]+)?$ ]] ||
     fail 'Missing or invalid package version in CPack configuration.'
+[[ $("$build_dir/fulgur" --version) == "fulgur $version" ]] ||
+    fail "Built executable does not report fulgur $version. Rebuild it before packaging."
 
 mkdir -p -- "$2"
 output_dir=$(realpath -e -- "$2")
@@ -92,7 +100,13 @@ trap 'rm -rf -- "$staging"' EXIT
 # CMake creates package directories with the process umask.
 umask 022
 cmake --install "$build_dir" --prefix "$staging/$name" --strip "${components[@]}"
-install -m 755 -- "$release_dir/install-linux.sh" "$staging/$name/install.sh"
+if [[ ${3:-} == --sdk ]]; then
+    sed "s/^package_kind=runtime$/package_kind=$flavor-sdk/" \
+        "$release_dir/install-linux.sh" > "$staging/$name/install.sh"
+    chmod 755 -- "$staging/$name/install.sh"
+else
+    install -m 755 -- "$release_dir/install-linux.sh" "$staging/$name/install.sh"
+fi
 notices=(libarchive-COPYING)
 if [[ $flavor == cuda ]]; then
     notices+=(NVIDIA-CUDA-LICENSE libcubwt/AUTHORS libcubwt/LICENSE
@@ -111,8 +125,6 @@ if [[ ${3:-} == --sdk && $flavor == cuda ]]; then
     nm -g "$library" > "$staging/globals"
     objcopy --enable-deterministic-archives --wildcard --strip-symbol='tmpxft_*.cudafe1.cpp' "$library"
     nm -g "$library" | cmp "$staging/globals" -
-    install -Dm644 -t "$staging/$name/examples/cuda" -- \
-        "$release_dir/../examples/cuda/"{CMakeLists.txt,roundtrip.c}
 fi
 tar -C "$staging" --sort=name --format=ustar --owner=0 --group=0 --numeric-owner \
     --mtime="@${SOURCE_DATE_EPOCH:-0}" -cf - "$name" |

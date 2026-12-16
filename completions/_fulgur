@@ -1,0 +1,90 @@
+#compdef fulgur
+
+_fulgur_bench() {
+    _arguments -s -S \
+        '(-l --level)'{-l+,--level=}'[Compression preset]:preset:(fast balanced high max-ratio)' \
+        '--backend=[Select encoder backend]:backend:(auto cpu cuda)' \
+        '--device=[Select CUDA device index]:device:(0 1 2 3)' \
+        '--duration=[Target benchmark duration in seconds]:seconds:(5 10 22 60 90 180)' \
+        '--extended[Run larger workload including max-ratio]' \
+        '(-v --verbose)'{-v,--verbose}'[Show per-workload sizes and rates]' \
+        '--json[Emit versioned JSON to stdout]' \
+        '(-h --help)'{-h,--help}'[Show benchmark help]'
+}
+
+_fulgur() {
+    local curcontext="$curcontext" state line
+    local -a presets=(fast balanced high max-ratio)
+    local -a backends=(auto cpu cuda)
+
+    if (( CURRENT >= 2 )) && [[ ${words[2]} == (bench|-b|--benchmark) ]]; then
+        shift words
+        (( CURRENT-- ))
+        _fulgur_bench
+        return
+    fi
+
+    local archive_input=0
+    local w
+    for w in "${words[@]:1:$((CURRENT-1))}"; do
+        case $w in
+            --) break ;;
+            -d|--decompress|-t|--test|--info|-x|--extract|--list) archive_input=1 ;;
+        esac
+    done
+
+    _arguments -s -S \
+        '(-d --decompress)'{-d,--decompress}'[Restore compressed input]' \
+        '(-t --test)'{-t,--test}'[Verify compressed input without writing output]' \
+        '--info[Inspect framing, inner version and size; verify FGIC]' \
+        '(-a --archive)'{-a,--archive}'[Pack files and directories into one archive]' \
+        '(-x --extract)'{-x,--extract}'[Extract an archive into a new directory]' \
+        '--list[List archive members and verify the stream]' \
+        '--strip-components=[Strip leading path components]:count:(0 1 2 3)' \
+        '(-O --to-stdout)'{-O,--to-stdout}'[Extract selected regular members to stdout]' \
+        '--symlinks[Store or restore safe relative intra-archive symlinks]' \
+        '(-L --dereference)'{-L,--dereference}'[Follow symlinks when creating an archive]' \
+        '(-c --stdout)'{-c,--stdout}'[Write binary output to stdout]' \
+        '(-o --output)'{-o+,--output=}'[Set output path (- for stdout)]:path:_files' \
+        '--output-dir-flat=[Write individual outputs into an existing directory]:directory:_directories' \
+        '(-f --force)'{-f,--force}'[Replace an existing output file]' \
+        '(-k --keep)'{-k,--keep}'[Keep source files]' \
+        '--rm[Sync and publish output before removing source]' \
+        '(-r --recursive)'{-r,--recursive}'[Process regular files inside directories individually]' \
+        '*--include=[Include only matching paths]:glob:' \
+        '*--exclude=[Exclude matching paths]:glob:' \
+        '(-l --level)'{-l+,--level=}"[Compression preset]:preset:(${presets[*]})" \
+        "--backend=[Select encoder backend]:backend:(${backends[*]})" \
+        '--device=[Require CUDA on selected device]:device:(0 1 2 3)' \
+        '--stream-checksum[Verify record order with whole-stream checksum]' \
+        '--no-stream-checksum[Write without whole-stream checksum]' \
+        '--json[Emit JSON summary]' \
+        '(-q --quiet)'{-q,--quiet}'[Suppress verbose and progress reporting]' \
+        '(-v --verbose)'{-v,--verbose}'[Show backend, sizes, speed, time and ratio]' \
+        '(-h --help)'{-h,--help}'[Show help]' \
+        '(-V --version)'{-V,--version}'[Show build version]' \
+        '(-b --benchmark)'{-b,--benchmark}'[Run built-in benchmark]' \
+        '1:subcommand or file:->first' \
+        '*:file:->files'
+
+    case $state in
+        first)
+            local -a subcmds=('bench:Run built-in codec benchmark')
+            _describe -t subcommands 'fulgur subcommand' subcmds
+            if (( archive_input )); then
+                _files -g '*.(fg|tar.fg)(-.)'
+            else
+                _files
+            fi
+            ;;
+        files)
+            if (( archive_input )); then
+                _files -g '*.(fg|tar.fg)(-.)'
+            else
+                _files
+            fi
+            ;;
+    esac
+}
+
+_fulgur "$@"

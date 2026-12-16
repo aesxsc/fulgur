@@ -8,7 +8,7 @@ license=('BSD-3-Clause' 'BSD-2-Clause')
 depends=('glibc' 'libarchive>=3.8' 'libgcc' 'libstdc++')
 makedepends=('cmake>=3.26' 'ninja')
 checkdepends=('python')
-provides=('libfulgur.so')
+provides=("fulgur-cli=$pkgver" 'libfulgur.so')
 _source_dir="${pkgname}-0.1.0-beta.3"
 source=("${_source_dir}.tar.gz")
 sha256sums=('641932587555f788ffa17ba74fba586fb508fa283b50a105d171a98290045ef4')

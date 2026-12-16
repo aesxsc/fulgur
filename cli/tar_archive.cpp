@@ -6,6 +6,8 @@
 #endif
 
 #include "tar_archive.h"
+#include "json_text.h"
+#include "path_glob.h"
 #include "source_file.h"
 
 #include <archive.h>
@@ -317,91 +319,20 @@ bool portable_component(std::string_view name) {
     return true;
 }
 
-bool match_glob_exact(std::string_view pat, std::string_view str) {
-    const size_t m = pat.size(), n = str.size();
-    std::vector<unsigned char> prev(n + 1, 0), curr(n + 1, 0);
-    prev[0] = 1;
-    size_t i = 0;
-    while (i < m) {
-        std::fill(curr.begin(), curr.end(), 0);
-        if (pat[i] == '*' && i + 1 < m && pat[i + 1] == '*') {
-            // '**' matches zero or more of any character (including '/').
-            // Collapse consecutive '*' and optional trailing '/' if preceded by start or '/'.
-            const bool can_skip_slash = (i == 0 || pat[i - 1] == '/');
-            while (i < m && pat[i] == '*') ++i;
-            bool run = false;
-            for (size_t j = 0; j <= n; ++j) {
-                if (prev[j]) run = true;
-                if (run) curr[j] = 1;
-            }
-            if (can_skip_slash && i < m && pat[i] == '/') {
-                // Allow '**/x' to match 'x' directly at the current position.
-                for (size_t j = 0; j <= n; ++j) {
-                    if (prev[j]) curr[j] = 1;
-                    if (j > 0 && str[j - 1] == '/' && curr[j - 1]) curr[j] = 1;
-                }
-                // Match '/' explicitly too by letting next step consume '/'?
-                // Instead, consume '/' right here: curr[j] is true if prev[k] for some k<=j
-                // where either k == j (zero dirs skipped) or str[j-1] == '/'.
-                std::fill(curr.begin(), curr.end(), 0);
-                bool seen = false;
-                for (size_t j = 0; j <= n; ++j) {
-                    if (prev[j]) {
-                        curr[j] = 1;
-                        seen = true;
-                    } else if (seen && j > 0 && str[j - 1] == '/') {
-                        curr[j] = 1;
-                    }
-                }
-                ++i;
-            }
-        } else if (pat[i] == '*') {
-            // '*' matches zero or more non-'/' characters.
-            bool run = false;
-            for (size_t j = 0; j <= n; ++j) {
-                if (j > 0 && str[j - 1] == '/') run = false;
-                if (prev[j]) run = true;
-                if (run) curr[j] = 1;
-            }
-            ++i;
-        } else if (pat[i] == '?') {
-            for (size_t j = 1; j <= n; ++j) {
-                if (prev[j - 1] && str[j - 1] != '/') curr[j] = 1;
-            }
-            ++i;
-        } else {
-            const char c = pat[i];
-            for (size_t j = 1; j <= n; ++j) {
-                if (prev[j - 1] && str[j - 1] == c) curr[j] = 1;
-            }
-            ++i;
-        }
-        prev.swap(curr);
-    }
-    return prev[n] != 0;
-}
-
-bool match_any(const std::vector<std::string> &patterns, std::string_view path) {
-    for (const auto &pat : patterns) {
-        if (glob_match(pat, path)) return true;
-    }
-    return false;
-}
-
 bool is_excluded(const Options &opt, std::string_view path) {
     if (opt.excludes.empty()) return false;
-    if (match_any(opt.excludes, path)) return true;
+    if (fg_cli::match_any(opt.excludes, path)) return true;
     // Also exclude descendants of any excluded directory (e.g. --exclude build excludes build/a.o).
     size_t pos = 0;
     while ((pos = path.find('/', pos)) != std::string_view::npos) {
-        if (match_any(opt.excludes, path.substr(0, pos))) return true;
+        if (fg_cli::match_any(opt.excludes, path.substr(0, pos))) return true;
         ++pos;
     }
     return false;
 }
 
 bool is_included(const Options &opt, std::string_view path) {
-    return opt.includes.empty() || match_any(opt.includes, path);
+    return opt.includes.empty() || fg_cli::match_any(opt.includes, path);
 }
 
 bool safe_symlink_target(const fs::path &relative_link, std::string_view target, size_t min_depth = 0) {
@@ -955,11 +886,11 @@ void decode_tar(Pipe &pipe, Action action, const fs::path &staging,
                 char mode_buf[16];
                 std::snprintf(mode_buf, sizeof(mode_buf), "%04o",
                               unsigned(archive_entry_perm(entry) & 0777));
-                line += "    {\"path\":\"" + json_escape(member) + "\",\"type\":\"" + tstr +
+                line += "    {\"path\":\"" + fg_cli::json_escape(member) + "\",\"type\":\"" + tstr +
                         "\",\"size\":" + std::to_string(static_cast<long long>(size)) +
                         ",\"mode\":\"" + mode_buf + "\",\"mtime\":" +
                         std::to_string(static_cast<long long>(archive_entry_mtime(entry)));
-                if (symlink) line += ",\"target\":\"" + json_escape(link_target) + "\"";
+                if (symlink) line += ",\"target\":\"" + fg_cli::json_escape(link_target) + "\"";
                 line += "}";
             } else if (opt.verbose_list) {
                 char buf[64];
@@ -1088,43 +1019,6 @@ void decode_tar(Pipe &pipe, Action action, const fs::path &staging,
 
 bool has_magic(const unsigned char *header, size_t size) {
     return size == magic_size && std::memcmp(header, signature, magic_size) == 0;
-}
-
-bool glob_match(std::string_view pattern, std::string_view path) {
-    if (match_glob_exact(pattern, path)) return true;
-    // If pattern contains no '/', also match against basename (like tar --exclude='*.o').
-    if (pattern.find('/') == std::string_view::npos) {
-        const size_t slash = path.rfind('/');
-        if (slash != std::string_view::npos) {
-            return match_glob_exact(pattern, path.substr(slash + 1));
-        }
-    }
-    return false;
-}
-
-std::string json_escape(std::string_view text) {
-    std::string out;
-    out.reserve(text.size() + 8);
-    for (const unsigned char c : text) {
-        switch (c) {
-            case '"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\b': out += "\\b"; break;
-            case '\f': out += "\\f"; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            default:
-                if (c < 0x20) {
-                    char buf[8];
-                    std::snprintf(buf, sizeof(buf), "\\u%04x", unsigned(c));
-                    out += buf;
-                } else {
-                    out.push_back(static_cast<char>(c));
-                }
-        }
-    }
-    return out;
 }
 
 bool safe_ancestors(const fs::path &path, std::error_code &error) {

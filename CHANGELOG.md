@@ -2,9 +2,42 @@
 
 ## Unreleased
 
+- CLI compression now defaults to `high`. Use `-l fast` for the previous default.
+  With at least 16 available threads, `auto` now tries CUDA for regular-file
+  jobs above 256 MiB at `high` or `balanced` and above 1,024 MiB at `fast`.
+  Cutoffs on smaller hosts are unchanged.
+- CLI compression now adds a whole-stream XXH3-128 checksum by default.
+  Use `--no-stream-checksum` for compatibility with older readers.
+- `--info` checks framing and whole-stream checksums with bounded memory
+  for files, redirected input and pipes. It also reports the inner format
+  and version of FGAR archives.
+- Verbose decompression now reports restored bytes and throughput. JSON
+  reports include `stored_pct` for compressed size as a percentage of decoded size.
+- Use `-V` for version, `--output` for the destination, and attached values
+  such as `-oFILE` and `-qclhigh`. Both file commands and `bench` accept
+  `--name=value` and suggest named presets for numeric compression flags.
+- In CUDA builds, `-v` explains why automatic compression selected CPU or CUDA.
+- `fulgur -dc` restores multiple files to stdout in argument order. Short
+  flags can be grouped in file and stream commands.
+- `--output-dir-flat DIR` writes individual batch outputs into an existing
+  directory.
+- Standard-input compression and decompression also default to stdout when
+  invoked with a single `-` input.
+- The Linux CPU SDK links from C with ordinary pkg-config flags, including
+  when the installed library is static.
+- The C SDK can compress a host buffer directly into a checksummed archive
+  with `fg_compress_checked` and `fg_compress_checked_bound`.
+- `--rm` syncs each replacement before removing the source. If syncing
+  fails, the CLI keeps the source and reports the error.
+- The C SDK reports the loaded library's release version and compiled CUDA
+  capabilities without creating a context or loading a driver.
 - The CLI reads redirected standard input without a file argument. In CUDA
   builds, redirected regular files follow the same encoding backend cutoffs
   as named files.
+- Recursive CLI operations report directory traversal errors before
+  processing any files in the batch.
+- CLI summaries emit valid UTF-8 JSON for Linux filenames containing
+  arbitrary bytes.
 - CMake can discover the installed shared SDK from a project with no enabled
   compiler languages.
 - CUDA host encoding preserves the application's current CUDA context,
