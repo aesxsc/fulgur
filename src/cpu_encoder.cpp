@@ -1,4 +1,5 @@
 #include "cpu_encoder.h"
+#include "parallelism.h"
 #include "adler32.h"
 #include "cpu_entropy.h"
 
@@ -536,7 +537,7 @@ fg_status cpu_compress(CpuEncoder *encoder, const byte *src, unsigned size, byte
         chunk.offset = needed;
         needed += chunk.room;
     }
-    const unsigned concurrent = std::max(1u, std::thread::hardware_concurrency());
+    const unsigned concurrent = std::max(1u, fg::available_threads());
     const unsigned workers = std::min({count, concurrent, preset == FG_MAX_RATIO ? 4u : max_workers});
     std::vector<byte> staging;
     auto *out = dst;

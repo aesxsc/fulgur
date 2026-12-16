@@ -1,3 +1,63 @@
+__device__ __forceinline__ unsigned load4_cover(const byte *input, unsigned at, unsigned size) {
+    const unsigned base_word = at >> 2;
+    if ((base_word + 2u) * 4u <= size) {
+        const auto *words = reinterpret_cast<const unsigned *>(input);
+        return __funnelshift_r(words[base_word], words[base_word + 1u], (at & 3u) << 3);
+    }
+    if (at + 4u <= size) return load4(input + at);
+    unsigned value = 0;
+    for (unsigned i = 0; i < 4 && at + i < size; ++i)
+        value |= unsigned(input[at + i]) << (i * 8);
+    return value;
+}
+
+__device__ __forceinline__ void load12_fast_cover(const byte *input, unsigned start, unsigned size,
+                                                  unsigned &v0, unsigned &v1, unsigned &v2) {
+    const unsigned base_word = start >> 2;
+    if ((base_word + 4u) * 4u <= size) {
+        const auto *words = reinterpret_cast<const unsigned *>(input);
+        const unsigned w0 = words[base_word];
+        const unsigned w1 = words[base_word + 1u];
+        const unsigned w2 = words[base_word + 2u];
+        const unsigned w3 = words[base_word + 3u];
+        const unsigned shift = (start & 3u) << 3;
+        v0 = __funnelshift_r(w0, w1, shift);
+        v1 = __funnelshift_r(w1, w2, shift);
+        v2 = __funnelshift_r(w2, w3, shift);
+        return;
+    }
+    v0 = load4_cover(input, start, size);
+    v1 = load4_cover(input, start + 4u, size);
+    v2 = load4_cover(input, start + 8u, size);
+}
+
+__device__ __forceinline__ void load_back_fast_cover(const byte *input, unsigned pos, unsigned size,
+                                                     unsigned &b4, uint16_t &b2) {
+    if (pos >= 6u) {
+        const unsigned at = pos - 6u;
+        const unsigned base = at >> 2;
+        if ((base + 3u) * 4u <= size) {
+            const auto *words = reinterpret_cast<const unsigned *>(input);
+            const unsigned w0 = words[base];
+            const unsigned w1 = words[base + 1u];
+            const unsigned w2 = words[base + 2u];
+            const unsigned sh = (at & 3u) << 3;
+            const unsigned u0 = __funnelshift_r(w0, w1, sh);
+            const unsigned u1 = __funnelshift_r(w1, w2, sh);
+            b2 = uint16_t(u0 & 0xffffu);
+            b4 = (u0 >> 16) | (u1 << 16);
+            return;
+        }
+    }
+    b4 = 0u;
+    b2 = 0u;
+    if (pos >= 1u) b4 |= unsigned(input[pos - 1u]) << 24;
+    if (pos >= 2u) b4 |= unsigned(input[pos - 2u]) << 16;
+    if (pos >= 3u) b4 |= unsigned(input[pos - 3u]) << 8;
+    if (pos >= 4u) b4 |= unsigned(input[pos - 4u]);
+    if (pos >= 5u) b2 |= uint16_t(unsigned(input[pos - 5u]) << 8);
+}
+
 // Select one four-byte word per triple of possible starts. Truncate the
 // last triple so even its final candidate has four accessible bytes.
 constexpr unsigned cover_max_back = 6u;
@@ -83,8 +143,24 @@ __global__ void build_keys_cover(const byte *input, unsigned size, unsigned num_
     // Prefer the same word even when the repeated region changes alignment.
     constexpr unsigned stride = Dense ? 2u : 3u;
     const unsigned base = idx * stride;
-    const unsigned lo = load4_aligned(input, base, size);
-    const unsigned hi = load4_aligned(input, base + 4u, size);
+    unsigned lo, hi;
+    if constexpr (Dense) {
+        const unsigned shift = (base & 3u) << 3;
+        if (base + 12u <= size) {
+            const auto *w = reinterpret_cast<const unsigned *>(input) + (base >> 2);
+            const unsigned w0 = w[0];
+            const unsigned w1 = w[1];
+            const unsigned w2 = w[2];
+            lo = __funnelshift_r(w0, w1, shift);
+            hi = __funnelshift_r(w1, w2, shift);
+        } else {
+            lo = load4_cover(input, base, size);
+            hi = load4_cover(input, base + 4u, size);
+        }
+    } else {
+        lo = load4_aligned(input, base, size);
+        hi = load4_aligned(input, base + 4u, size);
+    }
     unsigned digest = lo * 2654435761u;
     unsigned pos = base;
     #pragma unroll
@@ -99,7 +175,8 @@ __global__ void build_keys_cover(const byte *input, unsigned size, unsigned num_
     keys[idx] = (digest >> (32u - key_bits)) | (digest << key_bits);
 
     // Pack a 9-bit tag of the word after the cached prefix into the unused upper 9 bits of positions.
-    const unsigned next4 = load4_aligned(input, pos + quick_limit, size);
+    const unsigned next4 = Dense ? load4_cover(input, pos + quick_limit, size)
+                                 : load4_aligned(input, pos + quick_limit, size);
     const unsigned tag9 = (next4 * 2654435761u) >> distance_bits;
     positions[idx] = (tag9 << distance_bits) | pos;
 }
@@ -143,8 +220,8 @@ template<bool Dense>
 __device__ void verify_rank_cover(unsigned size, unsigned slot,
                                   unsigned first_valid, const RankVerifyTileCover &tile,
                                   uint2 *prepared, const byte *offsets) {
-    constexpr unsigned max_d = Dense ? 32u : 8u;
-    constexpr unsigned gap_start = Dense ? 14u : 8u;
+    constexpr unsigned max_d = Dense ? 20u : 8u;
+    constexpr unsigned gap_start = Dense ? 10u : 8u;
     const unsigned first_d = tile.first_pred[slot - rank_halo];
     if (!first_d) return;
     const unsigned raw_pos = tile.positions[slot];
@@ -258,8 +335,8 @@ template<bool Dense>
 __global__ void sorted_matches_staged_cover(const byte *input, unsigned size, unsigned num_keys,
                                             const unsigned *keys, const unsigned *positions,
                                             uint2 *prepared, const byte *offsets) {
-    constexpr unsigned max_d = Dense ? 32u : 8u;
-    constexpr unsigned gap_start = Dense ? 14u : 8u;
+    constexpr unsigned max_d = Dense ? 20u : 8u;
+    constexpr unsigned gap_start = Dense ? 10u : 8u;
     __shared__ RankVerifyTileCover tile;
     const unsigned base = blockIdx.x * verify_ranks;
     const unsigned first_valid = base < rank_halo ? rank_halo - base : 0u;
@@ -328,9 +405,15 @@ __global__ void sorted_matches_staged_cover(const byte *input, unsigned size, un
 
         if (!need_stage) continue;
         const unsigned pos = tile.positions[slot] & (group_size - 1u);
-        load12_fast(input, pos + 4u, size, tile.bytes[0][slot], tile.bytes[1][slot],
-                    tile.bytes[2][slot]);
-        load_back_fast(input, pos, tile.back4[slot], tile.back_hi[slot]);
+        if constexpr (Dense) {
+            load12_fast_cover(input, pos + 4u, size, tile.bytes[0][slot], tile.bytes[1][slot],
+                              tile.bytes[2][slot]);
+            load_back_fast_cover(input, pos, size, tile.back4[slot], tile.back_hi[slot]);
+        } else {
+            load12_fast(input, pos + 4u, size, tile.bytes[0][slot], tile.bytes[1][slot],
+                        tile.bytes[2][slot]);
+            load_back_fast(input, pos, tile.back4[slot], tile.back_hi[slot]);
+        }
     }
     __syncthreads();
 

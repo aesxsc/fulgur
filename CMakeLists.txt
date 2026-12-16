@@ -7,7 +7,7 @@ option(FULGUR_CUDA "Build the CUDA encoder and decoder alongside the software co
 cmake_dependent_option(FULGUR_CUDA_DEVICE_API "Build the CUDA device-buffer and GPU-decoder SDK"
     ON "FULGUR_CUDA" OFF)
 option(FULGUR_CPU_V10 "Use the version 10 software High encoder (disable to write v7)" ON)
-cmake_dependent_option(FULGUR_CUDA_V12 "Use v17 for CUDA Balanced and High (disable to write v7)"
+cmake_dependent_option(FULGUR_CUDA_V12 "Use v17/v18 for CUDA Balanced and High (disable to write v7)"
     ON "FULGUR_CUDA" OFF)
 option(FULGUR_FRONTIER_PARSER "Use experimental parallel wavefront parser and segment emitter for FG_HIGH" OFF)
 option(FULGUR_BENCHMARK "Build native CUDA timing harness (static build)" OFF)
@@ -166,6 +166,9 @@ if(FULGUR_BENCHMARK)
     target_compile_features(fg_bench PRIVATE cxx_std_17)
     target_include_directories(fg_bench PRIVATE src)
     target_compile_definitions(fg_bench PRIVATE FG_CUDA FG_BENCHMARK)
+    if(FULGUR_CUDA_DEVICE_API)
+        target_compile_definitions(fg_bench PRIVATE FG_CUDA_DEVICE_API)
+    endif()
     target_link_libraries(fg_bench PRIVATE libfulgur)
     add_executable(fg_device_bench bench/gpu_device_batch.cu)
     set_target_properties(fg_device_bench PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED YES)
@@ -331,6 +334,11 @@ if(BUILD_TESTING)
                  -G "${CMAKE_GENERATOR}"
                  "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
                  "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}")
+        if(BUILD_SHARED_LIBS)
+            add_test(NAME installed_shared_sdk COMMAND "${CMAKE_COMMAND}"
+                     "-DCONFIG=$<CONFIG>" "-DGENERATOR=${CMAKE_GENERATOR}"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/installed_shared_sdk.cmake")
+        endif()
     endif()
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(FULGUR_BUILD_CLI)
@@ -375,7 +383,8 @@ if(BUILD_TESTING)
         if(FULGUR_BUILD_CLI AND Python3_Interpreter_FOUND)
             add_test(NAME cli_backend COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_backend.py
                      $<TARGET_FILE:fulgur> $<BOOL:${FULGUR_CUDA_DEVICE_API}>
-                     --expect-version $<IF:$<BOOL:${FULGUR_CUDA_V12}>,17,7>)
+                     --balanced-version $<IF:$<BOOL:${FULGUR_CUDA_V12}>,17,7>
+                     --high-version $<IF:$<BOOL:${FULGUR_CUDA_V12}>,18,7>)
             if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 # Force partial CUDA failures through the real CLI's automatic
                 # CPU retry and transactional output path.
@@ -405,9 +414,15 @@ if(BUILD_TESTING)
                 add_executable(fg_cuda_availability_test tests/cuda_availability.c)
                 target_compile_features(fg_cuda_availability_test PRIVATE c_std_11)
                 if(CMAKE_CUDA_RUNTIME_LIBRARY STREQUAL "Shared")
-                    target_link_libraries(fg_cuda_availability_test PRIVATE CUDA::cudart)
+                    set(retry_cudart CUDA::cudart)
                 else()
-                    target_link_libraries(fg_cuda_availability_test PRIVATE CUDA::cudart_static)
+                    set(retry_cudart CUDA::cudart_static)
+                endif()
+                target_link_libraries(fg_cuda_availability_test PRIVATE ${retry_cudart})
+                if(FULGUR_CUDA_DEVICE_API)
+                    target_compile_definitions(fulgur_retry_test PRIVATE FG_TEST_CUDA_DECODE)
+                    target_link_libraries(fulgur_retry_test PRIVATE ${retry_cudart})
+                    list(APPEND retry_test_args --device-api)
                 endif()
                 add_test(NAME cli_resource_retry COMMAND ${Python3_EXECUTABLE}
                          ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_resource_retry.py

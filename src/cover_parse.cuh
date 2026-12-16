@@ -22,27 +22,6 @@ __device__ __forceinline__ void load_warp32_words(const byte *src, unsigned base
     word1 = bit_shift ? __funnelshift_r(rw1, rw2, bit_shift) : rw1;
 }
 
-__device__ __forceinline__ void table_insert_top2(unsigned *slot, unsigned value) {
-    unsigned old = *slot;
-    for (;;) {
-        const unsigned hi = old >> 15;
-        const unsigned lo = old & 0x7fffu;
-        unsigned nhi = hi, nlo = lo;
-        if (value > hi) {
-            nlo = hi;
-            nhi = value;
-        } else if (value < hi && value > lo) {
-            nlo = value;
-        } else {
-            return;
-        }
-        const unsigned neu = (nhi << 15) | nlo;
-        const unsigned prev = atomicCAS(slot, old, neu);
-        if (prev == old) return;
-        old = prev;
-    }
-}
-
 template<bool Dense>
 __device__ unsigned check_greedy_cover(const byte *input, unsigned start, unsigned raw,
                                        unsigned at, const uint2 *prepared, const byte *offsets) {
@@ -70,8 +49,22 @@ __device__ unsigned check_greedy_cover(const byte *input, unsigned start, unsign
     return 0u;
 }
 
-// Exact short matches within each warp stripe (Balanced) or full 16 KiB 2-way
-// hash table (High). The ranked cover supplies longer cross-tile matches.
+// A 12-bit bucket plus the low 16 bits uniquely identifies a 24-bit key.
+// Keys sharing the tag differ by k * 2^16. Check that every possible
+// nonzero difference moves the hash by at least one bucket, even on wrap.
+constexpr unsigned triple_multiplier = 2654435761u;
+constexpr unsigned triple_shift = 20u;
+constexpr bool exact_triple_tags() {
+    for (unsigned k = 1; k < 256; ++k) {
+        const unsigned delta = (k << 16) * triple_multiplier;
+        if (delta < (1u << triple_shift) || 0u - delta < (1u << triple_shift)) return false;
+    }
+    return true;
+}
+static_assert(exact_triple_tags() && max_tile <= (1u << 14));
+
+// Warp-local matches (Balanced) plus a tile-local three-byte dictionary
+// (High). The ranked cover supplies cross-tile matches.
 template<bool Dense>
 __global__ void prep_tiles_cover(const byte *input, unsigned size, unsigned *records,
                                  const uint2 *prepared, const byte *offsets, unsigned *literal_prices,
@@ -85,11 +78,13 @@ __global__ void prep_tiles_cover(const byte *input, unsigned size, unsigned *rec
     const unsigned warp = t >> 5;
     const byte *const src = input + start;
     __shared__ unsigned hist[256];
-    __shared__ unsigned table[Dense ? 4096 : 2];
+    __shared__ unsigned table3[Dense ? 4096 : 2];
     __shared__ unsigned greedy_flag;
+    __shared__ unsigned classes[Dense ? 32 : 1];
     hist[t] = 0u;
+    if constexpr (Dense) if (t < 32u) classes[t] = 0u;
     if constexpr (Dense) {
-        for (unsigned s = t; s < 4096u; s += 256u) table[s] = 0u;
+        for (unsigned s = t; s < 4096u; s += 256u) table3[s] = 0u;
     }
     if (t == 0u) {
         records[tile] = raw + record;
@@ -104,7 +99,17 @@ __global__ void prep_tiles_cover(const byte *input, unsigned size, unsigned *rec
         greedy_flag = greedy;
     }
     __syncthreads();
-    if (raw < 4u || greedy_flag) return;
+    if (raw < (Dense ? 3u : 4u) || greedy_flag) return;
+
+    if constexpr (Dense) {
+        const unsigned stop = min(cover_count_dense(size), (start + raw + 1u) / 2u);
+        for (unsigned i = start / 2u + t; i < stop; i += 256u) {
+            const unsigned anchor = i * 2u + unsigned(offsets[i]);
+            const unsigned d = prepared[i].x & (group_size - 1u);
+            if (d && anchor >= start && anchor < start + raw)
+                atomicAdd(classes + (31u - unsigned(__clz(d))), 1u);
+        }
+    }
 
     for (unsigned epoch = 0u; epoch < raw; epoch += 256u) {
         const unsigned base = epoch + warp * 32u;
@@ -112,12 +117,22 @@ __global__ void prep_tiles_cover(const byte *input, unsigned size, unsigned *rec
         unsigned word0, word1;
         load_warp32_words(src, base, raw, lane, word0, word1);
         const bool valid4 = pos + 4u <= raw;
+        const bool valid3 = Dense && (pos + 3u <= raw);
         const unsigned valid_mask = __ballot_sync(0xffffffffu, valid4);
-        unsigned peers = 0u, earlier = 0u, hash = 0u;
+        const unsigned valid3_mask = Dense ? __ballot_sync(0xffffffffu, valid3) : 0u;
+        unsigned earlier = 0u;
+        unsigned peers3 = 0u, earlier3 = 0u, hash3 = 0u;
+        const unsigned w3 = word0 & 0xffffffu;
         if (valid4) {
-            peers = __match_any_sync(valid_mask, word0);
+            const unsigned peers = __match_any_sync(valid_mask, word0);
             earlier = peers & ((1u << lane) - 1u);
-            if constexpr (Dense) hash = (word0 * 2654435761u) >> 20;
+        }
+        if constexpr (Dense) {
+            if (valid3) {
+                peers3 = __match_any_sync(valid3_mask, w3);
+                earlier3 = peers3 & ((1u << lane) - 1u);
+                hash3 = (w3 * triple_multiplier) >> triple_shift;
+            }
         }
         const unsigned peer = earlier ? 31u - unsigned(__clz(earlier)) : lane;
         const unsigned prev1 = __shfl_sync(0xffffffffu, word1, int(peer));
@@ -125,7 +140,7 @@ __global__ void prep_tiles_cover(const byte *input, unsigned size, unsigned *rec
             uint16_t packed = 0u;
             unsigned best_extra = 0u, best_dist = 0u;
             bool found = false;
-            const unsigned max_extra = valid4 ? min(3u, raw - pos - 4u) : 0u;
+            const unsigned max_extra = valid4 ? min(Dense ? 2u : 3u, raw - pos - 4u) : 0u;
             if (earlier) {
                 const unsigned diff = word1 ^ prev1;
                 best_extra = diff ? min(max_extra, unsigned(__ffs(diff) - 1) >> 3) : max_extra;
@@ -133,42 +148,42 @@ __global__ void prep_tiles_cover(const byte *input, unsigned size, unsigned *rec
                 found = true;
             }
             if constexpr (Dense) {
-                if (valid4) {
-                    const unsigned packed_table = table[hash];
-                    const unsigned cands[2] = {packed_table >> 15, packed_table & 0x7fffu};
-                    #pragma unroll
-                    for (unsigned way = 0u; way < 2u; ++way) {
-                        if (found && best_extra == 3u) break;
-                        const unsigned prev_p1 = cands[way];
-                        if (!prev_p1) continue;
-                        const unsigned prev = prev_p1 - 1u;
-                        const unsigned pword = unsigned(src[prev]) | (unsigned(src[prev + 1u]) << 8) |
-                                               (unsigned(src[prev + 2u]) << 16) | (unsigned(src[prev + 3u]) << 24);
-                        if (pword == word0) {
-                            unsigned extra = 0u;
-                            while (extra < max_extra && src[pos + 4u + extra] == src[prev + 4u + extra]) ++extra;
-                            const unsigned dist = pos - prev;
-                            if (!found || extra > best_extra || (extra == best_extra && dist < best_dist)) {
-                                best_extra = extra;
-                                best_dist = dist;
-                                found = true;
-                            }
+                unsigned length = found ? 4u + best_extra : 0u;
+                if (valid3 && length < 6u) {
+                    const unsigned entry = table3[hash3];
+                    if (earlier3) {
+                        const unsigned peer3 = 31u - unsigned(__clz(earlier3));
+                        if (!length) {
+                            length = 3u;
+                            best_dist = lane - peer3;
+                        }
+                    }
+                    if ((entry >> 16) && uint16_t(entry) == uint16_t(w3)) {
+                        const unsigned prev = (entry >> 16) - 1u;
+                        const unsigned suffix = (word0 >> 24) | (word1 << 8);
+                        const unsigned diff = suffix ^ load4_cover(src, prev + 3u, raw);
+                        const unsigned extra = min(min(3u, raw - pos - 3u),
+                                                   diff ? unsigned(__ffs(diff) - 1) >> 3 : 3u);
+                        const unsigned dist = pos - prev;
+                        if (3u + extra > length || (3u + extra == length && dist < best_dist)) {
+                            length = 3u + extra;
+                            best_dist = dist;
                         }
                     }
                 }
+                if (length) packed = uint16_t(((length - 3u) << 14) | best_dist);
+            } else {
+                if (found) packed = uint16_t((best_extra << 14) | best_dist);
             }
-            if (found) packed = uint16_t((best_extra << 14) | best_dist);
             local_near[start + pos] = packed;
             atomicAdd(&hist[word0 & 255u], 1u);
         }
         if constexpr (Dense) {
             __syncthreads();
-            if (valid4) {
-                const unsigned first = 31u - unsigned(__clz(peers));
-                const unsigned rest = peers & ~(1u << first);
-                const unsigned second = rest ? 31u - unsigned(__clz(rest)) : first;
-                if (lane == first || lane == second)
-                    table_insert_top2(&table[hash], pos + 1u);
+            if (valid3) {
+                const unsigned first3 = 31u - unsigned(__clz(peers3));
+                if (lane == first3)
+                    atomicMax(&table3[hash3], ((pos + 1u) << 16) | uint16_t(w3));
             }
             __syncthreads();
         }
@@ -176,7 +191,15 @@ __global__ void prep_tiles_cover(const byte *input, unsigned size, unsigned *rec
     if constexpr (!Dense) __syncthreads();
     const unsigned count = hist[t];
     const float literal_total = float(raw + 256u);
-    literal_prices[tile * 256u + t] =
+    unsigned overhead = 0u;
+    if constexpr (Dense) {
+        if (t < 32u) {
+            unsigned n = classes[t];
+            for (int i = 16; i; i >>= 1) n += __shfl_xor_sync(0xffffffffu, n, i);
+            overhead = 4u + __float2uint_rn(__log2f(float(n + 32u) / float(classes[t] + 1u)));
+        }
+    }
+    literal_prices[tile * 256u + t] = (overhead << 16) |
         __float2uint_rn(price_unit * __log2f(literal_total / float(count + 1u)));
 }
 
@@ -192,60 +215,22 @@ __device__ __forceinline__ int cand_rank_cover_ord(unsigned c) {
     return int(l * 6u + bonus) - int(31u - unsigned(__clz(d)));
 }
 
-// Retain up to three economically distinct candidates for the 3-slot warp DP:
-//   c0 = highest bit-savings rank, c1 = runner-up / closer distance, c2 = third distinct endpoint.
-__device__ __forceinline__ void consider_triple_cover(unsigned packed, unsigned k,
-                                                      unsigned &c0, int &r0,
-                                                      unsigned &c1, int &r1,
-                                                      unsigned &c2, int &r2) {
+// Retain the economically best candidate for the single-slot warp DP.
+__device__ __forceinline__ void consider_single_cover(unsigned packed, unsigned k,
+                                                      unsigned &c0, int &r0) {
     if (!packed || ((packed >> 28) & 7u) < k) return;
     const unsigned len = ((packed >> distance_bits) & 15u) + 3u + k;
     const unsigned dist = packed & (group_size - 1u);
     const unsigned cand = (len << 24) | ((packed >> 8) & 0x800000u) | dist;
     const int rank = cand_rank_cover_ord(cand);
     const unsigned d0 = c0 & (group_size - 1u);
-    const unsigned d1 = c1 & (group_size - 1u);
-    const unsigned d2 = c2 & (group_size - 1u);
     if (c0 && d0 == dist) {
         if (cand > c0) { c0 = cand; r0 = rank; }
         return;
     }
-    if (c1 && d1 == dist) {
-        if (cand > c1) {
-            c1 = cand; r1 = rank;
-            if (r1 > r0 || (r1 == r0 && d1 < d0)) {
-                const unsigned tc = c0; c0 = c1; c1 = tc;
-                const int tr = r0; r0 = r1; r1 = tr;
-            }
-        }
-        return;
-    }
-    if (c2 && d2 == dist) {
-        if (cand > c2) {
-            c2 = cand; r2 = rank;
-            if (r2 > r1 || (r2 == r1 && d2 < d1)) {
-                const unsigned tc = c1; c1 = c2; c2 = tc;
-                const int tr = r1; r1 = r2; r2 = tr;
-                if (r1 > r0 || (r1 == r0 && (c1 & (group_size - 1u)) < d0)) {
-                    const unsigned tc0 = c0; c0 = c1; c1 = tc0;
-                    const int tr0 = r0; r0 = r1; r1 = tr0;
-                }
-            }
-        }
-        return;
-    }
     if (!c0 || rank > r0 || (rank == r0 && dist < d0)) {
-        if (c1) { c2 = c1; r2 = r1; }
-        if (c0) { c1 = c0; r1 = r0; }
-        c0 = cand; r0 = rank;
-    } else if (!c1 || rank > r1 || (rank == r1 && dist < d1)) {
-        if (c1) { c2 = c1; r2 = r1; }
-        c1 = cand; r1 = rank;
-    } else if (!c2 || rank > r2 || (rank == r2 && dist < d2)) {
-        const unsigned l0 = c0 >> 24, l1 = c1 >> 24;
-        if (len != l0 || len != l1 || dist < d0 || dist < d1 || (cand & 0x800000u)) {
-            c2 = cand; r2 = rank;
-        }
+        c0 = cand;
+        r0 = rank;
     }
 }
 
@@ -254,47 +239,76 @@ __device__ __forceinline__ unsigned match_ext_cover(const byte *src, unsigned at
     unsigned len = 0u;
     const unsigned count = end - at;
     if (count >= 8u) {
-        const auto *words = reinterpret_cast<const unsigned *>(src);
-        unsigned a_idx = at >> 2;
-        unsigned b_idx = prev >> 2;
+        const auto *base = reinterpret_cast<const unsigned *>(src);
+        const unsigned *pa = base + (at >> 2);
+        const unsigned *pb = base + (prev >> 2);
         const unsigned a_sh = (at & 3u) << 3;
         const unsigned b_sh = (prev & 3u) << 3;
-        unsigned a0 = words[a_idx];
-        unsigned b0 = words[b_idx];
-        unsigned a1 = words[++a_idx];
-        unsigned b1 = words[++b_idx];
-        unsigned aw = a_sh ? __funnelshift_r(a0, a1, a_sh) : a0;
-        unsigned bw = b_sh ? __funnelshift_r(b0, b1, b_sh) : b0;
-        unsigned diff = aw ^ bw;
+        const unsigned a0 = pa[0];
+        const unsigned b0 = pb[0];
+        const unsigned a1 = pa[1];
+        const unsigned b1 = pb[1];
+        unsigned diff = (a_sh ? __funnelshift_r(a0, a1, a_sh) : a0) ^
+                        (b_sh ? __funnelshift_r(b0, b1, b_sh) : b0);
         if (diff) return unsigned((__ffs(diff) - 1) >> 3);
-        a0 = a1;
-        b0 = b1;
+        unsigned ca = a1, cb = b1;
+        const unsigned *qa = pa + 1;
+        const unsigned *qb = pb + 1;
         len = 4u;
         while (len + 12u <= count) {
-            a1 = words[++a_idx];
-            b1 = words[++b_idx];
-            const unsigned a2 = words[++a_idx];
-            const unsigned b2 = words[++b_idx];
-            const unsigned d0 = (a_sh ? __funnelshift_r(a0, a1, a_sh) : a0) ^
-                                (b_sh ? __funnelshift_r(b0, b1, b_sh) : b0);
+            const unsigned na = qa[1];
+            const unsigned nb = qb[1];
+            const unsigned ma = qa[2];
+            const unsigned mb = qb[2];
+            const unsigned d0 = (a_sh ? __funnelshift_r(ca, na, a_sh) : ca) ^
+                                (b_sh ? __funnelshift_r(cb, nb, b_sh) : cb);
             if (d0) return len + unsigned((__ffs(d0) - 1) >> 3);
-            const unsigned d1 = (a_sh ? __funnelshift_r(a1, a2, a_sh) : a1) ^
-                                (b_sh ? __funnelshift_r(b1, b2, b_sh) : b1);
+            const unsigned d1 = (a_sh ? __funnelshift_r(na, ma, a_sh) : na) ^
+                                (b_sh ? __funnelshift_r(nb, mb, b_sh) : nb);
             if (d1) return len + 4u + unsigned((__ffs(d1) - 1) >> 3);
-            a0 = a2;
-            b0 = b2;
+            ca = ma;
+            cb = mb;
+            qa += 2;
+            qb += 2;
             len += 8u;
         }
         if (len + 8u <= count) {
-            a1 = words[++a_idx];
-            b1 = words[++b_idx];
-            diff = (a_sh ? __funnelshift_r(a0, a1, a_sh) : a0) ^
-                   (b_sh ? __funnelshift_r(b0, b1, b_sh) : b0);
+            const unsigned na = qa[1];
+            const unsigned nb = qb[1];
+            diff = (a_sh ? __funnelshift_r(ca, na, a_sh) : ca) ^
+                   (b_sh ? __funnelshift_r(cb, nb, b_sh) : cb);
             if (diff) return len + unsigned((__ffs(diff) - 1) >> 3);
             len += 4u;
         }
     }
     while (len < count && src[at + len] == src[prev + len]) ++len;
+    return len;
+}
+
+__device__ __forceinline__ unsigned match_warp_ext_cover(const byte *src, unsigned at,
+                                                         unsigned prev, unsigned end,
+                                                         unsigned lane) {
+    const unsigned count = end - at;
+    const byte *pa = src + at + lane;
+    const byte *pb = src + prev + lane;
+    unsigned len = 0u;
+    while (len + 32u <= count) {
+        const bool eq = pa[0] == pb[0];
+        const unsigned mask = __ballot_sync(0xffffffffu, eq);
+        if (mask != 0xffffffffu)
+            return len + unsigned(__ffs(~mask) - 1u);
+        pa += 32;
+        pb += 32;
+        len += 32u;
+    }
+    if (len < count) {
+        const unsigned rem = count - len;
+        const bool eq = lane < rem && pa[0] == pb[0];
+        const unsigned mask = __ballot_sync(0xffffffffu, eq);
+        const unsigned valid = (1u << rem) - 1u;
+        if ((mask & valid) == valid) return count;
+        return len + unsigned(__ffs((~mask) & valid) - 1u);
+    }
     return len;
 }
 
@@ -308,23 +322,34 @@ __device__ __forceinline__ void extend_slot_capped_cover(const byte *input, unsi
     if (!__any_sync(0xffffffffu, need_ext)) return;
     bool from_carry = false;
     if (need_ext && lane == 31u) {
-        #pragma unroll
-        for (unsigned c = 0u; c < 3u; ++c) {
-            if (carry_dist[c] == d && carry_len[c] >= l - 1u) {
-                l = carry_len[c] + 1u;
-                from_carry = true;
-                break;
-            }
+        if (carry_dist[0] == d && carry_len[0] >= l - 1u) {
+            l = carry_len[0] + 1u;
+            from_carry = true;
         }
     }
     const bool still_need = need_ext && !from_carry;
     const unsigned next_d = __shfl_down_sync(0xffffffffu, d, 1);
     const unsigned next_l = __shfl_down_sync(0xffffffffu, l, 1);
     const bool can_inherit = still_need && (lane < 31u) && (next_d == d) && (next_l >= l - 1u);
-    if (still_need && !can_inherit) {
-        const unsigned pos = start + at;
-        const unsigned cont = pos + l;
-        l += match_ext_cover(input, cont, cont - d, min(start + seg_stop, pos + 512u));
+    const bool need_match = still_need && !can_inherit;
+    const unsigned need_mask = __ballot_sync(0xffffffffu, need_match);
+    if (need_mask) {
+        const unsigned cont_lane = start + at + l;
+        const unsigned prev_lane = cont_lane - d;
+        if (__popc(need_mask) <= 4) {
+            const unsigned end = start + seg_stop;
+            unsigned rem_mask = need_mask;
+            while (rem_mask) {
+                const int ldr = int(__ffs(rem_mask) - 1u);
+                rem_mask &= rem_mask - 1u;
+                const unsigned cont = __shfl_sync(0xffffffffu, cont_lane, ldr);
+                const unsigned prev = __shfl_sync(0xffffffffu, prev_lane, ldr);
+                const unsigned ext = match_warp_ext_cover(input, cont, prev, end, lane);
+                if (int(lane) == ldr) l += ext;
+            }
+        } else if (need_match) {
+            l += match_ext_cover(input, cont_lane, prev_lane, start + seg_stop);
+        }
     }
     const unsigned inherit_mask = __ballot_sync(0xffffffffu, can_inherit);
     if (inherit_mask) {
@@ -356,12 +381,19 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
     if (raw < 4u || wf.tile_greedy[tile]) return;
     // Literal prices are in [0, 224], so uint16_t is exact and keeps full
     // smem_price[4][step] (required by finalize_segment_trace for w == 0) +
-    // smem_masks[4][16] + smem_carry within 9,056 B (10 blocks/SM on SM 8.9).
+    // smem_masks[4][16] + smem_carry within 9,184 B (10 blocks/SM on SM 8.9).
     __shared__ uint16_t literal[256];
+    __shared__ unsigned overhead[Dense ? 32 : 1];
+    if constexpr (Dense) {
+        if (threadIdx.x < 32u) {
+            const unsigned learned = wf.literal_prices[tile * 256u + threadIdx.x] >> 16;
+            overhead[threadIdx.x] = learned ? learned : 5u;
+        }
+    }
     __shared__ unsigned smem_price[4][step];
     __shared__ unsigned smem_masks[4][16];
-    __shared__ unsigned smem_carry_len[4][3];
-    __shared__ unsigned smem_carry_dist[4][3];
+    __shared__ unsigned smem_carry_len[4];
+    __shared__ unsigned smem_carry_dist[4];
     for (unsigned i = threadIdx.x; i < 256u; i += 128u)
         literal[i] = uint16_t(wf.literal_prices[tile * 256u + i]);
     __syncthreads();
@@ -376,13 +408,13 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
     const byte *const src = input + start;
     unsigned *const decision = choices + start;
     unsigned *const seg_price = smem_price[warp_id];
-    unsigned *const carry_len = smem_carry_len[warp_id];
-    unsigned *const carry_dist = smem_carry_dist[warp_id];
+    unsigned *const carry_len = &smem_carry_len[warp_id];
+    unsigned *const carry_dist = &smem_carry_dist[warp_id];
     const unsigned seg_len = seg_stop - seg_begin;
     const unsigned num_windows = (seg_len + 31u) >> 5;
-    if (lane < 3u) {
-        carry_len[lane] = 0u;
-        carry_dist[lane] = 0u;
+    if (lane == 0u) {
+        carry_len[0] = 0u;
+        carry_dist[0] = 0u;
     }
     __syncwarp();
     bool seg_has_decision = false;
@@ -414,7 +446,9 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
             offset = have ? offsets[idx] : 0u;
             rel = int(pos / 3u - g_base / 3u);
         }
-        const bool can_match = active && (at + 4u <= seg_stop);
+        constexpr unsigned min_ml = Dense ? 3u : 4u;
+        const bool can_match = active && (at + min_ml <= seg_stop);
+        const bool can_match4 = active && (at + 4u <= seg_stop);
         const unsigned raw_byte = active ? unsigned(src[at]) : 0u;
         const unsigned near16 = can_match ? unsigned(local_near[pos]) : 0u;
         const unsigned right_price =
@@ -429,13 +463,16 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
             if (lane + delta < 32u) S += other;
         }
 
-        unsigned c0 = 0u, c1 = 0u, c2 = 0u;
-        int best_rank = -1000, alt_rank = -1000, third_rank = -1000;
+        unsigned c0 = 0u;
+        int best_rank = -1000;
         if (near16) {
             const unsigned nd = near16 & 0x3fffu;
-            const unsigned nl = 4u + (near16 >> 14);
-            c0 = (nl << 24) | ((nl == 7u) ? 0x800000u : 0u) | nd;
-            best_rank = cand_rank_cover_ord(c0);
+            const unsigned nl = min_ml + (near16 >> 14);
+            const unsigned cap_len = Dense ? 6u : 7u;
+            if (at + nl <= seg_stop) {
+                c0 = (nl << 24) | ((nl == cap_len) ? 0x800000u : 0u) | nd;
+                best_rank = cand_rank_cover_ord(c0);
+            }
         }
 
         const unsigned anch_flags = cover_warp_or(
@@ -451,9 +488,9 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
                     const unsigned ajx = __shfl_sync(0xffffffffu, anch.x, src_lane);
                     const unsigned ajy = any_y ? __shfl_sync(0xffffffffu, anch.y, src_lane) : 0u;
                     const unsigned kj = ((ajx >> 27) & 1u) + 2u * j - rem;
-                    if (can_match) {
-                        consider_triple_cover(ajx, kj, c0, best_rank, c1, alt_rank, c2, third_rank);
-                        if (any_y) consider_triple_cover(ajy, kj, c0, best_rank, c1, alt_rank, c2, third_rank);
+                    if (can_match4) {
+                        consider_single_cover(ajx, kj, c0, best_rank);
+                        if (any_y) consider_single_cover(ajy, kj, c0, best_rank);
                     }
                 }
             } else {
@@ -472,12 +509,12 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
                 const unsigned k1 = __shfl_sync(0xffffffffu, offset, rel + 1) + 3u - (pos % 3u);
                 const unsigned k2 = __shfl_sync(0xffffffffu, offset, rel + 2) + 6u - (pos % 3u);
                 if (can_match) {
-                    consider_triple_cover(a0x, k0, c0, best_rank, c1, alt_rank, c2, third_rank);
-                    if (any_y) consider_triple_cover(a0y, k0, c0, best_rank, c1, alt_rank, c2, third_rank);
-                    consider_triple_cover(a1x, k1, c0, best_rank, c1, alt_rank, c2, third_rank);
-                    if (any_y) consider_triple_cover(a1y, k1, c0, best_rank, c1, alt_rank, c2, third_rank);
-                    consider_triple_cover(a2x, k2, c0, best_rank, c1, alt_rank, c2, third_rank);
-                    if (any_y) consider_triple_cover(a2y, k2, c0, best_rank, c1, alt_rank, c2, third_rank);
+                    consider_single_cover(a0x, k0, c0, best_rank);
+                    if (any_y) consider_single_cover(a0y, k0, c0, best_rank);
+                    consider_single_cover(a1x, k1, c0, best_rank);
+                    if (any_y) consider_single_cover(a1y, k1, c0, best_rank);
+                    consider_single_cover(a2x, k2, c0, best_rank);
+                    if (any_y) consider_single_cover(a2y, k2, c0, best_rank);
                 }
             }
         }
@@ -505,7 +542,7 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
                 const unsigned inv_above = (~valid_eq) >> lane;
                 const unsigned rlen = active ? (inv_above ? unsigned(__ffs(inv_above) - 1) : (w_cnt - lane)) : 0u;
                 const bool hits_edge = active && rlen > 0u && (lane + rlen == w_cnt) && (w_base + w_cnt < seg_stop);
-                if (can_match && (rlen >= 4u || hits_edge)) {
+                if (can_match && (rlen >= 3u || hits_edge)) {
                     const unsigned log_r = 31u - unsigned(__clz(r));
                     const unsigned base_bits = (r <= 16u) ? 8u : (7u + log_r);
                     unsigned rbits;
@@ -528,152 +565,134 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
             }
         }
 
-        const unsigned any_mask = __ballot_sync(0xffffffffu, c0 != 0u || l_rep >= 4u || rep_hits_edge);
+        const unsigned any_mask = __ballot_sync(0xffffffffu, c0 != 0u || l_rep >= min_ml || rep_hits_edge);
         if (!any_mask) {
             if (active) seg_price[at - seg_begin] = S + right_price;
             if (!lane) {
                 wf.choice_masks[(start + w_base) / 32u] = 0u;
                 smem_masks[warp_id][w] = 0u;
             }
-            if (lane < 3u) {
-                carry_len[lane] = 0u;
-                carry_dist[lane] = 0u;
+            if (lane == 0u) {
+                carry_len[0] = 0u;
+                carry_dist[0] = 0u;
             }
             __syncwarp();
             continue;
         }
 
-        // Price up to three economically distinct candidates in High, or one in Balanced.
-        constexpr unsigned num_cands = Dense ? 3u : 1u;
-        const unsigned packed[3] = {c0, Dense ? c1 : 0u, Dense ? c2 : 0u};
-        unsigned l_k[3] = {0u, 0u, 0u}, d_k[3] = {0u, 0u, 0u};
-        #pragma unroll
-        for (unsigned k = 0u; k < num_cands; ++k) {
-            const unsigned p = packed[k];
-            d_k[k] = p & (group_size - 1u);
-            const unsigned raw_l = p >> 24;
-            l_k[k] = active ? min(raw_l, seg_stop - at) : 0u;
-            const bool capped = (p & 0x800000u) != 0u;
-            extend_slot_capped_cover(input, start, seg_stop, at, lane, active, capped,
-                                     carry_len, carry_dist, l_k[k], d_k[k]);
-        }
+        // Price the winning candidate plus the repeat-offset candidate in High.
+        unsigned d0 = c0 & (group_size - 1u);
+        const unsigned raw_l = c0 >> 24;
+        unsigned l0 = active ? min(raw_l, seg_stop - at) : 0u;
+        const bool capped = (c0 & 0x800000u) != 0u;
+        extend_slot_capped_cover(input, start, seg_stop, at, lane, active, capped,
+                                 carry_len, carry_dist, l0, d0);
         if constexpr (Dense) {
             if (__any_sync(0xffffffffu, rep_hits_edge)) {
                 extend_slot_capped_cover(input, start, seg_stop, at, lane, active, rep_hits_edge,
                                          carry_len, carry_dist, l_rep, d_rep);
             }
-            if (l_rep >= 4u && d_rep != d_k[0] && d_rep != d_k[1] && d_rep != d_k[2]) {
-                if (l_k[0] < 4u) {
-                    l_k[0] = l_rep; d_k[0] = d_rep;
-                } else if (l_k[1] < 4u) {
-                    l_k[1] = l_rep; d_k[1] = d_rep;
-                } else if (l_k[2] < 4u) {
-                    l_k[2] = l_rep; d_k[2] = d_rep;
+            if (l_rep >= min_ml && d_rep != d0) {
+                if (l0 < min_ml) {
+                    l0 = l_rep; d0 = d_rep;
                 } else {
-                    const unsigned log2_c2 = 31u - unsigned(__clz(d_k[2]));
+                    const unsigned log2_c0 = 31u - unsigned(__clz(d0));
                     const int s_rep = int(l_rep) * 8 - int(rep_tok_bits);
-                    const int s_c2 = int(l_k[2]) * 8 - int(d_k[2] <= 16u ? 8u : (7u + log2_c2));
-                    if (s_rep >= s_c2) {
-                        l_k[2] = l_rep; d_k[2] = d_rep;
+                    const int s_c0 = int(l0) * 8 - int(d0 <= 16u ? 8u : (7u + log2_c0));
+                    if (s_rep >= s_c0) {
+                        l0 = l_rep; d0 = d_rep;
                     }
                 }
             }
         }
         __syncwarp();
         if (lane == 0u) {
-            #pragma unroll
-            for (unsigned k = 0u; k < 3u; ++k) {
-                carry_len[k] = l_k[k];
-                carry_dist[k] = d_k[k];
-            }
+            carry_len[0] = l0;
+            carry_dist[0] = d0;
         }
 
         // Exact Reduced-Cost Sparse Min-Plus Warp DP in Q8 = (P + Q_BIAS - S) << 3 space.
-        // The winning slot and full/quick_limit kind are recovered once after convergence
-        // from best_key & 7u, turning every relaxation step into a single min().
         constexpr unsigned Q_BIAS = 16384u;
         const unsigned right_q8 = (right_price + Q_BIAS) << 3;
         unsigned best_key = 0xffffffffu;
-        int w_k[3] = {0, 0, 0};
+        int w0 = 0;
         unsigned ql_tok_key = 0xffffffffu;
         bool has_intra_ql = false;
 
-        #pragma unroll
-        for (unsigned k = 0u; k < num_cands; ++k) {
-            if (l_k[k] < 4u) continue;
-            const unsigned log_d = 31u - unsigned(__clz(d_k[k]));
-            unsigned dist_tok = (d_k[k] <= 16u)
-                ? (7u * price_unit + 6u * log_d)
-                : (price_unit * (7u + log_d) + 8u);
+        if (l0 >= min_ml) {
+            const unsigned log_d = 31u - unsigned(__clz(d0));
+            unsigned dist_tok;
             if constexpr (Dense) {
-                if (d_k[k] == seg_rep0 && seg_rep0 != 0u) {
-                    const unsigned base_b = (d_k[k] <= 16u) ? 8u : (7u + log_d);
+                dist_tok = price_unit * (overhead[log_d] + log_d);
+            } else {
+                dist_tok = (d0 <= 16u)
+                    ? (7u * price_unit + 6u * log_d)
+                    : (price_unit * (7u + log_d) + 8u);
+            }
+            if constexpr (Dense) {
+                if (d0 == seg_rep0 && seg_rep0 != 0u) {
+                    const unsigned base_b = (d0 <= 16u) ? 8u : (7u + log_d);
                     const unsigned r0b = (seg_rep_hits >= 2u) ? 6u
                                        : (seg_rep_hits == 1u) ? 7u
                                                               : max(12u, base_b - 5u);
                     dist_tok = min(dist_tok, r0b * price_unit);
-                } else if (seg_rep_hits >= 1u && d_k[k] == seg_rep1 && seg_rep1 != 0u) {
+                } else if (seg_rep_hits >= 1u && d0 == seg_rep1 && seg_rep1 != 0u) {
                     const unsigned r1b = (seg_rep_hits >= 2u) ? 8u : 9u;
                     dist_tok = min(dist_tok, r1b * price_unit);
-                } else if (seg_rep_hits >= 1u && d_k[k] == seg_rep2 && seg_rep2 != 0u) {
+                } else if (seg_rep_hits >= 1u && d0 == seg_rep2 && seg_rep2 != 0u) {
                     const unsigned r2b = (seg_rep_hits >= 2u) ? 10u : 11u;
                     dist_tok = min(dist_tok, r2b * price_unit);
                 }
             }
-            const unsigned tok = dist_tok + 12u * (31u - unsigned(__clz(l_k[k] - 3u)));
-            if (lane + l_k[k] >= w_cnt) {
+            const unsigned tok = dist_tok + (Dense ? 13u : 12u) * (31u - unsigned(__clz(l0 - (min_ml - 1u))));
+            if (lane + l0 >= w_cnt) {
                 const unsigned next_p =
-                    (at + l_k[k] == seg_stop) ? 0u : (seg_price[(at - seg_begin) + l_k[k]] & 0xfffffu);
-                const unsigned key = ((tok + next_p + Q_BIAS - S) << 3) | (2u * k + 1u);
+                    (at + l0 == seg_stop) ? 0u : (seg_price[(at - seg_begin) + l0] & 0xfffffu);
+                const unsigned key = ((tok + next_p + Q_BIAS - S) << 3) | 1u;
                 best_key = min(best_key, key);
             } else {
-                w_k[k] = int(tok);
+                w0 = int(tok);
             }
-            if (l_k[k] > quick_limit) {
+            if (l0 > quick_limit) {
                 const unsigned tok_ql = dist_tok + 36u;
                 if (lane + quick_limit >= w_cnt) {
                     const unsigned next_p = (at + quick_limit == seg_stop)
                                                 ? 0u
                                                 : (seg_price[(at - seg_begin) + quick_limit] & 0xfffffu);
-                    const unsigned key = ((tok_ql + next_p + Q_BIAS - S) << 3) | (2u * k + 2u);
+                    const unsigned key = ((tok_ql + next_p + Q_BIAS - S) << 3) | 2u;
                     best_key = min(best_key, key);
                 } else {
-                    ql_tok_key = min(ql_tok_key, (tok_ql << 3) | (2u * k + 2u));
+                    ql_tok_key = (tok_ql << 3) | 2u;
                     has_intra_ql = true;
                 }
             }
         }
 
-        const unsigned intra_slots = cover_warp_or(
-            (w_k[0] > 0 ? 1u : 0u) | (w_k[1] > 0 ? 2u : 0u) |
-            (w_k[2] > 0 ? 4u : 0u) | (has_intra_ql ? 8u : 0u));
+        const bool any_w0 = __any_sync(0xffffffffu, w0 > 0);
+        const bool any_ql = __any_sync(0xffffffffu, has_intra_ql);
 
         unsigned min_tgt = 32u;
         int ql_w_tb = 0;
-        if (intra_slots) {
-            #pragma unroll
-            for (unsigned k = 0u; k < 3u; ++k) {
-                if (intra_slots & (1u << k)) {
-                    const bool cand_intra = w_k[k] > 0;
-                    const int tgt = cand_intra ? int(lane + l_k[k]) : int(lane);
-                    const unsigned S_tgt = __shfl_sync(0xffffffffu, S, tgt);
-                    if (cand_intra) {
-                        const int rw = w_k[k] - int(S - S_tgt);
-                        if (rw < 0) {
-                            w_k[k] = rw * 8 + int(2u * k + 1u);
-                            min_tgt = min(min_tgt, lane + l_k[k]);
-                        } else {
-                            w_k[k] = 0;
-                        }
+        if (any_w0 || any_ql) {
+            if (any_w0) {
+                const int tgt = (w0 > 0) ? int(lane + l0) : int(lane);
+                const unsigned S_tgt = __shfl_sync(0xffffffffu, S, tgt);
+                if (w0 > 0) {
+                    const int rw = w0 - int(S - S_tgt);
+                    if (rw < 0) {
+                        w0 = rw * 8 + 1;
+                        min_tgt = min(min_tgt, lane + l0);
+                    } else {
+                        w0 = 0;
                     }
                 }
             }
-            if (intra_slots & 8u) {
+            if (any_ql) {
                 const unsigned S_ql = __shfl_down_sync(0xffffffffu, S, quick_limit);
                 if (has_intra_ql) {
                     const int rw = int(ql_tok_key >> 3) - int(S - S_ql);
                     if (rw < 0) {
-                        ql_w_tb = rw * 8 + int(ql_tok_key & 7u);
+                        ql_w_tb = rw * 8 + 2;
                         min_tgt = min(min_tgt, lane + quick_limit);
                     }
                 }
@@ -687,26 +706,17 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
         Q8 = min(Q8, __shfl_down_sync(0xffffffffu, Q8, 8));
         Q8 = min(Q8, __shfl_down_sync(0xffffffffu, Q8, 16));
 
-        const unsigned live_slots = intra_slots ? cover_warp_or(
-            (w_k[0] < 0 ? 1u : 0u) | (w_k[1] < 0 ? 2u : 0u) |
-            (w_k[2] < 0 ? 4u : 0u) | (ql_w_tb < 0 ? 8u : 0u)) : 0u;
+        const bool live_w0 = __any_sync(0xffffffffu, w0 < 0);
+        const bool live_ql = __any_sync(0xffffffffu, ql_w_tb < 0);
 
-        if (live_slots) {
+        if (live_w0 || live_ql) {
             unsigned hi = w_cnt - 1u;
             for (;;) {
-                if (live_slots & 1u) {
-                    const unsigned q8_tgt = __shfl_sync(0xffffffffu, Q8, (w_k[0] < 0) ? int(lane + l_k[0]) : int(lane));
-                    if (w_k[0] < 0) best_key = min(best_key, unsigned(int(q8_tgt) + w_k[0]));
+                if (live_w0) {
+                    const unsigned q8_tgt = __shfl_sync(0xffffffffu, Q8, (w0 < 0) ? int(lane + l0) : int(lane));
+                    if (w0 < 0) best_key = min(best_key, unsigned(int(q8_tgt) + w0));
                 }
-                if (live_slots & 2u) {
-                    const unsigned q8_tgt = __shfl_sync(0xffffffffu, Q8, (w_k[1] < 0) ? int(lane + l_k[1]) : int(lane));
-                    if (w_k[1] < 0) best_key = min(best_key, unsigned(int(q8_tgt) + w_k[1]));
-                }
-                if (live_slots & 4u) {
-                    const unsigned q8_tgt = __shfl_sync(0xffffffffu, Q8, (w_k[2] < 0) ? int(lane + l_k[2]) : int(lane));
-                    if (w_k[2] < 0) best_key = min(best_key, unsigned(int(q8_tgt) + w_k[2]));
-                }
-                if ((live_slots & 8u) && hi >= quick_limit) {
+                if (live_ql && hi >= quick_limit) {
                     const unsigned q8_tgt = __shfl_down_sync(0xffffffffu, Q8, quick_limit);
                     if (ql_w_tb < 0) best_key = min(best_key, unsigned(int(q8_tgt) + ql_w_tb));
                 }
@@ -727,7 +737,7 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
                 Q8 = Q8_new;
                 if (!changed) break;
                 hi = 31u - unsigned(__clz(changed));
-                if (hi < 4u || !__any_sync(0xffffffffu, min_tgt <= hi)) break;
+                if (hi < min_ml || !__any_sync(0xffffffffu, min_tgt <= hi)) break;
             }
         }
 
@@ -736,10 +746,8 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
         unsigned blen = 0u, bdist = 0u, dec = 0u;
         if (best_key < Q8_next) {
             const unsigned sel = best_key & 7u;
-            const unsigned slot = (sel - 1u) >> 1;
-            blen = (sel & 1u) ? ((slot == 0u) ? l_k[0] : (slot == 1u) ? l_k[1] : l_k[2])
-                              : quick_limit;
-            bdist = (slot == 0u) ? d_k[0] : (slot == 1u) ? d_k[1] : d_k[2];
+            blen = (sel & 1u) ? l0 : quick_limit;
+            bdist = d0;
             dec = ((blen - 1u) << distance_bits) | bdist;
         }
         const unsigned my_price = (Q8 >> 3) + S - Q_BIAS;
@@ -802,5 +810,6 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
         __syncwarp();
     }
     finalize_segment_trace(input, start, raw, tile, seg, seg_begin, seg_stop, lane,
-                           seg_has_decision, decision, seg_price, smem_masks[warp_id], wf);
+                           seg_has_decision, decision, seg_price, smem_masks[warp_id], wf,
+                           Dense ? 3u : 4u);
 }

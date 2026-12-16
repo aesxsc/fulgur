@@ -9,7 +9,7 @@ fulgur \- lossless compression for files, directories and streams
 .br
 .B fulgur
 .RI [ options ]
-.B \-
+.RB [ \- ]
 .br
 .B fulgur bench
 .RI [ options ]
@@ -33,6 +33,10 @@ Archives from either encoder restore on the CPU.
 The
 .B \-
 input reads standard input and may appear once.
+With no input path, Fulgur reads from a pipe or a redirected file.
+Compression and decompression then write to standard output unless
+.B \-o
+selects a destination.
 Use
 .B \-\-
 before filenames that begin with a dash.
@@ -184,9 +188,11 @@ when the input paths and output are named.
 Use
 .B cuda
 to require GPU compression.
-With GPU decoding enabled, automatic restoration tries CUDA for regular inputs of at least
-128 MiB. Explicit CUDA selection requires a working GPU decoder.
-Individual records can still use the CPU.
+With GPU decoding enabled, automatic restoration tries CUDA for regular compressed inputs of at least
+1,280 MiB. After a CUDA device or allocation failure, it can restart a regular-file
+restore to a named output on the CPU. Explicit CUDA selection requires a working GPU decoder.
+Individual records can still use the CPU. Set FULGUR_AUTO_LIMIT_MIB to
+override the regular-file software cutoff in MiB.
 .TP
 .BI \-\-device " index"
 Select a CUDA device for compression or restoration.

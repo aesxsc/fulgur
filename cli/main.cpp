@@ -1,4 +1,5 @@
 #include "benchmark.h"
+#include "../src/parallelism.h"
 #include "fulgur.h"
 #ifdef FG_CUDA_DEVICE_API
 #include "fulgur_cuda.h"
@@ -26,7 +27,6 @@
 #include <set>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -227,6 +227,18 @@ bool interactive_stderr() {
 #endif
 }
 
+bool redirected_stdin() {
+#ifdef _WIN32
+    const int fd = _fileno(stdin);
+    if (fd < 0) return false;
+    const DWORD type = GetFileType(reinterpret_cast<HANDLE>(_get_osfhandle(fd)));
+    return type == FILE_TYPE_PIPE || type == FILE_TYPE_DISK;
+#else
+    struct stat info{};
+    return fstat(STDIN_FILENO, &info) == 0 && (S_ISFIFO(info.st_mode) || S_ISREG(info.st_mode));
+#endif
+}
+
 fg_status read_input(FileIO &io, void *dst, size_t capacity, size_t *count) {
 #ifdef _WIN32
     const bool pipe = stdin_pipe && io.input == stdin;
@@ -317,24 +329,58 @@ fs::path argument_path(const std::string &name) {
 #endif
 }
 
+#ifdef FG_CUDA
+std::optional<uintmax_t> regular_input_size(const std::string &name) {
+    if (name != "-") {
+        std::error_code error;
+        const auto path = argument_path(name);
+        if (!fs::is_regular_file(path, error)) return std::nullopt;
+        const auto size = fs::file_size(path, error);
+        if (error) return std::nullopt;
+        return size;
+    }
+
+    fg_cli::SourceFileInfo info;
+#ifdef _WIN32
+    const auto handle = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(stdin)));
+    if (GetFileType(handle) != FILE_TYPE_DISK || info.query(handle) || !info.regular())
+        return std::nullopt;
+    const auto offset = _ftelli64(stdin);
+#else
+    if (info.query(STDIN_FILENO) || !info.regular()) return std::nullopt;
+    const auto offset = ftello(stdin);
+#endif
+    if (offset < 0) return std::nullopt;
+    const auto position = static_cast<uintmax_t>(offset);
+    return info.size() - std::min<uintmax_t>(info.size(), position);
+}
+#endif
+
 fg_backend compression_backend(const Options &opt) {
 #ifdef FG_CUDA
     if (opt.backend == FG_BACKEND_AUTO && !opt.archive && opt.preset != FG_MAX_RATIO) {
-        // Regular-file jobs pay for a fresh CUDA context. On hosts with
-        // enough CPU workers to fill a batch, Fast and Balanced stay
-        // competitive much longer. High amortizes startup sooner.
-        const bool wide = std::thread::hardware_concurrency() >= 16;
-        uintmax_t remaining = wide ? 1024u << 20 : 32u << 20;
+        // Regular-file jobs pay for a fresh CUDA context. On hosts with at
+        // least 16 available threads, software wins cold CLI jobs up to
+        // 768 MiB across presets; CUDA amortizes startup above that.
+        const bool wide = fg::available_threads() >= 16;
+        uintmax_t remaining = wide ? 768u << 20 : 32u << 20;
         if (opt.preset == FG_FAST && !wide) remaining = 64u << 20;
-        if (opt.preset == FG_HIGH) remaining = wide ? 96u << 20 : 4u << 20;
+        if (opt.preset == FG_HIGH && !wide) remaining = 4u << 20;
+        if (const char *override = std::getenv("FULGUR_AUTO_LIMIT_MIB");
+            override && *override) {
+            uintmax_t mib = 0;
+            bool valid = true;
+            for (const char *p = override; *p; ++p) {
+                if (*p < '0' || *p > '9') { valid = false; break; }
+                mib = mib * 10u + uintmax_t(*p - '0');
+                if (mib > (1u << 20)) { valid = false; break; }
+            }
+            if (valid) remaining = mib << 20;
+        }
         for (const auto &input : opt.inputs) {
-            if (input == "-") return FG_BACKEND_AUTO;
-            std::error_code error;
-            const auto path = argument_path(input);
-            if (!fs::is_regular_file(path, error)) return FG_BACKEND_AUTO;
-            const auto size = fs::file_size(path, error);
-            if (error || size > remaining) return FG_BACKEND_AUTO;
-            remaining -= size;
+            const auto size = regular_input_size(input);
+            if (!size || *size > remaining) return FG_BACKEND_AUTO;
+            remaining -= *size;
         }
         return FG_BACKEND_CPU;
     }
@@ -584,7 +630,7 @@ const char help[] =
 #endif
     "\n"
     "Usage: fulgur [options] [--] FILE...\n"
-    "       fulgur [options] -\n"
+    "       fulgur [options] [-]          Read redirected stdin\n"
     "       fulgur bench [options]        Run verified benchmarks (-b, --benchmark)\n"
     "       fulgur bench --help           Benchmark options. Use -- bench for a file.\n"
     "\n"
@@ -609,7 +655,7 @@ const char help[] =
     "  fulgur --list -v logs.tar.fg              List archive members in detail\n"
     "  fulgur --extract -o restored logs.tar.fg  Extract into restored/\n"
 #endif
-    "  fulgur -d -c - < report.bin.fg            Restore stdin to stdout\n"
+    "  fulgur -d < report.bin.fg > report.copy   Restore stdin to stdout\n"
     "\n"
     "Restore, verify, and inspect\n"
     "  -d, --decompress         Restore compressed input\n"
@@ -661,6 +707,9 @@ int usage_error(const char *msg, const char *argument = nullptr) {
 
 #ifdef FG_CUDA_DEVICE_API
 using CudaDecoder = std::unique_ptr<fg_cuda_decoder, decltype(&fg_cuda_decoder_destroy)>;
+#ifndef FG_CLI_AUTO_DECODE_MIN_BYTES
+#define FG_CLI_AUTO_DECODE_MIN_BYTES (1280ULL << 20)
+#endif
 #endif
 
 struct DecodeContext {
@@ -681,7 +730,11 @@ struct DecodeContext {
         use_cuda = false;
 #ifdef FG_CUDA_DEVICE_API
         const bool want_cuda = (opt.backend == FG_BACKEND_CUDA || opt.device >= 0);
-        const bool auto_cuda = (opt.backend == FG_BACKEND_AUTO && regular_size >= (128ULL << 20));
+        // Cold restores pay CUDA startup and host transfers. The portable
+        // path was faster through 1.1 GiB of checked input on the development
+        // system, including streams with sustained coded ranges.
+        const bool auto_cuda = (opt.backend == FG_BACKEND_AUTO &&
+                                regular_size >= FG_CLI_AUTO_DECODE_MIN_BYTES);
         if (want_cuda || auto_cuda) {
             if (!cuda_decoder) {
                 if (opt.device >= 0) {
@@ -1468,27 +1521,49 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
     }
 #ifdef FG_CUDA
     const bool cuda_failed = status == FG_GPU_ERROR || status == FG_NO_MEMORY;
+    const auto announce_retry = [&] {
+        clear_progress(io);
+        if (!opt.quiet && !opt.json)
+            std::fprintf(stderr, "fulgur: %s: CUDA failed (%s). Retrying on CPU.\n",
+                         name.c_str(), fg_status_string(status));
+    };
+    const auto restart_io = [&](bool seek_input) {
+        if (seek_input && std::fseek(io.input, 0, SEEK_SET)) {
+            io.read_error = stdio_error();
+            return FG_IO_ERROR;
+        }
+        if (!rewind_staged_output(io.output)) {
+            io.write_error = stdio_error();
+            return FG_IO_ERROR;
+        }
+        io.prefix_offset = io.prefix_size = 0;
+        io.input_bytes = io.output_bytes = 0;
+        io.read_error.clear();
+        io.write_error.clear();
+        io.next_progress = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+        return FG_OK;
+    };
+#ifdef FG_CUDA_DEVICE_API
+    if (cuda_failed && !interrupted && opt.decode && decoder.use_cuda &&
+        regular_decode_size && !to_stdout && opt.backend == FG_BACKEND_AUTO) {
+        announce_retry();
+        cuda_decoder.reset();
+        decoder.use_cuda = false;
+        status = restart_io(true);
+        if (status == FG_OK && !interrupted)
+            status = decoder.run(read_file, write_file, &io);
+    }
+#endif
     if (cuda_failed && !interrupted && !opt.decode && (regular_input || archive_codec_failed) && !to_stdout &&
         opt.backend == FG_BACKEND_AUTO && fg_encoder_backend(encoder.get()) == FG_BACKEND_CUDA) {
-        clear_progress(io);
-        if (!opt.quiet && !opt.json) std::fprintf(stderr, "fulgur: %s: CUDA failed (%s). Retrying on CPU.\n",
-                                                  name.c_str(), fg_status_string(status));
-        if (regular_input && std::fseek(io.input, 0, SEEK_SET)) {
-            io.read_error = stdio_error();
-            status = FG_IO_ERROR;
-        } else if (!rewind_staged_output(io.output)) {
-            io.write_error = stdio_error();
-            status = FG_IO_ERROR;
-        } else if (!interrupted) {
+        announce_retry();
+        status = restart_io(regular_input);
+        if (status == FG_OK && !interrupted) {
             encoder.reset();
             fg_encoder *cpu = nullptr;
             status = fg_encoder_create_with_backend(&cpu, opt.preset, FG_BACKEND_CPU, -1);
             if (status == FG_OK) {
                 encoder.reset(cpu);
-                io.input_bytes = io.output_bytes = 0;
-                io.read_error.clear();
-                io.write_error.clear();
-                io.next_progress = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
                 archive_software_limit = 0;
                 detail.clear();
                 status = compress();
@@ -1738,7 +1813,13 @@ int run(const std::vector<std::string> &args) {
         } else if (a != "-" && !a.empty() && a[0] == '-') return usage_error("unknown option", args[i].c_str());
         else opt.inputs.push_back(args[i]);
     }
-    if (opt.inputs.empty()) return usage_error("missing input");
+    if (opt.inputs.empty()) {
+        if (!redirected_stdin()) return usage_error("missing input");
+        opt.inputs.emplace_back("-");
+        if (!opt.archive && !opt.extract && !opt.recursive && !opt.remove_source &&
+            !opt.info && !opt.list && !opt.test && opt.output.empty())
+            opt.stdout_output = true;
+    }
     if (opt.info && (opt.decode || opt.archive || opt.stdout_output || !opt.output.empty() || opt.stream_checksum))
         return usage_error("--info cannot be combined with compression, decompression, or output flags");
     if (opt.decode && opt.stream_checksum) return usage_error("--stream-checksum requires compression");

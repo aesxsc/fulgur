@@ -11,9 +11,14 @@ using byte = uint8_t;
 // Optional two-slot accelerator, owned by the thread driving stream I/O.
 struct StreamAccelerator {
     virtual void set_version(unsigned) {}
+    // After successful finish, the same slot can lend its upload buffer
+    // for subsequent ranges, including CPU fallback and serial replay.
+    virtual byte *finished_input(unsigned) { return nullptr; }
     virtual fg_status submit(unsigned index, const byte *src, size_t size, byte *dst,
                              size_t raw, bool &accepted) = 0;
-    virtual fg_status finish(unsigned index, byte *dst) = 0;
+    // On successful direct publication finish may replace *view, initially
+    // pointing to dst. The writer consumes the view before slot reuse.
+    virtual fg_status finish(unsigned index, byte *dst, const byte **view = nullptr) = 0;
 };
 fg_status accelerated_stream(fg_read_fn, fg_write_fn, void *, StreamAccelerator &);
 constexpr unsigned min_tile = 8192;
@@ -127,11 +132,11 @@ fg_status gpu_create_peer(GpuEncoder **peer, const GpuEncoder &encoder, bool sha
 GpuEncoder *gpu_create_buffer_peer(GpuEncoder &encoder);
 #endif
 byte *gpu_allocate_upload_slab(const GpuEncoder &encoder, size_t bytes);
-void gpu_free_upload_slab(byte *buffer);
+void gpu_free_upload_slab(const GpuEncoder &encoder, byte *buffer);
 void gpu_destroy(GpuEncoder *encoder);
 fg_status gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
                        byte *dst, size_t capacity, unsigned *written, const byte **borrowed = nullptr,
-                       byte *shared_staging = nullptr, bool replay = false);
+                       byte *shared_staging = nullptr, bool replay = false, bool compact_raw = false);
 #ifdef FG_BWT
 // Optional FBW v53 max-ratio driver, defined in fbw.cu. Builds without it
 // reject FG_MAX_RATIO in gpu_create.

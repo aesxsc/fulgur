@@ -111,14 +111,17 @@ If you need an independent checksum to compare after storage or transfer, use
 ## Streams and scripts
 
 ```text
-fulgur -c report.bin > report.bin.fg
-fulgur --test - < report.bin.fg
-fulgur -d -c report.bin.fg > report.restored
+fulgur < report.bin > report.bin.fg
+fulgur --test < report.bin.fg
+fulgur -d < report.bin.fg > report.restored
 ```
 
-Use `-` once as an input path to read from standard input. Use `-c` or `-o -` for
-binary output on standard output. Diagnostics go to standard error. Check the
-exit status before using output from an operation. A failed stream can leave
+With no named input, Fulgur reads from a pipe or a redirected file.
+Compression and decompression then write to stdout by default. Use `-o PATH`
+to write to a file. To explicitly select stdin, use `-` once as an input
+path and give a destination with `-c` or `-o` when needed. Use `-c` or `-o -`
+to send a named input's binary result to stdout. Diagnostics go to stderr.
+Check the exit status before using output from an operation. A failed stream can leave
 partial data in a pipe or shell redirection. If a downstream reader closes
 early, Fulgur reports an output error and exits with status 1. A failed or
 interrupted archive listing can also leave partial output. For a staged file output, give
@@ -154,16 +157,23 @@ accept `auto` and `cpu` for all four presets. CUDA encoding at `max-ratio`
 requires a build with `FULGUR_BWT=ON`.
 
 In CUDA builds with `--backend auto`, regular-file jobs use software when their total size
-is at most 1 GiB in Fast or Balanced and 96 MiB in High on systems reporting
-at least 16 hardware threads. With fewer threads the limits are 64 MiB in
-Fast, 32 MiB in Balanced and 4 MiB in High. Directory
-archives and stdin streams use their own backend selection.
+is at most 768 MiB with at least 16 available hardware threads. Linux uses the
+calling thread’s CPU affinity mask. With fewer threads the limits are 64 MiB
+in Fast, 32 MiB in Balanced and 4 MiB in High. These limits also apply to
+the unread portion of a regular file redirected to stdin. Pipes have an
+unknown size and use the standard stream backend selection.
 After a GPU failure, file and directory compression can retry on the CPU
 when the input paths and output are named.
 Use `--backend cuda` to require accelerated encoding or `--backend cpu` to
 select software explicitly. With GPU decoding enabled, auto tries CUDA on restore
-for regular inputs of at least 128 MiB. Use `fulgur -d -v --backend cuda file.fg`
-to request it explicitly. The CUDA decoder can restore individual records
-on the CPU. The reported backend is `cuda` if any range ran on the GPU.
+for regular compressed inputs of at least 1,280 MiB. If CUDA fails with a device
+or allocation error, auto can restart a regular-file restore to a named output
+on the CPU. Use
+`fulgur -d -v --backend cuda file.fg` to request it explicitly. The CUDA
+decoder copies and verifies verbatim ranges on the CPU. The reported
+backend is `cuda` if any range ran on the GPU. Portable pipelined stream restore uses up
+to eight 8 MiB striped ranges concurrently; the ordinary streaming decoder
+remains single-buffered. Set `FULGUR_AUTO_LIMIT_MIB` to override the
+regular-file software cutoff in MiB for automation and tuning.
 
 See the [format guide](format.md) for stream and directory archive details.

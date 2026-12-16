@@ -19,6 +19,11 @@ struct UnifiedStreamAccel : fg::StreamAccelerator {
 
     void set_version(unsigned v) override { version = v; }
 
+    fg::byte *finished_input(unsigned index) override {
+        if (!fg::v16::is_v16_like(version)) return nullptr;
+        return dec.high.finished_stream_input(index);
+    }
+
     fg_status submit(unsigned index, const fg::byte *src, size_t size, fg::byte *dst,
                      size_t raw, bool &accepted) override {
         accepted = false;
@@ -36,12 +41,12 @@ struct UnifiedStreamAccel : fg::StreamAccelerator {
         return st;
     }
 
-    fg_status finish(unsigned index, fg::byte *dst) override {
+    fg_status finish(unsigned index, fg::byte *dst, const fg::byte **view) override {
         if (slot_used_high[index]) {
             slot_used_high[index] = false;
-            return dec.high.finish_stream_range(index, dst);
+            return dec.high.finish_stream_range(index, dst, view);
         }
-        return dec.impl.finish(index, dst);
+        return dec.impl.finish(index, dst, view);
     }
 };
 } // namespace

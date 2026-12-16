@@ -261,6 +261,21 @@ class Decoder : public StreamAccelerator {
     int device = -1;
     bool ready = false;
 
+    // Non-v7 streams and device buffers never need this workspace.
+    fg_status ensure_slots() {
+        int current;
+        if (!ready || cudaGetDevice(&current) != cudaSuccess || current != device) return FG_GPU_ERROR;
+        if (slots[0].stream) return FG_OK;
+        for (auto &slot : slots) {
+            const auto e = slot.init();
+            if (e != cudaSuccess) {
+                ready = false;
+                return gpu_status(e);
+            }
+        }
+        return FG_OK;
+    }
+
     fg_status run(const byte *p, size_t size, byte *dst, size_t total) {
         // A single batch cannot overlap transfer with the next batch.
         // Send the validated records intact, including headers and raw tiles.
@@ -327,8 +342,8 @@ public:
         unsigned count = 0;
         for (auto p = src; p < src + size; p += record + (word(p + 4) & ~entropy_flag))
             if (++count > Slot::records) return FG_OK;
-        int current;
-        if (!ready || cudaGetDevice(&current) != cudaSuccess || current != device) return FG_GPU_ERROR;
+        const auto status = ensure_slots();
+        if (status != FG_OK) return status;
         accepted = used = true;
         size_t offset = 0;
         auto result = enqueue(slots[index], src, dst, raw, offset);
@@ -336,7 +351,7 @@ public:
         return result;
     }
 
-    fg_status finish(unsigned index, byte *dst) override {
+    fg_status finish(unsigned index, byte *dst, const byte **) override {
         auto status = slots[index].finish(dst);
         if (status == FG_GPU_ERROR || status == FG_NO_MEMORY) ready = false;
         return status;
@@ -350,10 +365,6 @@ public:
     fg_status init() {
         if (device != -1) return FG_INVALID_ARGUMENT;
         if (cudaGetDevice(&device) != cudaSuccess) return FG_GPU_ERROR;
-        for (auto &slot : slots) {
-            auto e = slot.init();
-            if (e != cudaSuccess) return gpu_status(e);
-        }
         ready = true;
         return FG_OK;
     }
@@ -367,8 +378,8 @@ public:
         size_t total;
         if (!eligible(src, size, capacity, total))
             return fg_decompress(src, size, dst, capacity, written);
-        int current;
-        if (!ready || cudaGetDevice(&current) != cudaSuccess || current != device) return FG_GPU_ERROR;
+        const auto status = ensure_slots();
+        if (status != FG_OK) return status;
         used = true;
         auto result = run(src + sizeof(magic), size - sizeof(magic) - record, dst, total);
         // Drain both streams even on partial submission. Never read stale

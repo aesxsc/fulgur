@@ -17,9 +17,9 @@ nvCOMP decoded faster on the GPU. Zstandard led in batch decoding and
 
 ## Download · Linux x86-64
 
-**Upgrade readers first.** CUDA Balanced and High write v16 in beta.3 and v17
-in current source builds. To read v17, build the CPU or CUDA reader from
-[current source](docs/build.md#software-build).
+**Upgrade readers first.** CUDA Balanced and High write v16 in beta.3, and
+v17 (Balanced) / v18 (High) in current source builds. To read v17 or v18,
+build the CPU or CUDA reader from [current source](docs/build.md#software-build).
 
 | | CPU | NVIDIA GPU |
 | --- | --- | --- |

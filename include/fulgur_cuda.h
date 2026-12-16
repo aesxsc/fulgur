@@ -12,15 +12,20 @@ struct CUstream_st;
 typedef struct fg_cuda_decoder fg_cuda_decoder;
 
 /* Reusable CUDA decoder context. Create, call and destroy on the same current
-   CUDA device, one operation at a time per context. Base v7 path reserves
-   about 48 MiB device and 32 MiB pinned host memory; v16/v17/v64/device decode
-   lazily reserves up to ~504 MiB device memory (dual-stream width=4).
+   CUDA device, one operation at a time per context. Workspaces are lazy and
+   retained until destruction. Independent v7 uses about 48 MiB device and
+   32 MiB pinned host memory on the host-buffer path. Resident restores
+   start with about 65 MiB of device workspace and under 2 MiB pinned.
+   Fully populated linked super-block restores can grow to about 454 MiB.
+   Checked streams can request about 132 MiB device and 35 MiB pinned.
+   Host buffers also need input staging and can pin 138 MiB. Mixed calls
+   can retain multiple workspaces.
    Failed creation sets *decoder to NULL. Destroy accepts NULL. */
 FG_API fg_status fg_cuda_decoder_create(fg_cuda_decoder **decoder);
 FG_API void fg_cuda_decoder_destroy(fg_cuda_decoder *decoder);
 
 /* Same nonoverlapping host buffers and failure semantics as fg_decompress.
-   Accelerates eligible FULG v7, v16, v17 and v64 archives on GPU.
+   Accelerates eligible FULG v7, v16, v17, v18 and v64 archives on GPU.
    Other archives use portable CPU decoding. Optional backend reports CUDA
    when GPU work contributed, CPU for portable execution and NONE on failure.
    Recreate after FG_GPU_ERROR or FG_NO_MEMORY. */
@@ -29,10 +34,11 @@ FG_API fg_status fg_cuda_decompress_host(fg_cuda_decoder *decoder, const void *s
                                          size_t *written, fg_backend *backend);
 
 /* Same callback contract and checked-stream validation as
-   fg_decompress_stream_pipelined. Accelerates FULG v7, v16, v17 and v64 ranges on
+   fg_decompress_stream_pipelined. Accelerates FULG v7, v16, v17, v18 and v64 ranges on
    GPU with bounded memory. Keep the decoder device current during callbacks.
-   CUDA indicates at least one range used the GPU. On failure, discard all
-   output, including bytes already delivered to the writer. */
+   Verbatim ranges are copied and checked on the CPU. CUDA indicates at least
+   one range used the GPU. On failure, discard all output, including bytes
+   already delivered to the writer. */
 FG_API fg_status fg_cuda_decompress_stream(fg_cuda_decoder *decoder, fg_read_fn reader,
                                            fg_write_fn writer, void *user, fg_backend *backend);
 
@@ -42,7 +48,7 @@ typedef struct fg_cuda_decode_result {
     uint32_t reserved;  /* always 0 */
 } fg_cuda_decode_result;
 
-/* Decompress a complete FULG (v7, v16, v17 or v64) archive directly between device
+/* Decompress a complete FULG (v7, v16, v17, v18 or v64) archive directly between device
    allocations with zero host payload transfer. Input, output and result must
    be disjoint allocations on the decoder's CUDA device, which must be current.
    Output must be 4-byte aligned and result naturally aligned. Input and output
@@ -63,15 +69,18 @@ typedef struct fg_cuda_encoder fg_cuda_encoder;
 
 /* Select one to eight reusable work queues and the Fast, Balanced or High
    preset. Workspaces are allocated as needed, one per active queue. Device -1
-   selects device 0. A failed create sets *encoder to NULL. */
+   selects device 0. Creation preserves the caller's current CUDA context.
+   A failed create sets *encoder to NULL. */
 FG_API fg_status fg_cuda_encoder_create(fg_cuda_encoder **encoder, fg_preset preset,
                                        int device, unsigned queues);
 
-/* Destroy after any operation using the encoder has completed. */
+/* Destroy after any operation using the encoder has completed. Destruction
+   preserves the caller's current CUDA context. */
 FG_API void fg_cuda_encoder_destroy(fg_cuda_encoder *encoder);
 
 /* Compress into a complete FULG archive. Input, output and length must be
-   disjoint allocations on the encoder's CUDA device, which must be current.
+   disjoint allocations in the encoder device's primary CUDA context. Select
+   that device before submitting with a stream.
    Input needs 16-byte alignment, output 4-byte alignment, and the length
    natural size_t alignment. Input can be NULL when size is zero. Capacity
    must cover fg_compress_bound(size).

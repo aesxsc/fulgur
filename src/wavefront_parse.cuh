@@ -39,7 +39,8 @@ __device__ __forceinline__ recent_distances compose_recent(recent_distances a, r
 
 struct WavefrontScratch {
     static constexpr unsigned trace_words_offset = 898u;
-    static constexpr unsigned words_per_tile = trace_words_offset + 32u * 128u * 2u;
+    static constexpr unsigned seg_trace_cap = 172u; // >= 512 / 3 = 170 (safe for ML=3)
+    static constexpr unsigned words_per_tile = trace_words_offset + 32u * seg_trace_cap * 2u;
     unsigned *literal_prices;
     unsigned *tile_seg_mask;
     unsigned *tile_greedy;
@@ -70,11 +71,11 @@ __device__ __forceinline__ void finalize_segment_trace(
     const byte *input, unsigned start, unsigned raw, unsigned tile, unsigned seg,
     unsigned seg_begin, unsigned seg_stop, unsigned lane, bool seg_has_decision,
     const unsigned *decision, unsigned *seg_price, const unsigned *smem_masks,
-    const WavefrontScratch &wf) {
+    const WavefrontScratch &wf, unsigned min_ml = 4u) {
     if (!seg_has_decision) return;
     constexpr unsigned step = max_tile / 32u;
     const unsigned seg_len = seg_stop - seg_begin;
-    const unsigned trace_limit = min(seg_stop, raw - 3u);
+    const unsigned trace_limit = (raw >= min_ml) ? min(seg_stop, raw - (min_ml - 1u)) : 0u;
     const unsigned local_limit = (trace_limit > seg_begin) ? (trace_limit - seg_begin) : 0u;
 
     unsigned m_cnt = 0u;
@@ -111,7 +112,7 @@ __device__ __forceinline__ void finalize_segment_trace(
     __syncwarp();
     m_cnt = __shfl_sync(0xffffffffu, m_cnt, 0);
     const unsigned idx = tile * 32u + seg;
-    uint2 *const tr_out = wf.seg_trace + idx * 128u;
+    uint2 *const tr_out = wf.seg_trace + idx * WavefrontScratch::seg_trace_cap;
     for (unsigned i = lane; i < m_cnt; i += 32u) {
         const unsigned pl = seg_price[i];
         const unsigned d = decision[pl >> 16] & (group_size - 1u);
@@ -763,7 +764,7 @@ emit_tiles(const byte *input, unsigned size, byte *scratch, unsigned *records,
                 if (entry >= seg_stop || !seg_has_dec) {
                     exit_pos = max(entry, seg_stop);
                 } else {
-                    uint2 *const tr_out = wf.seg_trace + (tile * 32u + lane) * 128u;
+                    uint2 *const tr_out = wf.seg_trace + (tile * 32u + lane) * WavefrontScratch::seg_trace_cap;
                     unsigned at = entry;
                     while (at < trace_limit) {
                         if (!(masks[at >> 5] & (1u << (at & 31u)))) {
@@ -845,7 +846,7 @@ emit_tiles(const byte *input, unsigned size, byte *scratch, unsigned *records,
         unsigned seg_out = 0u, seg_lit = 0u, seg_side = 0u;
         if (m_cnt > 0u) {
             const uint2 *const tr_base =
-                WavefrontScratch::from(wf_base, count).seg_trace + (tile * 32u + s) * 128u;
+                WavefrontScratch::from(wf_base, count).seg_trace + (tile * 32u + s) * WavefrontScratch::seg_trace_cap;
             recent_distances chunk_recent{s_r1[s], s_r2[s], s_r3[s]};
             unsigned chunk_anchor = s_prev_anchor[s];
             for (unsigned chunk = 0u; chunk < m_cnt; chunk += 32u) {
@@ -933,7 +934,7 @@ emit_tiles(const byte *input, unsigned size, byte *scratch, unsigned *records,
 
         if (m_cnt > 0u) {
             const uint2 *const tr_base =
-                WavefrontScratch::from(wf_base, count).seg_trace + (tile * 32u + s) * 128u;
+                WavefrontScratch::from(wf_base, count).seg_trace + (tile * 32u + s) * WavefrontScratch::seg_trace_cap;
             recent_distances chunk_recent{s_r1[s], s_r2[s], s_r3[s]};
             unsigned chunk_anchor = s_prev_anchor[s];
             for (unsigned chunk = 0u; chunk < m_cnt; chunk += 32u) {

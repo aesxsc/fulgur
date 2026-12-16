@@ -68,6 +68,8 @@ def main():
                         help="use --encode for both BWT binaries and this shared CPU decoder")
     parser.add_argument("--candidate-bwt-decoder", type=Path,
                         help="use a separate CPU BWT decoder for the candidate tile configuration")
+    parser.add_argument("--fulgur-arg", action="append", default=[],
+                        help="append an encoder argument for both Fulgur CLIs")
     parser.add_argument("--candidate-preset",
                         help="use the Fulgur CLI and this preset for the candidate")
     parser.add_argument("--candidate-arg", action="append", default=[],
@@ -98,6 +100,8 @@ def main():
         parser.error("a separate BWT decoder requires --bwt-decoder and --allow-different-archives")
     if args.zstd_baseline and (args.bwt_decoder or not args.allow_different_archives):
         parser.error("Zstandard comparison requires --allow-different-archives and a Fulgur candidate")
+    if args.fulgur_arg and (args.bwt_decoder or args.zstd_baseline):
+        parser.error("--fulgur-arg requires two Fulgur CLI encoders")
     if args.memory_limit_mib < 1:
         parser.error("--memory-limit-mib must be positive")
     if args.memory_output and args.bwt_decoder:
@@ -138,6 +142,10 @@ def main():
         report["case"] = args.case
     if args.candidate_preset:
         report["candidate_flags"] = ["-q", "-l", args.candidate_preset]
+    if args.fulgur_arg:
+        if "candidate_flags" in report:
+            report["candidate_flags"] += args.fulgur_arg
+        report["flags"] += args.fulgur_arg
     if args.candidate_arg:
         report["candidate_flags"] = report.get("candidate_flags", report["flags"]) + args.candidate_arg
     if decoder:

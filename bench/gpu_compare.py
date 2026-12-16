@@ -27,10 +27,12 @@ PROFILE_FIELDS = (
 )
 
 
-def run(binary, codec, source, measure_memory=False):
+def run(binary, codec, source, measure_memory=False, sdk_decode=False):
     command = [binary, "--codec", codec]
     if measure_memory:
         command.append("--memory")
+    if sdk_decode and codec.startswith("fulgur-"):
+        command.append("--sdk-decode")
     result = subprocess.run([*command, source], text=True, capture_output=True)
     if result.returncode:
         raise RuntimeError(f"{codec} on {source.name} failed ({result.returncode})\n"
@@ -40,6 +42,8 @@ def run(binary, codec, source, measure_memory=False):
             any(row["codec"] != codec or row["file"] != source.name or
                 int(row["packed"]) <= 0 for row in rows)):
         raise RuntimeError(f"Incomplete verified trials for {codec} on {source.name}")
+    if sdk_decode and any(row.get("decode_backend") not in ("cpu", "cuda") for row in rows):
+        raise RuntimeError(f"Missing decoder backend for {codec} on {source.name}")
     return rows, result.stderr
 
 
@@ -55,6 +59,11 @@ def validate_trials(report, path):
     if any(codec.endswith("-reference") for codec in report["codecs"]) and not report.get("reference_sha256"):
         raise ValueError(f"Missing reference executable hash: {path}")
     for row in report["trials"]:
+        if report.get("fulgur_host_decoder") == "sdk":
+            backends = row.get("decode_backends", ())
+            allowed = ("cuda",) if row["codec"].startswith("nvcomp-") else ("cpu", "cuda")
+            if len(backends) != 5 or any(backend not in allowed for backend in backends):
+                raise ValueError(f"Missing or invalid decoder backends for {row['file']} in {path}")
         for metric in ("archive_bytes", "encode_ms", "decode_ms"):
             samples = row[metric]
             if len(samples) != 5 or any(not isfinite(x) or x <= 0 for x in samples):
@@ -152,8 +161,12 @@ def main():
                         help="rotate codec order across separately leased repetitions")
     parser.add_argument("--memory-sample", action="store_true",
                         help="separately sample framebuffer usage on the suite's largest input")
+    parser.add_argument("--sdk-decode", action="store_true",
+                        help="restore Fulgur archives through the CUDA host-buffer SDK")
     args = parser.parse_args()
     codecs = list(dict.fromkeys(args.codec or CODECS))
+    if args.sdk_decode and (args.memory_sample or not any(c.startswith("fulgur-") for c in codecs)):
+        parser.error("--sdk-decode requires Fulgur codecs and no separate memory sample")
     binary = args.binary.resolve(strict=True)
     binaries = {codec: (binary, codec) for codec in codecs}
     if args.reference:
@@ -187,6 +200,8 @@ def main():
                   codecs=codecs, repeats=args.repeats, trials=[], memory_samples=[])
     if args.reference:
         report["reference_sha256"] = sha256(binaries[codecs[-1]][0])
+    if args.sdk_decode:
+        report["fulgur_host_decoder"] = "sdk"
     for repeat in range(args.repeats):
         for index, item in enumerate(inputs):
             source = data / item["name"]
@@ -195,7 +210,7 @@ def main():
             if repeat % 2 and len(codecs) > 2:
                 ordered.reverse()
             for codec in ordered:
-                rows, hardware = run(*binaries[codec], source)
+                rows, hardware = run(*binaries[codec], source, sdk_decode=args.sdk_decode)
                 row, profile = rows[0], rows[-1]
                 if any(int(x["bytes"]) != item["bytes"] for x in rows):
                     raise RuntimeError(f"Input length changed: {source.name} {codec}")
@@ -218,8 +233,11 @@ def main():
                                  profile_queues=int(profile["profile_queues"]))
                 if row.get("first_archive_ms"):
                     trial["first_archive_ms"] = float(row["first_archive_ms"])
+                if row.get("decode_backend"):
+                    trial["decode_backends"] = [x["decode_backend"] for x in rows[:5]]
                 report["trials"].append(trial)
         print(f"{args.corpus} repetition {repeat + 1}/{args.repeats} verified", flush=True)
+    validate_trials(report, args.output)
     report["summary"] = summarize(inputs, report["trials"], codecs, args.repeats)
     if args.corpus == "real-general-v2-dev":
         report["balanced"] = balanced_summary(inputs, report["trials"], codecs, args.repeats)

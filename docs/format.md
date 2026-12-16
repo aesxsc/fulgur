@@ -190,8 +190,8 @@ All records retain Adler-32 checksums and the 12-byte all-zero terminator.
 ## Version 17 WPPE and 4 KiB-parallel x86 BCJ records
 
 The CPU and CUDA buffer and stream decoders accept version 17 streams.
-CUDA `balanced` and `high` write version 17 by default. Older readers return
-`FG_UNSUPPORTED`.
+CUDA `balanced` writes version 17 by default and CUDA `high` writes version 18
+with the additional extension below. Older readers return `FG_UNSUPPORTED`.
 
 Version 17 extends version 16 with two GPU-native features:
 
@@ -216,6 +216,38 @@ Version 17 extends version 16 with two GPU-native features:
   carry bit 0 (allowing raw-literal BCJ super-blocks up to `raw + 144` bytes when
   incompressible) or none do; mixed linked batches are rejected with `FG_BAD_DATA`.
   Record Adler-32 checksums always verify the original unfiltered bytes.
+
+## Version 18 match length 3 and conditional sequence entropy
+
+The CPU and CUDA buffer and stream decoders accept version 18 streams. CUDA
+`high` writes version 18 by default; Fast and Balanced keep versions 7 and 17.
+Version 18 keeps the version 16 super-block layout and version 17 flags plus
+two extension bits in reserved super-block header byte 15:
+
+- **Bit 1 (`0x02`) selects a minimum match length of 3** instead of 4. Tile
+  sequence counts and literal bounds are validated against the same minimum.
+  A 16 KiB tile holds at most 5,461 sequences and a 256 KiB super-block at
+  most 87,381.
+- **Bit 2 (`0x04`) selects conditional sequence entropy.** The group table
+  installation header grows from three to five bytes: group span, 16-bit
+  present-model mask, and 16-bit dense-bitmap mask. Twelve models are
+  available: four literal models (alpha 256), literal-count model 4 (alpha
+  40), match-length models 5–6 conditioned on whether the literal count slot
+  is nonzero (alpha 40), distance models 7–10 conditioned on
+  `min(match_length_slot, 3)` (alpha 176), and model 11 for the low four bits
+  of a distance extra-bit value (alpha 16). Tables use the version 12
+  serialization; dense symbol bitmaps are 32 bytes for literals, 5 bytes for
+  models 4–6, 22 bytes for models 7–10, and 2 bytes for model 11.
+
+When bit 2 is clear inside a version 18 stream, super-blocks use the version
+16 three control models with the version 18 minimum-match flag. When bit 2 is
+set, each sequence stores literal-count, match-length and distance slots in the
+first three bytes of its control word. If the distance slot is 43 or greater,
+the low four bits of its extra-bit value are removed from the extra-bit stream
+and stored as align4 in the fourth control byte; decoding reconstructs
+`(distance_ex << 4) | align4`. All other rANS lane, stripe, checksum and
+history rules match version 16/17. The 12-model group table occupies at most
+3,966 bytes including its five-byte header.
 
 ## Version 64 CUDA High records
 

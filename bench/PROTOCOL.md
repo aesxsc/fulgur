@@ -166,8 +166,12 @@ Use iterations 1–4 for the warm comparison. Preserve first-operation
 timings separately. Both implementations accept the full uncompressed
 host buffer and return a complete checksummed host archive. Decode starts
 with the archived host bytes and returns the complete host output. nvCOMP
-uses its native frame and GPU decoder. Fulgur uses its portable CPU decoder.
-The harness compares the returned bytes outside the codec timer. Keep
+uses its native frame and GPU decoder. Fulgur defaults to its portable CPU
+decoder. Use `--sdk-decode` with a `FULGUR_CUDA_DEVICE_API=ON` build to
+measure the production host-buffer SDK on the same boundary. That mode
+records the observed backend for each restore, since the SDK can choose
+CPU for a workload. Keep the two Fulgur modes distinct. The harness checks
+the decoded size and compares every returned byte outside the timer. Keep
 time to first archive separate from warm calls. `first_archive_ms` starts
 with the input already in host memory, before codec setup, and ends when
 the complete archive reaches host memory. It includes buffer allocation
@@ -177,7 +181,8 @@ Group summaries sum per-file median setup and first-call times and give
 the maximum process working set and tracked allocations. A null tracked
 allocation means the metric was unavailable. For queued Fulgur encodes,
 the tracked buffers and phase timings from the separate instrumented
-iteration cover the primary queue. Use a separate `--memory-sample` run
+iteration cover the primary encoder queue and exclude SDK decoder
+allocations. In portable mode use a separate `--memory-sample` run
 to estimate the total device footprint, including peer queues and codec
 workspace. Samples are taken at operation boundaries and can miss
 transient allocations. Host working set includes the full input, archive,

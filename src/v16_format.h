@@ -9,19 +9,26 @@ namespace fg::v16 {
 #define FG_HD inline
 #endif
 
-// Wire-format constants (frozen for FULG v16; v17 extends v16 with WPPE and optional 64K BCJ).
+// Wire-format constants (frozen for FULG v16; v17 adds WPPE + 4K BCJ;
+// v18 adds ML=3 and conditional sequence entropy models: 2 ML, 4 Dist, 1 Align4).
 constexpr unsigned version = 16u;
 constexpr unsigned version_v17 = 17u;
+constexpr unsigned version_v18 = 18u;
 constexpr byte magic_v16[] = {'F', 'U', 'L', 'G', version, 0, 0, 0};
 constexpr byte magic_v17[] = {'F', 'U', 'L', 'G', version_v17, 0, 0, 0};
+constexpr byte magic_v18[] = {'F', 'U', 'L', 'G', version_v18, 0, 0, 0};
 
-FG_HD bool is_v16_like(unsigned v) { return v == version || v == version_v17; }
-FG_HD bool is_v17(unsigned v) { return v == version_v17; }
+FG_HD bool is_v16_like(unsigned v) { return v == version || v == version_v17 || v == version_v18; }
+FG_HD bool is_v17_like(unsigned v) { return v == version_v17 || v == version_v18; }
+FG_HD bool is_v17(unsigned v) { return v == version_v17 || v == version_v18; }
+FG_HD bool is_v18(unsigned v) { return v == version_v18; }
 
-// FULG v17 extension flags:
-constexpr unsigned sb_flag_bcj_x86 = 1u;     // bit 0 of v16 SB header reserved byte p[15]
-constexpr unsigned bcj_chunk_bytes = 4096u;  // 4 KiB independent chunks (64 per 256 KiB SB -> 2048 threads/8 MiB)
-constexpr unsigned wppe_flag = 1u << 7;      // bit 7 of direct_rans mode byte
+// FULG v17/v18 extension flags (in SB header reserved byte p[15]):
+constexpr unsigned sb_flag_bcj_x86 = 1u << 0; // 4 KiB-parallel exact XZ x86 BCJ
+constexpr unsigned sb_flag_ml3     = 1u << 1; // v18: min_match = 3 instead of 4
+constexpr unsigned sb_flag_v18_seq = 1u << 2; // v18: 12-model conditional sequence entropy
+constexpr unsigned bcj_chunk_bytes = 4096u;   // 4 KiB independent chunks (64 per 256 KiB SB)
+constexpr unsigned wppe_flag = 1u << 7;       // bit 7 of direct_rans mode byte
 constexpr unsigned wppe_max_period = 64u;
 constexpr unsigned wppe_max_models = 4u;
 
@@ -118,23 +125,50 @@ constexpr unsigned model_ml = 5u;
 constexpr unsigned model_dist = 6u;
 constexpr unsigned num_models = 7u;
 
+// FULG v18 12-model layout:
+//   0..3 : lit[0..3]       (alpha = 256)
+//   4    : ll              (alpha = 40)
+//   5..6 : ml_ll0, ml_llp  (alpha = 40, conditioned on ll_slot != 0)
+//   7..10: dist_ml[0..3]   (alpha = 176, conditioned on min(ml_slot, 3))
+//   11   : align4          (alpha = 16, low 4 bits of dist_tail when dist_slot >= 43)
+constexpr unsigned v18_model_ml0 = 5u;
+constexpr unsigned v18_model_dist0 = 7u;
+constexpr unsigned v18_model_align = 11u;
+constexpr unsigned v18_num_models = 12u;
+constexpr unsigned v18_group_header_bytes = 5u; // span(1) + present(2) + bitmap(2)
+constexpr unsigned v18_align_slot_min = 43u;    // dist_slot >= 43 iff dist_nbits >= 4
+
 constexpr unsigned alpha_lit = 256u;
 constexpr unsigned alpha_ll = 40u;
 constexpr unsigned alpha_ml = 40u;
 constexpr unsigned alpha_dist = 176u; // 0..2 rep, 3..18 direct (1..16), 19..170 = 8 buckets/oct up to 8 MiB
+constexpr unsigned alpha_align = 16u;
 
-constexpr unsigned max_seqs_per_tile = wire_tile_bytes / 4u; // 4096
-constexpr unsigned max_seqs_per_sb = sb_bytes / 4u;          // 65536
+constexpr unsigned max_seqs_per_tile = wire_tile_bytes / 4u;       // 4096 (v16/v17)
+constexpr unsigned v18_max_seqs_per_tile = wire_tile_bytes / 3u;   // 5461 (v18 ML=3)
+constexpr unsigned max_seqs_per_sb = sb_bytes / 4u;                // 65536
+constexpr unsigned v18_max_seqs_per_sb = sb_bytes / 3u;            // 87381
 constexpr unsigned max_groups_per_stream = 4u;            // 1, 2, or 4 warps per stream
 constexpr unsigned sb_header_bytes = 16u;
 constexpr unsigned tile_dir_bytes = 8u;
 constexpr unsigned max_table_bytes = 3u + num_lit_models * (32u + 2u * 256u) +
                                      2u * (5u + 2u * 40u) + (22u + 2u * 176u);
+constexpr unsigned v18_max_table_bytes = v18_group_header_bytes +
+                                         num_lit_models * (32u + 2u * 256u) +
+                                         3u * (5u + 2u * 40u) +
+                                         4u * (22u + 2u * 176u) + (2u + 2u * 16u);
 
 FG_HD unsigned model_alphabet(unsigned m) {
     if (m < num_lit_models) return alpha_lit;
     if (m == model_dist) return alpha_dist;
     return alpha_ll;
+}
+
+FG_HD unsigned v18_model_alphabet(unsigned m) {
+    if (m < num_lit_models) return alpha_lit;
+    if (m < v18_model_dist0) return alpha_ll;
+    if (m < v18_model_align) return alpha_dist;
+    return alpha_align;
 }
 
 FG_HD unsigned floor_log2(unsigned x) {

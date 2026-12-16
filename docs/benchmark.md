@@ -29,7 +29,8 @@ MAD is median absolute deviation of whole-pass times as a percentage of
 the median, reported from three passes onward. Treat low counts as
 preliminary. CUDA speedup divides encoding rates for the same preset and
 host path. The Decode column always measures portable CPU restoration.
-Device rows also report GPU decode separately in builds after beta.3.
+CUDA rows also report a separate SDK decode rate when the CUDA device API
+is built. Max Ratio archives use portable decoding.
 
 - **buffer** measures synchronous memory calls including CUDA transfers.
 - **checked** uses pipelined checked streams and bounded memory callbacks.
@@ -42,6 +43,13 @@ Device rows also report GPU decode separately in builds after beta.3.
   same resident archive and writes into the cleared upload buffer. Its timer
   includes submission and stream completion. Both decoders must reproduce
   the full input independently, including on warm-up.
+
+For buffer and checked rows, the CUDA SDK times host-to-host restoration
+of the same archive, including transfers and, for checked streams,
+callbacks and checksum validation. The reported rate includes every call.
+The GPU count shows how many calls used the GPU for at least part of the
+restore. The SDK may handle an entire input on the CPU. Both the portable
+decoder and the CUDA SDK must independently reconstruct every byte.
 
 Each row times encoder creation separately. The first pass warms the encoder
 and estimates the time for further passes, including verification. First
@@ -86,6 +94,12 @@ totals exclude warm-up. Device rows add `device_decoder_create_s`,
 Their samples include `device_decode_s` (wall time) and
 `device_decode_event_s` (CUDA events). The original `decode_s` remains
 CPU time and `cuda_event_s` remains the encoder event interval.
+CUDA buffer and checked rows add `cuda_sdk_decoder_create_s`,
+`cuda_sdk_decode_mb_s`, `cuda_sdk_gpu_calls` and `cuda_sdk_decode_mad_pct`
+(from three passes). Their samples add `cuda_sdk_decode_s` (wall time)
+and `cuda_sdk_decode_backend`. `CUDA` indicates GPU participation and
+`CPU` indicates an entirely portable restore. The number of measured
+calls is `count` multiplied by the number of workloads.
 `skipped` lists omissions. `elapsed_s` includes
 generation, discovery, setup, measurement, verification and encoder teardown
 up to report formatting. Exit status 2 means invalid options, 1 a runtime error.

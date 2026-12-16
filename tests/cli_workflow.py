@@ -219,6 +219,32 @@ with tempfile.TemporaryDirectory() as temporary:
     restored = run("-q", "-d", "-c", "-", input_data=encoded).stdout
     assert restored == payload
 
+    # Filters take redirected stdin by default, while explicit paths win.
+    implicit = run("-q", "--backend", "cpu", input_data=payload).stdout
+    assert implicit == encoded
+    assert run("-q", "-d", input_data=implicit).stdout == payload
+    assert run("--test", input_data=implicit).stdout == b""
+    named = run("-q", "--backend", "cpu", "-c", empty, input_data=payload).stdout
+    assert run("-q", "-d", input_data=named).stdout == b""
+    implicit_source = root / "implicit.fg"
+    implicit_source.write_bytes(implicit)
+    implicit_destination = root / "implicit.restored"
+    with implicit_source.open("rb") as stream:
+        run("-q", "-d", "-o", implicit_destination, stdin=stream)
+    assert implicit_destination.read_bytes() == payload
+    with open(os.devnull, "rb") as stream:
+        assert b"missing input" in run(stdin=stream, expected=2).stderr
+    assert b"standard input requires -c or -o" in run("-", input_data=payload, expected=2).stderr
+    if POSIX_TARGET:
+        terminal, stdout = os.openpty()
+        try:
+            rejected = subprocess.run([EXE], input=payload, stdout=stdout, stderr=subprocess.PIPE)
+            assert rejected.returncode == 2
+            assert b"refusing binary output to a terminal" in rejected.stderr
+        finally:
+            os.close(stdout)
+            os.close(terminal)
+
     for name, argument in (("-input", "-input"), ("-", "./-")):
         (root / name).write_bytes(payload)
         run("-q", "--backend", "cpu", "--level", "fast", "--", argument, cwd=root)

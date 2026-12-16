@@ -1,4 +1,5 @@
 #include "cpu_encoder.h"
+#include "parallelism.h"
 #include "cpu_entropy.h"
 #include "cpu_group.h"
 
@@ -705,7 +706,7 @@ fg_status encode_parallel(const byte *input, unsigned size, byte *output, unsign
     const unsigned tiles = (size + max_tile - 1u) / max_tile;
     // Keep partition boundaries independent of available threads so the
     // same input emits identical bytes across machines.
-    const unsigned workers = std::min(partitions, std::max(1u, std::thread::hardware_concurrency()));
+    const unsigned workers = std::min(partitions, std::max(1u, fg::available_threads()));
     std::array<Chunk, max_partitions> chunks{};
     std::array<std::thread, max_partitions - 1u> threads;
     for (unsigned i = 0; i < partitions; ++i) {

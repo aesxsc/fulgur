@@ -13,6 +13,7 @@
 #else
 #include <sys/ioctl.h>
 #endif
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <chrono>
@@ -267,6 +268,8 @@ struct Resident {
 struct Sample {
     size_t bytes = 0;
     double encode = 0, decode = 0, event = 0, device_decode = 0, decode_event = 0;
+    double sdk_decode = 0;
+    fg_backend sdk_backend = FG_BACKEND_NONE;
 };
 using Pass = std::array<Sample, 3>;
 struct Result {
@@ -293,6 +296,19 @@ struct Runner {
     std::unique_ptr<fg_encoder, decltype(&fg_encoder_destroy)> encoder{nullptr, fg_encoder_destroy};
 #ifdef FG_CUDA_DEVICE_API
     Resident resident;
+    std::unique_ptr<fg_cuda_decoder, decltype(&fg_cuda_decoder_destroy)> sdk_decoder{
+        nullptr, fg_cuda_decoder_destroy};
+
+    double open_decoder(Job job) {
+        if (job.backend != FG_BACKEND_CUDA || job.level == FG_MAX_RATIO) return 0;
+        fg_cuda_decoder *ptr = nullptr;
+        auto t = Clock::now();
+        check(fg_cuda_decoder_create(&ptr));
+        const double elapsed = since(t);
+        if (job.path == Device) resident.decoder = ptr;
+        else sdk_decoder.reset(ptr);
+        return elapsed;
+    }
 #endif
     double open(Job job, GPU &gpu) {
 #ifdef FG_CUDA_DEVICE_API
@@ -353,6 +369,29 @@ struct Runner {
             if (!(s.device_decode > 0)) throw std::runtime_error("timer resolution too low");
             if (std::memcmp(input.data(), restored.data(), input.size()))
                 throw std::runtime_error("CUDA restored bytes do not match");
+        } else if (sdk_decoder) {
+            poll(stop);
+            // Invalidate the CPU result before independently verifying the SDK output.
+            std::transform(input.begin(), input.end(), restored.begin(),
+                           [](unsigned char v) { return static_cast<unsigned char>(~v); });
+            written = 0;
+            t = Clock::now();
+            if (path == Checked) {
+                Stream io{archive.data(), s.bytes, restored, stop};
+                check(fg_cuda_decompress_stream(sdk_decoder.get(), Stream::read, Stream::write,
+                                                 &io, &s.sdk_backend));
+                if (io.remaining) throw std::runtime_error("trailing stream input");
+                written = io.written;
+            } else {
+                check(fg_cuda_decompress_host(sdk_decoder.get(), archive.data(), s.bytes,
+                                              restored.data(), restored.size(), &written, &s.sdk_backend));
+            }
+            s.sdk_decode = since(t);
+            if (!(s.sdk_decode > 0)) throw std::runtime_error("timer resolution too low");
+            if (s.sdk_backend != FG_BACKEND_CPU && s.sdk_backend != FG_BACKEND_CUDA)
+                throw std::runtime_error("CUDA SDK returned an unknown decode backend");
+            if (written != input.size() || std::memcmp(input.data(), restored.data(), input.size()))
+                throw std::runtime_error("CUDA SDK restored bytes do not match");
         }
 #endif
         return s;
@@ -443,11 +482,7 @@ void execute(Report &r, const std::atomic<int> &stop, Time start) {
             Result result{job};
             result.creation = runner.open(job, r.gpu);
 #ifdef FG_CUDA_DEVICE_API
-            if (job.path == Device) {
-                const auto t = Clock::now();
-                check(fg_cuda_decoder_create(&runner.resident.decoder));
-                result.decoder_creation = since(t);
-            }
+            result.decoder_creation = runner.open_decoder(job);
 #endif
             auto pass = [&] {
                 Pass p;
@@ -494,7 +529,10 @@ struct Totals {
     uint64_t raw = 0, stored = 0;
     double enc = 0, dec = 0, enc_mad = 0, dec_mad = 0;
     double gpu_dec = 0, gpu_mad = 0;
+    double sdk_dec = 0, sdk_mad = 0;
+    size_t sdk_calls = 0, sdk_gpu_calls = 0;
     double gpu_decode() const { return raw / gpu_dec / 1e6; }
+    double sdk_decode() const { return raw / sdk_dec / 1e6; }
     double encode() const { return raw / enc / 1e6; }
     double decode() const { return raw / dec / 1e6; }
 };
@@ -511,9 +549,9 @@ double relative_mad(std::vector<double> &values) {
 
 Totals totals(const Report &r, const Result &row, int workload = -1) {
     Totals t;
-    std::vector<double> enc, dec, gpu;
+    std::vector<double> enc, dec, gpu, sdk;
     for (auto &pass : row.samples) {
-        double a = 0, b = 0, c = 0;
+        double a = 0, b = 0, c = 0, d = 0;
         for (int i = 0; i < int(pass.size()); ++i) {
             if (workload >= 0 && i != workload) continue;
             t.raw += r.corpus[i].data.size();
@@ -521,17 +559,23 @@ Totals totals(const Report &r, const Result &row, int workload = -1) {
             a += pass[i].encode;
             b += pass[i].decode;
             c += pass[i].device_decode;
+            d += pass[i].sdk_decode;
+            t.sdk_calls += pass[i].sdk_backend != FG_BACKEND_NONE;
+            t.sdk_gpu_calls += pass[i].sdk_backend == FG_BACKEND_CUDA;
         }
         enc.push_back(a);
         dec.push_back(b);
         if (c) gpu.push_back(c);
+        if (d) sdk.push_back(d);
         t.gpu_dec += c;
+        t.sdk_dec += d;
         t.enc += a;
         t.dec += b;
     }
     t.enc_mad = relative_mad(enc);
     t.dec_mad = relative_mad(dec);
     if (!gpu.empty()) t.gpu_mad = relative_mad(gpu);
+    if (!sdk.empty()) t.sdk_mad = relative_mad(sdk);
     return t;
 }
 
@@ -646,6 +690,9 @@ void json(const Report &r) {
             if (v.device_decode)
                 out << ",\"device_decode_s\":" << v.device_decode
                     << ",\"device_decode_event_s\":" << v.decode_event;
+            if (v.sdk_decode)
+                out << ",\"cuda_sdk_decode_s\":" << v.sdk_decode << ",\"cuda_sdk_decode_backend\":"
+                    << quote(v.sdk_backend == FG_BACKEND_CUDA ? "CUDA" : "CPU");
             if (v.event) out << ",\"cuda_event_s\":" << v.event;
             out << ",\"verified\":true}";
         }
@@ -666,6 +713,12 @@ void json(const Report &r) {
             out << ",\"queues\":2,\"device_decoder_create_s\":" << row.decoder_creation
                 << ",\"device_decode_mb_s\":" << t.gpu_decode();
             if (row.samples.size() >= 3) out << ",\"device_decode_mad_pct\":" << t.gpu_mad;
+        }
+        if (t.sdk_calls) {
+            out << ",\"cuda_sdk_decoder_create_s\":" << row.decoder_creation
+                << ",\"cuda_sdk_decode_mb_s\":" << t.sdk_decode()
+                << ",\"cuda_sdk_gpu_calls\":" << t.sdk_gpu_calls;
+            if (row.samples.size() >= 3) out << ",\"cuda_sdk_decode_mad_pct\":" << t.sdk_mad;
         }
         if (row.samples.size() >= 3)
             out << ",\"encode_mad_pct\":" << t.enc_mad << ",\"decode_mad_pct\":" << t.dec_mad;
@@ -750,6 +803,15 @@ void present(const Report &r) {
                     std::printf("  decoder create %.3f ms   first GPU decode %.2f ms\n",
                                 row.decoder_creation * 1000, row.warmup[0].device_decode * 1000);
             }
+            if (t.sdk_calls) {
+                std::printf("  CUDA SDK decode %.0f MB/s   GPU on %zu/%zu calls",
+                            t.sdk_decode(), t.sdk_gpu_calls, t.sdk_calls);
+                if (row.samples.size() >= 3) std::printf("   MAD %.1f%%", t.sdk_mad);
+                std::puts("");
+                if (r.opt.verbose)
+                    std::printf("  decoder create %.3f ms   first SDK decode %.2f ms\n",
+                                row.decoder_creation * 1000, row.warmup[0].sdk_decode * 1000);
+            }
             if (r.opt.verbose) {
                 std::printf("  create %.3f ms   first encode %.2f ms   decode %.2f ms\n",
                             row.creation * 1000, row.warmup[0].encode * 1000, row.warmup[0].decode * 1000);
@@ -758,6 +820,8 @@ void present(const Report &r) {
                     std::printf("  %-8s %zu -> %zu bytes   %.0f / %.0f MB/s", r.corpus[k].name,
                                 r.corpus[k].data.size(), row.samples[0][k].bytes, a.encode(), a.decode());
                     if (j.path == Device) std::printf("   GPU decode %.0f MB/s", a.gpu_decode());
+                    if (a.sdk_calls) std::printf("   SDK %.0f MB/s, GPU %zu/%zu",
+                                                 a.sdk_decode(), a.sdk_gpu_calls, a.sdk_calls);
                     std::puts("");
                 }
             }
@@ -774,8 +838,11 @@ void present(const Report &r) {
         if (!r.opt.verbose)
             for (int k = 0; k < 3; ++k) {
                 const auto t = totals(r, *best, k);
-                std::printf("  %-8s %7.0f / %7.0f MB/s   %5.1f%% stored\n",
+                std::printf("  %-8s %7.0f / %7.0f MB/s   %5.1f%% stored",
                             r.corpus[k].name, t.encode(), t.decode(), 100. * t.stored / t.raw);
+                if (t.sdk_calls) std::printf("   SDK %.0f MB/s, GPU %zu/%zu",
+                                             t.sdk_decode(), t.sdk_gpu_calls, t.sdk_calls);
+                std::puts("");
             }
     }
     for (auto &reason : r.skipped) std::printf("Skipped  %s\n", reason.c_str());

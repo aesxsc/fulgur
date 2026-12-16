@@ -941,6 +941,25 @@ static void gpu() {
                 }
             }
         }
+        if (preset == FG_FAST) {
+            // Multiple short matches can start in one probe window. The
+            // separator varies, so extension stops before the next match.
+            Bytes input((3u << 14) + 27u);
+            for (size_t i = 0; i < input.size(); ++i) {
+                const unsigned run = unsigned(i / 8);
+                const unsigned field = unsigned(i % 8);
+                input[i] = field < 6 ? uint8_t(6u * (run % 7u) + field)
+                                     : uint8_t(random());
+            }
+            Bytes packed(fg_compress_bound(input.size())), decoded(input.size());
+            size_t bytes, restored;
+            CHECK(fg_compress(encoder, input.data(), input.size(), packed.data(),
+                              packed.size(), &bytes) == FG_OK);
+            CHECK(bytes < input.size());
+            CHECK(fg_decompress(packed.data(), bytes, decoded.data(), decoded.size(),
+                                &restored) == FG_OK);
+            CHECK(restored == input.size() && decoded == input);
+        }
         if (preset != FG_HIGH) {
             // Colliding words in both warps of an epoch. Reuse the same arena
             // across partial tiles, then require exactly the first archive again.
@@ -1082,10 +1101,37 @@ static void gpu() {
             CHECK(fg_decompress(encoded.data(), count, decoded.data(), tile, &written) == FG_OK);
             CHECK(written == tile && decoded == low_alphabet);
 #ifdef FG_TEST_CUDA_V12
-            CHECK(encoded[4] == 17 && (encoded[14] & 224) != 0);
+            CHECK(encoded[4] == 18 && (encoded[14] & 224) != 0);
             CHECK(count < tile / 2);
             encoded[4] = 7;
             CHECK(fg_decompress(encoded.data(), count, decoded.data(), tile, &written) == FG_BAD_DATA);
+            {
+                constexpr size_t shared_len = 1u << 20;
+                Bytes patterned(shared_len), shared_encoded(fg_compress_bound(shared_len)),
+                    shared_decoded(shared_len);
+                for (size_t i = 0; i < shared_len; ++i)
+                    patterned[i] = uint8_t((i / 251 + i % 7 + 1) % 23);
+                size_t shared_count = 0, shared_written = 0;
+                CHECK(fg_compress(encoder, patterned.data(), shared_len, shared_encoded.data(),
+                                  shared_encoded.size(), &shared_count) == FG_OK);
+                CHECK(shared_encoded[4] == 18 && (shared_encoded[14] & 0x30) == 0x30);
+                CHECK(fg_decompress(shared_encoded.data(), shared_count, shared_decoded.data(),
+                                    shared_len, &shared_written) == FG_OK);
+                CHECK(shared_written == shared_len && shared_decoded == patterned);
+                // v18 group header: span byte, 16-bit present mask, 16-bit dense bitmap.
+                Bytes bad(shared_encoded.begin(), shared_encoded.begin() + shared_count);
+                bad[22] |= 0x80u;
+                CHECK(fg_decompress(bad.data(), bad.size(), shared_decoded.data(), shared_len,
+                                    &shared_written) == FG_BAD_DATA);
+                bad = Bytes(shared_encoded.begin(), shared_encoded.begin() + shared_count);
+                bad[24] |= 0x10u;
+                CHECK(fg_decompress(bad.data(), bad.size(), shared_decoded.data(), shared_len,
+                                    &shared_written) == FG_BAD_DATA);
+                bad = Bytes(shared_encoded.begin(), shared_encoded.begin() + shared_count);
+                bad[4] = 17;
+                CHECK(fg_decompress(bad.data(), bad.size(), shared_decoded.data(), shared_len,
+                                    &shared_written) == FG_BAD_DATA);
+            }
 #else
             CHECK(encoded[4] == 7 && (encoded[15] & 24) == 24);
             encoded[27] ^= 128;
@@ -1169,7 +1215,8 @@ static void gpu() {
             CHECK(restored.output == frontier);
 
             // v16 malformed tile-directory rejection: corrupt t_extra_off[0] or impossible tile counts.
-            if (len_a > 40 && (packed_a[4] == 16 || packed_a[4] == 17) && (packed_a[15] & 0x20u) != 0 &&
+            if (len_a > 40 && (packed_a[4] == 16 || packed_a[4] == 17 || packed_a[4] == 18) &&
+                (packed_a[15] & 0x20u) != 0 &&
                 (packed_a[14] & 0xe0u) == 0) {
                 const uint32_t raw_hdr = uint32_t(packed_a[8]) | (uint32_t(packed_a[9]) << 8) |
                     (uint32_t(packed_a[10]) << 16) | (uint32_t(packed_a[11]) << 24);
@@ -1245,7 +1292,11 @@ static void gpu() {
                     Bytes p_arc(fg_compress_bound(n)), p_dec(n);
                     size_t p_sz = 0, p_out = 0;
                     CHECK(fg_compress(encoder, per.data(), n, p_arc.data(), p_arc.size(), &p_sz) == FG_OK);
+#ifdef FG_TEST_CUDA_V12
+                    CHECK(p_arc[4] == 18 && p_sz < n);
+#else
                     CHECK(p_arc[4] == 17 && p_sz < n);
+#endif
                     CHECK(fg_decompress(p_arc.data(), p_sz, p_dec.data(), n, &p_out) == FG_OK);
                     CHECK(p_out == n && p_dec == per);
                     IO ps{Bytes(p_arc.begin(), p_arc.begin() + p_sz), {}};
@@ -1293,7 +1344,11 @@ static void gpu() {
                     Bytes c_arc(fg_compress_bound(n)), c_dec(n);
                     size_t c_sz = 0, c_out = 0;
                     CHECK(fg_compress(encoder, code.data(), n, c_arc.data(), c_arc.size(), &c_sz) == FG_OK);
+#ifdef FG_TEST_CUDA_V12
+                    CHECK(c_arc[4] == 18 && c_sz < n / 2);
+#else
                     CHECK(c_arc[4] == 17 && c_sz < n / 2);
+#endif
                     CHECK(fg_decompress(c_arc.data(), c_sz, c_dec.data(), n, &c_out) == FG_OK);
                     CHECK(c_out == n && c_dec == code);
                     IO cs{Bytes(c_arc.begin(), c_arc.begin() + c_sz), {}};
@@ -1637,7 +1692,7 @@ static void concurrent_encoders(fg_backend backend) {
         archive.resize(written);
 #ifdef FG_TEST_CUDA_V12
         if (backend == FG_BACKEND_CUDA) {
-            CHECK(stream.output.at(4) == 17 && archive == stream.output);
+            CHECK(stream.output.at(4) == 18 && archive == stream.output);
             IO legacy{std::move(stream.output), {}};
             CHECK(fg_decompress_stream(read_some, write_some, &legacy) == FG_OK);
             CHECK(legacy.output == input);

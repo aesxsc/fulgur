@@ -9,7 +9,8 @@ import subprocess
 
 from gpu_compare import sha256
 
-DEVELOPMENT_SUITES = ('real-extended', 'real-specialized', 'real-general-v1-dev')
+DEVELOPMENT_SUITES = ('real-extended', 'real-specialized', 'real-general-v1-dev',
+                      'real-general-v2-dev')
 
 
 def run(binary, path, preset, offset, size, *, whole, reverse, queues, page_locked=False):
@@ -59,6 +60,7 @@ def main():
                         help='development suite to replay, repeatable (default: real-extended and real-specialized)')
     parser.add_argument('--file', action='append', dest='files', metavar='NAME',
                         help='limit the replay to the named manifest member, repeatable')
+    parser.add_argument('--preset', choices=('fast', 'balanced', 'high'), default='high')
     parser.add_argument('--whole', action='store_true')
     parser.add_argument('--reverse', action='store_true')
     parser.add_argument('--queues', type=int, choices=range(1, 9), nargs='+', default=[1])
@@ -80,7 +82,7 @@ def main():
         parser.error(f'files absent from selected manifests: {", ".join(sorted(missing))}')
     batch = 8 << 20
     report = {'binary_sha256': sha256(binary), 'whole': args.whole,
-              'reverse': args.reverse, 'queues': args.queues, 'suites': {}}
+              'reverse': args.reverse, 'queues': args.queues, 'preset': args.preset, 'suites': {}}
     if args.page_locked_input:
         report['page_locked_input'] = True
     variants = {queues: (binary, queues, args.page_locked_input) for queues in args.queues}
@@ -113,7 +115,7 @@ def main():
                 raw = size if args.whole else min(size - offset, batch)
                 for key in order:
                     executable, queues, page_locked = variants[key]
-                    trials = run(executable, path, 'high', offset, raw,
+                    trials = run(executable, path, args.preset, offset, raw,
                                  whole=args.whole, reverse=args.reverse, queues=queues,
                                  page_locked=page_locked)
                     cases[key].append({'file': path.name, 'category': member['category'],

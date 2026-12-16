@@ -46,7 +46,9 @@ FG_API fg_status fg_encoder_create(fg_encoder **encoder, fg_preset preset, int d
 /* Use each context from one operation at a time. Independent encoder contexts
    can be used concurrently. CPU and AUTO require device -1. AUTO chooses CUDA
    when initialization succeeds, otherwise CPU. The backend remains fixed for
-   the context. A failed create sets *encoder to NULL. */
+   the context. CUDA encoding uses the selected device's primary context and
+   preserves the caller's current CUDA context, including across stream callbacks.
+   A failed create sets *encoder to NULL. */
 FG_API fg_status fg_encoder_create_with_backend(fg_encoder **encoder, fg_preset preset,
                                                fg_backend backend, int device);
 /* Returns FG_BACKEND_NONE for NULL. */

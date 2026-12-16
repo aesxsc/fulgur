@@ -1,10 +1,15 @@
 #include "fulgur.h"
+#ifdef FG_TEST_CUDA_DECODE
+#include "fulgur_cuda.h"
+#endif
 
 #include <cstdlib>
 #include <cstring>
 
 // Link only into the test CLI, with its stream calls renamed to these wrappers.
 namespace {
+const char partial[256 << 10] = "injected partial output";
+
 template <class Compress>
 fg_status run(Compress compress, fg_encoder *encoder,
               fg_read_fn read, fg_write_fn write, void *user) {
@@ -19,7 +24,6 @@ fg_status run(Compress compress, fg_encoder *encoder,
     auto status = read(user, input, sizeof(input), &consumed);
     if (status != FG_OK) return status;
     if (consumed != sizeof(input)) return FG_IO_ERROR;
-    static const char partial[256 << 10] = "injected partial output";
     status = write(user, partial, sizeof(partial));
     if (status != FG_OK) return status;
     if (std::strcmp(fault, "memory") == 0) return FG_NO_MEMORY;
@@ -46,3 +50,28 @@ extern "C" fg_status injected_checked(fg_encoder *encoder, fg_read_fn read,
     };
     return run(compress, encoder, read, write, user);
 }
+
+#ifdef FG_TEST_CUDA_DECODE
+extern "C" fg_status injected_cuda_decompress_stream(fg_cuda_decoder *decoder, fg_read_fn read,
+                                                       fg_write_fn write, void *user,
+                                                       fg_backend *backend) {
+    const char *fault = std::getenv("FULGUR_TEST_CUDA_DECODE_FAILURE");
+    if (!fault) return fg_cuda_decompress_stream(decoder, read, write, user, backend);
+    *backend = FG_BACKEND_NONE;
+    char input[64];
+    // Consume past the CLI's saved prefix so a retry must reset both the
+    // FILE position and the replay bookkeeping.
+    for (size_t total = 0; total < sizeof(input);) {
+        size_t consumed = 0;
+        const auto status = read(user, input + total, sizeof(input) - total, &consumed);
+        if (status != FG_OK) return status;
+        if (!consumed) return FG_IO_ERROR;
+        total += consumed;
+    }
+    const auto status = write(user, partial, sizeof(partial));
+    if (status != FG_OK) return status;
+    if (std::strcmp(fault, "memory") == 0) return FG_NO_MEMORY;
+    if (std::strcmp(fault, "bad-data") == 0) return FG_BAD_DATA;
+    return FG_GPU_ERROR;
+}
+#endif

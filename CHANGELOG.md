@@ -2,11 +2,30 @@
 
 ## Unreleased
 
-- CUDA Balanced and High now write FULG v17, with parallel entropy coding
-  for periodic data and a reversible transform for x86 branch addresses.
-  Upgrade readers before using these presets. Both CPU and CUDA builds
-  read beta.3 files, but beta.3 cannot read v17. Use CUDA Fast for v7
+- The CLI reads redirected standard input without a file argument. In CUDA
+  builds, redirected regular files follow the same encoding backend cutoffs
+  as named files.
+- CMake can discover the installed shared SDK from a project with no enabled
+  compiler languages.
+- CUDA host encoding preserves the application's current CUDA context,
+  including during synchronous stream callbacks.
+- CUDA Balanced writes FULG v17 (parallel periodic entropy and reversible
+  x86 branch addresses); CUDA High now writes FULG v18 with match length 3
+  admission, a 3-byte dense cover, literal-count and match-length
+  conditional sequence models, and an align4 model for long-distance low
+  bits. Upgrade readers before using these presets. Both CPU and CUDA builds
+  read beta.3 files, but beta.3 cannot read v17 or v18. Use CUDA Fast for v7
   output when sharing files with beta.3 users.
+- CUDA Fast avoids downloading verbatim blocks when compressing large host
+  buffers. It writes the same v7 archive bytes.
+- CUDA High uses one local match dictionary instead of two, saving 8 KiB of
+  GPU shared memory per block and improving warm host encoding across the
+  development suite. The v18 archive layout is unchanged.
+- CUDA restoration of v16–v18 checked streams reuses the decoder's pinned
+  input buffers, removing a host copy and reducing peak process memory.
+- `fulgur bench` measures host-buffer and checked-stream restoration through
+  the CUDA SDK alongside portable CPU and resident GPU decoding. It reports
+  GPU participation and verifies each restore independently.
 
 ## 0.1.0-beta.3
 

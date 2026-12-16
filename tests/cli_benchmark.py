@@ -16,10 +16,13 @@ if not __debug__:
 parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
 parser.add_argument("exe", type=Path)
 parser.add_argument("--require-gpu", action="store_true")
+parser.add_argument("--require-sdk-decode", action="store_true")
 parser.add_argument("--expect-build", choices=("cpu", "cuda"))
 args = parser.parse_args()
 if args.require_gpu and args.expect_build == "cpu":
     parser.error("--require-gpu needs a CUDA build")
+if args.require_sdk_decode and not args.require_gpu:
+    parser.error("--require-sdk-decode needs --require-gpu")
 exe = str(args.exe.resolve())
 require_gpu = args.require_gpu
 env = dict(os.environ, CUDA_VISIBLE_DEVICES="", NO_COLOR="1")
@@ -80,6 +83,17 @@ for row in doc["rows"]:
         assert ("device_decode_mad_pct" in row) == (row["count"] >= 3)
     else:
         assert "device_decode_mb_s" not in row
+    if require_gpu and row["path"] != "device" and (
+            args.require_sdk_decode or "cuda_sdk_decode_mb_s" in row):
+        fields.append("cuda_sdk_decode")
+        assert row["cuda_sdk_decoder_create_s"] >= 0
+        assert ("cuda_sdk_decode_mad_pct" in row) == (row["count"] >= 3)
+        assert all(v["cuda_sdk_decode_s"] > 0 and v["cuda_sdk_decode_backend"] in ("CPU", "CUDA")
+                   for v in samples + row["warmup"])
+        assert row["cuda_sdk_gpu_calls"] == sum(v["cuda_sdk_decode_backend"] == "CUDA" for v in samples)
+        assert 0 < row["cuda_sdk_gpu_calls"] < len(samples)
+    else:
+        assert "cuda_sdk_decode_mb_s" not in row
     for field in fields:
         rate = row["input_bytes"] / sum(v[field + "_s"] for v in samples) / 1e6
         assert math.isclose(row[field + "_mb_s"], rate, rel_tol=1e-8)

@@ -1,4 +1,5 @@
 #include "fulgur_cuda.h"
+#include <cudaTypedefs.h>
 #include <cuda_runtime_api.h>
 
 #include <stdio.h>
@@ -41,6 +42,170 @@ static fg_status write_chunk(void *user, const void *src, size_t n) {
     memcpy(t->dst + t->written, src, n);
     t->written += n;
     return FG_OK;
+}
+
+static PFN_cuCtxGetCurrent_v4000 get_context;
+static PFN_cuCtxSetCurrent_v4000 set_context;
+
+static void *driver_entry(const char *name) {
+    void *entry = NULL;
+    enum cudaDriverEntryPointQueryResult query;
+#if CUDART_VERSION >= 12050
+    check_cuda(cudaGetDriverEntryPointByVersion(name, &entry, 4000, cudaEnableDefault, &query));
+#else
+    check_cuda(cudaGetDriverEntryPoint(name, &entry, cudaEnableDefault, &query));
+#endif
+    require(query == cudaDriverEntryPointSuccess && entry, "CUDA context entry point unavailable");
+    return entry;
+}
+
+static void check_current_context(CUcontext expected) {
+    CUcontext current;
+    require(get_context(&current) == CUDA_SUCCESS && current == expected,
+            "Fulgur changed the caller's CUDA context");
+}
+
+struct context_transfer {
+    struct transfer data;
+    CUcontext expected, next;
+    int switch_on_read, fail_on_write;
+};
+
+static fg_status context_read(void *user, void *dst, size_t cap, size_t *n) {
+    struct context_transfer *t = user;
+    check_current_context(t->expected);
+    if (t->switch_on_read) {
+        require(set_context(t->next) == CUDA_SUCCESS, "Unable to change context from callback");
+        t->expected = t->next;
+        t->switch_on_read = 0;
+    }
+    return read_chunk(&t->data, dst, cap, n);
+}
+
+static fg_status context_write(void *user, const void *src, size_t n) {
+    struct context_transfer *t = user;
+    check_current_context(t->expected);
+    if (t->fail_on_write && t->data.written >= 8) return FG_IO_ERROR;
+    return write_chunk(&t->data, src, n);
+}
+
+static void check_host_encoder_context(int devices, const unsigned char *input, size_t bytes,
+                                       unsigned char *archive, size_t capacity, unsigned char *decoded,
+                                       void *device_archive, size_t *device_length) {
+    get_context = (PFN_cuCtxGetCurrent_v4000)driver_entry("cuCtxGetCurrent");
+    set_context = (PFN_cuCtxSetCurrent_v4000)driver_entry("cuCtxSetCurrent");
+    CUcontext primary = NULL, alternate = NULL;
+    require(get_context(&primary) == CUDA_SUCCESS && primary, "CUDA primary context unavailable");
+    fg_encoder *automatic = NULL;
+    require(set_context(NULL) == CUDA_SUCCESS, "Unable to clear the caller context");
+    check_fulgur(fg_encoder_create_with_backend(&automatic, FG_FAST, FG_BACKEND_AUTO, -1));
+    check_current_context(NULL);
+    require(fg_encoder_backend(automatic) == FG_BACKEND_CUDA, "Expected automatic CUDA encoding");
+    fg_encoder_destroy(automatic);
+    check_current_context(NULL);
+
+    if (devices > 1) {
+        check_cuda(cudaSetDevice(1));
+        require(get_context(&alternate) == CUDA_SUCCESS && alternate && alternate != primary,
+                "CUDA secondary device context unavailable");
+    }
+#if CUDART_VERSION >= 12050
+    else {
+        PFN_cuCtxCreate_v3020 create_context = (PFN_cuCtxCreate_v3020)driver_entry("cuCtxCreate");
+        require(create_context(&alternate, 0, 0) == CUDA_SUCCESS && alternate && alternate != primary,
+                "Unable to create a secondary CUDA context");
+    }
+#endif
+    require(set_context(alternate) == CUDA_SUCCESS, "Unable to set the caller context");
+
+    fg_encoder *encoder = NULL;
+    require(fg_encoder_create(&encoder, FG_FAST, devices) == FG_GPU_ERROR && !encoder,
+            "The host encoder accepted a nonexistent CUDA device");
+    check_current_context(alternate);
+    cudaGetLastError();
+    check_fulgur(fg_encoder_create(&encoder, FG_FAST, 0));
+    check_current_context(alternate);
+    require(fg_encoder_backend(encoder) == FG_BACKEND_CUDA, "Expected host CUDA encoding");
+    const size_t sizes[] = {32u << 10, bytes};
+    for (unsigned i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {
+        const size_t size = sizes[i];
+        size_t packed = 0, written = 0;
+        check_fulgur(fg_compress(encoder, input, size, archive, capacity, &packed));
+        check_current_context(alternate);
+        check_fulgur(fg_decompress(archive, packed, decoded, size, &written));
+        require(written == size && !memcmp(input, decoded, size), "Host encode round trip failed");
+
+        require(set_context(primary) == CUDA_SUCCESS, "Unable to set the primary context");
+        struct context_transfer stream = {{input, archive, size, capacity, 0},
+                                          primary, alternate, 1, 0};
+        check_fulgur(fg_compress_stream_checked(encoder, context_read, context_write, &stream, 1));
+        check_current_context(alternate);
+        check_fulgur(fg_decompress(archive, stream.data.written, decoded, size, &written));
+        require(written == size && !memcmp(input, decoded, size), "Checked stream round trip failed");
+
+        struct context_transfer failure = {{input, archive, size, capacity, 0},
+                                           alternate, NULL, 0, 1};
+        require(fg_compress_stream(encoder, context_read, context_write, &failure) == FG_IO_ERROR,
+                "Writer failure was not propagated");
+        check_current_context(alternate);
+    }
+    fg_encoder_destroy(encoder);
+    check_current_context(alternate);
+
+    fg_cuda_encoder *resident = NULL;
+    check_fulgur(fg_cuda_encoder_create(&resident, FG_FAST, 0, 2));
+    check_current_context(alternate);
+    if (alternate)
+        require(fg_cuda_compress(resident, NULL, 0, device_archive, capacity, device_length, NULL)
+                    == FG_INVALID_ARGUMENT,
+                "The CUDA device SDK accepted a different current context");
+    require(set_context(NULL) == CUDA_SUCCESS, "Unable to clear the caller context");
+    require(fg_cuda_compress(resident, NULL, 0, device_archive, capacity, device_length, NULL) == FG_OK,
+            "Synchronous device encode failed without a current context");
+    check_current_context(NULL);
+    require(set_context(alternate) == CUDA_SUCCESS, "Unable to set the caller context");
+    fg_cuda_encoder_destroy(resident);
+    check_current_context(alternate);
+    require(set_context(primary) == CUDA_SUCCESS, "Unable to restore the test CUDA context");
+    if (devices == 1 && alternate) {
+        PFN_cuCtxDestroy_v4000 destroy_context = (PFN_cuCtxDestroy_v4000)driver_entry("cuCtxDestroy");
+        require(destroy_context(alternate) == CUDA_SUCCESS, "Unable to destroy the secondary CUDA context");
+    }
+}
+
+static void store_u32(unsigned char *dst, uint32_t value) {
+    for (unsigned i = 0; i < 4; ++i) dst[i] = (unsigned char)(value >> (i * 8));
+}
+
+static void check_verbatim_stream(fg_cuda_decoder *decoder, const unsigned char *input,
+                                  unsigned char *decoded, unsigned char *archive) {
+    const uint32_t tile = 16u << 10;
+    const size_t bytes = 12u << 20;
+    memcpy(archive, "FULG\x07\0\0\0", 8);
+    unsigned char *record = archive + 8;
+    for (size_t offset = 0; offset < bytes; offset += tile) {
+        uint32_t a = 1, b = 0;
+        for (uint32_t i = 0; i < tile; ++i) {
+            a = (a + input[offset + i]) % 65521u;
+            b = (b + a) % 65521u;
+        }
+        store_u32(record, tile);
+        store_u32(record + 4, tile);
+        store_u32(record + 8, (b << 16) | a);
+        memcpy(record + 12, input + offset, tile);
+        record += 12 + tile;
+    }
+    memset(record, 0, 12);
+    const size_t packed = (size_t)(record - archive) + 12;
+    const unsigned versions[] = {7, 18};
+    for (unsigned i = 0; i < sizeof(versions) / sizeof(versions[0]); ++i) {
+        archive[4] = (unsigned char)versions[i];
+        struct transfer decode = {archive, decoded, packed, bytes, 0};
+        fg_backend backend = FG_BACKEND_NONE;
+        check_fulgur(fg_cuda_decompress_stream(decoder, read_chunk, write_chunk, &decode, &backend));
+        require(backend == FG_BACKEND_CPU && !decode.left && decode.written == bytes &&
+                !memcmp(input, decoded, bytes), "Verbatim stream did not restore on the CPU");
+    }
 }
 
 static void check_stream(fg_cuda_decoder *decoder, fg_encoder *encoder, unsigned char *input,
@@ -164,7 +329,8 @@ int main(void) {
     void *device_input = NULL, *device_archive = NULL, *device_output = NULL, *device_length = NULL;
     void *pinned_input = NULL, *pinned_length = NULL;
     check_cuda(cudaMalloc(&device_input, bytes));
-    check_cuda(cudaMalloc(&device_archive, capacity));
+    // The decoder accepts unaligned input, while the encoder output is aligned.
+    check_cuda(cudaMalloc(&device_archive, capacity + 1));
     check_cuda(cudaMalloc(&device_output, bytes));
     check_cuda(cudaMalloc(&device_length, sizeof(size_t)));
     check_cuda(cudaMallocHost(&pinned_input, bytes));
@@ -176,8 +342,11 @@ int main(void) {
     uint32_t rng = 42;
     for (size_t i = 0; i < bytes; ++i) {
         rng = rng * 1664525u + 1013904223u;
-        input[i] = i < (8u << 20) ? (unsigned char)(i % 127u) : (unsigned char)(rng >> 24);
+        input[i] = i < (8u << 20) && (!(i & (1u << 14)) || i >= (8u << 20) - (2u << 14))
+            ? (unsigned char)(i % 127u) : (unsigned char)(rng >> 24);
     }
+    check_host_encoder_context(devices, input, bytes, archive, capacity, decoded,
+                               device_archive, device_length);
     cudaStream_t stream = NULL;
     check_cuda(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
 
@@ -219,14 +388,39 @@ int main(void) {
         check_cuda(cudaMemcpy(archive, device_archive, *archive_length, cudaMemcpyDeviceToHost));
         check_fulgur(fg_decompress(archive, *archive_length, decoded, bytes, &written));
         require(written == bytes && memcmp(input, decoded, bytes) == 0, "CUDA SDK archive differs from input");
+        if (presets[i] == FG_FAST) {
+            fg_encoder *fast = NULL;
+            check_fulgur(fg_encoder_create_with_backend(&fast, FG_FAST, FG_BACKEND_CUDA, -1));
+            unsigned char *host_archive = malloc(*archive_length + 1u);
+            require(host_archive != NULL, "Unable to allocate Fast host archive");
+            const size_t expected = *archive_length;
+            host_archive[expected - 1] = 0xa5;
+            require(fg_compress(fast, decoded, bytes, host_archive, expected - 1u, &written)
+                    == FG_NO_SPACE && written == 0 && host_archive[expected - 1] == 0xa5,
+                    "Fast host encode exceeded destination capacity");
+            host_archive[expected] = 0xa5;
+            check_fulgur(fg_compress(fast, decoded, bytes, host_archive, expected, &written));
+            require(written == expected && host_archive[expected] == 0xa5 &&
+                    memcmp(host_archive, archive, expected) == 0,
+                    "Fast host archive differs from device archive");
+            struct transfer encode = {decoded, host_archive, bytes, expected, 0};
+            check_fulgur(fg_compress_stream_pipelined(fast, read_chunk, write_chunk, &encode));
+            require(!encode.left && encode.written == expected &&
+                    host_archive[expected] == 0xa5 && memcmp(host_archive, archive, expected) == 0,
+                    "Fast stream archive differs from device archive");
+            free(host_archive);
+            fg_encoder_destroy(fast);
+        }
+        unsigned char *unaligned_archive = (unsigned char *)device_archive + 1;
+        check_cuda(cudaMemcpy(unaligned_archive, archive, *archive_length, cudaMemcpyHostToDevice));
+        check_device_decompress(decoder, unaligned_archive, *archive_length, device_output, bytes,
+                                input, decoded, stream);
         fg_backend backend = FG_BACKEND_NONE;
         memset(decoded, 0xa5, bytes);
         check_fulgur(fg_cuda_decompress_host(decoder, archive, *archive_length, decoded, bytes,
                                              &written, &backend));
         require(backend == FG_BACKEND_CUDA && written == bytes && !memcmp(input, decoded, bytes),
                 "Host restoration differs from input");
-        check_device_decompress(decoder, device_archive, *archive_length, device_output, bytes,
-                                input, decoded, stream);
         fg_cuda_encoder_destroy(encoder);
     }
     fg_encoder *balanced = NULL;
@@ -267,10 +461,46 @@ int main(void) {
                                          &count, &backend));
     require(backend == FG_BACKEND_CUDA && count == single && !memcmp(input, decoded, single),
             "Single-batch recovery failed");
+    /* Start with a streaming-only decoder, then reuse it for a full buffer. */
+    fg_cuda_decoder_destroy(decoder);
+    check_fulgur(fg_cuda_decoder_create(&decoder));
+    check_verbatim_stream(decoder, input, decoded, archive);
     check_stream(decoder, balanced, input, bytes, decoded, archive, capacity);
     fg_encoder *high_enc = NULL;
     check_fulgur(fg_encoder_create_with_backend(&high_enc, FG_HIGH, FG_BACKEND_CUDA, -1));
     check_stream(decoder, high_enc, input, bytes, decoded, archive, capacity);
+    check_fulgur(fg_compress(high_enc, input, bytes, archive, capacity, archive_length));
+    memset(decoded, 0xa5, bytes);
+    check_fulgur(fg_cuda_decompress_host(decoder, archive, *archive_length, decoded, bytes,
+                                         &count, &backend));
+    require(backend == FG_BACKEND_CUDA && count == bytes && !memcmp(input, decoded, bytes),
+            "Buffer restoration after streaming failed");
+    /* Seven compressible ranges force the host pipeline to wrap, then
+       switch the same context to the wider device schedule and back. */
+    const size_t large = (48u << 20) + 524289u;
+    const size_t bound = fg_compress_bound(large);
+    unsigned char *source = malloc(large), *restored = malloc(large), *packed = malloc(bound);
+    require(source && restored && packed, "Unable to allocate host pipeline test buffers");
+    for (size_t i = 0; i < large; ++i)
+        source[i] = (unsigned char)((i % 127u) ^ (i >> 20));
+    /* Recycle both checked-stream upload slots before switching to buffers. */
+    check_stream(decoder, high_enc, source, large, restored, packed, bound);
+    size_t size = 0;
+    check_fulgur(fg_compress(high_enc, source, large, packed, bound, &size));
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        memset(restored, 0xa5, large);
+        check_fulgur(fg_cuda_decompress_host(decoder, packed, size, restored, large, &count, &backend));
+        require(backend == FG_BACKEND_CUDA && count == large && !memcmp(source, restored, large),
+                "Pipelined host restoration differs from input");
+        if (!pass) {
+            check_cuda(cudaMemcpy(device_archive, archive, *archive_length, cudaMemcpyHostToDevice));
+            check_device_decompress(decoder, device_archive, *archive_length, device_output, bytes,
+                                    input, decoded, stream);
+        }
+    }
+    free(packed);
+    free(restored);
+    free(source);
     fg_encoder_destroy(high_enc);
     fg_encoder_destroy(balanced);
     fg_cuda_decoder_destroy(decoder);

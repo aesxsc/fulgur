@@ -1,4 +1,4 @@
-// Benchmark and untrusted-input validator for the production sub-512 MiB High GPU decoder.
+// Benchmark and untrusted-input validator for the production High GPU decoder.
 #include "cuda_high_decoder.cuh"
 #include "fulgur_cuda.h"
 #include <algorithm>
@@ -116,10 +116,10 @@ int main(int argc, char **argv) {
                  width, double(dec.tracked_device_bytes()) / (1024.0 * 1024.0));
 
     cudaEvent_t ev_begin, ev_end;
-    cudaEventCreate(&ev_begin);
-    cudaEventCreate(&ev_end);
+    if (cudaEventCreate(&ev_begin) != cudaSuccess || cudaEventCreate(&ev_end) != cudaSuccess)
+        return 5;
 
-    std::puts("file,input,archive,version,batches,indep_batches,width,trial,res_ms,host_ms,cpu_ms");
+    std::puts("file,input,archive,version,batches,indep_batches,width,trial,res_ms,host_ms,cpu_ms,host_backend");
     for (const char *path : files) {
         std::ifstream in(path, std::ios::binary | std::ios::ate);
         if (!in || in.tellg() <= 0) {
@@ -143,8 +143,8 @@ int main(int argc, char **argv) {
             std::fprintf(stderr, "cudaMalloc failed for %s\n", path);
             return 5;
         }
-        cudaMemcpy(d_arch, archive.data(), packed, cudaMemcpyHostToDevice);
-        cudaDeviceSynchronize();
+        if (cudaMemcpy(d_arch, archive.data(), packed, cudaMemcpyHostToDevice) != cudaSuccess ||
+            cudaDeviceSynchronize() != cudaSuccess) return 5;
 
         fg::high_decode::IndexedArchive idx;
         auto ires = fg::high_decode::index_archive(archive.data(), packed, n, idx, allow_v12);
@@ -168,19 +168,28 @@ int main(int argc, char **argv) {
         if (auto slash = fname.find_last_of("/\\"); slash != std::string::npos)
             fname = fname.substr(slash + 1);
 
+        // Exclude lazy staging allocation from the warm host measurement.
+        size_t warm_written = 0;
+        bool warm_gpu = false;
+        if (dec.decode_host(archive.data(), packed, decoded.data(), n, &warm_written,
+                            warm_gpu, allow_v12) != FG_OK || warm_written != n || decoded != raw) {
+            std::fprintf(stderr, "Host warm-up failed on %s\n", path);
+            return 10;
+        }
+
         for (unsigned t = 0; t < trials; ++t) {
             // 1. Checked GPU-resident decode
-            cudaMemset(d_out, 0xa5, n);
-            cudaDeviceSynchronize();
+            if (cudaMemset(d_out, 0xa5, n) != cudaSuccess ||
+                cudaDeviceSynchronize() != cudaSuccess) return 8;
             auto st = dec.decode_device_indexed(idx, d_arch, archive.data(), d_out, &ev_begin, &ev_end);
             if (st != FG_OK) {
                 std::fprintf(stderr, "Resident decode failed (%d) on %s\n", int(st), path);
                 return 8;
             }
             float res_ms = 0;
-            cudaEventElapsedTime(&res_ms, ev_begin, ev_end);
-            cudaMemcpy(decoded.data(), d_out, n, cudaMemcpyDeviceToHost);
-            if (decoded != raw) {
+            if (cudaEventElapsedTime(&res_ms, ev_begin, ev_end) != cudaSuccess ||
+                cudaMemcpy(decoded.data(), d_out, n, cudaMemcpyDeviceToHost) != cudaSuccess ||
+                decoded != raw) {
                 std::fprintf(stderr, "Resident mismatch on %s\n", path);
                 return 9;
             }
@@ -207,10 +216,10 @@ int main(int argc, char **argv) {
                 return 11;
             }
 
-            std::printf("%s,%zu,%zu,%u,%zu,%u,%u,%u,%.6f,%.6f,%.6f\n",
+            std::printf("%s,%zu,%zu,%u,%zu,%u,%u,%u,%.6f,%.6f,%.6f,%s\n",
                         fname.c_str(), n, packed, unsigned(archive[4]),
                         idx.batches.size(), indep_batches, width, t,
-                        double(res_ms), host_ms, cpu_ms);
+                        double(res_ms), host_ms, cpu_ms, used_gpu ? "cuda" : "cpu");
             std::fflush(stdout);
         }
         cudaFree(d_arch);

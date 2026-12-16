@@ -9,7 +9,6 @@
 #include <array>
 #include <cstring>
 #include <memory>
-#include <new>
 
 namespace fg_checksum {
 
@@ -52,10 +51,7 @@ public:
     Reader(fg_read_fn read, fg_write_fn write, void *user)
         : read_(read), write_(write), user_(user) {}
 
-    fg_status start() {
-        buffer_.reset(new (std::nothrow) Buffer);
-        return buffer_ ? digest_.start() : FG_NO_MEMORY;
-    }
+    fg_status start() { return digest_.start(); }
 
     static fg_status read(void *user, void *data, size_t capacity, size_t *count) {
         return static_cast<Reader *>(user)->pull(data, capacity, *count);
@@ -72,39 +68,49 @@ private:
     fg_status pull(void *data, size_t capacity, size_t &count) {
         count = 0;
         if (!capacity || verified_) return FG_OK;
-        const size_t limit = std::min(capacity, chunk_size) + footer_size;
-        while (buffered_ <= footer_size) {
-            const size_t available = limit - buffered_;
+        while (buffered_ < footer_size) {
+            const size_t available = footer_size - buffered_;
             size_t got = 0;
-            const auto status = read_(user_, buffer_->data() + buffered_, available, &got);
+            const auto status = read_(user_, tail_.data() + buffered_, available, &got);
             if (status != FG_OK) return status;
             if (got > available) return FG_IO_ERROR;
-            if (!got) {
-                if (buffered_ != footer_size) return FG_BAD_DATA;
-                const auto footer = digest_.finish();
-                if (std::memcmp(buffer_->data(), footer.digest, footer_size)) return FG_BAD_DATA;
-                verified_ = true;
-                return FG_OK;
-            }
+            if (!got) return FG_BAD_DATA;
             buffered_ += got;
         }
-        const size_t payload = buffered_ - footer_size;
-        const auto status = digest_.add(buffer_->data(), payload);
+
+        // Place the retained prefix and new bytes contiguously. For normal
+        // payload reads this is already the decoder's final input buffer.
+        constexpr size_t direct_threshold = 2 * footer_size;
+        std::array<unsigned char, direct_threshold - 1 + footer_size> short_read;
+        const bool direct = capacity >= direct_threshold;
+        auto *buffer = direct ? static_cast<unsigned char *>(data) : short_read.data();
+        const size_t available = direct ? std::min(capacity - footer_size, chunk_size)
+                                        : capacity;
+        std::memcpy(buffer, tail_.data(), footer_size);
+        size_t got = 0;
+        const auto status = read_(user_, buffer + footer_size, available, &got);
         if (status != FG_OK) return status;
-        std::memcpy(data, buffer_->data(), payload);
-        std::memmove(buffer_->data(), buffer_->data() + payload, footer_size);
-        buffered_ = footer_size;
-        count = payload;
+        if (got > available) return FG_IO_ERROR;
+        if (!got) {
+            const auto footer = digest_.finish();
+            if (std::memcmp(tail_.data(), footer.digest, footer_size)) return FG_BAD_DATA;
+            verified_ = true;
+            return FG_OK;
+        }
+        const auto hashed = digest_.add(buffer, got);
+        if (hashed != FG_OK) return hashed;
+        std::memcpy(tail_.data(), buffer + got, footer_size);
+        if (!direct) std::memcpy(data, buffer, got);
+        count = got;
         return FG_OK;
     }
 
     static constexpr size_t chunk_size = 64 * 1024;
-    using Buffer = std::array<unsigned char, chunk_size + footer_size>;
     fg_read_fn read_;
     fg_write_fn write_;
     void *user_;
     Digest digest_;
-    std::unique_ptr<Buffer> buffer_;
+    std::array<unsigned char, footer_size> tail_;
     size_t buffered_ = 0;
     bool verified_ = false;
 };

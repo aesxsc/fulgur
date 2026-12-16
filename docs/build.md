@@ -244,10 +244,13 @@ fg_status restore_stream(FILE *input, FILE *staging, size_t limit) {
 
 For regular files or memory sources, use `fg_decompress_stream_pipelined`
 in place of `fg_decompress_stream` to decode independent ranges concurrently.
-The decoder stages up to four ranges, or up to eight for short v10 ranges,
-with a combined limit of 32 MiB of output and 34 MiB of encoded data.
-It delivers output in order on the calling thread.
-Keep the ordinary decoder for interactive pipes and low-memory readers.
+For striped v7/v12/v16/v17/v18 records it stages up to eight 8 MiB linked
+chains (at most 64 MiB of output and about 68 MiB of encoded data), using
+the full worker window with at least eight available hardware threads. Short
+v10 grouped ranges start at four slots and widen up to eight 3 MiB slots
+within the same 32 MiB output / 34 MiB encoded budget. It delivers output in
+order on the calling thread. Keep the ordinary decoder for interactive pipes
+and low-memory readers.
 
 `FG_NO_SPACE` here means the output exceeded the application limit.
 `FG_IO_ERROR` reports a failed read or write. The decoder propagates these
@@ -313,11 +316,11 @@ instead bundle the matching redistributable via `FULGUR_CUDA_RUNTIME_DLL`.
 Both runtime packages support software compression and decompression on systems
 without NVIDIA hardware or a CUDA Toolkit.
 
-By default the CUDA encoder writes v7 for Fast and v17 for Balanced and
-High. The CPU decoder reads both as well as older v12 and v16 files.
-Beta.3 readers cannot decode v17. For a v7-only
-reader, build with `-DFULGUR_CUDA_V12=OFF` and explicitly select CUDA with
-Fast, Balanced or High. The option retains its historical name.
+By default the CUDA encoder writes v7 for Fast, v17 for Balanced and v18 for
+High. CPU and CUDA decoders read all three as well as older v12 and v16
+files. Beta.3 readers cannot decode v17 or v18. For a v7-only reader, build
+with `-DFULGUR_CUDA_V12=OFF` and explicitly select CUDA with Fast, Balanced
+or High. The option retains its historical name.
 
 For repeated CUDA High calls to `fg_compress` with host input, a CUDA
 application can allocate reusable page-locked input buffers with
@@ -325,6 +328,12 @@ application can allocate reusable page-locked input buffers with
 allocation across calls and keep the input valid until `fg_compress`
 returns. This can reduce upload time for large inputs. Ordinary host
 buffers work with the same API, including when using the software backend.
+
+Host-buffer and streaming encoders use the selected GPU's primary context
+and preserve the calling thread's CUDA context. Streaming callbacks can
+use or change the application's current CUDA context. Device-buffer
+encoding uses allocations and streams from the selected GPU's primary
+context.
 
 CUDA builds enable the experimental device-buffer SDK by default. Set
 `-DFULGUR_CUDA_DEVICE_API=OFF` to omit it and the GPU decoder. In a CMake
@@ -356,9 +365,17 @@ cmake --build build/device
 For repeated host-buffer restoration, create a decoder with
 `fg_cuda_decoder_create`, call `fg_cuda_decompress_host` once per archive,
 then call `fg_cuda_decoder_destroy`. Keep the same device current throughout.
-The base context reserves about 48 MiB on the device and 32 MiB of pinned
-host memory. GPU restoration supports eligible v7, v16, v17 and v64 records.
-The larger decoder workspace can use about 504 MiB of device memory.
+GPU restoration supports eligible v7, v16, v17, v18 and v64 records.
+The decoder allocates workspaces on first use and keeps them for reuse.
+Independent v7 host-buffer restores use about 48 MiB of device memory and
+32 MiB of pinned host memory. Resident restores start at about 65 MiB on
+the device and under 2 MiB pinned, excluding caller buffers. Linked
+records allocate their dependency graph, and super-blocks reserve more
+space for shared tables and sequences. A fully populated large resident
+restore can use about 454 MiB on the device. Checked streams can request
+about 132 MiB on the device and 35 MiB pinned.
+Host-buffer decoding also stages compressed input and can pin up to 138 MiB.
+Mixed workloads can retain multiple workspaces.
 Other records use the portable decoder. The optional backend output tells
 you which path ran. For occasional restores, `fg_decompress` avoids GPU setup.
 
