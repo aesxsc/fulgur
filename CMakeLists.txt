@@ -2,12 +2,12 @@ cmake_minimum_required(VERSION 3.26)
 project(Fulgur VERSION 0.1.0 LANGUAGES C CXX)
 include(GNUInstallDirs)
 include(CMakeDependentOption)
-set(FULGUR_VERSION "${PROJECT_VERSION}-beta.3")
+set(FULGUR_VERSION "${PROJECT_VERSION}-dev.4")
 option(FULGUR_CUDA "Build the CUDA encoder and decoder alongside the software codec" OFF)
 cmake_dependent_option(FULGUR_CUDA_DEVICE_API "Build the CUDA device-buffer and GPU-decoder SDK"
     ON "FULGUR_CUDA" OFF)
 option(FULGUR_CPU_V10 "Use the version 10 software High encoder (disable to write v7)" ON)
-cmake_dependent_option(FULGUR_CUDA_V12 "Use v16 for CUDA Balanced and High (disable to write v7)"
+cmake_dependent_option(FULGUR_CUDA_V12 "Use v17 for CUDA Balanced and High (disable to write v7)"
     ON "FULGUR_CUDA" OFF)
 option(FULGUR_FRONTIER_PARSER "Use experimental parallel wavefront parser and segment emitter for FG_HIGH" OFF)
 option(FULGUR_BENCHMARK "Build native CUDA timing harness (static build)" OFF)
@@ -45,6 +45,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT BUILD_SHARED_LIBS AND NOT DEFINED 
     set_property(TARGET libfulgur PROPERTY POSITION_INDEPENDENT_CODE ON)
     # Keep GCC's cross-function optimizations within the static codec.
     target_compile_options(libfulgur PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,GNU>:-fno-semantic-interposition>)
+endif()
+# GCC 13.3 (Ubuntu 24.04) miscompiles src/codec.cpp under -O3 (breaking v4/v7/v10 CPU decode),
+# while GCC 11.4/15.3/16.2, Clang, and GCC 13.3 -O2 pass all suites cleanly.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
+   CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 13 AND
+   CMAKE_CXX_COMPILER_VERSION VERSION_LESS 14)
+    set_source_files_properties(src/codec.cpp PROPERTIES
+        COMPILE_OPTIONS "$<$<CONFIG:Release>:-O2>")
 endif()
 target_include_directories(libfulgur PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/xxhash")
 add_library(Fulgur::fulgur ALIAS libfulgur)
@@ -366,7 +374,8 @@ if(BUILD_TESTING)
         set_tests_properties(cuda_roundtrip cuda_c_api PROPERTIES SKIP_RETURN_CODE 77)
         if(FULGUR_BUILD_CLI AND Python3_Interpreter_FOUND)
             add_test(NAME cli_backend COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_backend.py
-                     $<TARGET_FILE:fulgur> $<BOOL:${FULGUR_CUDA_DEVICE_API}>)
+                     $<TARGET_FILE:fulgur> $<BOOL:${FULGUR_CUDA_DEVICE_API}>
+                     --expect-version $<IF:$<BOOL:${FULGUR_CUDA_V12}>,17,7>)
             if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 # Force partial CUDA failures through the real CLI's automatic
                 # CPU retry and transactional output path.

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- CUDA Balanced and High now write FULG v17, with parallel entropy coding
+  for periodic data and a reversible transform for x86 branch addresses.
+  Upgrade readers before using these presets. Both CPU and CUDA builds
+  read beta.3 files, but beta.3 cannot read v17. Use CUDA Fast for v7
+  output when sharing files with beta.3 users.
+
 ## 0.1.0-beta.3
 
 - CUDA builds now include GPU restoration by default. Use

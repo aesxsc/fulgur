@@ -1,6 +1,7 @@
 """Exercise the CUDA CLI's auto routing and explicit overrides."""
 
 import argparse
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -15,6 +16,7 @@ parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
 parser.add_argument("exe", type=Path)
 parser.add_argument("device_api", nargs="?", choices=("0", "1"), default="1")
 parser.add_argument("--require-gpu", action="store_true")
+parser.add_argument("--expect-version", type=int, choices=(7, 17), default=17)
 args = parser.parse_args()
 EXE = args.exe.resolve()
 
@@ -93,13 +95,18 @@ with tempfile.TemporaryDirectory() as directory:
             stream.truncate(balanced_limit + 1)
         check_stream(call("-v", "-l", "balanced", "-c", source), route, bytes(balanced_limit + 1))
 
-        # Exercise explicit GPU decompression (-d / -t --backend cuda) on a v16 archive.
+        # Check the writer generation, then exercise explicit GPU restoration.
         gpu_sample = (bytes(range(251)) * 6000)  # ~1.5 MiB (> 512 KiB GPU decode threshold)
         gpu_src = root / "gpu-decode-src.bin"
-        gpu_fg = root / "gpu-decode-src.bin.fg"
         gpu_out = root / "gpu-decode-out.bin"
         gpu_src.write_bytes(gpu_sample)
-        call("--backend", "cuda", "-l", "high", "-o", gpu_fg, gpu_src)
+        for preset in ("balanced", "high"):
+            gpu_fg = root / f"{preset}.fg"
+            call("--backend", "cuda", "-l", preset, "--stream-checksum", "-o", gpu_fg, gpu_src)
+            info = json.loads(call("--info", "--json", gpu_fg).stdout)
+            assert info["format"] == "FULG" and info["version"] == args.expect_version, info
+            assert info["checked"] and info["decoded_bytes"] == len(gpu_sample), info
+            assert call("-d", "--backend", "cpu", "-c", gpu_fg).stdout == gpu_sample
         if args.device_api == "0":
             result = call("-d", "--backend", "cuda", "-c", gpu_fg, check=False)
             assert result.returncode == 2 and b"no CUDA decoder" in result.stderr

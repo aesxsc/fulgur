@@ -313,8 +313,9 @@ instead bundle the matching redistributable via `FULGUR_CUDA_RUNTIME_DLL`.
 Both runtime packages support software compression and decompression on systems
 without NVIDIA hardware or a CUDA Toolkit.
 
-By default the CUDA encoder writes v7 for Fast and v16 for Balanced and
-High. The CPU decoder reads both, as well as older v12 files. For a v7-only
+By default the CUDA encoder writes v7 for Fast and v17 for Balanced and
+High. The CPU decoder reads both as well as older v12 and v16 files.
+Beta.3 readers cannot decode v17. For a v7-only
 reader, build with `-DFULGUR_CUDA_V12=OFF` and explicitly select CUDA with
 Fast, Balanced or High. The option retains its historical name.
 
@@ -356,7 +357,7 @@ For repeated host-buffer restoration, create a decoder with
 `fg_cuda_decoder_create`, call `fg_cuda_decompress_host` once per archive,
 then call `fg_cuda_decoder_destroy`. Keep the same device current throughout.
 The base context reserves about 48 MiB on the device and 32 MiB of pinned
-host memory. GPU restoration supports eligible v7, v16 and v64 records.
+host memory. GPU restoration supports eligible v7, v16, v17 and v64 records.
 The larger decoder workspace can use about 504 MiB of device memory.
 Other records use the portable decoder. The optional backend output tells
 you which path ran. For occasional restores, `fg_decompress` avoids GPU setup.
@@ -507,9 +508,9 @@ alongside it. Run the check on the oldest supported distribution. Use
 
 ```bash
 bash tests/linux_package_install.sh \
-    "$native/packages/Fulgur-0.1.0-beta.3-linux-x86_64-cpu.tar.gz" --max-glibc 2.34
+    "$native/packages/Fulgur-0.1.0-dev.4-linux-x86_64-cpu.tar.gz" --max-glibc 2.34
 bash tests/linux_package_install.sh \
-    "$native/packages/Fulgur-0.1.0-beta.3-linux-x86_64-cuda.tar.gz" --max-glibc 2.34 --portable-cuda --require-gpu
+    "$native/packages/Fulgur-0.1.0-dev.4-linux-x86_64-cuda.tar.gz" --max-glibc 2.34 --portable-cuda --require-gpu
 ```
 
 Use `--require-gpu` on the release GPU host to verify CUDA compression

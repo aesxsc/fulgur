@@ -54,7 +54,11 @@ Fulgur aborts if it detects a named source file changing during compression.
 Extraction always requires a new directory under an existing,
 link-free parent.
 Directory archives accept regular files and directories.
-Symbolic links and special files cause compression to fail.
+Symbolic links and special files cause compression to fail by default; use
+.B \-\-symlinks
+to store symbolic links or
+.B \-\-dereference
+to archive their targets.
 Hard-linked files are archived as independent copies, and sparse files
 are read as ordinary byte streams.
 Archives omit ownership, ACLs and extended attributes.
@@ -115,7 +119,41 @@ Checked archives require a version that reads the checked-stream format.
 .TP
 .B \-\-list
 List the members of a directory archive on standard output and verify it.
+Combine with
+.B \-v
+for mode, size, UTC timestamp and symlink targets.
 A failed or interrupted listing can leave partial output.
+.TP
+.BI \-\-include " glob"
+Include only archive members matching any given glob pattern
+.RB ( * ", " ? ", " ** ).
+Repeatable for
+.BR \-a ", " \-\-list ", and " \-x .
+.TP
+.BI \-\-exclude " glob"
+Exclude archive members matching any given glob pattern.
+Repeatable for
+.BR \-a ", " \-\-list ", and " \-x .
+.TP
+.BI \-\-strip\-components " count"
+Strip
+.I count
+leading path components during
+.B \-x
+extraction.
+.TP
+.B \-\-symlinks
+Opt in to storing and extracting safe relative intra-archive symbolic links.
+By default, symbolic links are rejected.
+.TP
+.BR \-L ", " \-\-dereference
+Follow symbolic links during
+.B \-a
+archive creation (with cycle detection) and archive their targets as regular files or directories.
+.TP
+.BR \-O ", " \-\-to\-stdout
+Extract matching regular file contents from a directory archive to standard output during
+.BR \-x .
 .TP
 .BR \-c ", " \-\-stdout
 Write compressed or restored bytes to standard output.

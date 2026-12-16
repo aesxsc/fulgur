@@ -139,7 +139,7 @@ base-128 integers of up to four bytes.
 ## Version 12 CUDA High records
 
 Both decoder APIs accept version 12 streams with striped shared rANS
-records, direct rANS, structured entropy and legacy records. Current CUDA builds
+records, direct rANS, structured entropy and legacy records. Beta.3 CUDA builds
 write v16 by default for Balanced and High.
 
 Bit 21 marks a striped shared rANS record, and bit 20 marks a table
@@ -169,26 +169,53 @@ records retain the ordinary Adler-32 check and the stream terminator.
 
 ## Version 16 warp-parallel super-block records
 
-Both decoder APIs (`fg_decompress`, `fg_decompress_stream`, and the CUDA
-decoder APIs) accept version 16 streams. CUDA `balanced` and `high` write
-version 16 by default.
+The CPU and CUDA buffer and stream decoders accept version 16 streams.
 
 Version 16 groups LZ super-blocks of up to 256 KiB (`16 × 16 KiB` tiles) with
 shared 12-bit rANS frequency tables spanning up to 2 super-blocks (512 KiB).
-Each compressed super-block starts with a flag byte (bit 0 installs shared
-tables; bits 1–2 select `1`, `2`, or `4` 32-lane warp groups), optional shared
-tables (4 literal contexts `prev >> 6` where the first literal of each run uses
-model 2 for match-independent decode, plus 2-bucket literal-length and
-match-length slots and 8-bucket distance slots), a per-tile directory
-(`lit_count`, `seq_count`, byte-aligned `extra_offset` starting at 0, and
-`extra_bytes`), warp-interleaved 16-bit rANS literal and control planes, and
-byte-aligned packed extra bits.
+Each compressed super-block starts with a 16-byte header (`num_lits`, `num_seqs`,
+`extra_bytes`, `tile_count`, `lit_groups`, `ctrl_groups`, and reserved byte 0),
+a per-tile directory (`seq_count`, `lit_count`, and byte-aligned `extra_offset`
+starting at 0), warp-interleaved 16-bit rANS literal and control planes (4 literal
+contexts `prev >> 6` where the first literal of each run uses model 2 for
+match-independent decode, plus 2-bucket literal-length and match-length slots and
+8-bucket distance slots), and byte-aligned packed extra bits.
 
 Version 16 also shares independent verbatim (up to 256 KiB, optionally linked
 across super-blocks), structured entropy, and parallel direct rANS records,
 including reversible 3-channel RGB-delta transform (`tr == 7`: `(R-G, G, B-G)`
 followed by horizontal delta-3 across 3 models and warp-interleaved streams).
 All records retain Adler-32 checksums and the 12-byte all-zero terminator.
+
+## Version 17 WPPE and 4 KiB-parallel x86 BCJ records
+
+The CPU and CUDA buffer and stream decoders accept version 17 streams.
+CUDA `balanced` and `high` write version 17 by default. Older readers return
+`FG_UNSUPPORTED`.
+
+Version 17 extends version 16 with two GPU-native features:
+
+- **128-lane Warp-Parallel Periodic rANS (`WPPE`):** Inside a `direct_rans`
+  record (bit 23), setting bit 7 (`0x80`) of payload byte 0 selects WPPE. Byte 0
+  encodes transform (`bits 0–1`: `0` raw, `1` `delta-P`, `2` `xor-P`), model count
+  minus one (`bits 2–3`, `1..4` models), warp group log (`bits 4–5`, `G ∈ {1,2,4,8}`
+  groups of 32 lanes), and `has_bypass` (`bit 6`). Byte 1 stores `period - 1`
+  (`P ∈ [2, 64]`). A power-of-2 bitpacked column map assigns each column to a
+  model (`1..models`) or verbatim bypass (`0`), followed by `models` 12-bit rANS
+  tables, `G` 16-bit group word counts, verbatim `prefix` / raw `bypass` / `tail`
+  bytes, and `G` warp-interleaved 32-lane 16-bit rANS streams over the coded
+  columns. When `tr ∈ {1, 2}`, the inverse prefix scan runs exclusively across
+  coded columns, leaving verbatim bypass bytes untouched.
+- **Auto-gated 4 KiB-parallel exact XZ x86-64 BCJ:** Bit 0 (`0x01`) of reserved
+  byte 15 in the version 16 super-block header marks an exact 7-Zip/XZ `prev_mask`
+  x86 `E8`/`E9` BCJ-filtered super-block. Each 4 KiB chunk (`64` chunks per
+  256 KiB super-block) applies the bijection independently with
+  `base_offset = history_offset + chunk_offset`, unifying call targets across
+  the full 8 MiB linked window while enabling massively parallel GPU forward and
+  inverse execution. Within any linked history batch, either all super-blocks
+  carry bit 0 (allowing raw-literal BCJ super-blocks up to `raw + 144` bytes when
+  incompressible) or none do; mixed linked batches are rejected with `FG_BAD_DATA`.
+  Record Adler-32 checksums always verify the original unfiltered bytes.
 
 ## Version 64 CUDA High records
 

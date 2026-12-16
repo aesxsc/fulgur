@@ -5,10 +5,13 @@ static_assert(quick_limit == 16u, "Cover verification stages three words after t
 __host__ __device__ constexpr unsigned cover_count(unsigned n) {
     return n ? (n - 1u) / 3u : 0u;
 }
-
+__host__ __device__ constexpr unsigned cover_count_dense(unsigned n) {
+    return n >= 4u ? (n - 2u) / 2u : 0u;
+}
 // Bit layout of each 32-bit packed cover match word in prepared[]:
 //   bits  0..22 : distance   (23 bits, 1 .. group_size - 1)
-//   bits 23..27 : len_code   ( 5 bits, 0 = empty, 1 .. 13 => forward length 4 .. 16)
+//   bits 23..26 : len_code   ( 4 bits, 0 = empty, 1 .. 13 => forward length 4 .. 16)
+//   bit  27     : dense pair offset (High only, carried with the group anchor)
 //   bits 28..30 : back       ( 3 bits, 0 .. cover_max_back verified bytes before anchor)
 //   bit  31     : needs_ext  ( 1 bit,  1 iff forward match reached verification cap and may extend)
 //
@@ -21,7 +24,7 @@ __device__ __forceinline__ unsigned shift_cand_cover(unsigned packed, unsigned k
     if (!packed) return 0u;
     const unsigned back = (packed >> 28) & 7u;
     if (back < k) return 0u;
-    const unsigned len = ((packed >> distance_bits) & 31u) + 3u + k;
+    const unsigned len = ((packed >> distance_bits) & 15u) + 3u + k;
     return (packed & 0x807fffffu) | (len << distance_bits);
 }
 
@@ -71,19 +74,21 @@ __device__ __forceinline__ unsigned back_match_cover(unsigned cur_b4, uint16_t c
     return min(max_back, equal >> 3);
 }
 
+template<bool Dense>
 __global__ void build_keys_cover(const byte *input, unsigned size, unsigned num_keys,
                                  unsigned *keys, unsigned *positions, byte *offsets) {
     const unsigned idx = blockIdx.x * blockDim.x + threadIdx.x;
     if (idx >= num_keys) return;
     static_assert(batch == group_size);
     // Prefer the same word even when the repeated region changes alignment.
-    const unsigned base = idx * 3u;
+    constexpr unsigned stride = Dense ? 2u : 3u;
+    const unsigned base = idx * stride;
     const unsigned lo = load4_aligned(input, base, size);
     const unsigned hi = load4_aligned(input, base + 4u, size);
     unsigned digest = lo * 2654435761u;
     unsigned pos = base;
     #pragma unroll
-    for (unsigned k = 1; k < 3; ++k) {
+    for (unsigned k = 1; k < stride; ++k) {
         const unsigned h = __funnelshift_r(lo, hi, k * 8u) * 2654435761u;
         if (base + k + 4u <= size && h < digest) {
             pos = base + k;
@@ -112,13 +117,13 @@ __device__ __forceinline__ unsigned prefix_cached_cover(unsigned cur0, unsigned 
                                                         unsigned previous,
                                                         const RankVerifyTileCover &tile,
                                                         unsigned limit_len) {
-    // Select the first differing word before counting equal low bytes.
-    const unsigned a = cur0 ^ tile.bytes[0][previous];
-    const unsigned b = cur1 ^ tile.bytes[1][previous];
-    const unsigned c = cur2 ^ tile.bytes[2][previous];
-    const unsigned offset = a ? 4u : (b ? 8u : 12u);
-    const unsigned diff = a ? a : (b ? b : c);
-    return min(limit_len, offset + (unsigned(__clz(__brev(diff))) >> 3));
+    // Stop at the first differing word instead of loading the later words.
+    unsigned diff = cur0 ^ tile.bytes[0][previous];
+    if (diff) return min(limit_len, 4u + (unsigned(__clz(__brev(diff))) >> 3));
+    diff = cur1 ^ tile.bytes[1][previous];
+    if (diff) return min(limit_len, 8u + (unsigned(__clz(__brev(diff))) >> 3));
+    diff = cur2 ^ tile.bytes[2][previous];
+    return min(limit_len, 12u + (unsigned(__clz(__brev(diff))) >> 3));
 }
 
 __device__ __forceinline__ int total_savings_cover(unsigned total_len, unsigned distance) {
@@ -137,8 +142,8 @@ __device__ __forceinline__ unsigned pack_cover_match(Match m, unsigned back, boo
 template<bool Dense>
 __device__ void verify_rank_cover(unsigned size, unsigned slot,
                                   unsigned first_valid, const RankVerifyTileCover &tile,
-                                  uint2 *prepared) {
-    constexpr unsigned max_d = Dense ? 64u : 8u;
+                                  uint2 *prepared, const byte *offsets) {
+    constexpr unsigned max_d = Dense ? 32u : 8u;
     constexpr unsigned gap_start = Dense ? 14u : 8u;
     const unsigned first_d = tile.first_pred[slot - rank_halo];
     if (!first_d) return;
@@ -174,10 +179,20 @@ __device__ void verify_rank_cover(unsigned size, unsigned slot,
         if (diff) continue;
         const unsigned prev = tile.positions[previous] & (group_size - 1u);
         const unsigned distance = pos - prev;
+        if (nearest.length && total_savings_cover(best_span, distance) <= alt_sav) {
+            bucket_exhausted = true;
+            break;
+        }
+        if (nearest.length) {
+            const bool tag_same = ((raw_pos ^ tile.positions[previous]) >> distance_bits) == 0u;
+            const unsigned span_cap = limit_len + tile_max_back +
+                ((tag_same && limit_len == quick_limit) ? bonus : 0u);
+            if (total_savings_cover(span_cap, distance) <= alt_sav) continue;
+        }
         const unsigned fwd_len = prefix_cached_cover(cur0, cur1, cur2, previous, tile, limit_len);
-        const unsigned b = back_match_cover(cur_b4, cur_bhi, tile.back4[previous],
-                                            tile.back_hi[previous], min(tile_max_back, prev));
         if (!nearest.length) {
+            const unsigned b = back_match_cover(cur_b4, cur_bhi, tile.back4[previous],
+                                                tile.back_hi[previous], min(tile_max_back, prev));
             nearest = {fwd_len, distance, distance};
             nearest_back = b;
             if (nearest.distance == 1u && nearest.length == limit_len &&
@@ -186,6 +201,10 @@ __device__ void verify_rank_cover(unsigned size, unsigned slot,
         } else {
             const bool continuation = fwd_len == quick_limit &&
                 ((raw_pos ^ tile.positions[previous]) >> distance_bits) == 0u;
+            const unsigned max_span = fwd_len + tile_max_back + (continuation ? bonus : 0u);
+            if (total_savings_cover(max_span, distance) <= alt_sav) continue;
+            const unsigned b = back_match_cover(cur_b4, cur_bhi, tile.back4[previous],
+                                                tile.back_hi[previous], min(tile_max_back, prev));
             const unsigned span = fwd_len + b + (continuation ? bonus : 0u);
             const int sav = total_savings_cover(span, distance);
             if (sav > alt_sav) {
@@ -224,16 +243,22 @@ __device__ void verify_rank_cover(unsigned size, unsigned slot,
     }
     const bool nearest_ext = nearest.length == quick_limit && pos + quick_limit < end;
     const bool alt_ext = alt.length == quick_limit && pos + quick_limit < end;
-    const unsigned p0 = pack_cover_match(nearest, nearest_back, nearest_ext);
-    const unsigned p1 = pack_cover_match(alt, alt_back, alt_ext);
-    prepared[pos / 3u] = make_uint2(p0, p1);
+    unsigned p0 = pack_cover_match(nearest, nearest_back, nearest_ext);
+    unsigned p1 = pack_cover_match(alt, alt_back, alt_ext);
+    if constexpr (Dense) {
+        if (offsets[pos / 2u]) {
+            p0 |= 1u << 27;
+            if (p1) p1 |= 1u << 27;
+        }
+    }
+    prepared[pos / (Dense ? 2u : 3u)] = make_uint2(p0, p1);
 }
 
 template<bool Dense>
 __global__ void sorted_matches_staged_cover(const byte *input, unsigned size, unsigned num_keys,
                                             const unsigned *keys, const unsigned *positions,
-                                            uint2 *prepared) {
-    constexpr unsigned max_d = Dense ? 64u : 8u;
+                                            uint2 *prepared, const byte *offsets) {
+    constexpr unsigned max_d = Dense ? 32u : 8u;
     constexpr unsigned gap_start = Dense ? 14u : 8u;
     __shared__ RankVerifyTileCover tile;
     const unsigned base = blockIdx.x * verify_ranks;
@@ -310,5 +335,5 @@ __global__ void sorted_matches_staged_cover(const byte *input, unsigned size, un
     __syncthreads();
 
     for (unsigned i = threadIdx.x; i < verify_ranks && base + i < num_keys; i += verify_threads)
-        verify_rank_cover<Dense>(size, i + rank_halo, first_valid, tile, prepared);
+        verify_rank_cover<Dense>(size, i + rank_halo, first_valid, tile, prepared, offsets);
 }

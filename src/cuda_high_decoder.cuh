@@ -7,8 +7,15 @@
 #include <cuda_runtime.h>
 #include <cuda/atomic>
 #include <algorithm>
+#include <atomic>
+#include <condition_variable>
 #include <cstring>
+#include <mutex>
+#include <thread>
 #include <vector>
+#if defined(__x86_64__) || defined(_M_X64)
+#include <emmintrin.h>
+#endif
 
 namespace fg::high_decode {
 
@@ -666,16 +673,6 @@ __global__ void v16_expand_tiles_kernel(const V16SBInfo *sb_infos, const BatchCo
     unsigned pos = 0u, lit_used = 0u, cur_bit = 0u;
     const unsigned max_bits = ebytes * 8u;
 
-    auto read_bits_at = [&](unsigned bit_pos, unsigned nb) -> unsigned {
-        if (!nb) return 0u;
-        const unsigned b0 = bit_pos >> 3;
-        const unsigned sh = bit_pos & 7u;
-        const unsigned nbytes = (sh + nb + 7u) >> 3;
-        uint64_t v = 0ull;
-        for (unsigned k = 0u; k < nbytes; ++k) v |= uint64_t(ep[b0 + k]) << (8u * k);
-        return unsigned((v >> sh) & ((1ull << nb) - 1ull));
-    };
-
     for (unsigned base = 0u; base < ns; base += 32u) {
         const unsigned chunk_cnt = min(32u, ns - base);
         const bool active = lane < chunk_cnt;
@@ -703,9 +700,27 @@ __global__ void v16_expand_tiles_kernel(const V16SBInfo *sb_infos, const BatchCo
 
         unsigned ll = 0u, ml = 0u, code = 0u;
         if (active) {
-            ll = ll_base + read_bits_at(my_bit_off, ll_nb);
-            ml = ml_base + read_bits_at(my_bit_off + ll_nb, ml_nb) + 4u;
-            code = ds_base + read_bits_at(my_bit_off + ll_nb + ml_nb, ds_nb);
+            ll = ll_base;
+            ml = ml_base + 4u;
+            code = ds_base;
+            if (my_bits) {
+                const unsigned b0 = my_bit_off >> 3;
+                const unsigned sh = my_bit_off & 7u;
+                uint64_t v = 0ull;
+                if (b0 + 8u <= ebytes) {
+                    v = uint64_t(ep[b0]) | (uint64_t(ep[b0 + 1u]) << 8) |
+                        (uint64_t(ep[b0 + 2u]) << 16) | (uint64_t(ep[b0 + 3u]) << 24) |
+                        (uint64_t(ep[b0 + 4u]) << 32) | (uint64_t(ep[b0 + 5u]) << 40) |
+                        (uint64_t(ep[b0 + 6u]) << 48) | (uint64_t(ep[b0 + 7u]) << 56);
+                } else {
+                    const unsigned nbytes = (sh + my_bits + 7u) >> 3;
+                    for (unsigned k = 0u; k < nbytes; ++k) v |= uint64_t(ep[b0 + k]) << (8u * k);
+                }
+                v >>= sh;
+                if (ll_nb) { ll += unsigned(v & ((1ull << ll_nb) - 1ull)); v >>= ll_nb; }
+                if (ml_nb) { ml += unsigned(v & ((1ull << ml_nb) - 1ull)); v >>= ml_nb; }
+                if (ds_nb) { code += unsigned(v & ((1ull << ds_nb) - 1ull)); }
+            }
         }
         const unsigned inc_ll = warp_scan_inc(ll, lane);
         const unsigned chunk_ll = __shfl_sync(0xffffffffu, inc_ll, 31);
@@ -754,7 +769,14 @@ __global__ void v16_expand_tiles_kernel(const V16SBInfo *sb_infos, const BatchCo
 
         // Write match edges directly (short direct, long cooperative).
         unsigned long_matches = __ballot_sync(0xffffffffu, active && ml >= 16u);
-        if (active && ml < 16u) {
+        const bool short_lane = active && ml < 16u;
+        const bool all_nonoverlap = __all_sync(0xffffffffu, !short_lane || ml <= dist);
+        if (all_nonoverlap) {
+            if (short_lane) {
+                const unsigned msrc = my_match_pos - dist;
+                for (unsigned j = 0u; j < ml; ++j) edges[my_match_pos + j] = msrc + j;
+            }
+        } else if (short_lane) {
             const unsigned msrc = my_match_pos - dist;
             for (unsigned j = 0u; j < ml; ++j)
                 edges[my_match_pos + j] = msrc + (j < dist ? j : (j % dist));
@@ -766,8 +788,14 @@ __global__ void v16_expand_tiles_kernel(const V16SBInfo *sb_infos, const BatchCo
             const unsigned o_ml = __shfl_sync(0xffffffffu, ml, int(owner));
             const unsigned o_d = __shfl_sync(0xffffffffu, dist, int(owner));
             const unsigned o_src = o_mp - o_d;
-            for (unsigned j = lane; j < o_ml; j += 32u)
-                edges[o_mp + j] = o_src + (j < o_d ? j : (j % o_d));
+            if (o_ml <= o_d) {
+                for (unsigned j = lane; j < o_ml; j += 32u) edges[o_mp + j] = o_src + j;
+            } else if (o_d == 1u) {
+                for (unsigned j = lane; j < o_ml; j += 32u) edges[o_mp + j] = o_src;
+            } else {
+                for (unsigned j = lane; j < o_ml; j += 32u)
+                    edges[o_mp + j] = o_src + (j < o_d ? j : (j % o_d));
+            }
         }
 
         lit_used += chunk_ll;
@@ -1615,6 +1643,102 @@ struct V7Tokens {
     }
 };
 
+__device__ __forceinline__ unsigned rd_varint_plain(const byte *&p, const byte *end) {
+    if (p >= end) return ~0u;
+    const unsigned b0 = __ldg(p++);
+    if (b0 < 128u) return b0;
+    if (p >= end) return ~0u;
+    const unsigned b1 = __ldg(p++);
+    if (b1 < 128u) return b1 ? ((b0 & 127u) | (b1 << 7)) : ~0u;
+    unsigned x = (b0 & 127u) | ((b1 & 127u) << 7);
+    for (unsigned i = 14u; i < 28u && p < end; i += 7u) {
+        const unsigned b = __ldg(p++);
+        x |= (b & 127u) << i;
+        if (b < 128u) return b ? x : ~0u;
+    }
+    return ~0u;
+}
+
+// High-occupancy zero-SMEM v7 plain-LZ expander (4 warps/CTA, 1 warp per record).
+template<bool DirectOutput>
+__global__ void expand_v7_plain_kernel(const Stripe *v7_recs, const BatchCounts *counts,
+                                       const byte *data, unsigned *edges, byte *output, unsigned *error) {
+    const unsigned y = blockIdx.y;
+    if (bool(counts[y].independent_only) != DirectOutput) return;
+    const unsigned rec = blockIdx.x * 4u + (threadIdx.x >> 5);
+    if (rec >= counts[y].v7) return;
+    const Stripe s = v7_recs[y * max_v7_recs + rec];
+    const byte *p = data + size_t(y) * data_stride + s.pos;
+    const byte *end = data + size_t(y) * data_stride + s.end;
+    unsigned *bedges = edges + size_t(y) * batch_bytes;
+    byte *bout = output + size_t(y) * batch_bytes;
+    const unsigned lane = threadIdx.x & 31u;
+    const bool use_repeat = (s.aux & fg::repeat_flag) != 0u;
+
+    unsigned pos = s.start;
+    const unsigned stop = pos + s.raw;
+    fg::recent_distances recent;
+    while (pos < stop) {
+        const unsigned n = rd_varint_plain(p, end);
+        if (n > stop - pos || n > unsigned(end - p)) {
+            if (!lane) atomicExch(error, 1u);
+            return;
+        }
+        if constexpr (DirectOutput) {
+            for (unsigned j = lane; j < n; j += 32u) bout[pos + j] = __ldg(p + j);
+        } else {
+            for (unsigned j = lane; j < n; j += 32u) bedges[pos + j] = literal_bit | __ldg(p + j);
+        }
+        pos += n;
+        p += n;
+        if (pos == stop) break;
+        const unsigned length = rd_varint_plain(p, end);
+        const unsigned code = rd_varint_plain(p, end);
+        if (length == ~0u || code == ~0u) {
+            if (!lane) atomicExch(error, 1u);
+            return;
+        }
+        const unsigned d = use_repeat ? recent.resolve(code) : code;
+        if (!d || d > pos - s.restart || stop - pos < 4u || length > stop - pos - 4u) {
+            if (!lane) atomicExch(error, 1u);
+            return;
+        }
+        if (use_repeat) recent.use(d);
+        const unsigned mlen = length + 4u;
+        const unsigned msrc = pos - d;
+        __syncwarp();
+        if constexpr (DirectOutput) {
+            if (mlen <= d) {
+                for (unsigned j = lane; j < mlen; j += 32u) bout[pos + j] = bout[msrc + j];
+            } else if (d == 1u) {
+                const byte fill = bout[msrc];
+                for (unsigned j = lane; j < mlen; j += 32u) bout[pos + j] = fill;
+            } else {
+                for (unsigned j = lane; j < mlen; j += 32u)
+                    bout[pos + j] = bout[msrc + (j < d ? j : (j % d))];
+            }
+        } else {
+            if (mlen <= d) {
+                for (unsigned j = lane; j < mlen; j += 32u) {
+                    const unsigned ref = msrc + j;
+                    bedges[pos + j] = (ref >= s.start) ? bedges[ref] : ref;
+                }
+            } else if (d == 1u) {
+                const unsigned fill = (msrc >= s.start) ? bedges[msrc] : msrc;
+                for (unsigned j = lane; j < mlen; j += 32u) bedges[pos + j] = fill;
+            } else {
+                for (unsigned j = lane; j < mlen; j += 32u) {
+                    const unsigned ref = msrc + (j < d ? j : (j % d));
+                    bedges[pos + j] = (ref >= s.start) ? bedges[ref] : ref;
+                }
+            }
+        }
+        pos += mlen;
+    }
+    if (p != end)
+        if (!lane) atomicExch(error, 1u);
+}
+
 template<bool DirectOutput>
 __global__ void expand_v7_kernel(const Stripe *v7_recs, const BatchCounts *counts,
                                  const byte *data, unsigned *edges, byte *output, unsigned *error) {
@@ -1743,12 +1867,26 @@ __global__ void expand_v7_kernel(const Stripe *v7_recs, const BatchCounts *count
         const unsigned msrc = pos - d;
         __syncwarp();
         if constexpr (DirectOutput) {
-            for (unsigned j = lane; j < mlen; j += 32u)
-                bout[pos + j] = bout[msrc + (j < d ? j : (j % d))];
+            if (mlen <= d) {
+                for (unsigned j = lane; j < mlen; j += 32u) bout[pos + j] = bout[msrc + j];
+            } else if (d == 1u) {
+                const byte fill = bout[msrc];
+                for (unsigned j = lane; j < mlen; j += 32u) bout[pos + j] = fill;
+            } else {
+                for (unsigned j = lane; j < mlen; j += 32u)
+                    bout[pos + j] = bout[msrc + (j < d ? j : (j % d))];
+            }
         } else {
-            for (unsigned j = lane; j < mlen; j += 32u) {
-                const unsigned ref = msrc + (j < d ? j : (j % d));
-                bedges[pos + j] = (ref >= s.start) ? bedges[ref] : ref;
+            if (mlen <= d) {
+                for (unsigned j = lane; j < mlen; j += 32u) {
+                    const unsigned ref = msrc + j;
+                    bedges[pos + j] = (ref >= s.start) ? bedges[ref] : ref;
+                }
+            } else {
+                for (unsigned j = lane; j < mlen; j += 32u) {
+                    const unsigned ref = msrc + (j < d ? j : (j % d));
+                    bedges[pos + j] = (ref >= s.start) ? bedges[ref] : ref;
+                }
             }
         }
         pos += mlen;
@@ -2009,6 +2147,7 @@ struct IndexedBatch {
     bool legacy_v12 = false;
     bool is_v16 = false;
     bool is_v17 = false;
+    bool has_v7_entropy = false;
     std::vector<Stripe> stripes, v7_recs, raw_recs, direct_recs, struct_recs;
     std::vector<Group> groups;
     std::vector<VerifySpan> verify;
@@ -2211,6 +2350,7 @@ inline IndexResult index_archive(const byte *src, size_t size, size_t capacity,
             if (split && !slots) return IndexResult::Fallback;
             if (linked) b.independent_only = false;
             if (b.v7_recs.size() >= max_v7_recs) return IndexResult::Fallback;
+            if (entropy) b.has_v7_entropy = true;
             b.v7_recs.push_back({local, raw, field, unsigned(rel_off), unsigned(rel_off + packed), restart});
         }
 
@@ -2346,6 +2486,7 @@ inline IndexResult index_stream_range(unsigned version, const byte *src, size_t 
             if (split && !slots) return IndexResult::Fallback;
             if (linked) b.independent_only = false;
             if (b.v7_recs.size() >= max_v7_recs) return IndexResult::Fallback;
+            if (entropy) b.has_v7_entropy = true;
             b.v7_recs.push_back({local, raw, field, rel, rel + packed, restart});
         }
         b.raw_bytes += raw;
@@ -2363,7 +2504,7 @@ inline IndexResult index_stream_range(unsigned version, const byte *src, size_t 
 struct DeviceScanPlan {
     unsigned height, finished, scan_status, version;
     unsigned max_ns, max_ng, max_nv7, max_nraw, max_ndir, max_nstr, max_nver, max_raw_bytes;
-    unsigned any_indep, any_dep, any_v16;
+    unsigned any_indep, any_dep, any_v16, any_v7_entropy;
     size_t next_src_pos, next_raw_pos;
     size_t src_off[16], out_off[16];
     unsigned data_bytes[16], raw_bytes[16];
@@ -2381,7 +2522,7 @@ __global__ void scan_device_batches_kernel(
     plan->scan_status = FG_OK;
     plan->max_ns = plan->max_ng = plan->max_nv7 = plan->max_nraw = 0u;
     plan->max_ndir = plan->max_nstr = plan->max_nver = plan->max_raw_bytes = 0u;
-    plan->any_indep = plan->any_dep = plan->any_v16 = 0u;
+    plan->any_indep = plan->any_dep = plan->any_v16 = plan->any_v7_entropy = 0u;
 
     size_t pos = start_src_pos;
     size_t total_raw = start_raw_pos;
@@ -2586,6 +2727,7 @@ __global__ void scan_device_batches_kernel(
         } else {
             if ((split && !slots) || v7c >= max_v7_recs) { plan->scan_status = FG_UNSUPPORTED; return; }
             if (linked) b_indep = false;
+            if (entropy) plan->any_v7_entropy = 1u;
             d_v7[y * max_v7_recs + v7c++] = {local, raw, field, unsigned(rel_off), unsigned(rel_off + packed), restart};
         }
         b_raw += raw;
@@ -2617,14 +2759,18 @@ __global__ void copy_if_ok_kernel(const byte *src, byte *dst, unsigned n,
     }
 }
 
-__global__ void write_decode_result_kernel(fg_cuda_decode_result *out, const unsigned *sticky_error,
+__global__ void write_decode_result_kernel(fg_cuda_decode_result *out,
+                                           unsigned *sticky0, const unsigned *sticky1,
                                            size_t total_raw, int32_t override_status) {
     if (threadIdx.x != 0u || blockIdx.x != 0u) return;
+    const unsigned err = ((sticky0 && *sticky0) || (sticky1 && *sticky1)) ? 1u : 0u;
+    if (err && sticky0) *sticky0 = 1u;
+    if (!out) return;
     if (override_status != FG_OK) {
         out->written = 0;
         out->status = override_status;
         out->reserved = 0u;
-    } else if (sticky_error && *sticky_error) {
+    } else if (err) {
         out->written = 0;
         out->status = FG_BAD_DATA;
         out->reserved = 0u;
@@ -2642,6 +2788,239 @@ inline fg_status from_cuda(cudaError_t e) {
     if (e == cudaSuccess) return FG_OK;
     return e == cudaErrorMemoryAllocation ? FG_NO_MEMORY : FG_GPU_ERROR;
 }
+
+// Lightweight persistent host copy pool (3 workers + caller = 4 parallel memcpy threads).
+// Eliminates the single-threaded DRAM memcpy bottleneck when staging pinned H2D/D2H buffers.
+class HostCopyPool {
+public:
+    struct Job {
+        byte *dst;
+        const byte *src;
+        size_t len;
+        unsigned checksum = 0u;
+        bool verify = false;
+    };
+
+private:
+    static constexpr unsigned max_workers = 3u;
+
+    static void copy_chunk(byte *dst, const byte *src, size_t len, bool non_temporal) {
+        if (!len) return;
+#if defined(__x86_64__) || defined(_M_X64)
+        if (non_temporal && len >= (256u << 10)) {
+            const uintptr_t addr = reinterpret_cast<uintptr_t>(dst);
+            const size_t head = (16u - (addr & 15u)) & 15u;
+            if (head) {
+                std::memcpy(dst, src, head);
+                dst += head;
+                src += head;
+                len -= head;
+            }
+            size_t i = 0u;
+            for (; i + 64u <= len; i += 64u) {
+                const __m128i v0 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(src + i));
+                const __m128i v1 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(src + i + 16u));
+                const __m128i v2 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(src + i + 32u));
+                const __m128i v3 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(src + i + 48u));
+                _mm_stream_si128(reinterpret_cast<__m128i *>(dst + i), v0);
+                _mm_stream_si128(reinterpret_cast<__m128i *>(dst + i + 16u), v1);
+                _mm_stream_si128(reinterpret_cast<__m128i *>(dst + i + 32u), v2);
+                _mm_stream_si128(reinterpret_cast<__m128i *>(dst + i + 48u), v3);
+            }
+            for (; i + 16u <= len; i += 16u) {
+                const __m128i v0 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(src + i));
+                _mm_stream_si128(reinterpret_cast<__m128i *>(dst + i), v0);
+            }
+            _mm_sfence();
+            if (i < len) std::memcpy(dst + i, src + i, len - i);
+            return;
+        }
+#endif
+        std::memcpy(dst, src, len);
+    }
+    std::mutex mu_;
+    std::condition_variable cv_start_;
+    std::condition_variable cv_done_;
+    std::vector<std::thread> workers_;
+    const Job *jobs_ = nullptr;
+    unsigned job_count_ = 0u;
+    std::atomic<unsigned> next_job_{0u};
+    std::atomic<bool> *error_flag_ = nullptr;
+    bool use_nt_ = false;
+    unsigned pending_workers_ = 0u;
+    uint64_t epoch_ = 0u;
+    bool stopping_ = false;
+    bool started_ = false;
+
+    static void exec_job(const Job &j, std::atomic<bool> *err, bool non_temporal) {
+        if (!j.len) {
+            if (j.verify && err && fg::adler32(j.src, 0u) != j.checksum)
+                err->store(true, std::memory_order_relaxed);
+            return;
+        }
+        if (j.verify) {
+            if (err && err->load(std::memory_order_relaxed)) return;
+            if (fg::adler32(j.src, j.len) != j.checksum) {
+                if (err) err->store(true, std::memory_order_relaxed);
+                return;
+            }
+        }
+        copy_chunk(j.dst, j.src, j.len, non_temporal);
+    }
+
+    void worker_loop() {
+        uint64_t seen = 0u;
+        for (;;) {
+            std::unique_lock<std::mutex> lk(mu_);
+            cv_start_.wait(lk, [&] { return stopping_ || epoch_ != seen; });
+            if (stopping_) return;
+            seen = epoch_;
+            const Job *jobs = jobs_;
+            const unsigned count = job_count_;
+            std::atomic<bool> *err = error_flag_;
+            const bool nt = use_nt_;
+            lk.unlock();
+
+            for (;;) {
+                const unsigned idx = next_job_.fetch_add(1u, std::memory_order_relaxed);
+                if (idx >= count) break;
+                exec_job(jobs[idx], err, nt);
+            }
+
+            lk.lock();
+            if (--pending_workers_ == 0u) cv_done_.notify_one();
+        }
+    }
+
+    void ensure_started() {
+        if (started_) return;
+        started_ = true;
+        const unsigned hw = std::thread::hardware_concurrency();
+        const unsigned n = (hw >= 2u) ? std::min(max_workers, hw - 1u) : 0u;
+        try {
+            workers_.reserve(n);
+            for (unsigned i = 0u; i < n; ++i)
+                workers_.emplace_back(&HostCopyPool::worker_loop, this);
+        } catch (...) {
+            // Keep any workers already created; caller handles remaining work inline.
+        }
+    }
+
+public:
+    HostCopyPool() = default;
+    HostCopyPool(const HostCopyPool &) = delete;
+    HostCopyPool &operator=(const HostCopyPool &) = delete;
+    ~HostCopyPool() {
+        if (!workers_.empty()) {
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                stopping_ = true;
+            }
+            cv_start_.notify_all();
+            for (auto &t : workers_)
+                if (t.joinable()) t.join();
+        }
+    }
+
+    void run(const Job *jobs, unsigned count, size_t total_bytes, bool force_nt = false) {
+        if (count == 0u) return;
+        const bool nt = force_nt || total_bytes >= (4u << 20);
+        if (total_bytes < (4u << 20)) {
+            for (unsigned i = 0u; i < count; ++i)
+                if (jobs[i].len) copy_chunk(jobs[i].dst, jobs[i].src, jobs[i].len, nt);
+            return;
+        }
+        ensure_started();
+        if (workers_.empty()) {
+            for (unsigned i = 0u; i < count; ++i)
+                if (jobs[i].len) copy_chunk(jobs[i].dst, jobs[i].src, jobs[i].len, nt);
+            return;
+        }
+        Job slices[64];
+        unsigned sc = 0u;
+        const unsigned threads = unsigned(workers_.size()) + 1u;
+        const size_t target_chunk = std::max<size_t>(256u << 10, ((total_bytes + threads - 1u) / threads + 63u) & ~size_t(63u));
+        for (unsigned i = 0u; i < count && sc < 64u; ++i) {
+            const size_t n = jobs[i].len;
+            if (!n) continue;
+            if (n <= target_chunk) {
+                slices[sc++] = jobs[i];
+            } else {
+                for (size_t off = 0u; off < n && sc < 64u; off += target_chunk) {
+                    const size_t len = (sc + 1u == 64u) ? (n - off) : std::min(target_chunk, n - off);
+                    slices[sc++] = {jobs[i].dst + off, jobs[i].src + off, len};
+                }
+            }
+        }
+        if (sc <= 1u) {
+            if (sc == 1u) copy_chunk(slices[0].dst, slices[0].src, slices[0].len, nt);
+            return;
+        }
+
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            jobs_ = slices;
+            job_count_ = sc;
+            next_job_.store(0u, std::memory_order_relaxed);
+            error_flag_ = nullptr;
+            use_nt_ = nt;
+            pending_workers_ = unsigned(workers_.size());
+            ++epoch_;
+        }
+        cv_start_.notify_all();
+
+        for (;;) {
+            const unsigned idx = next_job_.fetch_add(1u, std::memory_order_relaxed);
+            if (idx >= sc) break;
+            copy_chunk(slices[idx].dst, slices[idx].src, slices[idx].len, nt);
+        }
+
+        std::unique_lock<std::mutex> lk(mu_);
+        cv_done_.wait(lk, [&] { return pending_workers_ == 0u; });
+    }
+
+    bool run_verified(const Job *jobs, unsigned count, size_t total_bytes) {
+        if (count == 0u) return true;
+        std::atomic<bool> had_error{false};
+        const bool nt = total_bytes >= (8u << 20);
+        if (count == 1u || total_bytes < (2u << 20)) {
+            for (unsigned i = 0u; i < count; ++i) {
+                exec_job(jobs[i], &had_error, nt);
+                if (had_error.load(std::memory_order_relaxed)) return false;
+            }
+            return true;
+        }
+        ensure_started();
+        if (workers_.empty()) {
+            for (unsigned i = 0u; i < count; ++i) {
+                exec_job(jobs[i], &had_error, nt);
+                if (had_error.load(std::memory_order_relaxed)) return false;
+            }
+            return true;
+        }
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            jobs_ = jobs;
+            job_count_ = count;
+            next_job_.store(0u, std::memory_order_relaxed);
+            error_flag_ = &had_error;
+            use_nt_ = nt;
+            pending_workers_ = unsigned(workers_.size());
+            ++epoch_;
+        }
+        cv_start_.notify_all();
+
+        for (;;) {
+            const unsigned idx = next_job_.fetch_add(1u, std::memory_order_relaxed);
+            if (idx >= count) break;
+            exec_job(jobs[idx], &had_error, nt);
+        }
+
+        std::unique_lock<std::mutex> lk(mu_);
+        cv_done_.wait(lk, [&] { return pending_workers_ == 0u; });
+        return !had_error.load(std::memory_order_relaxed);
+    }
+};
 
 class HighDecoder {
 public:
@@ -2787,6 +3166,7 @@ public:
                                    unsigned max_nv7, unsigned max_nraw, unsigned max_ndir,
                                    unsigned max_nstr, unsigned max_nver, unsigned max_raw_bytes,
                                    bool any_indep, bool any_dep, bool any_v12, bool any_v16,
+                                   bool any_v7_entropy = true,
                                    byte *custom_output = nullptr) {
             cudaError_t e;
             byte *out_buf = custom_output ? custom_output : d_output;
@@ -2837,15 +3217,29 @@ public:
                 }
             }
             if (max_nv7) {
-                if (any_indep) {
-                    expand_v7_kernel<true><<<dim3(max_nv7, height), 32, 0, stream>>>(
-                        d_v7, d_counts, d_data, d_edges, out_buf, d_error);
-                    if ((e = cudaGetLastError()) != cudaSuccess) return e;
-                }
-                if (any_dep) {
-                    expand_v7_kernel<false><<<dim3(max_nv7, height), 32, 0, stream>>>(
-                        d_v7, d_counts, d_data, d_edges, out_buf, d_error);
-                    if ((e = cudaGetLastError()) != cudaSuccess) return e;
+                if (!any_v7_entropy) {
+                    const unsigned v7_blocks = (max_nv7 + 3u) / 4u;
+                    if (any_indep) {
+                        expand_v7_plain_kernel<true><<<dim3(v7_blocks, height), 128, 0, stream>>>(
+                            d_v7, d_counts, d_data, d_edges, out_buf, d_error);
+                        if ((e = cudaGetLastError()) != cudaSuccess) return e;
+                    }
+                    if (any_dep) {
+                        expand_v7_plain_kernel<false><<<dim3(v7_blocks, height), 128, 0, stream>>>(
+                            d_v7, d_counts, d_data, d_edges, out_buf, d_error);
+                        if ((e = cudaGetLastError()) != cudaSuccess) return e;
+                    }
+                } else {
+                    if (any_indep) {
+                        expand_v7_kernel<true><<<dim3(max_nv7, height), 32, 0, stream>>>(
+                            d_v7, d_counts, d_data, d_edges, out_buf, d_error);
+                        if ((e = cudaGetLastError()) != cudaSuccess) return e;
+                    }
+                    if (any_dep) {
+                        expand_v7_kernel<false><<<dim3(max_nv7, height), 32, 0, stream>>>(
+                            d_v7, d_counts, d_data, d_edges, out_buf, d_error);
+                        if ((e = cudaGetLastError()) != cudaSuccess) return e;
+                    }
                 }
             }
             if (max_ns) {
@@ -2910,16 +3304,36 @@ public:
             return cudaSuccess;
         }
 
-        fg_status submit_host(const std::vector<IndexedBatch> &batches, size_t start_idx,
-                              unsigned height) {
+        fg_status submit_host(const std::vector<IndexedBatch> &batches, const size_t *batch_indices,
+                              size_t start_idx, unsigned height, HostCopyPool *pool = nullptr) {
             active_height = height;
             unsigned max_ns = 0, max_ng = 0, max_nv7 = 0, max_nraw = 0;
             unsigned max_ndir = 0, max_nstr = 0, max_nver = 0, max_raw_bytes = 0;
-            bool any_indep = false, any_dep = false, any_v12 = false, any_v16 = false;
+            bool any_indep = false, any_dep = false, any_v12 = false, any_v16 = false, any_v7_ent = false;
+
+            // Stage compressed payloads into pinned h_data in parallel across CPU threads.
+            HostCopyPool::Job copy_jobs[16];
+            unsigned copy_cnt = 0u;
+            size_t total_in_bytes = 0u;
+            for (unsigned y = 0u; y < height; ++y) {
+                const size_t bi = batch_indices ? batch_indices[start_idx + y] : (start_idx + y);
+                const auto &b = batches[bi];
+                if (b.data_bytes) {
+                    copy_jobs[copy_cnt++] = {h_data + size_t(y) * data_stride, b.data_base, b.data_bytes};
+                    total_in_bytes += b.data_bytes;
+                }
+            }
+            if (pool) {
+                pool->run(copy_jobs, copy_cnt, total_in_bytes, true);
+            } else {
+                for (unsigned i = 0u; i < copy_cnt; ++i)
+                    std::memcpy(copy_jobs[i].dst, copy_jobs[i].src, copy_jobs[i].len);
+            }
 
             cudaError_t e;
             for (unsigned y = 0u; y < height; ++y) {
-                const auto &b = batches[start_idx + y];
+                const size_t bi = batch_indices ? batch_indices[start_idx + y] : (start_idx + y);
+                const auto &b = batches[bi];
                 out_offsets[y] = b.out_offset;
                 raw_sizes[y] = b.raw_bytes;
                 const unsigned sc = unsigned(b.stripes.size());
@@ -2936,6 +3350,7 @@ public:
                 if (b.independent_only) any_indep = true; else any_dep = true;
                 if (b.legacy_v12 && sc) any_v12 = true;
                 if (b.is_v16 && sc) any_v16 = true;
+                if (b.has_v7_entropy) any_v7_ent = true;
 
                 if (sc) {
                     std::memcpy(h_stripes + y * max_stripes, b.stripes.data(), sc * sizeof(Stripe));
@@ -2980,7 +3395,6 @@ public:
                         return from_cuda(e);
                 }
                 if (b.data_bytes) {
-                    std::memcpy(h_data + size_t(y) * data_stride, b.data_base, b.data_bytes);
                     if ((e = cudaMemcpyAsync(d_data + size_t(y) * data_stride,
                                              h_data + size_t(y) * data_stride,
                                              b.data_bytes, cudaMemcpyHostToDevice, stream)) != cudaSuccess)
@@ -3001,32 +3415,56 @@ public:
 
             pending = true;
             if ((e = launch_kernels(height, max_ns, max_ng, max_nv7, max_nraw, max_ndir,
-                                    max_nstr, max_nver, max_raw_bytes, any_indep, any_dep, any_v12, any_v16)) != cudaSuccess)
+                                    max_nstr, max_nver, max_raw_bytes, any_indep, any_dep, any_v12, any_v16,
+                                    any_v7_ent)) != cudaSuccess)
                 return from_cuda(e);
             if ((e = cudaMemcpyAsync(h_error, d_error, sizeof(unsigned), cudaMemcpyDeviceToHost, stream)) != cudaSuccess)
                 return from_cuda(e);
+            bool contiguous_out = (height > 1u);
+            size_t total_out = 0u;
             for (unsigned y = 0u; y < height; ++y) {
-                if ((e = cudaMemcpyAsync(h_output + size_t(y) * batch_bytes,
-                                         d_output + size_t(y) * batch_bytes,
-                                         raw_sizes[y], cudaMemcpyDeviceToHost, stream)) != cudaSuccess)
+                if (y + 1u < height && raw_sizes[y] != batch_bytes) contiguous_out = false;
+                total_out += raw_sizes[y];
+            }
+            if (contiguous_out && total_out) {
+                if ((e = cudaMemcpyAsync(h_output, d_output, total_out, cudaMemcpyDeviceToHost, stream)) != cudaSuccess)
                     return from_cuda(e);
+            } else {
+                for (unsigned y = 0u; y < height; ++y) {
+                    if ((e = cudaMemcpyAsync(h_output + size_t(y) * batch_bytes,
+                                             d_output + size_t(y) * batch_bytes,
+                                             raw_sizes[y], cudaMemcpyDeviceToHost, stream)) != cudaSuccess)
+                        return from_cuda(e);
+                }
             }
             return FG_OK;
         }
 
-        fg_status finish_host(byte *dst) {
+        fg_status finish_host(byte *dst, HostCopyPool *pool = nullptr) {
             if (!pending) return FG_OK;
             pending = false;
             if (cudaStreamSynchronize(stream) != cudaSuccess) return FG_GPU_ERROR;
             if (!dst) return FG_OK;
             if (*h_error) return FG_BAD_DATA;
-            for (unsigned y = 0u; y < active_height; ++y)
-                std::memcpy(dst + out_offsets[y], h_output + size_t(y) * batch_bytes, raw_sizes[y]);
+            HostCopyPool::Job copy_jobs[16];
+            size_t total_out = 0u;
+            for (unsigned y = 0u; y < active_height; ++y) {
+                copy_jobs[y] = {dst + out_offsets[y], h_output + size_t(y) * batch_bytes, raw_sizes[y]};
+                total_out += raw_sizes[y];
+            }
+            if (pool) {
+                pool->run(copy_jobs, active_height, total_out);
+            } else {
+                for (unsigned y = 0u; y < active_height; ++y)
+                    std::memcpy(copy_jobs[y].dst, copy_jobs[y].src, copy_jobs[y].len);
+            }
             return FG_OK;
         }
     };
 
-    Slot slots[2];
+    static constexpr unsigned num_slots = 2u;
+    Slot slots[num_slots];
+    HostCopyPool copy_pool;
     int device = -1;
     unsigned slot_width = default_width;
     bool initialized = false;
@@ -3043,11 +3481,10 @@ public:
         }
         if (cudaGetDevice(&device) != cudaSuccess) return FG_GPU_ERROR;
         slot_width = width;
-        for (auto &slot : slots) {
-            const auto e = slot.init(width, true);
+        for (unsigned i = 0u; i < num_slots; ++i) {
+            const auto e = slots[i].init(width, true);
             if (e != cudaSuccess) {
-                slots[0].release();
-                slots[1].release();
+                for (auto &s : slots) s.release();
                 initialized = false;
                 return from_cuda(e);
             }
@@ -3057,7 +3494,9 @@ public:
     }
 
     size_t tracked_device_bytes() const {
-        return slots[0].device_bytes() + slots[1].device_bytes();
+        size_t total = 0u;
+        for (const auto &s : slots) total += s.device_bytes();
+        return total;
     }
 
     fg_status decode_host(const byte *src, size_t size, byte *dst, size_t capacity,
@@ -3082,25 +3521,98 @@ public:
         // Small payloads (< 512 KiB) are faster on CPU unless caller explicitly tests GPU.
         if (idx.total_raw < (512u << 10) && !allow_v12_serial) return FG_UNSUPPORTED;
 
+        // Partition into GPU-decoded batches and pure verbatim RAW batches.
+        // Pure-RAW batches bypass PCIe completely: verified via SSE2 Adler-32 and
+        // copied directly to dst using parallel non-temporal stores on host RAM,
+        // overlapped with GPU execution when mixed with compressed batches.
+        std::vector<size_t> gpu_indices, raw_indices;
+        try {
+            gpu_indices.reserve(idx.batches.size());
+            raw_indices.reserve(idx.batches.size());
+            for (size_t i = 0u; i < idx.batches.size(); ++i) {
+                const auto &b = idx.batches[i];
+                bool pure_raw = b.stripes.empty() && b.v7_recs.empty() &&
+                                b.direct_recs.empty() && b.struct_recs.empty() &&
+                                !b.raw_recs.empty() && b.raw_recs.size() == b.verify.size();
+                if (pure_raw) {
+                    for (size_t j = 0u; j < b.raw_recs.size(); ++j) {
+                        if (b.raw_recs[j].start != b.verify[j].start ||
+                            b.raw_recs[j].raw != b.verify[j].raw ||
+                            b.raw_recs[j].end - b.raw_recs[j].pos != b.raw_recs[j].raw) {
+                            pure_raw = false;
+                            break;
+                        }
+                    }
+                }
+                if (pure_raw) raw_indices.push_back(i);
+                else gpu_indices.push_back(i);
+            }
+        } catch (const std::bad_alloc &) {
+            return FG_NO_MEMORY;
+        }
+
+        std::vector<HostCopyPool::Job> raw_jobs;
+        auto run_raw_slice = [&](size_t r_begin, size_t r_end) -> fg_status {
+            if (r_begin >= r_end) return FG_OK;
+            raw_jobs.clear();
+            size_t total_raw_slice = 0u;
+            try {
+                for (size_t ri = r_begin; ri < r_end; ++ri) {
+                    const auto &b = idx.batches[raw_indices[ri]];
+                    for (size_t j = 0u; j < b.raw_recs.size(); ++j) {
+                        const auto &r = b.raw_recs[j];
+                        raw_jobs.push_back({dst + b.out_offset + r.start, b.data_base + r.pos,
+                                            r.raw, b.verify[j].checksum, true});
+                        total_raw_slice += r.raw;
+                    }
+                }
+            } catch (const std::bad_alloc &) {
+                return FG_NO_MEMORY;
+            }
+            return copy_pool.run_verified(raw_jobs.data(), unsigned(raw_jobs.size()), total_raw_slice)
+                       ? FG_OK
+                       : FG_BAD_DATA;
+        };
+
+        if (gpu_indices.empty()) {
+            const auto st = run_raw_slice(0u, raw_indices.size());
+            if (st == FG_OK) *written = idx.total_raw;
+            return st;
+        }
+
         auto st = ensure_init(slot_width);
         if (st != FG_OK) return st;
 
         used_gpu = true;
-        const size_t total_batches = idx.batches.size();
+        const size_t total_gpu = gpu_indices.size();
+        size_t raw_cursor = 0u;
         unsigned next_slot = 0u;
         fg_status result = FG_OK;
-        for (size_t start = 0u; start < total_batches; start += slot_width) {
-            const unsigned h = unsigned(std::min<size_t>(slot_width, total_batches - start));
-            auto &slot = slots[next_slot & 1u];
+        for (size_t start = 0u; start < total_gpu; start += slot_width) {
+            const unsigned h = unsigned(std::min<size_t>(slot_width, total_gpu - start));
+            auto &slot = slots[next_slot % num_slots];
             ++next_slot;
-            if (result == FG_OK) result = slot.finish_host(dst);
+            if (result == FG_OK && slot.pending && raw_cursor < raw_indices.size()) {
+                const size_t chunk = std::min<size_t>(4u, raw_indices.size() - raw_cursor);
+                result = run_raw_slice(raw_cursor, raw_cursor + chunk);
+                raw_cursor += chunk;
+            }
+            if (result == FG_OK) result = slot.finish_host(dst, &copy_pool);
             if (result != FG_OK) break;
-            result = slot.submit_host(idx.batches, start, h);
+            result = slot.submit_host(idx.batches, gpu_indices.data(), start, h, &copy_pool);
             if (result != FG_OK) break;
         }
+        if (result == FG_OK && raw_cursor < raw_indices.size()) {
+            const size_t chunk = std::min<size_t>(4u, raw_indices.size() - raw_cursor);
+            result = run_raw_slice(raw_cursor, raw_cursor + chunk);
+            raw_cursor += chunk;
+        }
         for (auto &slot : slots) {
-            const auto fin = slot.finish_host(result == FG_OK ? dst : nullptr);
+            const auto fin = slot.finish_host(result == FG_OK ? dst : nullptr, &copy_pool);
             if (result == FG_OK && fin != FG_OK) result = fin;
+        }
+        if (result == FG_OK && raw_cursor < raw_indices.size()) {
+            result = run_raw_slice(raw_cursor, raw_indices.size());
         }
         if (result == FG_OK) *written = idx.total_raw;
         return result;
@@ -3122,14 +3634,14 @@ public:
         }
         auto st = ensure_init(slot_width);
         if (st != FG_OK) return st;
-        st = slots[slot_idx].submit_host(single, 0u, 1u);
+        st = slots[slot_idx].submit_host(single, nullptr, 0u, 1u, &copy_pool);
         if (st == FG_OK) accepted = true;
         return st;
     }
 
     fg_status finish_stream_range(unsigned slot_idx, byte *dst) {
         if (slot_idx >= 2u) return FG_INVALID_ARGUMENT;
-        return slots[slot_idx].finish_host(dst);
+        return slots[slot_idx].finish_host(dst, &copy_pool);
     }
 
     // Symmetric device-to-device decode (d_src -> d_dst, zero host payload copy!).
@@ -3137,22 +3649,29 @@ public:
                             fg_cuda_decode_result *d_result, cudaStream_t caller_stream) {
         auto st = ensure_init(slot_width);
         if (st != FG_OK) return st;
-        auto &slot = slots[0];
         cudaError_t e;
         if (caller_stream) {
-            if ((e = cudaEventRecord(slot.ev_sync, caller_stream)) != cudaSuccess ||
-                (e = cudaStreamWaitEvent(slot.stream, slot.ev_sync, 0)) != cudaSuccess)
+            if ((e = cudaEventRecord(slots[0].ev_sync, caller_stream)) != cudaSuccess)
+                return from_cuda(e);
+            for (unsigned s = 0u; s < num_slots; ++s) {
+                if ((e = cudaStreamWaitEvent(slots[s].stream, slots[0].ev_sync, 0)) != cudaSuccess)
+                    return from_cuda(e);
+            }
+        }
+        for (unsigned s = 0u; s < num_slots; ++s) {
+            if ((e = cudaMemsetAsync(slots[s].d_sticky_error, 0, sizeof(unsigned),
+                                     slots[s].stream)) != cudaSuccess)
                 return from_cuda(e);
         }
-        if ((e = cudaMemsetAsync(slot.d_sticky_error, 0, sizeof(unsigned), slot.stream)) != cudaSuccess)
-            return from_cuda(e);
 
         size_t src_pos = 0, raw_pos = 0;
         unsigned version = 0;
         int32_t override_status = FG_OK;
-        for (;;) {
+        fg_status err_status = FG_OK;
+        for (unsigned wave = 0u;; ++wave) {
+            auto &slot = slots[wave % num_slots];
             if ((e = cudaMemsetAsync(slot.d_plan, 0, sizeof(DeviceScanPlan), slot.stream)) != cudaSuccess)
-                return from_cuda(e);
+                { err_status = from_cuda(e); break; }
             scan_device_batches_kernel<<<1, 1, 0, slot.stream>>>(
                 d_src, size, capacity, src_pos, raw_pos, version, slot_width,
                 slot.d_stripes, slot.d_groups, slot.d_v7, slot.d_raw,
@@ -3161,7 +3680,7 @@ public:
                 (e = cudaMemcpyAsync(slot.h_plan, slot.d_plan, sizeof(DeviceScanPlan),
                                      cudaMemcpyDeviceToHost, slot.stream)) != cudaSuccess ||
                 (e = cudaStreamSynchronize(slot.stream)) != cudaSuccess)
-                return from_cuda(e);
+                { err_status = from_cuda(e); break; }
 
             const DeviceScanPlan plan = *slot.h_plan;
             if (plan.scan_status != FG_OK) {
@@ -3170,50 +3689,77 @@ public:
             }
             version = plan.version;
             if (plan.height > 0u) {
+                bool contiguous_out = (plan.height > 1u);
+                size_t total_out = 0u;
+                const size_t base_out = plan.out_off[0];
                 for (unsigned y = 0u; y < plan.height; ++y) {
+                    if (plan.out_off[y] != base_out + size_t(y) * batch_bytes ||
+                        (y + 1u < plan.height && plan.raw_bytes[y] != batch_bytes))
+                        contiguous_out = false;
+                    total_out += plan.raw_bytes[y];
                     if (plan.data_bytes[y]) {
                         if ((e = cudaMemcpyAsync(slot.d_data + size_t(y) * data_stride,
                                                  d_src + plan.src_off[y], plan.data_bytes[y],
                                                  cudaMemcpyDeviceToDevice, slot.stream)) != cudaSuccess)
-                            return from_cuda(e);
+                            { err_status = from_cuda(e); break; }
                     }
                 }
+                if (err_status != FG_OK) break;
                 if ((e = slot.launch_kernels(plan.height, plan.max_ns, plan.max_ng, plan.max_nv7,
                                              plan.max_nraw, plan.max_ndir, plan.max_nstr,
                                              plan.max_nver, plan.max_raw_bytes,
                                              plan.any_indep != 0u, plan.any_dep != 0u,
-                                             false, plan.any_v16 != 0u)) != cudaSuccess)
-                    return from_cuda(e);
-                for (unsigned y = 0u; y < plan.height; ++y) {
-                    if (plan.raw_bytes[y]) {
-                        copy_if_ok_kernel<<<256, 256, 0, slot.stream>>>(
-                            slot.d_output + size_t(y) * batch_bytes, d_dst + plan.out_off[y],
-                            plan.raw_bytes[y], slot.d_error, slot.d_sticky_error);
-                        if ((e = cudaGetLastError()) != cudaSuccess) return from_cuda(e);
+                                             false, plan.any_v16 != 0u,
+                                             plan.any_v7_entropy != 0u)) != cudaSuccess)
+                    { err_status = from_cuda(e); break; }
+                if (contiguous_out && total_out && total_out <= 0xffffffffu) {
+                    copy_if_ok_kernel<<<256, 256, 0, slot.stream>>>(
+                        slot.d_output, d_dst + base_out, unsigned(total_out),
+                        slot.d_error, slot.d_sticky_error);
+                    if ((e = cudaGetLastError()) != cudaSuccess) { err_status = from_cuda(e); break; }
+                } else {
+                    for (unsigned y = 0u; y < plan.height; ++y) {
+                        if (plan.raw_bytes[y]) {
+                            copy_if_ok_kernel<<<256, 256, 0, slot.stream>>>(
+                                slot.d_output + size_t(y) * batch_bytes, d_dst + plan.out_off[y],
+                                plan.raw_bytes[y], slot.d_error, slot.d_sticky_error);
+                            if ((e = cudaGetLastError()) != cudaSuccess) { err_status = from_cuda(e); break; }
+                        }
                     }
+                    if (err_status != FG_OK) break;
                 }
             }
             src_pos = plan.next_src_pos;
             raw_pos = plan.next_raw_pos;
             if (plan.finished) break;
         }
+        if (err_status != FG_OK) {
+            for (unsigned s = 0u; s < num_slots; ++s) cudaStreamSynchronize(slots[s].stream);
+            return err_status;
+        }
 
-        write_decode_result_kernel<<<1, 1, 0, slot.stream>>>(
-            d_result, slot.d_sticky_error, raw_pos, override_status);
+        for (unsigned s = 1u; s < num_slots; ++s) {
+            if ((e = cudaEventRecord(slots[s].ev_sync, slots[s].stream)) != cudaSuccess ||
+                (e = cudaStreamWaitEvent(slots[0].stream, slots[s].ev_sync, 0)) != cudaSuccess)
+                return from_cuda(e);
+        }
+        write_decode_result_kernel<<<1, 1, 0, slots[0].stream>>>(
+            d_result, slots[0].d_sticky_error, num_slots > 1u ? slots[1].d_sticky_error : nullptr,
+            raw_pos, override_status);
         if ((e = cudaGetLastError()) != cudaSuccess) return from_cuda(e);
 
         if (caller_stream) {
-            if ((e = cudaEventRecord(slot.ev_sync, slot.stream)) != cudaSuccess ||
-                (e = cudaStreamWaitEvent(caller_stream, slot.ev_sync, 0)) != cudaSuccess)
+            if ((e = cudaEventRecord(slots[0].ev_sync, slots[0].stream)) != cudaSuccess ||
+                (e = cudaStreamWaitEvent(caller_stream, slots[0].ev_sync, 0)) != cudaSuccess)
                 return from_cuda(e);
             return FG_OK;
         }
-        if ((e = cudaMemcpyAsync(slot.h_error, slot.d_sticky_error, sizeof(unsigned),
-                                 cudaMemcpyDeviceToHost, slot.stream)) != cudaSuccess ||
-            (e = cudaStreamSynchronize(slot.stream)) != cudaSuccess)
+        if ((e = cudaMemcpyAsync(slots[0].h_error, slots[0].d_sticky_error, sizeof(unsigned),
+                                 cudaMemcpyDeviceToHost, slots[0].stream)) != cudaSuccess ||
+            (e = cudaStreamSynchronize(slots[0].stream)) != cudaSuccess)
             return from_cuda(e);
         if (override_status != FG_OK) return fg_status(override_status);
-        return *slot.h_error ? FG_BAD_DATA : FG_OK;
+        return *slots[0].h_error ? FG_BAD_DATA : FG_OK;
     }
 
     // Device-to-device decode (d_src on device -> d_dst on device).
@@ -3226,19 +3772,51 @@ public:
                                     cudaEvent_t *ev_begin = nullptr, cudaEvent_t *ev_end = nullptr) {
         auto st = ensure_init(slot_width);
         if (st != FG_OK) return st;
-        auto &slot = slots[0];
         const unsigned total_batches = unsigned(idx.batches.size());
         cudaError_t e;
-        if (ev_begin) {
-            if ((e = cudaEventRecord(*ev_begin, slot.stream)) != cudaSuccess) return from_cuda(e);
+        for (unsigned s = 0u; s < num_slots; ++s) {
+            if ((e = cudaMemsetAsync(slots[s].d_sticky_error, 0, sizeof(unsigned),
+                                     slots[s].stream)) != cudaSuccess)
+                return from_cuda(e);
         }
-        for (unsigned start = 0u; start < total_batches; start += slot_width) {
+        if (ev_begin) {
+            if ((e = cudaEventRecord(*ev_begin, slots[0].stream)) != cudaSuccess)
+                return from_cuda(e);
+            for (unsigned s = 1u; s < num_slots; ++s) {
+                if ((e = cudaStreamWaitEvent(slots[s].stream, *ev_begin, 0)) != cudaSuccess)
+                    return from_cuda(e);
+            }
+        }
+        bool slot_pending[num_slots]{};
+        fg_status result = FG_OK;
+        unsigned wave = 0u;
+        for (unsigned start = 0u; start < total_batches; start += slot_width, ++wave) {
+            const unsigned si = wave % num_slots;
+            auto &slot = slots[si];
+            if (slot_pending[si]) {
+                if ((e = cudaStreamSynchronize(slot.stream)) != cudaSuccess) {
+                    result = from_cuda(e);
+                    break;
+                }
+                slot_pending[si] = false;
+                if (*slot.h_error) {
+                    result = FG_BAD_DATA;
+                    break;
+                }
+            }
             const unsigned height = std::min(slot_width, total_batches - start);
             unsigned max_ns = 0, max_ng = 0, max_nv7 = 0, max_nraw = 0;
             unsigned max_ndir = 0, max_nstr = 0, max_nver = 0, max_raw_bytes = 0;
-            bool any_indep = false, any_dep = false, any_v12 = false, any_v16 = false;
+            bool any_indep = false, any_dep = false, any_v12 = false, any_v16 = false, any_v7_ent = false;
+            bool contiguous_out = (height > 1u);
+            size_t total_out = 0u;
+            const size_t base_out = idx.batches[start].out_offset;
             for (unsigned y = 0u; y < height; ++y) {
                 const auto &b = idx.batches[start + y];
+                if (b.out_offset != base_out + size_t(y) * batch_bytes ||
+                    (y + 1u < height && b.raw_bytes != batch_bytes))
+                    contiguous_out = false;
+                total_out += b.raw_bytes;
                 const unsigned sc = unsigned(b.stripes.size());
                 const unsigned gc = unsigned(b.groups.size());
                 const unsigned v7c = unsigned(b.v7_recs.size());
@@ -3252,54 +3830,55 @@ public:
                 if (b.independent_only) any_indep = true; else any_dep = true;
                 if (b.legacy_v12 && sc) any_v12 = true;
                 if (b.is_v16 && sc) any_v16 = true;
+                if (b.has_v7_entropy) any_v7_ent = true;
                 if (sc) {
                     std::memcpy(slot.h_stripes + y * max_stripes, b.stripes.data(), sc * sizeof(Stripe));
                     if ((e = cudaMemcpyAsync(slot.d_stripes + y * max_stripes, slot.h_stripes + y * max_stripes,
                                              sc * sizeof(Stripe), cudaMemcpyHostToDevice, slot.stream)) != cudaSuccess)
-                        return from_cuda(e);
+                        { result = from_cuda(e); break; }
                 }
                 if (gc) {
                     std::memcpy(slot.h_groups + y * max_groups, b.groups.data(), gc * sizeof(Group));
                     if ((e = cudaMemcpyAsync(slot.d_groups + y * max_groups, slot.h_groups + y * max_groups,
                                              gc * sizeof(Group), cudaMemcpyHostToDevice, slot.stream)) != cudaSuccess)
-                        return from_cuda(e);
+                        { result = from_cuda(e); break; }
                 }
                 if (v7c) {
                     std::memcpy(slot.h_v7 + y * max_v7_recs, b.v7_recs.data(), v7c * sizeof(Stripe));
                     if ((e = cudaMemcpyAsync(slot.d_v7 + y * max_v7_recs, slot.h_v7 + y * max_v7_recs,
                                              v7c * sizeof(Stripe), cudaMemcpyHostToDevice, slot.stream)) != cudaSuccess)
-                        return from_cuda(e);
+                        { result = from_cuda(e); break; }
                 }
                 if (rc) {
                     std::memcpy(slot.h_raw + y * max_raw_recs, b.raw_recs.data(), rc * sizeof(Stripe));
                     if ((e = cudaMemcpyAsync(slot.d_raw + y * max_raw_recs, slot.h_raw + y * max_raw_recs,
                                              rc * sizeof(Stripe), cudaMemcpyHostToDevice, slot.stream)) != cudaSuccess)
-                        return from_cuda(e);
+                        { result = from_cuda(e); break; }
                 }
                 if (dc) {
                     std::memcpy(slot.h_direct + y * max_direct_recs, b.direct_recs.data(), dc * sizeof(Stripe));
                     if ((e = cudaMemcpyAsync(slot.d_direct + y * max_direct_recs, slot.h_direct + y * max_direct_recs,
                                              dc * sizeof(Stripe), cudaMemcpyHostToDevice, slot.stream)) != cudaSuccess)
-                        return from_cuda(e);
+                        { result = from_cuda(e); break; }
                 }
                 if (stc) {
                     std::memcpy(slot.h_struct + y * max_struct_recs, b.struct_recs.data(), stc * sizeof(Stripe));
                     if ((e = cudaMemcpyAsync(slot.d_struct + y * max_struct_recs, slot.h_struct + y * max_struct_recs,
                                              stc * sizeof(Stripe), cudaMemcpyHostToDevice, slot.stream)) != cudaSuccess)
-                        return from_cuda(e);
+                        { result = from_cuda(e); break; }
                 }
                 if (vc) {
                     std::memcpy(slot.h_verify + y * max_verify_recs, b.verify.data(), vc * sizeof(VerifySpan));
                     if ((e = cudaMemcpyAsync(slot.d_verify + y * max_verify_recs, slot.h_verify + y * max_verify_recs,
                                              vc * sizeof(VerifySpan), cudaMemcpyHostToDevice, slot.stream)) != cudaSuccess)
-                        return from_cuda(e);
+                        { result = from_cuda(e); break; }
                 }
                 if (b.data_bytes) {
                     const size_t src_off = size_t(b.data_base - h_src_base);
                     if ((e = cudaMemcpyAsync(slot.d_data + size_t(y) * data_stride,
                                              d_src_base + src_off, b.data_bytes,
                                              cudaMemcpyDeviceToDevice, slot.stream)) != cudaSuccess)
-                        return from_cuda(e);
+                        { result = from_cuda(e); break; }
                 }
                 max_ns = std::max(max_ns, sc);
                 max_ng = std::max(max_ng, gc);
@@ -3310,30 +3889,62 @@ public:
                 max_nver = std::max(max_nver, vc);
                 max_raw_bytes = std::max(max_raw_bytes, b.raw_bytes);
             }
+            if (result != FG_OK) break;
             if ((e = cudaMemcpyAsync(slot.d_counts, slot.h_counts, height * sizeof(BatchCounts),
                                      cudaMemcpyHostToDevice, slot.stream)) != cudaSuccess)
-                return from_cuda(e);
+                { result = from_cuda(e); break; }
             if ((e = slot.launch_kernels(height, max_ns, max_ng, max_nv7, max_nraw, max_ndir,
-                                         max_nstr, max_nver, max_raw_bytes, any_indep, any_dep, any_v12, any_v16)) != cudaSuccess)
-                return from_cuda(e);
+                                         max_nstr, max_nver, max_raw_bytes, any_indep, any_dep, any_v12, any_v16,
+                                         any_v7_ent)) != cudaSuccess)
+                { result = from_cuda(e); break; }
+            if (contiguous_out && total_out) {
+                copy_if_ok_kernel<<<256, 256, 0, slot.stream>>>(
+                    slot.d_output, d_dst + base_out, unsigned(total_out),
+                    slot.d_error, slot.d_sticky_error);
+                if ((e = cudaGetLastError()) != cudaSuccess) { result = from_cuda(e); break; }
+            } else {
+                for (unsigned y = 0u; y < height; ++y) {
+                    const auto &b = idx.batches[start + y];
+                    if (b.raw_bytes) {
+                        copy_if_ok_kernel<<<256, 256, 0, slot.stream>>>(
+                            slot.d_output + size_t(y) * batch_bytes, d_dst + b.out_offset,
+                            b.raw_bytes, slot.d_error, slot.d_sticky_error);
+                        if ((e = cudaGetLastError()) != cudaSuccess) { result = from_cuda(e); break; }
+                    }
+                }
+                if (result != FG_OK) break;
+            }
             if ((e = cudaMemcpyAsync(slot.h_error, slot.d_error, sizeof(unsigned),
                                      cudaMemcpyDeviceToHost, slot.stream)) != cudaSuccess)
-                return from_cuda(e);
-            if ((e = cudaStreamSynchronize(slot.stream)) != cudaSuccess) return from_cuda(e);
-            if (*slot.h_error) return FG_BAD_DATA;
-            for (unsigned y = 0u; y < height; ++y) {
-                const auto &b = idx.batches[start + y];
-                if ((e = cudaMemcpyAsync(d_dst + b.out_offset, slot.d_output + size_t(y) * batch_bytes,
-                                         b.raw_bytes, cudaMemcpyDeviceToDevice, slot.stream)) != cudaSuccess)
-                    return from_cuda(e);
+                { result = from_cuda(e); break; }
+            slot_pending[si] = true;
+        }
+        if (ev_end && result == FG_OK) {
+            for (unsigned s = 1u; s < num_slots; ++s) {
+                if (slot_pending[s]) {
+                    if ((e = cudaEventRecord(slots[s].ev_sync, slots[s].stream)) != cudaSuccess ||
+                        (e = cudaStreamWaitEvent(slots[0].stream, slots[s].ev_sync, 0)) != cudaSuccess) {
+                        result = from_cuda(e);
+                        break;
+                    }
+                }
             }
-            if ((e = cudaStreamSynchronize(slot.stream)) != cudaSuccess) return from_cuda(e);
+            if (result == FG_OK) {
+                if ((e = cudaEventRecord(*ev_end, slots[0].stream)) != cudaSuccess)
+                    result = from_cuda(e);
+            }
         }
-        if (ev_end) {
-            if ((e = cudaEventRecord(*ev_end, slot.stream)) != cudaSuccess ||
-                (e = cudaEventSynchronize(*ev_end)) != cudaSuccess) return from_cuda(e);
+        for (unsigned s = 0u; s < num_slots; ++s) {
+            if (!slot_pending[s]) continue;
+            const auto se = cudaStreamSynchronize(slots[s].stream);
+            if (result == FG_OK && se != cudaSuccess) result = from_cuda(se);
+            if (result == FG_OK && *slots[s].h_error) result = FG_BAD_DATA;
         }
-        return FG_OK;
+        if (ev_end && result == FG_OK) {
+            if ((e = cudaEventSynchronize(*ev_end)) != cudaSuccess)
+                result = from_cuda(e);
+        }
+        return result;
     }
 };
 

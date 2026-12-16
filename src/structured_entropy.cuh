@@ -1141,7 +1141,18 @@ void sppe_prep(const byte *input, unsigned size, unsigned num_tiles,
         const float best_any = sp_ok ? best_sp : (v8_ok ? best_v8 : raw_f);
         const float savings = raw_f - best_any;
         const bool beats_raw = v8_ok || sp_ok;
-        if (s_hot_count > 0u && (!beats_raw || float(s_hot_m8) * 2.0f > savings)) {
+        // v7 local LZ splits the superblock into per-tile records. Admit it only
+        // when the estimated saving clears the split overhead, a 2% superblock
+        // floor, and any competing periodic/direct route by a margin; otherwise
+        // mostly-raw batches fragment and lose the GPU host pure-RAW bypass.
+        const float local_est = float(s_hot_m8) * 2.0f;
+        const float split_ovh = float(t1 - t0 - 1u) * float(record);
+        const float local_floor = fmaxf(512.0f, 0.0200f * raw_f);
+        const float local_margin = fmaxf(256.0f, 0.0025f * raw_f);
+        const bool local_ok = s_hot_count > 0u &&
+                              local_est > split_ovh + local_floor &&
+                              (!beats_raw || local_est > savings + split_ovh + local_margin);
+        if (local_ok) {
             s_mode = ae::sb_mode_local_lz;
         } else if (!beats_raw) {
             s_mode = ae::sb_mode_verbatim;

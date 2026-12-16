@@ -786,11 +786,21 @@ __global__ void decide_batch_route_final(const byte *input, unsigned size, Batch
         __syncthreads();
 
         const unsigned s = unsigned((size_t(tid) * size) >> 8);
-        const unsigned e = unsigned((size_t(tid + 1u) * size) >> 8);
-        const unsigned lim = min(e, size - 4u);
+        const unsigned slice_end = unsigned((size_t(tid + 1u) * size) >> 8);
+        const unsigned lim = min(min(s + 1024u, slice_end), size - 4u);
         unsigned i = s;
         unsigned thits = 0u;
-        while (i < lim && thits < 48u) {
+        auto has_zero_b = [](unsigned v) -> bool {
+            return ((v - 0x01010101u) & ~v & 0x80808080u) != 0u;
+        };
+        while (i < lim && thits < 32u) {
+            if ((i & 3u) == 0u && i + 8u <= size && i + 4u <= lim) {
+                const unsigned w = *reinterpret_cast<const unsigned *>(input + i);
+                if (!has_zero_b(w ^ 0xe8e8e8e8u) && !has_zero_b(w ^ 0xe9e9e9e9u)) {
+                    i += 4u;
+                    continue;
+                }
+            }
             const byte b = input[i];
             if (b == 0xe8u || b == 0xe9u) {
                 const byte b4 = input[i + 4u];
@@ -821,7 +831,7 @@ __global__ void decide_batch_route_final(const byte *input, unsigned size, Batch
         const unsigned ur = block_sum_u(pr, uw);
         const unsigned ua = block_sum_u(pa, uw);
         if (tid == 0u) {
-            if (tot_hits >= 1024u && tot_hits * 512u >= tot_scanned && ua * 100u < ur * 68u) {
+            if (tot_hits >= 512u && tot_hits * 512u >= tot_scanned && ua * 100u < ur * 68u) {
                 s_dec |= route_bcj_flag;
             }
         }
@@ -1171,9 +1181,21 @@ __global__ void direct_rans_prep(const byte *input, unsigned size, unsigned num_
                 best_t = k;
             }
         }
-        const float savings = float(sb_raw) - best_est;
-        const bool direct_beats_raw = best_est + 16.0f < float(sb_raw);
-        if (s_hot_count > 0u && (!direct_beats_raw || float(s_hot_m8) * 2.0f > savings)) {
+        const float raw_f = float(sb_raw);
+        const float savings = raw_f - best_est;
+        const bool direct_beats_raw = best_est + 16.0f < raw_f;
+        // v7 local LZ splits the superblock into per-tile records. Admit it only
+        // when the estimated saving clears the split overhead, a 2% superblock
+        // floor, and any competing direct rANS route by a margin; otherwise
+        // mostly-raw batches fragment and lose the GPU host pure-RAW bypass.
+        const float local_est = float(s_hot_m8) * 2.0f;
+        const float split_ovh = float(t1 - t0 - 1u) * float(record);
+        const float local_floor = fmaxf(512.0f, 0.0200f * raw_f);
+        const float local_margin = fmaxf(256.0f, 0.0025f * raw_f);
+        const bool local_ok = s_hot_count > 0u &&
+                              local_est > split_ovh + local_floor &&
+                              (!direct_beats_raw || local_est > savings + split_ovh + local_margin);
+        if (local_ok) {
             s_mode = sb_mode_local_lz;
         } else if (!direct_beats_raw) {
             s_mode = sb_mode_verbatim;

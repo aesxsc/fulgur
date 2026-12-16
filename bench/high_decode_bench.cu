@@ -192,7 +192,7 @@ int main(int argc, char **argv) {
             auto t0 = Clock::now();
             st = dec.decode_host(archive.data(), packed, decoded.data(), n, &written, used_gpu, allow_v12);
             const double host_ms = ms_since(t0);
-            if (st != FG_OK || !used_gpu || written != n || decoded != raw) {
+            if (st != FG_OK || (!used_gpu && indep_batches != idx.batches.size()) || written != n || decoded != raw) {
                 std::fprintf(stderr, "Host decode failed (st=%d used=%d) on %s\n", int(st), int(used_gpu), path);
                 return 10;
             }

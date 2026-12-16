@@ -1866,11 +1866,13 @@ static std::optional<fg_status> compress_buffer_queued(fg_encoder &encoder, cons
         if (active < 2u) return std::nullopt;
         for (unsigned slot = 0; slot < active; ++slot) submit(*workers[slot], jobs[slot]);
 #ifdef FG_CONTENT_ANCHORS
-        std::memcpy(output, v16::magic_v17, sizeof(v16::magic_v17));
-        size_t offset = sizeof(v16::magic_v17);
+        const auto *queued_header = encoder.preset == FG_FAST ? magic : v16::magic_v17;
+        std::memcpy(output, queued_header, sizeof(magic));
+        size_t offset = sizeof(magic);
 #else
-        std::memcpy(output, magic_v12, sizeof(magic_v12));
-        size_t offset = sizeof(magic_v12);
+        const auto *queued_header = encoder.preset == FG_FAST ? magic : magic_v12;
+        std::memcpy(output, queued_header, sizeof(magic));
+        size_t offset = sizeof(magic);
         bool has_shared = false;
 #endif
         for (unsigned slot = 0; jobs[slot].size; slot = (slot + 1u == active) ? 0u : slot + 1u) {
@@ -2062,7 +2064,7 @@ fg_status fg_compress(fg_encoder *encoder, const void *src, size_t size,
     auto *input = static_cast<const byte *>(src);
 #if defined(FG_CUDA) && defined(FG_RESIDENT_SHARED_RANS)
     if (encoder->gpu &&
-        (encoder->preset == FG_HIGH
+        (encoder->preset == FG_HIGH || encoder->preset == FG_FAST
 #ifdef FG_CONTENT_ANCHORS
          || encoder->preset == FG_BALANCED
 #endif

@@ -13,14 +13,14 @@ typedef struct fg_cuda_decoder fg_cuda_decoder;
 
 /* Reusable CUDA decoder context. Create, call and destroy on the same current
    CUDA device, one operation at a time per context. Base v7 path reserves
-   about 48 MiB device and 32 MiB pinned host memory; v16/v64/device decode
+   about 48 MiB device and 32 MiB pinned host memory; v16/v17/v64/device decode
    lazily reserves up to ~504 MiB device memory (dual-stream width=4).
    Failed creation sets *decoder to NULL. Destroy accepts NULL. */
 FG_API fg_status fg_cuda_decoder_create(fg_cuda_decoder **decoder);
 FG_API void fg_cuda_decoder_destroy(fg_cuda_decoder *decoder);
 
 /* Same nonoverlapping host buffers and failure semantics as fg_decompress.
-   Accelerates eligible FULG v7, v16 (Balanced/High) and v64 archives on GPU.
+   Accelerates eligible FULG v7, v16, v17 and v64 archives on GPU.
    Other archives use portable CPU decoding. Optional backend reports CUDA
    when GPU work contributed, CPU for portable execution and NONE on failure.
    Recreate after FG_GPU_ERROR or FG_NO_MEMORY. */
@@ -29,7 +29,7 @@ FG_API fg_status fg_cuda_decompress_host(fg_cuda_decoder *decoder, const void *s
                                          size_t *written, fg_backend *backend);
 
 /* Same callback contract and checked-stream validation as
-   fg_decompress_stream_pipelined. Accelerates FULG v7, v16 and v64 ranges on
+   fg_decompress_stream_pipelined. Accelerates FULG v7, v16, v17 and v64 ranges on
    GPU with bounded memory. Keep the decoder device current during callbacks.
    CUDA indicates at least one range used the GPU. On failure, discard all
    output, including bytes already delivered to the writer. */
@@ -42,7 +42,7 @@ typedef struct fg_cuda_decode_result {
     uint32_t reserved;  /* always 0 */
 } fg_cuda_decode_result;
 
-/* Decompress a complete FULG (v7, v16 or v64) archive directly between device
+/* Decompress a complete FULG (v7, v16, v17 or v64) archive directly between device
    allocations with zero host payload transfer. Input, output and result must
    be disjoint allocations on the decoder's CUDA device, which must be current.
    Output must be 4-byte aligned and result naturally aligned. Input and output

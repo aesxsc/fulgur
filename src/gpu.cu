@@ -453,6 +453,148 @@ __device__ void emit_warp(const byte *src, unsigned raw, byte *dst,
 }
 
 template<unsigned Log, unsigned Tile>
+__global__ void fast_lz_warp(const byte *input, unsigned size, byte *scratch, unsigned *records) {
+    const unsigned tile = blockIdx.x, start = tile * Tile;
+    if (start >= size) return;
+    constexpr unsigned slots = 1u << Log;
+    static_assert(Tile <= 16384u, "16-bit table assumes 16 KiB tile");
+    static_assert((slots * sizeof(uint16_t)) % sizeof(uint4) == 0u);
+    __shared__ uint16_t table[slots];
+
+    const unsigned lane = threadIdx.x;
+    const unsigned raw = min(Tile, size - start);
+    if (!lane) records[tile] = raw + record;
+    if (raw < 4u) return;
+
+    auto *const t4 = reinterpret_cast<uint4 *>(table);
+    constexpr unsigned vecs = (slots * sizeof(uint16_t)) / sizeof(uint4);
+    for (unsigned i = lane; i < vecs; i += 32u) t4[i] = make_uint4(0u, 0u, 0u, 0u);
+    __syncwarp();
+
+    const byte *const src = input + start;
+    byte *const dst = scratch + start;
+    const unsigned limit = raw - (raw >> 6);
+    constexpr unsigned mask = 0xffffffffu;
+    unsigned at = 0u, anchor = 0u, used = 0u;
+
+    while (at + 4u <= raw) {
+        const unsigned pos = at + lane;
+        const bool valid = pos + 4u <= raw;
+        const unsigned vmask = __ballot_sync(mask, valid);
+
+        const unsigned base4 = at & ~3u;
+        const unsigned skew = at & 3u;
+        unsigned rw = 0u;
+        if (lane < 10u) {
+            const unsigned off = base4 + (lane << 2);
+            if (off + 4u <= raw) {
+                rw = __ldg(reinterpret_cast<const unsigned *>(src) + (off >> 2));
+            } else if (off < raw) {
+                for (unsigned b = 0u; b < 4u && off + b < raw; ++b)
+                    rw |= unsigned(__ldg(src + off + b)) << (b << 3);
+            }
+        }
+        const unsigned rel = lane + skew;
+        const unsigned widx = rel >> 2;
+        const unsigned bsh = (rel & 3u) << 3;
+        const unsigned r0 = __shfl_sync(mask, rw, int(widx));
+        const unsigned r1 = __shfl_sync(mask, rw, int(widx + 1u));
+        const unsigned word = bsh ? __funnelshift_r(r0, r1, bsh) : r0;
+
+        unsigned hash = 0u, prior = 0u;
+        bool hit = false;
+        if (valid) {
+            hash = (word * 2654435761u) >> (32u - Log);
+            const unsigned peers = __match_any_sync(vmask, word);
+            const unsigned earlier = peers & ((1u << lane) - 1u);
+            if (earlier) {
+                prior = at + (32u - unsigned(__clz(earlier)));
+                hit = true;
+            } else {
+                prior = table[hash];
+                if (prior) {
+                    const unsigned dist = pos + 1u - prior;
+                    hit = (load4(src + prior - 1u) == word);
+                    if (hit && dist >= 128u)
+                        hit = (pos + 4u < raw) && (__ldg(src + pos + 4u) == __ldg(src + prior + 3u));
+                }
+            }
+        }
+
+        const unsigned hits = __ballot_sync(mask, hit);
+        __syncwarp();
+        if (!hits) {
+            if (valid) {
+                const unsigned hpeers = __match_any_sync(vmask, hash);
+                if (lane == 31u - unsigned(__clz(hpeers)))
+                    table[hash] = uint16_t(pos + 1u);
+            }
+            __syncwarp();
+            at += 32u;
+            const unsigned lits = at - anchor;
+            if (used + varsize(lits) + lits >= limit) return;
+            continue;
+        }
+
+        const unsigned first = unsigned(__ffs(hits) - 1);
+        const bool upd = valid && lane <= first;
+        const unsigned umask = __ballot_sync(mask, upd);
+        if (upd) {
+            const unsigned hpeers = __match_any_sync(umask, hash);
+            if (lane == 31u - unsigned(__clz(hpeers)))
+                table[hash] = uint16_t(pos + 1u);
+        }
+        __syncwarp();
+
+        const unsigned mpos = at + first;
+        const unsigned distance = __shfl_sync(mask, pos + 1u - prior, int(first));
+        const unsigned msrc = mpos - distance;
+        const unsigned max_len = raw - mpos;
+        unsigned length = 4u;
+        while (length < max_len) {
+            const unsigned off = length + lane;
+            const bool in = off < max_len;
+            const bool eq = in && (__ldg(src + mpos + off) == __ldg(src + msrc + off));
+            const unsigned neq = __ballot_sync(mask, in && !eq);
+            if (neq) {
+                length += unsigned(__ffs(neq) - 1);
+                break;
+            }
+            length = min(max_len, length + 32u);
+        }
+
+        const unsigned literals = mpos - anchor;
+        const unsigned body = used + varsize(literals);
+        const unsigned end_used = body + literals + varsize(length - 4u) + varsize(distance);
+        if (end_used >= limit) return;
+        if (!lane) {
+            byte *out = dst + used;
+            putvar(out, literals);
+            out += literals;
+            putvar(out, length - 4u);
+            putvar(out, distance);
+        }
+        for (unsigned i = lane; i < literals; i += 32u) dst[body + i] = src[anchor + i];
+        used = end_used;
+        at = mpos + length;
+        anchor = at;
+    }
+
+    if (anchor != raw) {
+        const unsigned literals = raw - anchor;
+        const unsigned body = used + varsize(literals);
+        if (body + literals >= limit) return;
+        if (!lane) {
+            byte *out = dst + used;
+            putvar(out, literals);
+        }
+        for (unsigned i = lane; i < literals; i += 32u) dst[body + i] = src[anchor + i];
+        used = body + literals;
+    }
+    if (!lane) records[tile] = used + record;
+}
+
+template<unsigned Log, unsigned Tile>
 __global__ void find_local(const byte *input, unsigned size, uint16_t *output) {
     const unsigned tile = blockIdx.x, start = tile * Tile;
     constexpr unsigned slots = 1 << Log;
@@ -1213,7 +1355,8 @@ constexpr unsigned gpu_tile_size(fg_preset) {
 
 cudaError_t sort_workspace_size(GpuEncoder &enc, unsigned input) {
 #ifdef FG_CONTENT_ANCHORS
-    const unsigned sort_items = cover_count(input);
+    const unsigned sort_items = enc.preset == FG_HIGH ? cover_count_dense(input)
+                                                      : cover_count(input);
 #else
     const unsigned sort_items = input;
 #endif
@@ -1247,7 +1390,8 @@ cudaError_t sort_workspace_size(GpuEncoder &enc, unsigned input) {
 
 cudaError_t find_sorted_matches(GpuEncoder &enc, const byte *input, unsigned size) {
 #ifdef FG_CONTENT_ANCHORS
-    const unsigned num_keys = cover_count(size);
+    const bool dense = enc.preset == FG_HIGH;
+    const unsigned num_keys = dense ? cover_count_dense(size) : cover_count(size);
     if (!num_keys) {
 #ifdef FG_BENCHMARK
         const auto err = mark(enc, sort_begin);
@@ -1256,12 +1400,18 @@ cudaError_t find_sorted_matches(GpuEncoder &enc, const byte *input, unsigned siz
         return cudaSuccess;
 #endif
     }
+    const unsigned pair_count = dense ? cover_count_dense(size) : num_keys;
     // Keep the selected offsets beyond both possible radix outputs through pricing.
     auto *offsets = reinterpret_cast<byte *>(enc.positions[1] + num_keys);
     constexpr unsigned threads = 256u;
     const unsigned blocks = (num_keys + threads - 1u) / threads;
-    build_keys_cover<<<blocks, threads, 0, enc.stream>>>(input, size, num_keys,
-                                                         enc.keys[0], enc.positions[0], offsets);
+    if (dense) {
+        build_keys_cover<true><<<blocks, threads, 0, enc.stream>>>(input, size, num_keys,
+                                                                   enc.keys[0], enc.positions[0], offsets);
+    } else {
+        build_keys_cover<false><<<blocks, threads, 0, enc.stream>>>(input, size, num_keys,
+                                                                    enc.keys[0], enc.positions[0], offsets);
+    }
     auto err = cudaGetLastError();
     if (err != cudaSuccess) return err;
 #ifdef FG_BENCHMARK
@@ -1276,16 +1426,16 @@ cudaError_t find_sorted_matches(GpuEncoder &enc, const byte *input, unsigned siz
 #ifdef FG_BENCHMARK
     if ((err = mark(enc, verify_begin)) != cudaSuccess) return err;
 #endif
-    err = cudaMemsetAsync(enc.prepared, 0, size_t(num_keys) * sizeof(uint2), enc.stream);
+    err = cudaMemsetAsync(enc.prepared, 0, size_t(pair_count) * sizeof(uint2), enc.stream);
     if (err != cudaSuccess) return err;
-    if (enc.preset == FG_HIGH) {
+    if (dense) {
         sorted_matches_staged_cover<true><<<(num_keys + verify_ranks - 1u) / verify_ranks, verify_threads,
                                             0, enc.stream>>>(
-            input, size, num_keys, keys.Current(), positions.Current(), enc.prepared);
+            input, size, num_keys, keys.Current(), positions.Current(), enc.prepared, offsets);
     } else {
         sorted_matches_staged_cover<false><<<(num_keys + verify_ranks - 1u) / verify_ranks, verify_threads,
                                              0, enc.stream>>>(
-            input, size, num_keys, keys.Current(), positions.Current(), enc.prepared);
+            input, size, num_keys, keys.Current(), positions.Current(), enc.prepared, offsets);
     }
     return cudaGetLastError();
 #else
@@ -1336,7 +1486,8 @@ size_t layout_buffers(GpuEncoder &enc, unsigned count) {
         // Those two outputs must coexist, but can share the dead position storage.
         const unsigned entropy = enc.preset == FG_BALANCED ? input : 0u;
         const unsigned packed = enc.device_only ? 0u : output;
-        auto *workspace = take(std::max(size_t(input) * sizeof(uint16_t), size_t(entropy) + packed));
+        const size_t local_bytes = enc.preset == FG_FAST ? 0u : size_t(input) * sizeof(uint16_t);
+        auto *workspace = take(std::max(local_bytes, size_t(entropy) + packed));
         enc.local = reinterpret_cast<uint16_t *>(workspace);
         if (entropy) enc.entropy = workspace;
         if (packed && workspace) enc.packed = workspace + entropy;
@@ -1350,7 +1501,10 @@ size_t layout_buffers(GpuEncoder &enc, unsigned count) {
     if (ranked) {
 #if defined(FG_RESIDENT_SHARED_RANS) && defined(FG_CONTENT_ANCHORS)
         const size_t full = size_t(input) * sizeof(unsigned);
-        const size_t sorted = size_t(cover_count(input)) * sizeof(unsigned);
+        const bool dense = enc.preset == FG_HIGH;
+        const size_t keys_count = size_t(dense ? cover_count_dense(input) : cover_count(input));
+        const size_t pair_count = size_t(dense ? cover_count_dense(input) : cover_count(input));
+        const size_t sorted = keys_count * sizeof(unsigned);
         const size_t prices = size_t(count) * WavefrontScratch::words_per_tile * sizeof(unsigned);
         const size_t route_keys = size_t(std::clamp(input >> 4, 1u << 13, 1u << 19)) * sizeof(unsigned);
         const unsigned num_sb = (count + superblock_tiles - 1u) / superblock_tiles;
@@ -1368,7 +1522,7 @@ size_t layout_buffers(GpuEncoder &enc, unsigned count) {
 #ifdef FG_STRUCTURED_ENTROPY
         stage = std::max(stage, sppe::stage_buffer_bytes(input));
 #endif
-        const size_t positions_and_offsets = sorted + cover_count(input);
+        const size_t positions_and_offsets = sorted + pair_count;
         enc.positions[1] = reinterpret_cast<unsigned *>(
             take(std::max({positions_and_offsets, anchor_list, stage,
                            v16_enc::Workspace::meta_bytes(count)})));
@@ -1376,7 +1530,7 @@ size_t layout_buffers(GpuEncoder &enc, unsigned count) {
         // through pricing, then split streams through entropy coding.
         // The adaptive route uses it through hot-local entropy coding.
         // Packing starts after those consumers on the same stream.
-        const size_t matches = size_t(cover_count(input)) * sizeof(uint2);
+        const size_t matches = pair_count * sizeof(uint2);
         auto *const rank_scratch = take(std::max({matches, enc.sort_size,
                                                   size_t(enc.device_only ? input : output)}));
         enc.prepared = reinterpret_cast<uint2 *>(rank_scratch);
@@ -1389,7 +1543,8 @@ size_t layout_buffers(GpuEncoder &enc, unsigned count) {
             enc.positions[i] = reinterpret_cast<unsigned *>(take(size_t(input) * sizeof(unsigned)));
         }
 #ifdef FG_CONTENT_ANCHORS
-        enc.prepared = reinterpret_cast<uint2 *>(take(size_t(cover_count(input)) * sizeof(uint2)));
+        const size_t pair_count = size_t(enc.preset == FG_HIGH ? cover_count_dense(input) : cover_count(input));
+        enc.prepared = reinterpret_cast<uint2 *>(take(pair_count * sizeof(uint2)));
 #else
         enc.prepared = reinterpret_cast<PreparedMatches *>(take(size_t(input) * sizeof(PreparedMatches)));
 #endif
@@ -1487,7 +1642,8 @@ void fg::gpu_destroy(GpuEncoder *encoder) {
 }
 
 fg_status fg::gpu_create_peer(GpuEncoder **peer, const GpuEncoder &encoder, bool shared_staging) {
-    if (!is_v16_preset(encoder.preset) && !shared_staging) return FG_UNSUPPORTED;
+    if (!is_v16_preset(encoder.preset) && encoder.preset != FG_FAST && !shared_staging)
+        return FG_UNSUPPORTED;
     auto result = gpu_create(peer, encoder.preset, encoder.device);
     if (result != FG_OK) return result;
     const auto err = reserve(**peer, batch / gpu_tile_size(encoder.preset), shared_staging);
@@ -1867,7 +2023,8 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
         const auto wf = WavefrontScratch::from(enc.keys[0], count);
         auto *const split_info = reinterpret_cast<SplitInfo *>(enc.positions[0]);
         auto *const local_near = reinterpret_cast<uint16_t *>(split_info + count);
-        const auto *offsets = reinterpret_cast<const byte *>(enc.positions[1] + cover_count(size));
+        const unsigned key_count = enc.preset == FG_HIGH ? cover_count_dense(size) : cover_count(size);
+        const auto *offsets = reinterpret_cast<const byte *>(enc.positions[1] + key_count);
         if (enc.preset == FG_HIGH) {
             prep_tiles_cover<true><<<count, 256, 0, enc.stream>>>(
                 lz_input, size, enc.lengths, enc.prepared, offsets,
@@ -1975,10 +2132,8 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
             reinterpret_cast<SplitInfo *>(enc.positions[0]));
 #endif
     } else if (enc.preset == FG_FAST) {
-        find_local<13, max_tile><<<count, 64, 0, enc.stream>>>(input, size, enc.local);
-        if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
-        emit_local<max_tile><<<count, 32, 0, enc.stream>>>(
-            input, size, enc.scratch, enc.lengths, enc.local);
+        fast_lz_warp<12, max_tile><<<count, 32, 0, enc.stream>>>(
+            input, size, enc.scratch, enc.lengths);
     } else {
         find_local<13, max_tile><<<count, 64, 0, enc.stream>>>(input, size, enc.local);
         if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
