@@ -1,0 +1,799 @@
+#define PY_SSIZE_T_CLEAN
+#include <Python.h>
+#include <fulgur.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef FG_PY_CUDA_DEVICE_API
+#include <cuda_runtime_api.h>
+#include <fulgur_cuda.h>
+#endif
+
+static PyObject *Error;
+static PyTypeObject Encoder, CudaEncoder, CudaDecoder;
+static const char *levels[] = {NULL, "fast", "balanced", "high", "max-ratio"};
+static const char *backends[] = {"none", "auto", "cpu", "cuda"};
+
+typedef struct {
+    PyObject_HEAD
+    fg_encoder *host;
+    fg_preset level;
+    fg_backend backend;
+    int device, queues, busy, closed;
+#ifdef FG_PY_CUDA_DEVICE_API
+    fg_cuda_encoder *enc;
+    fg_cuda_decoder *dec;
+    void *slot;
+#endif
+} Context;
+
+static PyObject *fail(fg_status status, const char *detail) {
+    PyObject *exc = PyObject_CallFunction(Error, "s", detail ? detail : fg_status_string(status));
+    if (exc) {
+        PyObject *code = PyLong_FromLong(status);
+        if (code && PyObject_SetAttrString(exc, "status", code) == 0)
+            PyErr_SetObject(Error, exc);
+        Py_XDECREF(code);
+        Py_DECREF(exc);
+    }
+    return NULL;
+}
+static PyObject *invalid(const char *msg) {
+    PyErr_SetString(PyExc_ValueError, msg);
+    return NULL;
+}
+static int begin(Context *c) {
+    if (!c)
+        return 1;
+    if (c->closed || c->busy) {
+        PyErr_SetString(PyExc_RuntimeError,
+                        c->closed ? "context is closed" : "context is already in use");
+        return 0;
+    }
+    c->busy = 1;
+    return 1;
+}
+static int options(Context *c, const char *level, const char *backend, int device, int queues) {
+    for (int i = 1; i <= 4; i++)
+        if (!strcmp(level, levels[i]))
+            c->level = (fg_preset)i;
+    for (int i = 1; i <= 3; i++)
+        if (!strcmp(backend, backends[i]))
+            c->backend = (fg_backend)i;
+    if (!c->level)
+        invalid("expected fast, balanced, high or max-ratio");
+    else if (!c->backend)
+        invalid("expected auto, cpu or cuda");
+    else if (device < -1 || (device != -1 && c->backend != FG_BACKEND_CUDA))
+        invalid("device must be -1 unless using CUDA with a nonnegative device index");
+    else if (queues < 1 || queues > 8)
+        invalid("queues must be between 1 and 8");
+    else {
+        c->device = device;
+        c->queues = queues;
+        return 1;
+    }
+    return 0;
+}
+static fg_status open_host(Context *c) {
+    fg_status s = fg_encoder_create_with_backend(&c->host, c->level, c->backend, c->device);
+    if (s == FG_OK)
+        c->backend = fg_encoder_backend(c->host);
+    return s;
+}
+
+#ifdef FG_PY_CUDA_DEVICE_API
+// All runtime calls, including slot management, execute on the owning device.
+static fg_status select_device(Context *c, int *old) {
+    if (cudaGetDevice(old) != cudaSuccess)
+        return FG_GPU_ERROR;
+    if (*old != c->device && cudaSetDevice(c->device) != cudaSuccess)
+        return FG_GPU_ERROR;
+    return FG_OK;
+}
+static fg_status restore(Context *c, int old, fg_status s) {
+    if (old != c->device && cudaSetDevice(old) != cudaSuccess)
+        return FG_GPU_ERROR;
+    return s;
+}
+static fg_status open_gpu(Context *c, int encode) {
+    int old;
+    if (c->device == -1)
+        c->device = 0;
+    fg_status s = select_device(c, &old);
+    if (s != FG_OK)
+        return s;
+    s = encode ? fg_cuda_encoder_create(&c->enc, c->level, c->device, c->queues)
+               : fg_cuda_decoder_create(&c->dec);
+    if (s == FG_OK) {
+        cudaError_t e =
+            cudaMalloc(&c->slot, encode ? sizeof(size_t) : sizeof(fg_cuda_decode_result));
+        if (e != cudaSuccess)
+            s = e == cudaErrorMemoryAllocation ? FG_NO_MEMORY : FG_GPU_ERROR;
+    }
+    return restore(c, old, s);
+}
+#endif
+static fg_status release(Context *c) {
+    if (c->host) {
+        fg_encoder_destroy(c->host);
+        c->host = NULL;
+    }
+#ifdef FG_PY_CUDA_DEVICE_API
+    if (c->enc || c->dec || c->slot) {
+        int old;
+        fg_status s = select_device(c, &old);
+        if (s != FG_OK)
+            return s;
+        if (c->enc)
+            fg_cuda_encoder_destroy(c->enc);
+        if (c->dec)
+            fg_cuda_decoder_destroy(c->dec);
+        c->enc = NULL;
+        c->dec = NULL;
+        if (c->slot && cudaFree(c->slot) != cudaSuccess)
+            s = FG_GPU_ERROR;
+        c->slot = NULL;
+        return restore(c, old, s);
+    }
+#endif
+    return FG_OK;
+}
+static PyObject *create(PyTypeObject *type, PyObject *args, PyObject *kw) {
+    static char *host_kw[] = {"level", "backend", "device", NULL},
+                *enc_kw[] = {"level", "device", "queues", NULL}, *dec_kw[] = {"device", NULL};
+    const char *level = "high", *backend = "cuda";
+    int device = -1, queues = 1;
+    if (type == &Encoder) {
+        backend = "auto";
+        if (!PyArg_ParseTupleAndKeywords(args, kw, "|ssi:Encoder", host_kw, &level, &backend,
+                                         &device))
+            return NULL;
+    } else {
+#ifndef FG_PY_CUDA_DEVICE_API
+        (void)enc_kw;
+        (void)dec_kw;
+        return fail(FG_UNSUPPORTED, "CUDA device API is unavailable in this build");
+#else
+        if (type == &CudaEncoder) {
+            if (!PyArg_ParseTupleAndKeywords(args, kw, "|sii:CudaEncoder", enc_kw, &level, &device,
+                                             &queues))
+                return NULL;
+            if (!strcmp(level, "max-ratio"))
+                return invalid("CudaEncoder supports fast, balanced and high");
+        } else if (!PyArg_ParseTupleAndKeywords(args, kw, "|i:CudaDecoder", dec_kw, &device))
+            return NULL;
+#endif
+    }
+    Context *c = (Context *)type->tp_alloc(type, 0);
+    if (!c)
+        return NULL;
+    if (!options(c, level, backend, device, queues)) {
+        Py_DECREF(c);
+        return NULL;
+    }
+    if (type == &CudaDecoder)
+        c->backend = FG_BACKEND_NONE;
+    fg_status s = FG_UNSUPPORTED;
+    Py_BEGIN_ALLOW_THREADS
+    if (type == &Encoder)
+        s = open_host(c);
+#ifdef FG_PY_CUDA_DEVICE_API
+    else
+        s = open_gpu(c, type == &CudaEncoder);
+#endif
+    Py_END_ALLOW_THREADS
+    if (s != FG_OK) {
+        Py_DECREF(c);
+        return fail(s, NULL);
+    }
+    return (PyObject *)c;
+}
+static void destroy(Context *c) {
+    Py_BEGIN_ALLOW_THREADS
+    release(c);
+    Py_END_ALLOW_THREADS
+    Py_TYPE(c)->tp_free((PyObject *)c);
+}
+static PyObject *close_context(Context *c, PyObject *ignored) {
+    if (c->closed)
+        Py_RETURN_NONE;
+    if (!begin(c))
+        return NULL;
+    fg_status s;
+    Py_BEGIN_ALLOW_THREADS
+    s = release(c);
+    Py_END_ALLOW_THREADS
+    c->closed = 1;
+    c->busy = 0;
+    if (s != FG_OK)
+        return fail(s, NULL);
+    Py_RETURN_NONE;
+}
+static PyObject *enter(Context *c, PyObject *ignored) {
+    if (!begin(c))
+        return NULL;
+    c->busy = 0;
+    Py_INCREF(c);
+    return (PyObject *)c;
+}
+static PyObject *closed(Context *c, void *p) { return PyBool_FromLong(c->closed); }
+static PyObject *level_name(Context *c, void *p) { return PyUnicode_FromString(levels[c->level]); }
+static PyObject *backend_name(Context *c, void *p) {
+    return PyUnicode_FromString(backends[c->backend]);
+}
+static PyObject *device_id(Context *c, void *p) { return PyLong_FromLong(c->device); }
+static PyObject *queue_count(Context *c, void *p) { return PyLong_FromLong(c->queues); }
+
+static int overlap(uintptr_t a, size_t n, uintptr_t b, size_t m) {
+    return n && m && (a <= b ? b - a < n : a - b < m);
+}
+static size_t bound(size_t n, int checked) {
+    return checked ? fg_compress_checked_bound(n) : fg_compress_bound(n);
+}
+static PyObject *compress_bound(PyObject *m, PyObject *args, PyObject *kw) {
+    static char *names[] = {"size", "checked", NULL};
+    PyObject *size;
+    int checked = 0;
+    if (!PyArg_ParseTupleAndKeywords(args, kw, "O|p:compress_bound", names, &size, &checked))
+        return NULL;
+    size_t n = PyLong_AsSize_t(size);
+    if (PyErr_Occurred())
+        return NULL;
+    size_t cap = bound(n, checked);
+    if (!cap)
+        return PyErr_Format(PyExc_OverflowError, "compression bound exceeds size_t");
+    return PyLong_FromSize_t(cap);
+}
+static fg_status inspect_buffer(Py_buffer *b, fg_frame_info *info) {
+    fg_status s;
+    info->struct_size = sizeof(*info);
+    Py_BEGIN_ALLOW_THREADS
+    s = fg_inspect(b->buf, b->len, info);
+    Py_END_ALLOW_THREADS
+    return s;
+}
+static PyObject *inspect_frame(PyObject *m, PyObject *args, PyObject *kw) {
+    static char *names[] = {"data", NULL};
+    PyObject *data;
+    Py_buffer b;
+    fg_frame_info f;
+    if (!PyArg_ParseTupleAndKeywords(args, kw, "O:inspect", names, &data) ||
+        PyObject_GetBuffer(data, &b, PyBUF_C_CONTIGUOUS) < 0)
+        return NULL;
+    fg_status s = inspect_buffer(&b, &f);
+    PyBuffer_Release(&b);
+    if (s != FG_OK)
+        return fail(s, NULL);
+    return Py_BuildValue("{sI,sI,sI,sK,sK}", "format", f.format, "version", f.version, "flags",
+                         f.flags, "decoded_size", (unsigned long long)f.decoded_size,
+                         "record_count", (unsigned long long)f.record_count);
+}
+
+// The streaming callbacks run without the GIL. No output is published until
+// the codec has verified the entire stream.
+typedef struct {
+    const unsigned char *src;
+    size_t left, limit, used, cap;
+    unsigned char *out;
+} Stream;
+static fg_status read_span(void *user, void *dst, size_t cap, size_t *got) {
+    Stream *b = user;
+    *got = b->left < cap ? b->left : cap;
+    if (*got) {
+        memcpy(dst, b->src, *got);
+        b->src += *got;
+        b->left -= *got;
+    }
+    return FG_OK;
+}
+static fg_status write_span(void *user, const void *src, size_t n) {
+    Stream *b = user;
+    if (n > b->limit - b->used)
+        return FG_NO_SPACE;
+    size_t need = b->used + n;
+    if (need > b->cap) {
+        size_t cap = b->cap > b->limit / 2 ? b->limit : b->cap * 2;
+        if (cap < need)
+            cap = need;
+        void *p = realloc(b->out, cap);
+        if (!p)
+            return FG_NO_MEMORY;
+        b->out = p;
+        b->cap = cap;
+    }
+    if (n)
+        memcpy(b->out + b->used, src, n);
+    b->used = need;
+    return FG_OK;
+}
+static PyObject *stream_decode(Context *c, Py_buffer *src, size_t limit) {
+    Stream b = {src->buf, (size_t)src->len, limit, 0, 0, NULL};
+    fg_status s;
+    fg_backend backend = FG_BACKEND_NONE;
+    Py_BEGIN_ALLOW_THREADS
+#ifdef FG_PY_CUDA_DEVICE_API
+    if (c) {
+        int old;
+        s = select_device(c, &old);
+        if (s == FG_OK) {
+            s = fg_cuda_decompress_stream(c->dec, read_span, write_span, &b, &backend);
+            s = restore(c, old, s);
+        }
+    } else
+#endif
+        s = fg_decompress_stream(read_span, write_span, &b);
+    Py_END_ALLOW_THREADS
+    if (c && s == FG_OK)
+        c->backend = backend;
+    PyObject *out = s == FG_OK ? PyBytes_FromStringAndSize((char *)b.out, b.used) : fail(s, NULL);
+    free(b.out);
+    return out;
+}
+
+static PyObject *host_operation(Context *c, int encode, PyObject *data, PyObject *dst, int checked,
+                                PyObject *maximum) {
+    Py_buffer src = {0}, target = {0};
+    PyObject *out = NULL, *result = NULL;
+    size_t cap = 0, written = 0, limit = PY_SSIZE_T_MAX;
+    fg_status s;
+    fg_backend backend = FG_BACKEND_NONE;
+    if (c && !encode)
+        c->backend = FG_BACKEND_NONE;
+    if (maximum && maximum != Py_None) {
+        limit = PyLong_AsSize_t(maximum);
+        if (PyErr_Occurred())
+            return NULL;
+        if (limit > PY_SSIZE_T_MAX)
+            limit = PY_SSIZE_T_MAX;
+    }
+    if (PyObject_GetBuffer(data, &src, PyBUF_C_CONTIGUOUS) < 0)
+        return NULL;
+    if (dst) {
+        if (PyObject_GetBuffer(dst, &target, PyBUF_C_CONTIGUOUS | PyBUF_WRITABLE) < 0)
+            goto done;
+        if (overlap((uintptr_t)src.buf, src.len, (uintptr_t)target.buf, target.len)) {
+            invalid("source and destination overlap");
+            goto done;
+        }
+        cap = target.len;
+    } else {
+        if (encode) {
+            cap = bound(src.len, checked);
+            if (!cap || cap > PY_SSIZE_T_MAX) {
+                PyErr_SetString(PyExc_OverflowError,
+                                "compression bound exceeds Python bytes limit");
+                goto done;
+            }
+        } else {
+            fg_frame_info info;
+            s = inspect_buffer(&src, &info);
+            if (s != FG_OK) {
+                fail(s, NULL);
+                goto done;
+            }
+            if (!(info.flags & FG_FRAME_SIZE_KNOWN)) {
+                result = stream_decode(c, &src, limit);
+                goto done;
+            }
+            if (info.decoded_size > limit) {
+                fail(FG_NO_SPACE, "decoded size exceeds output limit");
+                goto done;
+            }
+            cap = (size_t)info.decoded_size;
+        }
+        out = PyBytes_FromStringAndSize(NULL, cap);
+        if (!out)
+            goto done;
+        target.buf = PyBytes_AS_STRING(out);
+    }
+    Py_BEGIN_ALLOW_THREADS
+    if (encode) {
+        s = (checked ? fg_compress_checked : fg_compress)(c->host, src.buf, src.len, target.buf,
+                                                          cap, &written);
+    }
+#ifdef FG_PY_CUDA_DEVICE_API
+    else if (c) {
+        int old;
+        s = select_device(c, &old);
+        if (s == FG_OK) {
+            s = fg_cuda_decompress_host(c->dec, src.buf, src.len, target.buf, cap, &written,
+                                        &backend);
+            s = restore(c, old, s);
+        }
+    }
+#endif
+    else
+        s = fg_decompress(src.buf, src.len, target.buf, cap, &written);
+    Py_END_ALLOW_THREADS
+    if (s != FG_OK) {
+        fail(s, NULL);
+        goto done;
+    }
+    if (written > cap || (!dst && !encode && written != cap)) {
+        fail(FG_BAD_DATA, "inconsistent output length");
+        goto done;
+    }
+    if (c && !encode)
+        c->backend = backend;
+    if (dst)
+        result = PyLong_FromSize_t(written);
+    else if (written == cap || _PyBytes_Resize(&out, written) == 0) {
+        result = out;
+        out = NULL;
+    }
+done:
+    Py_XDECREF(out);
+    if (target.obj)
+        PyBuffer_Release(&target);
+    PyBuffer_Release(&src);
+    return result;
+}
+
+static PyObject *compress_args(Context *c, PyObject *args, PyObject *kw, int into) {
+    static char *single[] = {"data", "level", "backend", "device", "checked", NULL},
+                *pair[] = {"src", "dst", "level", "backend", "device", "checked", NULL};
+    static char *reuse[] = {"data", "checked", NULL},
+                *reuse_pair[] = {"src", "dst", "checked", NULL};
+    PyObject *src, *dst = NULL;
+    const char *level = "high", *backend = "auto";
+    int device = -1, checked = 0;
+    if (c) {
+        if (!(into ? PyArg_ParseTupleAndKeywords(args, kw, "OO|p", reuse_pair, &src, &dst, &checked)
+                   : PyArg_ParseTupleAndKeywords(args, kw, "O|p", reuse, &src, &checked)))
+            return NULL;
+        if (!begin(c))
+            return NULL;
+        PyObject *result = host_operation(c, 1, src, dst, checked, NULL);
+        c->busy = 0;
+        return result;
+    }
+    if (!(into ? PyArg_ParseTupleAndKeywords(args, kw, "OO|ssip", pair, &src, &dst, &level,
+                                             &backend, &device, &checked)
+               : PyArg_ParseTupleAndKeywords(args, kw, "O|ssip", single, &src, &level, &backend,
+                                             &device, &checked)))
+        return NULL;
+    Context temp = {0};
+    if (!options(&temp, level, backend, device, 1))
+        return NULL;
+    fg_status s;
+    Py_BEGIN_ALLOW_THREADS
+    s = open_host(&temp);
+    Py_END_ALLOW_THREADS
+    if (s != FG_OK)
+        return fail(s, NULL);
+    PyObject *result = host_operation(&temp, 1, src, dst, checked, NULL);
+    Py_BEGIN_ALLOW_THREADS
+    release(&temp);
+    Py_END_ALLOW_THREADS
+    return result;
+}
+static PyObject *decode_args(Context *c, PyObject *args, PyObject *kw, int into) {
+    static char *pair[] = {"src", "dst", NULL}, *single[] = {"data", "max_output_size", NULL},
+                *gpu[] = {"src", "max_output_size", NULL};
+    PyObject *src, *dst = NULL, *maximum = NULL;
+    if (!(into ? PyArg_ParseTupleAndKeywords(args, kw, "OO", pair, &src, &dst)
+               : PyArg_ParseTupleAndKeywords(args, kw, "O|O", c ? gpu : single, &src, &maximum)))
+        return NULL;
+    if (!begin(c))
+        return NULL;
+    PyObject *result = host_operation(c, 0, src, dst, 0, maximum);
+    if (c)
+        c->busy = 0;
+    return result;
+}
+
+#ifdef FG_PY_CUDA_DEVICE_API
+typedef struct {
+    uintptr_t ptr, stream;
+    size_t size;
+} Array;
+static int number(PyObject *v, size_t *out) {
+    if (!v || !PyLong_Check(v) || PyBool_Check(v))
+        return 0;
+    *out = PyLong_AsSize_t(v);
+    return !PyErr_Occurred();
+}
+static int stream_value(PyObject *v, uintptr_t *out) {
+    size_t n = 0;
+    if (v && v != Py_None && (!number(v, &n) || n == 1 || n == 2)) {
+        invalid("stream must be None, 0 or a CUDA stream handle greater than 2");
+        return 0;
+    }
+    *out = n;
+    return 1;
+}
+static size_t item_size(PyObject *v) {
+    if (!v || !PyUnicode_Check(v))
+        return 0;
+    Py_ssize_t n;
+    const char *t = PyUnicode_AsUTF8AndSize(v, &n);
+    if (!t || n < 3 || n > 4 || !t[0] || !strchr("|<>=", t[0]) || t[2] < '1' || t[2] > '9')
+        return 0;
+    int k = t[2] - '0';
+    if (n == 4) {
+        if (t[3] < '0' || t[3] > '9')
+            return 0;
+        k = 10 * k + t[3] - '0';
+    }
+    switch (t[1]) {
+    case 'b':
+        return k == 1 ? k : 0;
+    case 'i':
+    case 'u':
+        return k == 1 || k == 2 || k == 4 || k == 8 ? k : 0;
+    case 'f':
+        return k == 2 || k == 4 || k == 8 || k == 16 ? k : 0;
+    case 'c':
+        return k == 8 || k == 16 || k == 32 ? k : 0;
+    default:
+        return 0;
+    }
+}
+static int parse_array(PyObject *obj, Array *a, int writable) {
+    PyObject *d = PyObject_GetAttrString(obj, "__cuda_array_interface__");
+    if (!d)
+        return 0;
+    int ok = 0;
+    if (!PyDict_Check(d))
+        goto malformed;
+    PyObject *data = PyDict_GetItemString(d, "data"), *shape = PyDict_GetItemString(d, "shape"),
+             *strides = PyDict_GetItemString(d, "strides"), *mask = PyDict_GetItemString(d, "mask");
+    size_t version, ptr, size = item_size(PyDict_GetItemString(d, "typestr"));
+    if (!number(PyDict_GetItemString(d, "version"), &version) || version < 2 || !size || !data ||
+        !PyTuple_Check(data) || PyTuple_GET_SIZE(data) != 2 ||
+        !number(PyTuple_GET_ITEM(data, 0), &ptr) || !PyBool_Check(PyTuple_GET_ITEM(data, 1)) ||
+        !shape || !PyTuple_Check(shape) || (mask && mask != Py_None))
+        goto malformed;
+    if (writable && PyTuple_GET_ITEM(data, 1) == Py_True) {
+        invalid("CUDA destination is read-only");
+        goto done;
+    }
+    Py_ssize_t rank = PyTuple_GET_SIZE(shape);
+    if (strides == Py_None)
+        strides = NULL;
+    if (strides && (!PyTuple_Check(strides) || PyTuple_GET_SIZE(strides) != rank))
+        goto malformed;
+    for (Py_ssize_t i = rank; i-- > 0;) {
+        size_t dim, stride;
+        if (!number(PyTuple_GET_ITEM(shape, i), &dim))
+            goto malformed;
+        if (strides && (!number(PyTuple_GET_ITEM(strides, i), &stride) || stride != size)) {
+            invalid("CUDA array must have C-contiguous strides");
+            goto done;
+        }
+        if (size && dim > SIZE_MAX / size) {
+            PyErr_SetString(PyExc_OverflowError, "CUDA array size overflow");
+            goto done;
+        }
+        size *= dim;
+    }
+    if (size && (!ptr || ptr > UINTPTR_MAX - size))
+        goto malformed;
+    a->size = size;
+    a->ptr = size ? ptr : 0;
+    ok = stream_value(PyDict_GetItemString(d, "stream"), &a->stream);
+    goto done;
+malformed:
+    invalid("invalid CUDA array interface (expected version >= 2, numeric typestr, shape and "
+            "unmasked data)");
+done:
+    Py_DECREF(d);
+    return ok;
+}
+static int accessible(Array a, int device) {
+    if (!a.size)
+        return 1;
+    struct cudaPointerAttributes attr;
+    if (cudaPointerGetAttributes(&attr, (void *)a.ptr) != cudaSuccess) {
+        cudaGetLastError();
+        return 0;
+    }
+    return (attr.type == cudaMemoryTypeDevice && attr.device == device) ||
+           (attr.type == cudaMemoryTypeManaged && attr.devicePointer == (void *)a.ptr);
+}
+static fg_status device_call(Context *c, Array a, Array b, cudaStream_t stream, size_t *written,
+                             int *bad_pointer) {
+    int old;
+    fg_status s = select_device(c, &old);
+    if (s != FG_OK)
+        return s;
+    if (!accessible(a, c->device) || !accessible(b, c->device)) {
+        *bad_pointer = 1;
+        return restore(c, old, FG_INVALID_ARGUMENT);
+    }
+    fg_cuda_decode_result result = {0};
+    if (c->enc)
+        s = fg_cuda_compress(c->enc, (void *)a.ptr, a.size, (void *)b.ptr, b.size, c->slot, stream);
+    else
+        s = fg_cuda_decompress(c->dec, (void *)a.ptr, a.size, (void *)b.ptr, b.size, c->slot,
+                               stream);
+    if (s == FG_OK) {
+        size_t n = c->enc ? sizeof(*written) : sizeof(result);
+        void *host = c->enc ? (void *)written : (void *)&result;
+        cudaError_t e = stream ? cudaMemcpyAsync(host, c->slot, n, cudaMemcpyDeviceToHost, stream)
+                               : cudaMemcpy(host, c->slot, n, cudaMemcpyDeviceToHost);
+        if (e != cudaSuccess)
+            s = FG_GPU_ERROR;
+    }
+    // Drain queued work even if the submission or result transfer failed.
+    if (stream && cudaStreamSynchronize(stream) != cudaSuccess)
+        s = FG_GPU_ERROR;
+    if (s == FG_OK && c->dec) {
+        s = (fg_status)result.status;
+        *written = result.written;
+    }
+    if (s == FG_OK && *written > b.size)
+        s = FG_BAD_DATA;
+    return restore(c, old, s);
+}
+static PyObject *device_buffers(Context *c, PyObject *src, PyObject *dst, PyObject *stream) {
+    Array a, b;
+    uintptr_t handle;
+    if (!parse_array(src, &a, 0) || !parse_array(dst, &b, 1) || !stream_value(stream, &handle))
+        return NULL;
+    if (stream == Py_None) {
+        if (a.stream && b.stream && a.stream != b.stream)
+            return invalid("conflicting CUDA streams");
+        handle = a.stream ? a.stream : b.stream;
+    }
+    if (c->enc && a.ptr % 16)
+        return invalid("CUDA encoder source must be 16-byte aligned");
+    if (b.ptr % 4)
+        return invalid("CUDA destination must be 4-byte aligned");
+    if (overlap(a.ptr, a.size, b.ptr, b.size))
+        return invalid("CUDA source and destination overlap");
+    if (c->enc) {
+        size_t n = fg_compress_bound(a.size);
+        if (!n || b.size < n)
+            return fail(FG_NO_SPACE, NULL);
+    }
+    fg_status s;
+    size_t written = 0;
+    int bad = 0;
+    Py_BEGIN_ALLOW_THREADS
+    s = device_call(c, a, b, (cudaStream_t)handle, &written, &bad);
+    Py_END_ALLOW_THREADS
+    if (bad)
+        return invalid("expected device or managed memory accessible on this CUDA device");
+    return s == FG_OK ? PyLong_FromSize_t(written) : fail(s, NULL);
+}
+#endif
+static PyObject *device_into(Context *c, PyObject *args, PyObject *kw) {
+#ifdef FG_PY_CUDA_DEVICE_API
+    static char *names[] = {"src", "dst", "stream", NULL};
+    PyObject *src, *dst, *stream = Py_None;
+    if (!PyArg_ParseTupleAndKeywords(args, kw, "OO|O", names, &src, &dst, &stream) || !begin(c))
+        return NULL;
+    PyObject *result = device_buffers(c, src, dst, stream);
+    c->busy = 0;
+    return result;
+#else
+    return fail(FG_UNSUPPORTED, NULL);
+#endif
+}
+static PyObject *build_features(PyObject *m, PyObject *ignored) {
+    return PyLong_FromUnsignedLong(fg_build_features());
+}
+
+#define WRAPPER(name, fn, ctx, into)                                                               \
+    static PyObject *name(PyObject *self, PyObject *a, PyObject *kw) {                             \
+        return fn(ctx, a, kw, into);                                                               \
+    }
+WRAPPER(compress, compress_args, NULL, 0)
+WRAPPER(compress_into, compress_args, NULL, 1)
+WRAPPER(decompress, decode_args, NULL, 0)
+WRAPPER(decompress_into, decode_args, NULL, 1)
+WRAPPER(reuse, compress_args, (Context *)self, 0)
+WRAPPER(reuse_into, compress_args, (Context *)self, 1)
+WRAPPER(host_decode, decode_args, (Context *)self, 0)
+WRAPPER(host_into, decode_args, (Context *)self, 1)
+
+#define METHOD(name, fn) {name, (PyCFunction)(void (*)(void))fn, METH_VARARGS | METH_KEYWORDS, NULL}
+#define COMMON                                                                                     \
+    {"close", (PyCFunction)close_context, METH_NOARGS, NULL},                                      \
+        {"__enter__", (PyCFunction)enter, METH_NOARGS, NULL}, {                                    \
+        "__exit__", (PyCFunction)close_context, METH_VARARGS, NULL                                 \
+    }
+static PyMethodDef functions[] = {{"build_features", build_features, METH_NOARGS, NULL},
+                                  METHOD("inspect", inspect_frame),
+                                  METHOD("compress_bound", compress_bound),
+                                  METHOD("compress", compress),
+                                  METHOD("compress_into", compress_into),
+                                  METHOD("decompress", decompress),
+                                  METHOD("decompress_into", decompress_into),
+                                  {NULL}};
+static PyMethodDef encoder_methods[] = {
+    COMMON, METHOD("compress", reuse), METHOD("compress_into", reuse_into), {NULL}};
+static PyMethodDef cuda_encoder_methods[] = {COMMON, METHOD("compress_into", device_into), {NULL}};
+static PyMethodDef cuda_decoder_methods[] = {COMMON,
+                                             METHOD("decompress_into", device_into),
+                                             METHOD("decompress_host", host_decode),
+                                             METHOD("decompress_host_into", host_into),
+                                             {NULL}};
+#define PROP(name, fn) {name, (getter)fn, NULL, NULL, NULL}
+static PyGetSetDef encoder_props[] = {
+    PROP("closed", closed), PROP("level", level_name), PROP("backend", backend_name), {NULL}};
+static PyGetSetDef cuda_encoder_props[] = {PROP("closed", closed),
+                                           PROP("level", level_name),
+                                           PROP("device", device_id),
+                                           PROP("queues", queue_count),
+                                           {NULL}};
+static PyGetSetDef cuda_decoder_props[] = {
+    PROP("closed", closed), PROP("device", device_id), PROP("last_backend", backend_name), {NULL}};
+#define TYPE(name, methods, props)                                                                 \
+    {PyVarObject_HEAD_INIT(NULL, 0) .tp_name = "fulgur." name,                                      \
+     .tp_basicsize = sizeof(Context),                                                              \
+     .tp_dealloc = (destructor)destroy,                                                            \
+     .tp_flags = Py_TPFLAGS_DEFAULT,                                                               \
+     .tp_methods = methods,                                                                        \
+     .tp_getset = props,                                                                           \
+     .tp_new = create}
+static PyTypeObject Encoder = TYPE("Encoder", encoder_methods, encoder_props);
+static PyTypeObject CudaEncoder = TYPE("CudaEncoder", cuda_encoder_methods, cuda_encoder_props);
+static PyTypeObject CudaDecoder = TYPE("CudaDecoder", cuda_decoder_methods, cuda_decoder_props);
+static struct PyModuleDef module = {PyModuleDef_HEAD_INIT, .m_name = "_fulgur", .m_size = -1,
+                                    .m_methods = functions};
+
+static int add_ref(PyObject *m, const char *name, PyObject *obj) {
+    Py_INCREF(obj);
+    if (PyModule_AddObject(m, name, obj) < 0) {
+        Py_DECREF(obj);
+        return -1;
+    }
+    return 0;
+}
+PyMODINIT_FUNC PyInit__fulgur(void) {
+    PyObject *m = PyModule_Create(&module);
+    if (!m)
+        return NULL;
+#ifdef FG_PY_CUDA_DEVICE_API
+    if (PyModule_AddIntConstant(m, "_device_api", 1) < 0)
+        goto error;
+#else
+    if (PyModule_AddIntConstant(m, "_device_api", 0) < 0)
+        goto error;
+#endif
+    if (!Error)
+        Error = PyErr_NewException("fulgur.FulgurError", NULL, NULL);
+    if (!Error || add_ref(m, "FulgurError", Error) < 0 ||
+        PyModule_AddStringConstant(m, "__version__", fg_version_string()) < 0)
+        goto error;
+#define REGISTER(t)                                                                                \
+    if (PyType_Ready(&t) < 0 || add_ref(m, #t, (PyObject *)&t) < 0)                                \
+    goto error
+    REGISTER(Encoder);
+    REGISTER(CudaEncoder);
+    REGISTER(CudaDecoder);
+#define CONSTANT(v)                                                                                \
+    if (PyModule_AddIntConstant(m, #v, v) < 0)                                                     \
+    goto error
+    CONSTANT(FG_BACKEND_AUTO);
+    CONSTANT(FG_BACKEND_CPU);
+    CONSTANT(FG_BACKEND_CUDA);
+    CONSTANT(FG_BACKEND_NONE);
+    CONSTANT(FG_BAD_DATA);
+    CONSTANT(FG_BALANCED);
+    CONSTANT(FG_FAST);
+    CONSTANT(FG_FEATURE_CUDA);
+    CONSTANT(FG_FEATURE_CUDA_DEVICE_API);
+    CONSTANT(FG_FEATURE_CUDA_MAX_RATIO);
+    CONSTANT(FG_FORMAT_FBW);
+    CONSTANT(FG_FORMAT_FGAR);
+    CONSTANT(FG_FORMAT_FULG);
+    CONSTANT(FG_FORMAT_UNKNOWN);
+    CONSTANT(FG_FRAME_CHECKED);
+    CONSTANT(FG_FRAME_SIZE_KNOWN);
+    CONSTANT(FG_GPU_ERROR);
+    CONSTANT(FG_HIGH);
+    CONSTANT(FG_INVALID_ARGUMENT);
+    CONSTANT(FG_IO_ERROR);
+    CONSTANT(FG_MAX_RATIO);
+    CONSTANT(FG_NO_MEMORY);
+    CONSTANT(FG_NO_SPACE);
+    CONSTANT(FG_OK);
+    CONSTANT(FG_UNSUPPORTED);
+    return m;
+error:
+    Py_DECREF(m);
+    return NULL;
+}

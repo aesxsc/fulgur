@@ -111,6 +111,30 @@ target_link_libraries(my_app PRIVATE Fulgur::fulgur)
 [pkg-config](docs/build.md#build-with-pkg-config) ·
 [Format specification](docs/format.md)
 
+## Python
+
+Install the CPython extension (`bindings/python`, Python 3.9+, zero runtime
+dependencies) for zero-copy host buffers (NumPy, `memoryview`, `bytearray`) and
+zero-copy CUDA device arrays (`__cuda_array_interface__` for CuPy and PyTorch):
+
+```sh
+python -m pip install ./bindings/python -Ccmake.define.FULGUR_CUDA=ON
+```
+
+```python
+import fulgur as fg
+
+frame = fg.compress(data, checked=True)
+restored = fg.decompress(frame, max_output_size=len(data))
+
+# Zero-copy GPU device buffers (CuPy / PyTorch)
+with fg.CudaEncoder("high", device=0) as enc, fg.CudaDecoder(0) as dec:
+    n = enc.compress_into(d_src, d_packed, stream=stream_ptr)
+    dec.decompress_into(d_packed[:n], d_out, stream=stream_ptr)
+```
+
+[Python binding guide](bindings/python/README.md)
+
 ## Format compatibility
 
 Newer Fulgur readers decode all earlier `.fg` formats. Upgrade readers before

@@ -1,0 +1,16 @@
+[build-system]
+requires = ["scikit-build-core>=0.10", "cmake>=3.26"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "fulgur"
+version = "0.1.0"
+description = "Lossless compression for Python buffers and CUDA device arrays"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "BSD-3-Clause" }
+dependencies = []
+
+[tool.scikit-build]
+cmake.source-dir = "."
+wheel.packages = ["fulgur"]
