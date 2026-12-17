@@ -20,8 +20,9 @@
 #include <system_error>
 #include <thread>
 #include <type_traits>
+#include <vector>
 
-#if defined(FG_CUDA) && defined(FG_RESIDENT_SHARED_RANS)
+#ifdef FG_CUDA
 static constexpr unsigned max_buffer_queues = 4;
 
 struct GpuPeerDeleter {
@@ -32,15 +33,15 @@ struct GpuPeerDeleter {
 struct fg_encoder {
     fg_preset preset;
     fg::CpuEncoder *cpu = nullptr;
+    std::unique_ptr<fg::byte[]> stream_in{}, stream_out{};
+    size_t stream_in_capacity = 0, stream_out_capacity = 0;
 #ifdef FG_CUDA
     GpuEncoder *gpu = nullptr;
 #ifdef FG_BENCHMARK
     bool measuring = false;
 #endif
     fg::byte *stream_upload = nullptr;
-#ifdef FG_RESIDENT_SHARED_RANS
-    std::array<std::unique_ptr<GpuEncoder, GpuPeerDeleter>, max_buffer_queues - 1> buffer_peers;
-#endif
+    std::array<std::unique_ptr<GpuEncoder, GpuPeerDeleter>, 7> buffer_peers{};
 #endif
 };
 
@@ -2112,7 +2113,7 @@ fg_status fg_compress(fg_encoder *encoder, const void *src, size_t size,
     auto *output = static_cast<byte *>(dst);
     auto *input = static_cast<const byte *>(src);
 #if defined(FG_CUDA) && defined(FG_RESIDENT_SHARED_RANS)
-    if (encoder->gpu &&
+    if (!batch_worker && encoder->gpu &&
         (encoder->preset == FG_HIGH || encoder->preset == FG_FAST
 #ifdef FG_CONTENT_ANCHORS
          || encoder->preset == FG_BALANCED
@@ -2167,6 +2168,13 @@ fg_status fg_compress(fg_encoder *encoder, const void *src, size_t size,
     return FG_OK;
 }
 
+static size_t finish_checked(byte *output, size_t covered) {
+    std::memcpy(output, fg_checksum::header, sizeof fg_checksum::header);
+    const auto footer = fg_checksum::canonical(XXH3_128bits(output, covered));
+    std::memcpy(output + covered, footer.digest, fg_checksum::footer_size);
+    return covered + fg_checksum::footer_size;
+}
+
 fg_status fg_compress_checked(fg_encoder *encoder, const void *src, size_t size,
                               void *dst, size_t capacity, size_t *written) {
     if (!written) return FG_INVALID_ARGUMENT;
@@ -2181,12 +2189,199 @@ fg_status fg_compress_checked(fg_encoder *encoder, const void *src, size_t size,
                                     capacity - checked_overhead, &encoded);
     if (status != FG_OK) return status;
 
-    std::memcpy(output, fg_checksum::header, header_size);
-    const size_t covered = header_size + encoded;
-    const auto footer = fg_checksum::canonical(XXH3_128bits(output, covered));
-    std::memcpy(output + covered, footer.digest, fg_checksum::footer_size);
-    *written = covered + fg_checksum::footer_size;
+    *written = finish_checked(output, header_size + encoded);
     return FG_OK;
+}
+
+namespace {
+template<class Work>
+void batch_workers(size_t count, unsigned limit, Work work) {
+    const auto workers = std::min<size_t>(count, std::max(1u, limit));
+    std::atomic<size_t> next{0};
+    auto run = [&](unsigned id) {
+        const bool previous = batch_worker;
+        batch_worker = true;
+        work(id, next);
+        batch_worker = previous;
+    };
+    std::vector<std::thread> threads;
+    try {
+        threads.reserve(workers - 1);
+        for (unsigned i = 1; i < workers; ++i) threads.emplace_back(run, i);
+    } catch (...) {
+        // The caller and any started workers can finish all remaining items.
+    }
+    run(0);
+    for (auto &thread : threads) thread.join();
+}
+
+struct FileBatch {
+    const void *const *src;
+    const size_t *size;
+    void *const *dst;
+    const size_t *capacity;
+    size_t *written;
+    fg_status *status;
+    size_t count;
+    bool checked;
+
+    bool valid(size_t i) const {
+        if ((!src[i] && size[i]) || (!dst[i] && capacity[i])) return false;
+        if (!size[i] || !capacity[i]) return true;
+        const auto a = reinterpret_cast<uintptr_t>(src[i]);
+        const auto b = reinterpret_cast<uintptr_t>(dst[i]);
+        return a <= b ? b - a >= size[i] : a - b >= capacity[i];
+    }
+
+    fg_status single(fg_encoder *encoder, size_t i) const {
+        if (!encoder) return fg_decompress(src[i], size[i], dst[i], capacity[i], written + i);
+        return (checked ? fg_compress_checked : fg_compress)(
+            encoder, src[i], size[i], dst[i], capacity[i], written + i);
+    }
+
+#ifdef FG_CUDA
+    void frame(size_t i, const FastBatchTile *tiles, const byte *lengths, const byte *payload) const {
+        auto *base = static_cast<byte *>(dst[i]);
+        auto *out = base + (checked ? sizeof fg_checksum::header : 0);
+        std::memcpy(out, magic, sizeof magic);
+        out += sizeof magic;
+        const auto *in = static_cast<const byte *>(src[i]);
+        for (size_t pos = 0; pos < size[i]; ++tiles, lengths += 4) {
+            const unsigned raw = tiles->raw_len;
+            const unsigned packed = get32(lengths) - record;
+            if (packed > raw) {
+                status[i] = FG_GPU_ERROR;
+                return;
+            }
+            for (unsigned word : {raw, packed, adler32(in + pos, raw)})
+                for (unsigned shift = 0; shift < 32; shift += 8) *out++ = byte(word >> shift);
+            std::memcpy(out, packed == raw ? in + pos : payload + tiles->dst_off, packed);
+            out += packed;
+            pos += raw;
+        }
+        std::memcpy(out, end, record);
+        written[i] = out + record - base;
+        if (checked) written[i] = finish_checked(base, written[i]);
+    }
+
+    size_t fast(GpuEncoder &gpu) const {
+        constexpr unsigned limit = batch / max_tile;
+        FastBatchTile tiles[limit];
+        const void *sources[limit];
+        size_t indices[limit];
+        unsigned starts[limit];
+        size_t remaining = 0;
+        for (size_t i = 0; i < count;) {
+            unsigned n = 0, items = 0, offset = 0;
+            for (; i < count; ++i) {
+                if (status[i] != FG_OK) continue;
+                if (!size[i] || size[i] > (512u << 10) ||
+                    capacity[i] < fg_compress_bound(size[i]) + (checked ? checked_overhead : 0)) {
+                    ++remaining;
+                    continue;
+                }
+                if (size[i] > (limit - n) * max_tile) break;
+                indices[items] = i;
+                starts[items++] = n;
+                for (size_t pos = 0; pos < size[i]; pos += max_tile) {
+                    const unsigned raw = unsigned(std::min<size_t>(max_tile, size[i] - pos));
+                    sources[n] = static_cast<const byte *>(src[i]) + pos;
+                    tiles[n++] = {offset, raw, offset};
+                    offset += (raw + 15u) & ~15u;
+                }
+            }
+            if (!items) continue;
+            const byte *result = nullptr;
+            const auto s = gpu_fast_batch(gpu, tiles, n, sources, result);
+            batch_workers(items, available_threads(), [&](unsigned, std::atomic<size_t> &next) {
+                for (;;) {
+                    const auto j = next.fetch_add(1, std::memory_order_relaxed);
+                    if (j >= items) break;
+                    if (s != FG_OK) status[indices[j]] = s;
+                    else frame(indices[j], tiles + starts[j], result + 4 * starts[j], result + 4 * n);
+                }
+            });
+        }
+        return remaining;
+    }
+#endif
+
+    fg_status run(fg_encoder *encoder) {
+        if (!src || !size || !dst || !capacity || !written) return FG_INVALID_ARGUMENT;
+        if (count == 1) {
+            const auto s = valid(0) ? single(encoder, 0) : FG_INVALID_ARGUMENT;
+            if (s != FG_OK) written[0] = 0;
+            if (status) status[0] = s;
+            return s;
+        }
+        std::unique_ptr<fg_status[]> storage;
+        if (!status) {
+            if (count > PTRDIFF_MAX / sizeof(fg_status)) return FG_INVALID_ARGUMENT;
+            storage.reset(new (std::nothrow) fg_status[count]);
+            if (!storage) {
+                std::fill_n(written, count, 0);
+                return FG_NO_MEMORY;
+            }
+            status = storage.get();
+        }
+        for (size_t i = 0; i < count; ++i) {
+            written[i] = 0;
+            status[i] = valid(i) ? FG_OK : FG_INVALID_ARGUMENT;
+        }
+        unsigned workers = available_threads();
+        size_t remaining = count;
+#ifdef FG_CUDA
+        if (encoder && encoder->gpu) {
+            if (encoder->preset == FG_FAST) remaining = fast(*encoder->gpu);
+            workers = 1;
+            while (encoder->preset != FG_MAX_RATIO && workers < remaining && workers < 8) {
+                auto &peer = encoder->buffer_peers[workers - 1];
+                if (!peer) {
+                    GpuEncoder *p = nullptr;
+                    if (gpu_create_lazy_peer(&p, *encoder->gpu) != FG_OK) break;
+                    peer.reset(p);
+                }
+                ++workers;
+            }
+        }
+#endif
+        if (remaining) batch_workers(remaining, workers, [&](unsigned id, std::atomic<size_t> &next) {
+            fg_encoder local{encoder ? encoder->preset : FG_FAST};
+            fg_status init = FG_OK;
+            if (encoder && encoder->cpu) init = cpu_create(&local.cpu, local.preset);
+#ifdef FG_CUDA
+            else if (encoder) local.gpu = id ? encoder->buffer_peers[id - 1].get() : encoder->gpu;
+#else
+            (void)id;
+#endif
+            for (;;) {
+                const auto i = next.fetch_add(1, std::memory_order_relaxed);
+                if (i >= count) break;
+                if (status[i] != FG_OK || written[i]) continue;
+                status[i] = init == FG_OK ? single(encoder ? &local : nullptr, i) : init;
+                if (status[i] != FG_OK) written[i] = 0;
+            }
+            cpu_destroy(local.cpu);
+        });
+        for (size_t i = 0; i < count; ++i)
+            if (status[i] != FG_OK) return status[i];
+        return FG_OK;
+    }
+};
+} // namespace
+
+fg_status fg_compress_batch(fg_encoder *encoder, const void *const *srcs, const size_t *sizes,
+                            void *const *dsts, const size_t *capacities, size_t *written,
+                            fg_status *statuses, size_t count, int checked) {
+    if (!count) return FG_OK;
+    if (!encoder) return FG_INVALID_ARGUMENT;
+    return FileBatch{srcs, sizes, dsts, capacities, written, statuses, count, checked != 0}.run(encoder);
+}
+
+fg_status fg_decompress_batch(const void *const *srcs, const size_t *sizes, void *const *dsts,
+                              const size_t *capacities, size_t *written, fg_status *statuses, size_t count) {
+    if (!count) return FG_OK;
+    return FileBatch{srcs, sizes, dsts, capacities, written, statuses, count, false}.run(nullptr);
 }
 
 template<bool ReportProgress = false, typename Observer>
@@ -2969,28 +3164,32 @@ static fg_status compress_stream(fg_encoder *encoder, fg_read_fn reader,
     auto status = writer(user, header, fbw ? sizeof(fbw_magic) : sizeof(magic));
     if (status != FG_OK) return status;
 
-    // Inputs smaller than one tile do not need a full batch buffer.
-    byte initial[min_tile];
-    size_t size;
-    status = fill(reader, user, initial, sizeof(initial), size);
-    if (status != FG_OK) return status;
-    if (!size) return writer(user, end, end_size);
-
-    std::unique_ptr<byte[]> batch_input;
-    byte *input = initial;
-    if (size == sizeof(initial)) {
-        batch_input.reset(new (std::nothrow) byte[batch]);
-        if (!batch_input) return FG_NO_MEMORY;
-        input = batch_input.get();
-        std::memcpy(input, initial, size);
+    auto &buffer = encoder->stream_in;
+    size_t size = 0;
+    for (size_t limit = 64u << 10;; limit = std::min<size_t>(batch, limit * 4)) {
+        if (limit > encoder->stream_in_capacity) {
+            std::unique_ptr<byte[]> larger(new (std::nothrow) byte[limit]);
+            if (!larger) return FG_NO_MEMORY;
+            if (size) std::memcpy(larger.get(), buffer.get(), size);
+            buffer = std::move(larger);
+            encoder->stream_in_capacity = limit;
+        }
         size_t rest;
-        status = fill(reader, user, input + size, batch - size, rest);
+        status = fill(reader, user, buffer.get() + size, limit - size, rest);
         if (status != FG_OK) return status;
         size += rest;
+        if (size < limit || size == batch) break;
     }
+    if (!size) return writer(user, end, end_size);
+    byte *input = buffer.get();
     const size_t capacity = fg_compress_bound(size);
-    std::unique_ptr<byte[]> output(new (std::nothrow) byte[capacity]);
-    if (!output) return FG_NO_MEMORY;
+    auto &output = encoder->stream_out;
+    if (capacity > encoder->stream_out_capacity) {
+        std::unique_ptr<byte[]> larger(new (std::nothrow) byte[capacity]);
+        if (!larger) return FG_NO_MEMORY;
+        output = std::move(larger);
+        encoder->stream_out_capacity = capacity;
+    }
     if (extra_read_ahead && !fbw && size == batch) {
         std::unique_ptr<byte[]> next_input(new (std::nothrow) byte[batch]);
         std::unique_ptr<byte[]> next_output(new (std::nothrow) byte[capacity]);

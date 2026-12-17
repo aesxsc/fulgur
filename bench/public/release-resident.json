@@ -1,0 +1,1207 @@
+{
+  "manifest_sha256": "4d6b97d28cb1e63b5ca65694ccedad07ba747a9c89351139e99ad60205a75217",
+  "order_offset": 0,
+  "input_prefix_limit": 134217728,
+  "fulgur_queues": 2,
+  "binary_sha256": {
+    "fg_device_bench": "706a820d4394a9063638da823b836fdbfa841264e8ba13c69bfe586a77b573b8",
+    "fg_bench": "7872c5973ffe4f814b90538bcbb1e036173f85525ae3426c52f844dbace804d0"
+  },
+  "encode_boundary": "ready device input to synchronized complete device archive",
+  "decode_boundary": "ready complete device archive to synchronized device output (nvCOMP)",
+  "cases": [
+    {
+      "file": "censusdp1tract.sqlite",
+      "category": "database",
+      "offset": 0,
+      "bytes": 134217728,
+      "input_sha256": "1dff028c1d0b1137fc96b3db7996ce30a5d7ce6815ea2c8cba44ec152c26a28b",
+      "codecs": {
+        "fulgur-high": [
+          {
+            "iteration": 0,
+            "archive_bytes": 64201085,
+            "host_ms": 55.125273,
+            "device_ms": 36.108403
+          },
+          {
+            "iteration": 1,
+            "archive_bytes": 64201085,
+            "host_ms": 43.877529,
+            "device_ms": 34.629341
+          },
+          {
+            "iteration": 2,
+            "archive_bytes": 64201085,
+            "host_ms": 34.861368,
+            "device_ms": 33.381046
+          },
+          {
+            "iteration": 3,
+            "archive_bytes": 64201085,
+            "host_ms": 35.394982,
+            "device_ms": 33.731502
+          },
+          {
+            "iteration": 4,
+            "archive_bytes": 64201085,
+            "host_ms": 34.66558,
+            "device_ms": 33.85862
+          }
+        ],
+        "nvcomp-lz4": [
+          {
+            "iteration": 0,
+            "archive_bytes": 116915591,
+            "device_ms": 35.042596,
+            "device_decode_ms": 3.515937
+          },
+          {
+            "iteration": 1,
+            "archive_bytes": 116915591,
+            "device_ms": 31.774536,
+            "device_decode_ms": 3.466309
+          },
+          {
+            "iteration": 2,
+            "archive_bytes": 116915591,
+            "device_ms": 32.096801,
+            "device_decode_ms": 3.476408
+          },
+          {
+            "iteration": 3,
+            "archive_bytes": 116915591,
+            "device_ms": 32.061052,
+            "device_decode_ms": 3.546587
+          },
+          {
+            "iteration": 4,
+            "archive_bytes": 116915591,
+            "device_ms": 32.129541,
+            "device_decode_ms": 3.747064
+          }
+        ],
+        "nvcomp-gdeflate-1": [
+          {
+            "iteration": 0,
+            "archive_bytes": 103224748,
+            "device_ms": 44.056037,
+            "device_decode_ms": 4.756112
+          },
+          {
+            "iteration": 1,
+            "archive_bytes": 103224748,
+            "device_ms": 39.960557,
+            "device_decode_ms": 4.553965
+          },
+          {
+            "iteration": 2,
+            "archive_bytes": 103224748,
+            "device_ms": 39.849378,
+            "device_decode_ms": 4.582544
+          },
+          {
+            "iteration": 3,
+            "archive_bytes": 103224748,
+            "device_ms": 39.761169,
+            "device_decode_ms": 4.517155
+          },
+          {
+            "iteration": 4,
+            "archive_bytes": 103224748,
+            "device_ms": 40.090055,
+            "device_decode_ms": 4.550885
+          }
+        ],
+        "nvcomp-zstd-256k": [
+          {
+            "iteration": 0,
+            "archive_bytes": 94421440,
+            "device_ms": 55.666917,
+            "device_decode_ms": 15.69839
+          },
+          {
+            "iteration": 1,
+            "archive_bytes": 94421440,
+            "device_ms": 51.809594,
+            "device_decode_ms": 9.815251
+          },
+          {
+            "iteration": 2,
+            "archive_bytes": 94421440,
+            "device_ms": 53.140457,
+            "device_decode_ms": 9.854471
+          },
+          {
+            "iteration": 3,
+            "archive_bytes": 94421440,
+            "device_ms": 52.331567,
+            "device_decode_ms": 9.770682
+          },
+          {
+            "iteration": 4,
+            "archive_bytes": 94421440,
+            "device_ms": 52.791031,
+            "device_decode_ms": 9.942949
+          }
+        ]
+      }
+    },
+    {
+      "file": "alpine-extended-3.22.2-x86_64.iso",
+      "category": "disk_image",
+      "offset": 0,
+      "bytes": 134217728,
+      "input_sha256": "3917c455be391dfe38ac8dfc56f72112140052852a7707176872557a7d4eb773",
+      "codecs": {
+        "nvcomp-lz4": [
+          {
+            "iteration": 0,
+            "archive_bytes": 133202058,
+            "device_ms": 38.958269,
+            "device_decode_ms": 2.758437
+          },
+          {
+            "iteration": 1,
+            "archive_bytes": 133202058,
+            "device_ms": 35.744597,
+            "device_decode_ms": 2.286182
+          },
+          {
+            "iteration": 2,
+            "archive_bytes": 133202058,
+            "device_ms": 36.592987,
+            "device_decode_ms": 2.276432
+          },
+          {
+            "iteration": 3,
+            "archive_bytes": 133202058,
+            "device_ms": 36.129852,
+            "device_decode_ms": 2.284152
+          },
+          {
+            "iteration": 4,
+            "archive_bytes": 133202058,
+            "device_ms": 35.866566,
+            "device_decode_ms": 2.237293
+          }
+        ],
+        "nvcomp-gdeflate-1": [
+          {
+            "iteration": 0,
+            "archive_bytes": 133114220,
+            "device_ms": 48.058078,
+            "device_decode_ms": 3.968232
+          },
+          {
+            "iteration": 1,
+            "archive_bytes": 133114220,
+            "device_ms": 43.352895,
+            "device_decode_ms": 3.788245
+          },
+          {
+            "iteration": 2,
+            "archive_bytes": 133114220,
+            "device_ms": 43.917319,
+            "device_decode_ms": 3.778954
+          },
+          {
+            "iteration": 3,
+            "archive_bytes": 133114220,
+            "device_ms": 43.704851,
+            "device_decode_ms": 3.874253
+          },
+          {
+            "iteration": 4,
+            "archive_bytes": 133114220,
+            "device_ms": 43.384435,
+            "device_decode_ms": 3.787755
+          }
+        ],
+        "nvcomp-zstd-256k": [
+          {
+            "iteration": 0,
+            "archive_bytes": 132393868,
+            "device_ms": 66.675674,
+            "device_decode_ms": 11.365223
+          },
+          {
+            "iteration": 1,
+            "archive_bytes": 132393868,
+            "device_ms": 62.678662,
+            "device_decode_ms": 5.516674
+          },
+          {
+            "iteration": 2,
+            "archive_bytes": 132393868,
+            "device_ms": 63.057927,
+            "device_decode_ms": 5.645662
+          },
+          {
+            "iteration": 3,
+            "archive_bytes": 132393868,
+            "device_ms": 62.673762,
+            "device_decode_ms": 5.598673
+          },
+          {
+            "iteration": 4,
+            "archive_bytes": 132393868,
+            "device_ms": 62.679222,
+            "device_decode_ms": 5.497254
+          }
+        ],
+        "fulgur-high": [
+          {
+            "iteration": 0,
+            "archive_bytes": 132395606,
+            "host_ms": 37.145181,
+            "device_ms": 10.317825
+          },
+          {
+            "iteration": 1,
+            "archive_bytes": 132395606,
+            "host_ms": 34.362144,
+            "device_ms": 9.93688
+          },
+          {
+            "iteration": 2,
+            "archive_bytes": 132395606,
+            "host_ms": 24.85993,
+            "device_ms": 8.713724
+          },
+          {
+            "iteration": 3,
+            "archive_bytes": 132395606,
+            "host_ms": 23.861771,
+            "device_ms": 9.91456
+          },
+          {
+            "iteration": 4,
+            "archive_bytes": 132395606,
+            "host_ms": 25.215835,
+            "device_ms": 9.292708
+          }
+        ]
+      }
+    },
+    {
+      "file": "mawi-f-20080103-1400.pcap",
+      "category": "packet_capture",
+      "offset": 0,
+      "bytes": 134217728,
+      "input_sha256": "5b371efe9f1f9023121020e4ca3ed352d1ddfd5c88294e4879287de5a16e9e67",
+      "codecs": {
+        "nvcomp-gdeflate-1": [
+          {
+            "iteration": 0,
+            "archive_bytes": 66173728,
+            "device_ms": 28.11455,
+            "device_decode_ms": 4.711153
+          },
+          {
+            "iteration": 1,
+            "archive_bytes": 66173728,
+            "device_ms": 23.725153,
+            "device_decode_ms": 4.491866
+          },
+          {
+            "iteration": 2,
+            "archive_bytes": 66173728,
+            "device_ms": 23.817212,
+            "device_decode_ms": 4.633774
+          },
+          {
+            "iteration": 3,
+            "archive_bytes": 66173728,
+            "device_ms": 23.814992,
+            "device_decode_ms": 4.466616
+          },
+          {
+            "iteration": 4,
+            "archive_bytes": 66173728,
+            "device_ms": 23.750893,
+            "device_decode_ms": 4.463676
+          }
+        ],
+        "nvcomp-zstd-256k": [
+          {
+            "iteration": 0,
+            "archive_bytes": 50312787,
+            "device_ms": 35.976515,
+            "device_decode_ms": 12.653697
+          },
+          {
+            "iteration": 1,
+            "archive_bytes": 50312787,
+            "device_ms": 32.712614,
+            "device_decode_ms": 6.872286
+          },
+          {
+            "iteration": 2,
+            "archive_bytes": 50312787,
+            "device_ms": 32.572885,
+            "device_decode_ms": 6.859347
+          },
+          {
+            "iteration": 3,
+            "archive_bytes": 50312787,
+            "device_ms": 32.907881,
+            "device_decode_ms": 6.919256
+          },
+          {
+            "iteration": 4,
+            "archive_bytes": 50312787,
+            "device_ms": 32.594516,
+            "device_decode_ms": 6.882817
+          }
+        ],
+        "fulgur-high": [
+          {
+            "iteration": 0,
+            "archive_bytes": 38519567,
+            "host_ms": 51.487848,
+            "device_ms": 34.806738
+          },
+          {
+            "iteration": 1,
+            "archive_bytes": 38519567,
+            "host_ms": 42.817922,
+            "device_ms": 33.399396
+          },
+          {
+            "iteration": 2,
+            "archive_bytes": 38519567,
+            "host_ms": 35.50416,
+            "device_ms": 33.618094
+          },
+          {
+            "iteration": 3,
+            "archive_bytes": 38519567,
+            "host_ms": 35.580789,
+            "device_ms": 33.391356
+          },
+          {
+            "iteration": 4,
+            "archive_bytes": 38519567,
+            "host_ms": 35.56397,
+            "device_ms": 33.625153
+          }
+        ],
+        "nvcomp-lz4": [
+          {
+            "iteration": 0,
+            "archive_bytes": 72986039,
+            "device_ms": 22.952432,
+            "device_decode_ms": 3.202591
+          },
+          {
+            "iteration": 1,
+            "archive_bytes": 72986039,
+            "device_ms": 20.145966,
+            "device_decode_ms": 3.076013
+          },
+          {
+            "iteration": 2,
+            "archive_bytes": 72986039,
+            "device_ms": 20.047568,
+            "device_decode_ms": 3.3458
+          },
+          {
+            "iteration": 3,
+            "archive_bytes": 72986039,
+            "device_ms": 20.192466,
+            "device_decode_ms": 3.098902
+          },
+          {
+            "iteration": 4,
+            "archive_bytes": 72986039,
+            "device_ms": 20.423783,
+            "device_decode_ms": 3.30612
+          }
+        ]
+      }
+    },
+    {
+      "file": "arabidopsis-thaliana-tair10-r60.fa",
+      "category": "genomic",
+      "offset": 0,
+      "bytes": 121662600,
+      "input_sha256": "85c83b6dd6820769dae5df190adda7ca0762872d61e5634a91f1d14c8f4fd8ce",
+      "codecs": {
+        "nvcomp-zstd-256k": [
+          {
+            "iteration": 0,
+            "archive_bytes": 38505137,
+            "device_ms": 48.806029,
+            "device_decode_ms": 16.083666
+          },
+          {
+            "iteration": 1,
+            "archive_bytes": 38505137,
+            "device_ms": 45.389051,
+            "device_decode_ms": 10.515483
+          },
+          {
+            "iteration": 2,
+            "archive_bytes": 38505137,
+            "device_ms": 45.363561,
+            "device_decode_ms": 10.388694
+          },
+          {
+            "iteration": 3,
+            "archive_bytes": 38505137,
+            "device_ms": 45.598938,
+            "device_decode_ms": 10.355955
+          },
+          {
+            "iteration": 4,
+            "archive_bytes": 38505137,
+            "device_ms": 45.576088,
+            "device_decode_ms": 10.397704
+          }
+        ],
+        "fulgur-high": [
+          {
+            "iteration": 0,
+            "archive_bytes": 31034444,
+            "host_ms": 47.879091,
+            "device_ms": 33.311237
+          },
+          {
+            "iteration": 1,
+            "archive_bytes": 31034444,
+            "host_ms": 40.178224,
+            "device_ms": 31.973723
+          },
+          {
+            "iteration": 2,
+            "archive_bytes": 31034444,
+            "host_ms": 33.07372,
+            "device_ms": 31.898444
+          },
+          {
+            "iteration": 3,
+            "archive_bytes": 31034444,
+            "host_ms": 31.887484,
+            "device_ms": 31.178363
+          },
+          {
+            "iteration": 4,
+            "archive_bytes": 31034444,
+            "host_ms": 33.535574,
+            "device_ms": 32.153231
+          }
+        ],
+        "nvcomp-lz4": [
+          {
+            "iteration": 0,
+            "archive_bytes": 85434665,
+            "device_ms": 27.687305,
+            "device_decode_ms": 3.847464
+          },
+          {
+            "iteration": 1,
+            "archive_bytes": 85434665,
+            "device_ms": 24.73465,
+            "device_decode_ms": 3.791294
+          },
+          {
+            "iteration": 2,
+            "archive_bytes": 85434665,
+            "device_ms": 24.393555,
+            "device_decode_ms": 3.958312
+          },
+          {
+            "iteration": 3,
+            "archive_bytes": 85434665,
+            "device_ms": 24.590493,
+            "device_decode_ms": 3.810114
+          },
+          {
+            "iteration": 4,
+            "archive_bytes": 85434665,
+            "device_ms": 24.937158,
+            "device_decode_ms": 4.254739
+          }
+        ],
+        "nvcomp-gdeflate-1": [
+          {
+            "iteration": 0,
+            "archive_bytes": 56520872,
+            "device_ms": 31.828995,
+            "device_decode_ms": 3.932852
+          },
+          {
+            "iteration": 1,
+            "archive_bytes": 56520872,
+            "device_ms": 27.30989,
+            "device_decode_ms": 3.827644
+          },
+          {
+            "iteration": 2,
+            "archive_bytes": 56520872,
+            "device_ms": 27.355539,
+            "device_decode_ms": 3.910283
+          },
+          {
+            "iteration": 3,
+            "archive_bytes": 56520872,
+            "device_ms": 27.848263,
+            "device_decode_ms": 3.657086
+          },
+          {
+            "iteration": 4,
+            "archive_bytes": 56520872,
+            "device_ms": 27.452728,
+            "device_decode_ms": 3.726095
+          }
+        ]
+      }
+    },
+    {
+      "file": "govdocs1-025-office.tar",
+      "category": "office",
+      "offset": 0,
+      "bytes": 134217728,
+      "input_sha256": "01b050d56c4c610c036b198c7396664601a52bb9e855c1f1456bdbed457c09f6",
+      "codecs": {
+        "fulgur-high": [
+          {
+            "iteration": 0,
+            "archive_bytes": 63469658,
+            "host_ms": 55.659857,
+            "device_ms": 37.309269
+          },
+          {
+            "iteration": 1,
+            "archive_bytes": 63469658,
+            "host_ms": 45.535849,
+            "device_ms": 35.346992
+          },
+          {
+            "iteration": 2,
+            "archive_bytes": 63469658,
+            "host_ms": 36.948633,
+            "device_ms": 35.320903
+          },
+          {
+            "iteration": 3,
+            "archive_bytes": 63469658,
+            "host_ms": 36.37616,
+            "device_ms": 35.426402
+          },
+          {
+            "iteration": 4,
+            "archive_bytes": 63469658,
+            "host_ms": 37.273329,
+            "device_ms": 35.227974
+          }
+        ],
+        "nvcomp-lz4": [
+          {
+            "iteration": 0,
+            "archive_bytes": 85796905,
+            "device_ms": 19.588453,
+            "device_decode_ms": 3.438428
+          },
+          {
+            "iteration": 1,
+            "archive_bytes": 85796905,
+            "device_ms": 16.467271,
+            "device_decode_ms": 3.371839
+          },
+          {
+            "iteration": 2,
+            "archive_bytes": 85796905,
+            "device_ms": 16.462061,
+            "device_decode_ms": 3.443779
+          },
+          {
+            "iteration": 3,
+            "archive_bytes": 85796905,
+            "device_ms": 16.665208,
+            "device_decode_ms": 3.437908
+          },
+          {
+            "iteration": 4,
+            "archive_bytes": 85796905,
+            "device_ms": 16.728628,
+            "device_decode_ms": 3.378768
+          }
+        ],
+        "nvcomp-gdeflate-1": [
+          {
+            "iteration": 0,
+            "archive_bytes": 80087832,
+            "device_ms": 26.154623,
+            "device_decode_ms": 3.868193
+          },
+          {
+            "iteration": 1,
+            "archive_bytes": 80087832,
+            "device_ms": 21.773977,
+            "device_decode_ms": 3.680896
+          },
+          {
+            "iteration": 2,
+            "archive_bytes": 80087832,
+            "device_ms": 21.973084,
+            "device_decode_ms": 3.585027
+          },
+          {
+            "iteration": 3,
+            "archive_bytes": 80087832,
+            "device_ms": 22.089322,
+            "device_decode_ms": 3.590706
+          },
+          {
+            "iteration": 4,
+            "archive_bytes": 80087832,
+            "device_ms": 21.522859,
+            "device_decode_ms": 3.665496
+          }
+        ],
+        "nvcomp-zstd-256k": [
+          {
+            "iteration": 0,
+            "archive_bytes": 68002990,
+            "device_ms": 42.734453,
+            "device_decode_ms": 14.519705
+          },
+          {
+            "iteration": 1,
+            "archive_bytes": 68002990,
+            "device_ms": 39.201876,
+            "device_decode_ms": 8.657365
+          },
+          {
+            "iteration": 2,
+            "archive_bytes": 68002990,
+            "device_ms": 39.63234,
+            "device_decode_ms": 8.921331
+          },
+          {
+            "iteration": 3,
+            "archive_bytes": 68002990,
+            "device_ms": 39.352164,
+            "device_decode_ms": 8.957541
+          },
+          {
+            "iteration": 4,
+            "archive_bytes": 68002990,
+            "device_ms": 39.359854,
+            "device_decode_ms": 8.878203
+          }
+        ]
+      }
+    },
+    {
+      "file": "yellow_tripdata_2025-01.parquet",
+      "category": "analytics",
+      "offset": 0,
+      "bytes": 59158238,
+      "input_sha256": "9af277e4c0d3f9deb30644da822981e1e7df6af58313170fd3aa8a474485488a",
+      "codecs": {
+        "nvcomp-lz4": [
+          {
+            "iteration": 0,
+            "archive_bytes": 59376945,
+            "device_ms": 10.893468,
+            "device_decode_ms": 1.112787
+          },
+          {
+            "iteration": 1,
+            "archive_bytes": 59376945,
+            "device_ms": 8.773454,
+            "device_decode_ms": 1.079867
+          },
+          {
+            "iteration": 2,
+            "archive_bytes": 59376945,
+            "device_ms": 8.27749,
+            "device_decode_ms": 1.057337
+          },
+          {
+            "iteration": 3,
+            "archive_bytes": 59376945,
+            "device_ms": 8.24311,
+            "device_decode_ms": 1.054458
+          },
+          {
+            "iteration": 4,
+            "archive_bytes": 59376945,
+            "device_ms": 8.26345,
+            "device_decode_ms": 1.063747
+          }
+        ],
+        "nvcomp-gdeflate-1": [
+          {
+            "iteration": 0,
+            "archive_bytes": 59076296,
+            "device_ms": 14.942769,
+            "device_decode_ms": 2.337922
+          },
+          {
+            "iteration": 1,
+            "archive_bytes": 59076296,
+            "device_ms": 11.372272,
+            "device_decode_ms": 2.138834
+          },
+          {
+            "iteration": 2,
+            "archive_bytes": 59076296,
+            "device_ms": 11.444332,
+            "device_decode_ms": 2.210483
+          },
+          {
+            "iteration": 3,
+            "archive_bytes": 59076296,
+            "device_ms": 11.482092,
+            "device_decode_ms": 2.210733
+          },
+          {
+            "iteration": 4,
+            "archive_bytes": 59076296,
+            "device_ms": 11.350732,
+            "device_decode_ms": 2.085745
+          }
+        ],
+        "nvcomp-zstd-256k": [
+          {
+            "iteration": 0,
+            "archive_bytes": 58849291,
+            "device_ms": 19.280937,
+            "device_decode_ms": 10.435814
+          },
+          {
+            "iteration": 1,
+            "archive_bytes": 58849291,
+            "device_ms": 16.394102,
+            "device_decode_ms": 4.550725
+          },
+          {
+            "iteration": 2,
+            "archive_bytes": 58849291,
+            "device_ms": 16.56933,
+            "device_decode_ms": 4.435826
+          },
+          {
+            "iteration": 3,
+            "archive_bytes": 58849291,
+            "device_ms": 16.269363,
+            "device_decode_ms": 4.296878
+          },
+          {
+            "iteration": 4,
+            "archive_bytes": 58849291,
+            "device_ms": 16.308482,
+            "device_decode_ms": 4.410137
+          }
+        ],
+        "fulgur-high": [
+          {
+            "iteration": 0,
+            "archive_bytes": 58836568,
+            "host_ms": 21.358502,
+            "device_ms": 5.454964
+          },
+          {
+            "iteration": 1,
+            "archive_bytes": 58836568,
+            "host_ms": 19.243197,
+            "device_ms": 3.974862
+          },
+          {
+            "iteration": 2,
+            "archive_bytes": 58836568,
+            "host_ms": 9.94076,
+            "device_ms": 3.956172
+          },
+          {
+            "iteration": 3,
+            "archive_bytes": 58836568,
+            "host_ms": 9.977719,
+            "device_ms": 3.964282
+          },
+          {
+            "iteration": 4,
+            "archive_bytes": 58836568,
+            "host_ms": 10.130877,
+            "device_ms": 3.940083
+          }
+        ]
+      }
+    },
+    {
+      "file": "dwingeloo-crab-giantpulse.sigmf-data",
+      "category": "sdr",
+      "offset": 0,
+      "bytes": 16000000,
+      "input_sha256": "e12a408af4d963802623a95ee732c20b0b6b0cbf787454f5b10753d6d04f992e",
+      "codecs": {
+        "nvcomp-gdeflate-1": [
+          {
+            "iteration": 0,
+            "archive_bytes": 9202508,
+            "device_ms": 11.987055,
+            "device_decode_ms": 2.023926
+          },
+          {
+            "iteration": 1,
+            "archive_bytes": 9202508,
+            "device_ms": 9.05721,
+            "device_decode_ms": 1.702789
+          },
+          {
+            "iteration": 2,
+            "archive_bytes": 9202508,
+            "device_ms": 8.822564,
+            "device_decode_ms": 1.578581
+          },
+          {
+            "iteration": 3,
+            "archive_bytes": 9202508,
+            "device_ms": 8.772354,
+            "device_decode_ms": 1.577201
+          },
+          {
+            "iteration": 4,
+            "archive_bytes": 9202508,
+            "device_ms": 8.814454,
+            "device_decode_ms": 1.63206
+          }
+        ],
+        "nvcomp-zstd-256k": [
+          {
+            "iteration": 0,
+            "archive_bytes": 8909756,
+            "device_ms": 28.388596,
+            "device_decode_ms": 9.835101
+          },
+          {
+            "iteration": 1,
+            "archive_bytes": 8909756,
+            "device_ms": 25.353154,
+            "device_decode_ms": 4.048431
+          },
+          {
+            "iteration": 2,
+            "archive_bytes": 8909756,
+            "device_ms": 25.534771,
+            "device_decode_ms": 4.023111
+          },
+          {
+            "iteration": 3,
+            "archive_bytes": 8909756,
+            "device_ms": 25.335193,
+            "device_decode_ms": 4.017771
+          },
+          {
+            "iteration": 4,
+            "archive_bytes": 8909756,
+            "device_ms": 25.456262,
+            "device_decode_ms": 4.037201
+          }
+        ],
+        "fulgur-high": [
+          {
+            "iteration": 0,
+            "archive_bytes": 7034537,
+            "host_ms": 8.436818,
+            "device_ms": 3.118642
+          },
+          {
+            "iteration": 1,
+            "archive_bytes": 7034537,
+            "host_ms": 3.966472,
+            "device_ms": 1.184576
+          },
+          {
+            "iteration": 2,
+            "archive_bytes": 7034537,
+            "host_ms": 3.780515,
+            "device_ms": 1.176735
+          },
+          {
+            "iteration": 3,
+            "archive_bytes": 7034537,
+            "host_ms": 3.943332,
+            "device_ms": 1.195106
+          },
+          {
+            "iteration": 4,
+            "archive_bytes": 7034537,
+            "host_ms": 3.862023,
+            "device_ms": 1.184536
+          }
+        ],
+        "nvcomp-lz4": [
+          {
+            "iteration": 0,
+            "archive_bytes": 14385092,
+            "device_ms": 8.909533,
+            "device_decode_ms": 1.361414
+          },
+          {
+            "iteration": 1,
+            "archive_bytes": 14385092,
+            "device_ms": 6.295594,
+            "device_decode_ms": 1.300764
+          },
+          {
+            "iteration": 2,
+            "archive_bytes": 14385092,
+            "device_ms": 6.289564,
+            "device_decode_ms": 1.284664
+          },
+          {
+            "iteration": 3,
+            "archive_bytes": 14385092,
+            "device_ms": 6.273554,
+            "device_decode_ms": 1.281524
+          },
+          {
+            "iteration": 4,
+            "archive_bytes": 14385092,
+            "device_ms": 6.271394,
+            "device_decode_ms": 1.281914
+          }
+        ]
+      }
+    }
+  ],
+  "summary": {
+    "overall": {
+      "fulgur-high": {
+        "input_bytes": 733691750,
+        "archive_bytes": 395491465.0,
+        "archive_fraction": 0.5390430858735975,
+        "encode_mb_s": 4913.478937975313
+      },
+      "nvcomp-lz4": {
+        "input_bytes": 733691750,
+        "archive_bytes": 568097295.0,
+        "archive_fraction": 0.7742996905716877,
+        "encode_mb_s": 5094.11967531145,
+        "decode_mb_s": 39380.830519762225
+      },
+      "nvcomp-gdeflate-1": {
+        "input_bytes": 733691750,
+        "archive_bytes": 507400204.0,
+        "archive_fraction": 0.6915713635869559,
+        "encode_mb_s": 4151.318817016658,
+        "decode_mb_s": 30564.61162645992
+      },
+      "nvcomp-zstd-256k": {
+        "input_bytes": 733691750,
+        "archive_bytes": 451395269.0,
+        "archive_fraction": 0.6152383054600246,
+        "encode_mb_s": 2672.9427962369755,
+        "decode_mb_s": 14669.085296871728
+      }
+    },
+    "analytics": {
+      "fulgur-high": {
+        "input_bytes": 59158238,
+        "archive_bytes": 58836568.0,
+        "archive_fraction": 0.9945625493443534,
+        "encode_mb_s": 14938.092690141248
+      },
+      "nvcomp-lz4": {
+        "input_bytes": 59158238,
+        "archive_bytes": 59376945.0,
+        "archive_fraction": 1.0036969829966875,
+        "encode_mb_s": 7152.947535025217,
+        "decode_mb_s": 55781.1364377837
+      },
+      "nvcomp-gdeflate-1": {
+        "input_bytes": 59158238,
+        "archive_bytes": 59076296.0,
+        "archive_fraction": 0.9986148674678241,
+        "encode_mb_s": 5185.542774025443,
+        "decode_mb_s": 27203.46114114009
+      },
+      "nvcomp-zstd-256k": {
+        "input_bytes": 59158238,
+        "archive_bytes": 58849291.0,
+        "archive_fraction": 0.9947776166017656,
+        "encode_mb_s": 3617.954960378666,
+        "decode_mb_s": 13375.194537892596
+      }
+    },
+    "database": {
+      "fulgur-high": {
+        "input_bytes": 134217728,
+        "archive_bytes": 64201085.0,
+        "archive_fraction": 0.47833535820245743,
+        "encode_mb_s": 3971.519033506109
+      },
+      "nvcomp-lz4": {
+        "input_bytes": 134217728,
+        "archive_bytes": 116915591.0,
+        "archive_fraction": 0.8710890337824821,
+        "encode_mb_s": 4183.98439860511,
+        "decode_mb_s": 38222.361827112225
+      },
+      "nvcomp-gdeflate-1": {
+        "input_bytes": 134217728,
+        "archive_bytes": 103224748.0,
+        "archive_fraction": 0.7690843045711517,
+        "encode_mb_s": 3363.4340887509807,
+        "decode_mb_s": 29482.68845725081
+      },
+      "nvcomp-zstd-256k": {
+        "input_bytes": 134217728,
+        "archive_bytes": 94421440.0,
+        "archive_fraction": 0.7034945487976074,
+        "encode_mb_s": 2553.5466313342067,
+        "decode_mb_s": 13647.140310371442
+      }
+    },
+    "disk_image": {
+      "fulgur-high": {
+        "input_bytes": 134217728,
+        "archive_bytes": 132395606.0,
+        "archive_fraction": 0.986424133181572,
+        "encode_mb_s": 13975.7229398788
+      },
+      "nvcomp-lz4": {
+        "input_bytes": 134217728,
+        "archive_bytes": 133202058.0,
+        "archive_fraction": 0.9924326688051224,
+        "encode_mb_s": 3728.4557128939387,
+        "decode_mb_s": 58859.886365430386
+      },
+      "nvcomp-gdeflate-1": {
+        "input_bytes": 134217728,
+        "archive_bytes": 133114220.0,
+        "archive_fraction": 0.9917782247066498,
+        "encode_mb_s": 3082.3017196397727,
+        "decode_mb_s": 35432.346356916576
+      },
+      "nvcomp-zstd-256k": {
+        "input_bytes": 134217728,
+        "archive_bytes": 132393868.0,
+        "archive_fraction": 0.9864111840724945,
+        "encode_mb_s": 2141.352800754039,
+        "decode_mb_s": 24149.984341469502
+      }
+    },
+    "genomic": {
+      "fulgur-high": {
+        "input_bytes": 121662600,
+        "archive_bytes": 31034444.0,
+        "archive_fraction": 0.25508614808494967,
+        "encode_mb_s": 3809.5654402957707
+      },
+      "nvcomp-lz4": {
+        "input_bytes": 121662600,
+        "archive_bytes": 85434665.0,
+        "archive_fraction": 0.7022261976975669,
+        "encode_mb_s": 4933.086559931515,
+        "decode_mb_s": 31322.329645670823
+      },
+      "nvcomp-gdeflate-1": {
+        "input_bytes": 121662600,
+        "archive_bytes": 56520872.0,
+        "archive_fraction": 0.4645706404433244,
+        "encode_mb_s": 4439.571132581149,
+        "decode_mb_s": 32212.550632210085
+      },
+      "nvcomp-zstd-256k": {
+        "input_bytes": 121662600,
+        "archive_bytes": 38505137.0,
+        "archive_fraction": 0.3164911566907168,
+        "encode_mb_s": 2674.9280292970257,
+        "decode_mb_s": 11705.981959933608
+      }
+    },
+    "office": {
+      "fulgur-high": {
+        "input_bytes": 134217728,
+        "archive_bytes": 63469658.0,
+        "archive_fraction": 0.4728858023881912,
+        "encode_mb_s": 3798.5489167322726
+      },
+      "nvcomp-lz4": {
+        "input_bytes": 134217728,
+        "archive_bytes": 85796905.0,
+        "archive_fraction": 0.639236755669117,
+        "encode_mb_s": 8101.8826270138115,
+        "decode_mb_s": 39379.23058100458
+      },
+      "nvcomp-gdeflate-1": {
+        "input_bytes": 134217728,
+        "archive_bytes": 80087832.0,
+        "archive_fraction": 0.5967008471488953,
+        "encode_mb_s": 6136.079770021579,
+        "decode_mb_s": 36993.93374109486
+      },
+      "nvcomp-zstd-256k": {
+        "input_bytes": 134217728,
+        "archive_bytes": 68002990.0,
+        "archive_fraction": 0.5066617578268051,
+        "encode_mb_s": 3410.3490524153503,
+        "decode_mb_s": 15081.038413702292
+      }
+    },
+    "packet_capture": {
+      "fulgur-high": {
+        "input_bytes": 134217728,
+        "archive_bytes": 38519567.0,
+        "archive_fraction": 0.2869931384921074,
+        "encode_mb_s": 4005.453740508634
+      },
+      "nvcomp-lz4": {
+        "input_bytes": 134217728,
+        "archive_bytes": 72986039.0,
+        "archive_fraction": 0.5437883660197258,
+        "encode_mb_s": 6654.583301601808,
+        "decode_mb_s": 41910.15362632634
+      },
+      "nvcomp-gdeflate-1": {
+        "input_bytes": 134217728,
+        "archive_bytes": 66173728.0,
+        "archive_fraction": 0.49303269386291504,
+        "encode_mb_s": 5643.4450026526365,
+        "decode_mb_s": 29964.390842109187
+      },
+      "nvcomp-zstd-256k": {
+        "input_bytes": 134217728,
+        "archive_bytes": 50312787.0,
+        "archive_fraction": 0.3748594745993614,
+        "encode_mb_s": 4110.354504936904,
+        "decode_mb_s": 19515.335944776274
+      }
+    },
+    "sdr": {
+      "fulgur-high": {
+        "input_bytes": 16000000,
+        "archive_bytes": 7034537.0,
+        "archive_fraction": 0.4396585625,
+        "encode_mb_s": 13507.170619202467
+      },
+      "nvcomp-lz4": {
+        "input_bytes": 16000000,
+        "archive_bytes": 14385092.0,
+        "archive_fraction": 0.89906825,
+        "encode_mb_s": 2547.138377590659,
+        "decode_mb_s": 12467.963178987742
+      },
+      "nvcomp-gdeflate-1": {
+        "input_bytes": 16000000,
+        "archive_bytes": 9202508.0,
+        "archive_fraction": 0.57515675,
+        "encode_mb_s": 1814.3656711128835,
+        "decode_mb_s": 9966.857085547714
+      },
+      "nvcomp-zstd-256k": {
+        "input_bytes": 16000000,
+        "archive_bytes": 8909756.0,
+        "archive_fraction": 0.55685975,
+        "encode_mb_s": 629.8045228467101,
+        "decode_mb_s": 3970.0696449467464
+      }
+    }
+  }
+}

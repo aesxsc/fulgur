@@ -142,7 +142,10 @@ SPEC
     if [[ $name == libfulgur-dev ]]; then
         printf '%s\n' /usr/include/fulgur.h /usr/lib64/libfulgur.a /usr/lib64/cmake/Fulgur /usr/lib64/pkgconfig/fulgur.pc
     else
-        printf '%s\n' /usr/bin/fulgur /usr/share/man/man1/fulgur.1.gz
+        printf '%s\n' /usr/bin/fulgur /usr/share/man/man1/fulgur.1.gz \
+            /usr/share/bash-completion/completions/fulgur \
+            /usr/share/zsh/site-functions/_fulgur \
+            /usr/share/fish/vendor_completions.d/fulgur.fish
     fi >> "$work/pkg.spec"
     rpmbuild -bb --define "_topdir $work/rpm" --define '_buildhost reproducible' \
         --define 'use_source_date_epoch_as_buildtime 1' --define 'clamp_mtime_to_source_date_epoch 1' \

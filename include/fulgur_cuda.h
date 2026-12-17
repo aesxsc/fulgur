@@ -13,7 +13,7 @@ typedef struct fg_cuda_decoder fg_cuda_decoder;
 
 /* Reusable CUDA decoder context. Create, call and destroy on the same current
    CUDA device, one operation at a time per context. Workspaces are lazy and
-   retained until destruction. Independent v7 uses about 48 MiB device and
+   retained until trimming or destruction. Independent v7 uses about 48 MiB device and
    32 MiB pinned host memory on the host-buffer path. Resident restores
    start with about 65 MiB of device workspace and under 2 MiB pinned.
    Fully populated linked super-block restores can grow to about 454 MiB.
@@ -23,6 +23,8 @@ typedef struct fg_cuda_decoder fg_cuda_decoder;
    Failed creation sets *decoder to NULL. Destroy accepts NULL. */
 FG_API fg_status fg_cuda_decoder_create(fg_cuda_decoder **decoder);
 FG_API void fg_cuda_decoder_destroy(fg_cuda_decoder *decoder);
+/* Release retained workspace on an idle context. The handle remains reusable. */
+FG_API fg_status fg_cuda_decoder_trim(fg_cuda_decoder *decoder);
 
 /* Same nonoverlapping host buffers and failure semantics as fg_decompress.
    Accelerates eligible FULG v7, v16, v17, v18 and v64 archives on GPU.
@@ -77,6 +79,8 @@ FG_API fg_status fg_cuda_encoder_create(fg_cuda_encoder **encoder, fg_preset pre
 /* Destroy after any operation using the encoder has completed. Destruction
    preserves the caller's current CUDA context. */
 FG_API void fg_cuda_encoder_destroy(fg_cuda_encoder *encoder);
+/* Release retained workspace on an idle context. The handle remains reusable. */
+FG_API fg_status fg_cuda_encoder_trim(fg_cuda_encoder *encoder);
 
 /* Compress into a complete FULG archive. Input, output and length must be
    disjoint allocations in the encoder device's primary CUDA context.

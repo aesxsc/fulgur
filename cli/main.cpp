@@ -1187,7 +1187,7 @@ fg_status initialize_encoder(const Options &opt, Encoder &encoder, bool small_ar
     const auto backend = small_archive ? FG_BACKEND_CPU : compression_backend(opt);
 #if defined(FG_CUDA)
     // Two driver work queues reduce cold High latency. Honor explicit overrides.
-    if (opt.preset == FG_HIGH && backend != FG_BACKEND_CPU) {
+    if (opt.preset == FG_HIGH && backend != FG_BACKEND_CPU && opt.inputs.size() < 4) {
 #ifdef _WIN32
         if (GetEnvironmentVariableW(L"CUDA_DEVICE_MAX_CONNECTIONS", nullptr, 0) == 0 &&
             GetLastError() == ERROR_ENVVAR_NOT_FOUND)
@@ -1262,13 +1262,171 @@ fg_status select_archive_encoder(void *opaque, bool small, fg_encoder *&encoder)
 }
 #endif
 
+bool overlaps_batch(const fs::path &target, const std::set<FileIdentity> &batch_inputs,
+                    const std::set<FileIdentity> &flat_outputs, bool report) {
+    if (batch_inputs.empty() && flat_outputs.empty()) return false;
+    const auto id = file_identity(target);
+    if (!id) return false;
+    if (batch_inputs.count(*id)) {
+        if (report) path_error(target, "destination is another input in this batch");
+        return true;
+    }
+    if (flat_outputs.count(*id)) {
+        if (report) path_error(target, "destination is another output in this batch");
+        return true;
+    }
+    return false;
+}
+
+bool check_target(const Options &opt, const fs::path &source, const std::string &name,
+                  const fs::path &flat_target, bool is_archive, fs::path &target,
+                  const std::set<FileIdentity> &batch_inputs,
+                  const std::set<FileIdentity> &flat_outputs, bool report) {
+    std::error_code error;
+    const bool from_stdin = name == "-";
+    if (!flat_target.empty()) target = flat_target;
+    else if (!opt.output.empty()) target = argument_path(opt.output);
+    else if (!opt.decode) { target = source; target += is_archive ? ".tar.fg" : ".fg"; }
+    else if (source.extension() == ".fg") { target = source; target.replace_extension(); }
+    else {
+        if (report) std::fprintf(stderr, "fulgur: %s: specify an output path with -o\n", name.c_str());
+        return false;
+    }
+    if (from_stdin ? opt.force && input_matches_file(stdin, target) : fs::equivalent(source, target, error)) {
+        if (report) path_error(target, "destination is the input");
+        return false;
+    }
+    const auto target_status = fs::symlink_status(target, error);
+    if (error && error != std::errc::no_such_file_or_directory) {
+        if (report) path_error(target, "cannot inspect destination", error);
+        return false;
+    }
+    if (fs::exists(target_status) && !fs::is_regular_file(target_status) &&
+        !fs::is_symlink(target_status)) {
+        if (report) path_error(target, "destination must be a regular file or symbolic link");
+        return false;
+    }
+    if (fs::exists(target_status) && !opt.force) {
+        if (report) path_error(target, "destination exists (use --force to replace a file)");
+        return false;
+    }
+    if (fs::exists(target_status) && overlaps_batch(target, batch_inputs, flat_outputs, report)) return false;
+    return true;
+}
+
+struct PreparedFile {
+    OpenFile input;
+    fg_cli::SourceFileInfo initial;
+    size_t written = 0;
+    const unsigned char *data = nullptr;
+};
+
+struct SmallBatch {
+    static constexpr size_t limit = 256;
+    std::array<PreparedFile, limit> files;
+    std::vector<unsigned char> raw, output;
+    size_t first = 0, count = 0;
+    fg_backend backend = FG_BACKEND_NONE;
+    std::chrono::steady_clock::duration per_file{};
+
+    // Stop at the first ineligible input. The ordinary stream path handles
+    // errors, archive recognition, unknown sizes and explicit CUDA restores.
+    void prepare(const Options &opt, size_t begin, Encoder &encoder,
+                 const std::set<FileIdentity> &batch_inputs,
+                 const std::vector<fs::path> &flat_targets,
+                 const std::set<FileIdentity> &flat_outputs) {
+        const auto start = std::chrono::steady_clock::now();
+        first = begin;
+        count = 0;
+        raw.clear();
+        size_t total = 0;
+        const bool checked = opt.stream_checksum.value_or(true);
+        size_t sizes[limit], capacities[limit], written[limit];
+        const void *srcs[limit];
+        void *dsts[limit];
+        fg_status statuses[limit];
+        for (; count < limit && begin + count < opt.inputs.size() && !interrupted; ++count) {
+            const auto i = begin + count;
+            const auto &name = opt.inputs[i];
+            if (name == "-") break;
+            const auto source = argument_path(name);
+            std::error_code error;
+            fs::path target;
+            if (!fs::is_regular_file(source, error) ||
+                !check_target(opt, source, name, flat_targets.empty() ? fs::path{} : flat_targets[i],
+                              false, target, batch_inputs, flat_outputs, false)) break;
+            OpenFile input(open_input(source));
+            auto &file = files[count];
+            if (!input) {
+                // Leave a descriptor available for the staged output.
+                if (count) files[--count].input.reset();
+                break;
+            }
+            if (file.initial.query(input_handle(input.get())) || !file.initial.regular() ||
+                file.initial.size() > (2u << 20)) break;
+            const size_t size = static_cast<size_t>(file.initial.size());
+            const size_t offset = raw.size();
+            if (offset + size > (32u << 20)) break;
+            raw.resize(offset + size + 1);
+            // Read one extra byte to detect growth and virtual files reporting zero.
+            if (std::fread(raw.data() + offset, 1, size + 1, input.get()) != size ||
+                std::ferror(input.get())) break;
+            raw.resize(offset + size);
+            size_t capacity;
+            if (opt.decode) {
+                fg_frame_info info{};
+                info.struct_size = sizeof(info);
+                if (!size || fg_inspect(raw.data() + offset, size, &info) != FG_OK ||
+                    info.format == FG_FORMAT_FGAR || !(info.flags & FG_FRAME_SIZE_KNOWN) ||
+                    info.decoded_size > (16u << 20)) break;
+                capacity = static_cast<size_t>(info.decoded_size);
+            } else {
+                capacity = checked ? fg_compress_checked_bound(size) : fg_compress_bound(size);
+                if (!capacity) break;
+            }
+            const auto span = std::max<size_t>(1, capacity);
+            if (span > (64u << 20) - total) break;
+            total += span;
+            sizes[count] = size;
+            capacities[count] = capacity;
+            file.input = std::move(input);
+            file.data = nullptr;
+        }
+        if (!count || interrupted) return;
+        output.resize(total);
+        raw.push_back(0); // Keep a valid pointer for trailing zero-byte files.
+        size_t in = 0, out = 0;
+        for (size_t i = 0; i < count; ++i) {
+            srcs[i] = raw.data() + in;
+            dsts[i] = output.data() + out;
+            in += sizes[i];
+            out += std::max<size_t>(1, capacities[i]);
+        }
+        if (opt.decode) {
+            fg_decompress_batch(srcs, sizes, dsts, capacities, written, statuses, count);
+        } else {
+            if (!encoder && initialize_encoder(opt, encoder) != FG_OK) return;
+            backend = fg_encoder_backend(encoder.get());
+            fg_compress_batch(encoder.get(), srcs, sizes, dsts, capacities, written, statuses,
+                              count, checked);
+        }
+        per_file = (std::chrono::steady_clock::now() - start) / static_cast<int>(count);
+        for (size_t i = 0; i < count; ++i) {
+            if (statuses[i] != FG_OK) continue;
+            files[i].written = written[i];
+            files[i].data = static_cast<const unsigned char *>(dsts[i]);
+        }
+    }
+};
+
 bool process(const Options &opt, const std::string &name, Encoder &encoder,
 #ifdef FG_CUDA_DEVICE_API
              CudaDecoder &cuda_decoder,
 #endif
              bool &backend_failed, const std::set<FileIdentity> &batch_inputs,
              const fs::path &flat_target, std::set<FileIdentity> &flat_outputs,
-             std::string &json_out) {
+             std::string &json_out, PreparedFile *prepared,
+             std::chrono::steady_clock::duration batch_time) {
     if (opt.info) return inspect_stream_info(opt, name, json_out);
     if (opt.test) {
         return inspect_or_extract(opt, name,
@@ -1288,6 +1446,7 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
         return false;
     }
     OpenFile input;
+    if (prepared) input = std::move(prepared->input);
     FileIO io;
     io.start_time = start;
 #ifdef FG_ARCHIVE
@@ -1300,7 +1459,7 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
     }
     // Keep automatic extraction limited to regular files and replay the
     // bytes from this open stream to whichever decoder handles the input.
-    if (opt.decode && !from_stdin && !to_stdout && fs::is_regular_file(source, error)) {
+    if (!prepared && opt.decode && !from_stdin && !to_stdout && fs::is_regular_file(source, error)) {
         input = open_decode_input(source);
         if (!input) {
             path_error(source, "cannot open input", stdio_error());
@@ -1365,48 +1524,9 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
         path_error(source, "--include/--exclude require a directory archive or --recursive");
         return false;
     }
-    const auto destination_overlaps_batch = [&] {
-        if (batch_inputs.empty() && flat_outputs.empty()) return false;
-        const auto id = file_identity(target);
-        if (!id) return false;
-        if (batch_inputs.count(*id)) {
-            path_error(target, "destination is another input in this batch");
-            return true;
-        }
-        if (flat_outputs.count(*id)) {
-            path_error(target, "destination is another output in this batch");
-            return true;
-        }
-        return false;
-    };
     if (!to_stdout) {
-        if (!flat_target.empty()) target = flat_target;
-        else if (!opt.output.empty()) target = argument_path(opt.output);
-        else if (!opt.decode) { target = source; target += is_archive ? ".tar.fg" : ".fg"; }
-        else if (source.extension() == ".fg") { target = source; target.replace_extension(); }
-        else {
-            std::fprintf(stderr, "fulgur: %s: specify an output path with -o\n", name.c_str());
-            return false;
-        }
-        if (from_stdin ? opt.force && input_matches_file(stdin, target) : fs::equivalent(source, target, error)) {
-            path_error(target, "destination is the input");
-            return false;
-        }
-        const auto target_status = fs::symlink_status(target, error);
-        if (error && error != std::errc::no_such_file_or_directory) {
-            path_error(target, "cannot inspect destination", error);
-            return false;
-        }
-        if (fs::exists(target_status) && !fs::is_regular_file(target_status) &&
-            !fs::is_symlink(target_status)) {
-            path_error(target, "destination must be a regular file or symbolic link");
-            return false;
-        }
-        if (fs::exists(target_status) && !opt.force) {
-            path_error(target, "destination exists (use --force to replace a file)");
-            return false;
-        }
-        if (fs::exists(target_status) && destination_overlaps_batch()) return false;
+        if (!check_target(opt, source, name, flat_target, is_archive, target,
+                          batch_inputs, flat_outputs, true)) return false;
 #ifdef FG_ARCHIVE
         if (is_archive) {
             // Publication replaces the final directory entry, even if it is
@@ -1537,7 +1657,10 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
 #endif
     };
     if (status == FG_OK && !interrupted) {
-        if (opt.decode) {
+        if (prepared) {
+            io.input_bytes = prepared->initial.size();
+            status = write_file(&io, prepared->data, prepared->written);
+        } else if (opt.decode) {
             decoder.prepare();
             status = decoder.run(read_file, write_file, &io);
         } else {
@@ -1581,15 +1704,16 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
         }
     }
 #endif
-    if (status == FG_OK && !opt.decode && regular_input && !interrupted) {
+    if (status == FG_OK && (!opt.decode || prepared) && regular_input && !interrupted) {
         fg_cli::SourceFileInfo current;
         if (const auto inspect_error = current.query(source_handle)) {
             clear_progress(io);
             path_error(source, "cannot recheck input", inspect_error);
             return false;
         }
-        if (!current.matches(initial)) {
-            detail = "input changed during compression";
+        if (!current.matches(prepared ? prepared->initial : initial) ||
+            (prepared && opt.remove_source && !input_matches_file(io.input, source))) {
+            detail = opt.decode ? "input changed during decompression" : "input changed during compression";
             status = FG_IO_ERROR;
         }
     }
@@ -1607,7 +1731,7 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
             path_error(target, "destination is the input");
             return false;
         }
-        if (destination_overlaps_batch()) return false;
+        if (overlaps_batch(target, batch_inputs, flat_outputs, true)) return false;
         publish_error = publish_file(staging, target, opt.force, remove_source);
     }
     if (status != FG_OK) {
@@ -1659,7 +1783,9 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
             return false;
         }
     }
-    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    // Attribute the shared read and codec interval evenly across the batch.
+    const auto elapsed = std::chrono::steady_clock::now() - start + batch_time;
+    const double seconds = std::chrono::duration<double>(elapsed).count();
     const auto input_bytes = is_archive ? archive_input_bytes : uint64_t(io.input_bytes);
     const char *backend = opt.decode
         ? (decoder.used_backend == FG_BACKEND_CUDA ? "cuda" : "cpu")
@@ -2109,16 +2235,42 @@ int run(const std::vector<std::string> &args) {
     const fs::path no_flat_target;
     std::set<FileIdentity> flat_outputs;
     std::vector<std::string> json_records;
+    const bool use_batch = opt.inputs.size() >= 4 && !opt.archive && !binary_stdout &&
+        !opt.test && !opt.list && !opt.extract && !opt.info &&
+        (opt.recursive || !opt.filtered()) && !(opt.decode && opt.backend == FG_BACKEND_CUDA);
+    SmallBatch batch;
     for (size_t i = 0; i < opt.inputs.size(); ++i) {
         if (interrupted) break;
         const auto &in = opt.inputs[i];
         const auto &flat_target = flat_targets.empty() ? no_flat_target : flat_targets[i];
         std::string json_item;
+        PreparedFile *prepared = nullptr;
+        if (use_batch) {
+            if (i >= batch.first + batch.count) {
+                try {
+                    batch.prepare(opt, i, encoder, batch_inputs, flat_targets, flat_outputs);
+                } catch (const std::bad_alloc &) {
+                    batch = SmallBatch{};
+                }
+            }
+            if (interrupted) break;
+            if (i < batch.first + batch.count) {
+                auto &file = batch.files[i - batch.first];
+                fg_cli::SourceFileInfo current;
+                if (file.data && (opt.decode || batch.backend == fg_encoder_backend(encoder.get())) &&
+                    input_matches_file(file.input.get(), argument_path(in)) &&
+                    !current.query(input_handle(file.input.get())) && current.matches(file.initial))
+                    prepared = &file;
+                else
+                    file.input.reset();
+            }
+        }
         if (!process(opt, in, encoder,
 #ifdef FG_CUDA_DEVICE_API
                      cuda_decoder,
 #endif
-                     backend_failed, batch_inputs, flat_target, flat_outputs, json_item)) {
+                     backend_failed, batch_inputs, flat_target, flat_outputs, json_item, prepared,
+                     prepared ? batch.per_file : std::chrono::steady_clock::duration{})) {
             success = false;
             if (stream_output) break;
             if (opt.json) json_item = "{\"path\":\"" + fg_cli::json_escape(in) + "\",\"ok\":false}";

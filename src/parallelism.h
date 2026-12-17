@@ -7,8 +7,11 @@
 
 namespace fg {
 
+inline thread_local bool batch_worker = false;
+
 // Query the calling thread each time. Linux workers inherit its affinity mask.
 inline unsigned available_threads() noexcept {
+    if (batch_worker) return 1;
 #if defined(__linux__)
     cpu_set_t mask;
     if (sched_getaffinity(0, sizeof(mask), &mask) == 0)

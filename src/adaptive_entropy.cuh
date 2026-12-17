@@ -97,8 +97,8 @@ struct FastWorkspace {
     unsigned *tile_m8;
     unsigned *tile_hot;
     unsigned *batch_hist;  // [4 * 256] sampled 4-lane batch histogram (4 KiB)
-    unsigned *sb_coinc;    // [max_sbs * coinc_transforms] per-SB Rényi-H2 coincidence counts
-    unsigned *sb_pairs;    // [max_sbs] per-SB byte pairs tested for coincidence
+    unsigned *sb_coinc;    // [num_sb * coinc_transforms] per-SB Rényi-H2 coincidence counts
+    unsigned *sb_pairs;    // [num_sb] per-SB byte pairs tested for coincidence
 #ifdef FG_STRUCTURED_ENTROPY
     unsigned *sppe_flags;  // [2]: [0] = any_sppe, [1] = any_direct_rans (zeroed automatically)
 #endif
@@ -127,7 +127,7 @@ struct FastWorkspace {
     size_t bytes;
 };
 
-static inline FastWorkspace make_workspace(unsigned *base, unsigned num_sb) {
+static inline FastWorkspace make_workspace(unsigned *base, unsigned tiles, unsigned num_sb) {
     auto *bytes = reinterpret_cast<byte *>(base);
     size_t used = 0;
     auto alloc = [&](size_t sz) -> void * {
@@ -137,11 +137,11 @@ static inline FastWorkspace make_workspace(unsigned *base, unsigned num_sb) {
     };
     FastWorkspace ws{};
     ws.stats = static_cast<BatchProbeStats *>(alloc(sizeof(BatchProbeStats)));
-    ws.tile_m8 = static_cast<unsigned *>(alloc(max_tiles_per_batch * sizeof(unsigned)));
-    ws.tile_hot = static_cast<unsigned *>(alloc(max_tiles_per_batch * sizeof(unsigned)));
+    ws.tile_m8 = static_cast<unsigned *>(alloc(tiles * sizeof(unsigned)));
+    ws.tile_hot = static_cast<unsigned *>(alloc(tiles * sizeof(unsigned)));
     ws.batch_hist = static_cast<unsigned *>(alloc(4u * 256u * sizeof(unsigned)));
-    ws.sb_coinc = static_cast<unsigned *>(alloc(max_sbs * coinc_transforms * sizeof(unsigned)));
-    ws.sb_pairs = static_cast<unsigned *>(alloc(max_sbs * sizeof(unsigned)));
+    ws.sb_coinc = static_cast<unsigned *>(alloc(num_sb * coinc_transforms * sizeof(unsigned)));
+    ws.sb_pairs = static_cast<unsigned *>(alloc(num_sb * sizeof(unsigned)));
 #ifdef FG_STRUCTURED_ENTROPY
     ws.sppe_flags = static_cast<unsigned *>(alloc(2u * sizeof(unsigned)));
 #endif

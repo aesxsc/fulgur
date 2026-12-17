@@ -125,6 +125,28 @@ static void check_host_encoder_context(int devices, const unsigned char *input, 
     check_fulgur(fg_encoder_create(&encoder, FG_FAST, 0));
     check_current_context(alternate);
     require(fg_encoder_backend(encoder) == FG_BACKEND_CUDA, "Expected host CUDA encoding");
+    // Fill all 512 tiles, spill into another launch, then use two normal queues.
+    enum { files = 19, small = 512u << 10 };
+    const void *src[files];
+    void *dst[files];
+    size_t lengths[files], caps[files], packed_sizes[files], offset = 0;
+    for (unsigned i = 0; i < files; ++i) {
+        src[i] = input + i * small;
+        lengths[i] = i < 16 ? small : i == 16 ? 17 : small + 1;
+        caps[i] = fg_compress_checked_bound(lengths[i]);
+        require(offset + caps[i] <= capacity, "Fast batch test buffer too small");
+        dst[i] = archive + offset;
+        offset += caps[i];
+    }
+    check_fulgur(fg_compress_batch(encoder, src, lengths, dst, caps, packed_sizes, NULL, files, 1));
+    check_current_context(alternate);
+    for (unsigned i = 0; i < files; ++i) {
+        size_t n = 0;
+        check_fulgur(fg_compress_checked(encoder, src[i], lengths[i], decoded, caps[i], &n));
+        require(n == packed_sizes[i] && !memcmp(decoded, dst[i], n),
+                "Fast batch differs from single-item CUDA framing");
+    }
+    check_current_context(alternate);
     const size_t sizes[] = {32u << 10, bytes};
     for (unsigned i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {
         const size_t size = sizes[i];
@@ -163,6 +185,8 @@ static void check_host_encoder_context(int devices, const unsigned char *input, 
             "Synchronous device encode failed without a current context");
     check_current_context(NULL);
     require(set_context(alternate) == CUDA_SUCCESS, "Unable to set the caller context");
+    check_fulgur(fg_cuda_encoder_trim(resident));
+    check_current_context(alternate);
     fg_cuda_encoder_destroy(resident);
     check_current_context(alternate);
     require(set_context(primary) == CUDA_SUCCESS, "Unable to restore the test CUDA context");
@@ -306,6 +330,91 @@ static void check_device_decompress(fg_cuda_decoder *decoder, void *d_archive, s
     check_cuda(cudaFree(d_res));
 }
 
+static void bcj_word(unsigned char *p, unsigned value) {
+    for (unsigned i = 0; i < 4; ++i) p[i] = (unsigned char)(value >> (8 * i));
+}
+
+static void check_bcj_restarts(fg_cuda_decoder *decoder, unsigned char *archive,
+                               unsigned char *decoded, void *d_archive, void *d_output) {
+    enum { tile = 16384, linked = 1u << 30, shared = 1u << 21, install = 1u << 20 };
+    /* Literal zeros make BCJ a no-op. Each negative case changes only restart validity. */
+    static const struct {
+        unsigned blocks, plain_last, prefix, split;
+        fg_status expected;
+    } cases[] = {
+        {32, 0, 0, 0, FG_OK}, {33, 0, 0, 0, FG_BAD_DATA}, {33, 0, 0, 1, FG_OK},
+        {32, 1, 0, 0, FG_BAD_DATA}, {32, 0, 1, 0, FG_BAD_DATA},
+        {32, 0, 2, 0, FG_BAD_DATA}, {32, 0, 2, 1, FG_OK}
+    };
+    static const unsigned char zeros[33 * tile] = {0};
+    fg_cuda_decode_result *result = NULL;
+    check_cuda(cudaMalloc((void **)&result, sizeof(*result)));
+    for (size_t k = 0; k < sizeof(cases) / sizeof(cases[0]); ++k) {
+        const unsigned blocks = cases[k].blocks, prefix = cases[k].prefix;
+        const size_t raw = (blocks + !!prefix) * tile;
+        const unsigned checksum = (tile << 16) | 1u; /* Adler-32 of one zero tile */
+        memset(archive, 0, raw + 4096);
+        memcpy(archive, "FULG\021", 5);
+        unsigned char *p = archive + 8;
+        if (prefix) {
+            bcj_word(p, tile);
+            bcj_word(p + 4, prefix == 1 ? tile : (1u << 23) | 133u);
+            bcj_word(p + 8, checksum);
+            p += 12;
+            if (prefix == 1) p += tile;
+            else {
+                /* Interleaved direct rANS, constant zero symbol and 32 terminal states. */
+                p[0] = 0x20;
+                for (unsigned lane = 0; lane < 32; ++lane) bcj_word(p + 5 + lane * 4, 65536);
+                p += 133;
+            }
+        }
+        for (unsigned i = 0; i < blocks; ++i) {
+            const unsigned first = i % 32 == 0;
+            const unsigned link = (i || prefix) && !(first && cases[k].split);
+            bcj_word(p, tile);
+            bcj_word(p + 4, shared | (link ? linked : 0) | (first ? install : 0) |
+                            (tile + 24 + (first ? 7 : 0)));
+            bcj_word(p + 8, checksum);
+            p += 12;
+            if (first) {
+                /* New table group every 32 records, independent of restart boundaries. */
+                p[0] = (unsigned char)(blocks - i > 32 ? 32 : blocks - i);
+                p[1] = 1;
+                p[5] = 0x80;
+                p[6] = 32;
+                p += 7;
+            }
+            bcj_word(p, tile);
+            p[12] = 1;
+            p[15] = !(cases[k].plain_last && i + 1 == blocks);
+            p[19] = tile >> 8;
+            p += 24 + tile;
+        }
+        const size_t size = (size_t)(p - archive) + 12;
+        size_t written = 0;
+        const fg_status expected = cases[k].expected;
+        require(fg_decompress(archive, size, decoded, raw, &written) == expected, "CPU BCJ restart");
+        if (expected == FG_OK)
+            require(written == raw && !memcmp(decoded, zeros, raw), "CPU BCJ output");
+        memset(decoded, 0x5a, raw);
+        fg_backend backend = FG_BACKEND_NONE;
+        require(fg_cuda_decompress_host(decoder, archive, size, decoded, raw, &written, &backend)
+                    == expected, "CUDA host BCJ restart");
+        if (expected == FG_OK)
+            require(backend == FG_BACKEND_CUDA && written == raw && !memcmp(decoded, zeros, raw),
+                    "CUDA host BCJ output or backend");
+        check_cuda(cudaMemcpy(d_archive, archive, size, cudaMemcpyHostToDevice));
+        require(fg_cuda_decompress(decoder, d_archive, size, d_output, raw, result, NULL)
+                    == expected, "CUDA device BCJ restart");
+        if (expected == FG_OK) {
+            check_cuda(cudaMemcpy(decoded, d_output, raw, cudaMemcpyDeviceToHost));
+            require(!memcmp(decoded, zeros, raw), "CUDA device BCJ output");
+        }
+    }
+    check_cuda(cudaFree(result));
+}
+
 int main(void) {
     int devices = 0;
     const cudaError_t availability = cudaGetDeviceCount(&devices);
@@ -351,8 +460,11 @@ int main(void) {
 
     fg_cuda_decoder *decoder = NULL;
     require(fg_cuda_decoder_create(NULL) == FG_INVALID_ARGUMENT, "Accepted null decoder handle");
+    require(fg_cuda_decoder_trim(NULL) == FG_INVALID_ARGUMENT &&
+            fg_cuda_encoder_trim(NULL) == FG_INVALID_ARGUMENT, "Accepted null trim handle");
     fg_cuda_decoder_destroy(NULL);
     check_fulgur(fg_cuda_decoder_create(&decoder));
+    check_bcj_restarts(decoder, archive, decoded, device_archive, device_output);
     const fg_preset presets[] = {FG_FAST, FG_BALANCED, FG_HIGH};
     for (unsigned i = 0; i < sizeof(presets) / sizeof(presets[0]); ++i) {
         check_fulgur(fg_cuda_encoder_create(&encoder, presets[i], -1, 8));
@@ -420,7 +532,38 @@ int main(void) {
                                              &written, &backend));
         require(backend == FG_BACKEND_CUDA && written == bytes && !memcmp(input, decoded, bytes),
                 "Host restoration differs from input");
+        check_fulgur(fg_cuda_encoder_trim(encoder));
+        check_fulgur(fg_cuda_decoder_trim(decoder));
+        const size_t small = 65537;
+        check_cuda(cudaMemset(device_archive, 0, fg_compress_bound(small)));
+        check_fulgur(fg_cuda_compress(encoder, device_input, small, device_archive, capacity,
+                                     device_length, stream));
+        check_cuda(cudaMemcpyAsync(archive_length, device_length, sizeof(*archive_length),
+                                   cudaMemcpyDeviceToHost, stream));
+        check_cuda(cudaStreamSynchronize(stream));
+        require(*archive_length <= fg_compress_bound(small), "Post-trim archive exceeds bound");
+        check_device_decompress(decoder, device_archive, *archive_length, device_output, small,
+                                input, decoded, stream);
         fg_cuda_encoder_destroy(encoder);
+
+        // Restore a CPU batch through the CUDA host API, including portable fallback.
+        fg_encoder *cpu = NULL;
+        check_fulgur(fg_encoder_create_with_backend(&cpu, presets[i], FG_BACKEND_CPU, -1));
+        const void *sources[] = {input, input + small};
+        size_t sizes[] = {small, small - 1};
+        size_t caps[] = {fg_compress_bound(small), fg_compress_bound(small)};
+        void *frames[] = {archive, archive + caps[0]};
+        size_t lengths[2];
+        check_fulgur(fg_compress_batch(cpu, sources, sizes, frames, caps, lengths, NULL, 2, 0));
+        fg_encoder_destroy(cpu);
+        check_fulgur(fg_cuda_decoder_trim(decoder));
+        for (unsigned j = 0; j < 2; ++j) {
+            memset(decoded, 0xcc, sizes[j]);
+            check_fulgur(fg_cuda_decompress_host(decoder, frames[j], lengths[j], decoded,
+                                                 sizes[j], &written, &backend));
+            require(written == sizes[j] && !memcmp(decoded, sources[j], written),
+                    "CPU batch restoration after trim failed");
+        }
     }
     fg_encoder *balanced = NULL;
     check_fulgur(fg_encoder_create_with_backend(&balanced, FG_BALANCED, FG_BACKEND_CUDA, -1));

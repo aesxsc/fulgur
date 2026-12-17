@@ -883,6 +883,29 @@ with tempfile.TemporaryDirectory() as temporary:
     assert json.loads(run("-r", "--exclude", "a.txt", "--json", "--rm", f1).stdout) == []
     assert f1.exists() and not f1.with_suffix(".txt.fg").exists()
 
+    many = root / "many files"
+    packed_many = root / "many archives"
+    restored_many = root / "many restores"
+    for folder in (many, packed_many, restored_many):
+        folder.mkdir()
+    originals = [many / f"sample-{i:02}.bin" for i in range(25)]
+    for i, path in enumerate(originals):
+        path.write_bytes(bytes([i]) * (4097 * i))
+    records = json.loads(run("-r", "--backend", "cpu", "--json", "--output-dir-flat",
+                             packed_many, many).stdout)
+    archives = [packed_many / (path.name + ".fg") for path in originals]
+    assert sorted(Path(record["destination"]) for record in records) == archives
+    protected = restored_many / originals[9].name
+    protected.write_bytes(b"keep me")
+    run("-d", "--output-dir-flat", restored_many, *archives, expected=1)
+    assert protected.read_bytes() == b"keep me"
+    records = json.loads(run("-d", "-f", "--json", "--output-dir-flat", restored_many,
+                             *reversed(archives)).stdout)
+    assert [Path(record["destination"]) for record in records] == [
+        restored_many / path.name for path in reversed(originals)]
+    for path in originals:
+        assert (restored_many / path.name).read_bytes() == path.read_bytes()
+
     flat = root / "flat archives"
     flat.mkdir()
     restored = root / "flat restores"

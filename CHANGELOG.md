@@ -1,7 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-beta.4
 
+- Added zero-dependency CPython bindings under `bindings/python/` (Python 3.9+,
+  built via `scikit-build-core` and CMake) supporting zero-copy host buffers
+  (`memoryview`, `bytearray`, NumPy), GIL release, reusable encoders, and
+  zero-copy CUDA device arrays via `__cuda_array_interface__` (CuPy/PyTorch).
+- Added Bash, Zsh, and Fish shell completions (`completions/`), installed by
+  default with Linux runtime packages and verified against `--help`.
+- Added relocatable `fulgur-cuda.pc` pkg-config metadata for Linux CUDA SDKs.
 - CLI compression now defaults to `high`. Use `-l fast` for the previous default.
   With at least 16 available threads, `auto` now tries CUDA for regular-file
   jobs above 256 MiB at `high` or `balanced` and above 1,024 MiB at `fast`.

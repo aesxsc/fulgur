@@ -455,16 +455,14 @@ __device__ void emit_warp(const byte *src, unsigned raw, byte *dst,
 }
 
 template<unsigned Log, unsigned Tile>
-__global__ void fast_lz_warp(const byte *input, unsigned size, byte *scratch, unsigned *records) {
-    const unsigned tile = blockIdx.x, start = tile * Tile;
-    if (start >= size) return;
+__device__ __forceinline__ void fast_lz_tile(const byte *src, unsigned raw, byte *dst, unsigned *records) {
+    const unsigned tile = blockIdx.x;
     constexpr unsigned slots = 1u << Log;
     static_assert(Tile <= 16384u, "16-bit table assumes 16 KiB tile");
     static_assert((slots * sizeof(uint16_t)) % sizeof(uint4) == 0u);
-    __shared__ uint16_t table[slots];
+    alignas(16) __shared__ uint16_t table[slots];
 
     const unsigned lane = threadIdx.x;
-    const unsigned raw = min(Tile, size - start);
     if (!lane) records[tile] = raw + record;
     if (raw < 4u) return;
 
@@ -473,8 +471,6 @@ __global__ void fast_lz_warp(const byte *input, unsigned size, byte *scratch, un
     for (unsigned i = lane; i < vecs; i += 32u) t4[i] = make_uint4(0u, 0u, 0u, 0u);
     __syncwarp();
 
-    const byte *const src = input + start;
-    byte *const dst = scratch + start;
     const unsigned limit = raw - (raw >> 6);
     constexpr unsigned mask = 0xffffffffu;
     unsigned at = 0u, anchor = 0u, used = 0u;
@@ -607,6 +603,19 @@ __global__ void fast_lz_warp(const byte *input, unsigned size, byte *scratch, un
         used = body + literals;
     }
     if (!lane) records[tile] = used + record;
+}
+
+template<unsigned Log, unsigned Tile>
+__global__ void fast_lz_warp(const byte *input, unsigned size, byte *scratch, unsigned *records) {
+    const unsigned start = blockIdx.x * Tile;
+    if (start < size)
+        fast_lz_tile<Log, Tile>(input + start, min(Tile, size - start), scratch + start, records);
+}
+
+__global__ void fast_lz_warp_coalesced(const byte *input, const FastBatchTile *tiles,
+                                       byte *scratch, unsigned *records) {
+    const auto tile = tiles[blockIdx.x];
+    fast_lz_tile<12, max_tile>(input + tile.src_off, tile.raw_len, scratch + tile.dst_off, records);
 }
 
 template<unsigned Log, unsigned Tile>
@@ -1537,7 +1546,7 @@ size_t layout_buffers(GpuEncoder &enc, unsigned count) {
         const size_t prices = size_t(count) * WavefrontScratch::words_per_tile * sizeof(unsigned);
         const size_t route_keys = size_t(std::clamp(input >> 4, 1u << 13, 1u << 19)) * sizeof(unsigned);
         const unsigned num_sb = (count + superblock_tiles - 1u) / superblock_tiles;
-        const size_t route_stats = ae::make_workspace(nullptr, num_sb).bytes;
+        const size_t route_stats = ae::make_workspace(nullptr, count, num_sb).bytes;
         const size_t ranked_symbols = size_t(count) * sizeof(SplitInfo) + size_t(input) * sizeof(uint16_t);
         const size_t tile_streams = size_t(input) * 2u;
         const size_t high_sequences = dense ? v16_enc::Workspace::sequence_bytes<true>(count) : 0u;
@@ -1654,10 +1663,16 @@ public:
         if (api.get && api.set && api.get(&previous) == CUDA_SUCCESS) result = FG_OK;
     }
 
-    explicit CudaContextScope(CUcontext context) : CudaContextScope() {
+    explicit CudaContextScope(CUcontext context, int fallback_device = -1) : CudaContextScope() {
         if (result != FG_OK || context == previous) return;
         restore = true;
-        if (api.set(context) != CUDA_SUCCESS) result = FG_GPU_ERROR;
+        if (api.set(context) != CUDA_SUCCESS) {
+            // Destruction can retry through the runtime only for the same primary context.
+            CUcontext primary = nullptr;
+            if (fallback_device < 0 || select_primary(fallback_device, primary) != FG_OK ||
+                primary != context)
+                result = FG_GPU_ERROR;
+        }
     }
 
     ~CudaContextScope() {
@@ -1732,7 +1747,7 @@ fg_status fg::gpu_create(GpuEncoder **encoder, fg_preset preset, int device) {
 
 void fg::gpu_destroy(GpuEncoder *encoder) {
     if (!encoder) return;
-    const CudaContextScope current(encoder->context);
+    const CudaContextScope current(encoder->context, encoder->device);
     if (current.result == FG_OK) {
 #ifdef FG_BWT
         fbw::destroy_encoder(encoder->hybrid);
@@ -1744,15 +1759,55 @@ void fg::gpu_destroy(GpuEncoder *encoder) {
 #endif
         if (encoder->archive_ready) cudaEventDestroy(encoder->archive_ready);
         cudaStreamDestroy(encoder->stream);
+    } else {
+        if (encoder->host) cudaFreeHost(encoder->host);
+        cudaGetLastError();
     }
     delete encoder;
+}
+
+fg_status fg::gpu_create_lazy_peer(GpuEncoder **peer, const GpuEncoder &encoder) {
+    return gpu_create(peer, encoder.preset, encoder.device);
+}
+
+fg_status fg::gpu_fast_batch(GpuEncoder &enc, const FastBatchTile *tiles, unsigned count,
+                             const void *const *sources, const byte *&result) {
+    const CudaContextScope current(enc.context);
+    if (current.result != FG_OK) return current.result;
+    static_assert(sizeof(FastBatchTile) <= record);
+    auto err = reserve(enc, count);
+    if (err != cudaSuccess) return status(err);
+
+    // Input and scratch are adjacent in the Fast arena. Borrow the beginning
+    // of scratch for descriptor overflow. Packed is a separate output region.
+    const unsigned bytes = tiles[count - 1].src_off + tiles[count - 1].raw_len;
+    const unsigned desc = (bytes + 3u) & ~3u;
+    const unsigned lengths = count * sizeof(unsigned);
+    for (unsigned i = 0; i < count; ++i)
+        std::memcpy(enc.host + tiles[i].src_off, sources[i], tiles[i].raw_len);
+    std::memcpy(enc.host + desc, tiles, count * sizeof(*tiles));
+    err = cudaMemcpyAsync(enc.input, enc.host, desc + count * sizeof(*tiles),
+                          cudaMemcpyHostToDevice, enc.stream);
+    if (err != cudaSuccess) return status(err);
+    fast_lz_warp_coalesced<<<count, 32, 0, enc.stream>>>(
+        enc.input, reinterpret_cast<const FastBatchTile *>(enc.input + desc),
+        enc.packed + lengths, reinterpret_cast<unsigned *>(enc.packed));
+    err = cudaGetLastError();
+    if (err == cudaSuccess)
+        err = cudaMemcpyAsync(enc.host, enc.packed, lengths + bytes, cudaMemcpyDeviceToHost, enc.stream);
+    const auto synced = cudaStreamSynchronize(enc.stream);
+    result = enc.host;
+    return status(err == cudaSuccess ? synced : err);
 }
 
 fg_status fg::gpu_create_peer(GpuEncoder **peer, const GpuEncoder &encoder, bool shared_staging) {
     if (!is_v16_preset(encoder.preset) && encoder.preset != FG_FAST && !shared_staging)
         return FG_UNSUPPORTED;
     auto result = gpu_create(peer, encoder.preset, encoder.device);
-    if (result != FG_OK) return result;
+    if (result != FG_OK) {
+        cudaGetLastError();
+        return result;
+    }
     const CudaContextScope current((*peer)->context);
     result = current.result;
     if (result == FG_OK)
@@ -1760,6 +1815,7 @@ fg_status fg::gpu_create_peer(GpuEncoder **peer, const GpuEncoder &encoder, bool
     if (result != FG_OK) {
         gpu_destroy(*peer);
         *peer = nullptr;
+        cudaGetLastError();
     }
     return result;
 }
@@ -1945,7 +2001,7 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
         const unsigned anchor_slots = 1u << anchor_log;
         const unsigned anchor_cap = ae::route_anchor_capacity(max_slots);
         auto *const anchor_list = reinterpret_cast<uint2 *>(enc.positions[1]);
-        const auto ws = ae::make_workspace(enc.positions[0], num_sb);
+        const auto ws = ae::make_workspace(enc.positions[0], count, num_sb);
         if ((err = cudaMemsetAsync(enc.keys[0], 0xff, size_t(anchor_slots) * sizeof(unsigned),
                                    enc.stream)) != cudaSuccess ||
             (err = cudaMemsetAsync(enc.positions[0], 0, ws.zero_bytes, enc.stream)) != cudaSuccess)
@@ -2547,6 +2603,19 @@ fg_status fg_cuda_encoder_create(fg_cuda_encoder **encoder, fg_preset preset,
         return result;
     }
     *encoder = ctx;
+    return FG_OK;
+}
+
+fg_status fg_cuda_encoder_trim(fg_cuda_encoder *encoder) {
+    if (!encoder) return FG_INVALID_ARGUMENT;
+    const CudaContextScope current(encoder->queues[0]->context);
+    if (current.result != FG_OK) return current.result;
+    for (unsigned i = 0; i < encoder->count; ++i) {
+        auto &queue = *encoder->queues[i];
+        const auto err = cudaStreamSynchronize(queue.stream);
+        if (err != cudaSuccess) return status(err);
+        queue.release_buffers();
+    }
     return FG_OK;
 }
 

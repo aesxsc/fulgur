@@ -2,6 +2,8 @@
     global:
         fg_build_features;
         fg_compress;
+        fg_compress_batch;
+        fg_decompress_batch;
         fg_compress_bound;
         fg_compress_checked;
         fg_compress_checked_bound;
@@ -19,6 +21,8 @@
         fg_encoder_destroy;
         fg_status_string;
         fg_version_string;
+        fg_cuda_encoder_trim;
+        fg_cuda_decoder_trim;
         fg_cuda_*;
     local:
         *;

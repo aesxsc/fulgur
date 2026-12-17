@@ -389,6 +389,83 @@ static int inspect_formats(const unsigned char *fulg, size_t fulg_size, size_t r
     return 1;
 }
 
+static int check_batches(fg_backend backend, fg_preset preset) {
+    enum { count = 64 };
+    static const size_t lengths[] = {0, 1, 17, 16384, 65536, 262144};
+    fg_encoder *encoder = NULL;
+    void *raw[count] = {0}, *frames[count] = {0}, *out[count] = {0};
+    const void *sources[count], *archives[count];
+    size_t sizes[count], capacities[count], packed[count], written[count];
+    fg_status statuses[count];
+    int result = 1;
+    if (fg_compress_batch(NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 0) != FG_OK ||
+        fg_decompress_batch(NULL, NULL, NULL, NULL, NULL, NULL, 0) != FG_OK ||
+        fg_encoder_create_with_backend(&encoder, preset, backend, -1) != FG_OK) goto done;
+    for (size_t i = 0; i < count; ++i) {
+        sizes[i] = lengths[i % (sizeof(lengths) / sizeof(lengths[0]))];
+        capacities[i] = fg_compress_checked_bound(sizes[i]);
+        raw[i] = malloc(sizes[i] + 1);
+        out[i] = malloc(sizes[i] + 1);
+        frames[i] = malloc(capacities[i]);
+        if (!raw[i] || !out[i] || !frames[i]) goto done;
+        for (size_t j = 0; j < sizes[i]; ++j)
+            ((unsigned char *)raw[i])[j] = (unsigned char)(i * 73 + j * 17 + (j >> 10));
+        sources[i] = raw[i];
+        archives[i] = frames[i];
+    }
+    for (int checked = 0; checked <= 1; ++checked) {
+        if (fg_compress_batch(encoder, sources + 2, sizes + 2, frames + 2, capacities + 2,
+                              packed + 2, NULL, 1, checked) != FG_OK ||
+            fg_decompress_batch(archives + 2, packed + 2, out + 2, sizes + 2,
+                                written + 2, NULL, 1) != FG_OK ||
+            written[2] != sizes[2] || memcmp(raw[2], out[2], sizes[2])) goto done;
+        memset(statuses, 0xff, sizeof(statuses));
+        if (fg_compress_batch(encoder, sources, sizes, frames, capacities, packed,
+                              statuses, count, checked) != FG_OK) goto done;
+        for (size_t i = 0; i < count; ++i) {
+            if (statuses[i] != FG_OK || packed[i] < 4 || packed[i] > capacities[i] ||
+                memcmp(frames[i], checked ? "FGIC" : "FULG", 4)) goto done;
+            memset(out[i], 0xcc, sizes[i]);
+        }
+        memset(statuses, 0xff, sizeof(statuses));
+        if (fg_decompress_batch(archives, packed, out, sizes, written, statuses, count) != FG_OK)
+            goto done;
+        for (size_t i = 0; i < count; ++i)
+            if (statuses[i] != FG_OK || written[i] != sizes[i] ||
+                memcmp(raw[i], out[i], sizes[i])) goto done;
+
+        // A later overlap must not hide the first capacity error or suppress later successes.
+        void *targets[] = {out[1], frames[2], out[3]};
+        size_t limits[] = {0, 1, sizes[3]};
+        if (fg_decompress_batch(archives + 1, packed + 1, targets, limits, written,
+                                statuses, 3) != FG_NO_SPACE ||
+            statuses[0] != FG_NO_SPACE || written[0] ||
+            statuses[1] != FG_INVALID_ARGUMENT || written[1] ||
+            statuses[2] != FG_OK || written[2] != sizes[3]) goto done;
+        targets[0] = raw[1];
+        targets[1] = frames[2];
+        targets[2] = frames[3];
+        limits[0] = 1;
+        limits[1] = 0;
+        limits[2] = capacities[3];
+        if (fg_compress_batch(encoder, sources + 1, sizes + 1, targets, limits, written,
+                              statuses, 3, checked) != FG_INVALID_ARGUMENT ||
+            statuses[0] != FG_INVALID_ARGUMENT || written[0] ||
+            statuses[1] != FG_NO_SPACE || written[1] ||
+            statuses[2] != FG_OK || !written[2]) goto done;
+    }
+    result = 0;
+done:
+    for (size_t i = 0; i < count; ++i) {
+        free(raw[i]);
+        free(frames[i]);
+        free(out[i]);
+    }
+    fg_encoder_destroy(encoder);
+    if (result) fprintf(stderr, "Batch test failed for backend %d preset %d\n", backend, preset);
+    return result;
+}
+
 int main(int argc, char **argv) {
 #ifdef FG_TEST_VERSION
     const uint32_t expected_features = (FG_TEST_CUDA ? FG_FEATURE_CUDA : 0u) |
@@ -405,9 +482,15 @@ int main(int argc, char **argv) {
         fg_encoder *probe = NULL;
         if (fg_encoder_create(&probe, FG_FAST, -1) != FG_OK) return 77;
         fg_encoder_destroy(probe);
+        if (check_batches(FG_BACKEND_CUDA, FG_FAST) ||
+            check_batches(FG_BACKEND_CUDA, FG_BALANCED) ||
+            check_batches(FG_BACKEND_CUDA, FG_HIGH)) return 1;
         return retry_large_checked_stream(FG_BACKEND_CUDA);
     }
     if (argc != 1) return 2;
+    if (check_batches(FG_BACKEND_CPU, FG_FAST) ||
+        check_batches(FG_BACKEND_CPU, FG_BALANCED) ||
+        check_batches(FG_BACKEND_CPU, FG_HIGH)) return 1;
     static const char input[] = "C API compatibility regression";
     unsigned char compressed[256];
     unsigned char restored[sizeof(input)];

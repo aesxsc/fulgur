@@ -2270,6 +2270,7 @@ __global__ void jump_sparse_kernel(unsigned *edges_all, const BatchCounts *count
 // ============================================================================
 __global__ void v17_bcj_inverse_kernel(const V16SBInfo *sb_infos, const BatchCounts *counts,
                                        const Stripe *raw_recs, const Stripe *v7_recs,
+                                       const Stripe *direct_recs, const Stripe *struct_recs,
                                        byte *output_all, unsigned *error) {
     const unsigned y = blockIdx.y;
     const unsigned sb = blockIdx.x;
@@ -2278,24 +2279,33 @@ __global__ void v17_bcj_inverse_kernel(const V16SBInfo *sb_infos, const BatchCou
     const unsigned chunk = threadIdx.x; // 64 threads = 64 x 4 KiB chunks per 256 KiB SB
     if (sb == 0u && chunk == 0u && !EdgeAtomic(*error).load(cuda::memory_order_relaxed)) {
         const V16SBInfo *sbs = sb_infos + y * max_v16_sbs;
-        bool ok = true, any_bcj = false;
+        bool ok = true;
+        unsigned bcj_count = 0u;
         for (unsigned i = 0u; i < c.stripes; ++i) {
             if (!sbs[i].valid) { ok = false; break; }
-            if (sbs[i].bcj_flag) any_bcj = true;
+            if (!i || sbs[i].sb_restart != sbs[i - 1u].sb_restart) bcj_count = 0u;
+            if (sbs[i].bcj_flag && ++bcj_count > v16::max_sbs_per_batch) {
+                ok = false;
+                break;
+            }
             if (i > 0u && sbs[i].sb_restart == sbs[i - 1u].sb_restart &&
                 sbs[i].bcj_flag != sbs[i - 1u].bcj_flag) {
                 ok = false;
                 break;
             }
         }
-        if (ok && any_bcj) {
+        if (ok && (c.raw_recs || c.v7 || c.direct || c.structured)) {
             for (unsigned i = 0u; i < c.stripes && ok; ++i) {
-                if (!sbs[i].bcj_flag) continue;
+                if (!sbs[i].bcj_flag || (i && sbs[i].sb_restart == sbs[i - 1u].sb_restart)) continue;
                 const unsigned rst = sbs[i].sb_restart;
                 for (unsigned r = 0u; r < c.raw_recs; ++r)
                     if (raw_recs[y * max_raw_recs + r].restart == rst) { ok = false; break; }
                 for (unsigned v = 0u; v < c.v7 && ok; ++v)
                     if (v7_recs[y * max_v7_recs + v].restart == rst) { ok = false; break; }
+                for (unsigned d = 0u; d < c.direct && ok; ++d)
+                    if (direct_recs[y * max_direct_recs + d].restart == rst) { ok = false; break; }
+                for (unsigned s = 0u; s < c.structured && ok; ++s)
+                    if (struct_recs[y * max_struct_recs + s].restart == rst) { ok = false; break; }
             }
         }
         if (!ok) atomicExch(error, 1u);
@@ -3348,11 +3358,21 @@ public:
         unsigned raw_sizes[16]{};
         unsigned active_height = 0;
         bool pending = false;
+        bool failed = false;
+
+        cudaError_t drain() {
+            const auto e = cudaStreamSynchronize(stream);
+            if (e != cudaSuccess) {
+                failed = true;
+                cudaGetLastError();
+            }
+            return e;
+        }
 
         ~Slot() { release(); }
 
-        void release() {
-            if (stream) cudaStreamSynchronize(stream);
+        void release(bool keep_stream = false) {
+            if (stream) drain();
             cudaFree(d_data); d_data = nullptr;
             cudaFree(d_output); d_output = nullptr;
             cudaFree(d_edges); d_edges = nullptr;
@@ -3385,8 +3405,8 @@ public:
             cudaFreeHost(h_counts); h_counts = nullptr;
             cudaFreeHost(h_error); h_error = nullptr;
             cudaFreeHost(h_plan); h_plan = nullptr;
-            if (ev_sync) { cudaEventDestroy(ev_sync); ev_sync = nullptr; }
-            if (stream) { cudaStreamDestroy(stream); stream = nullptr; }
+            if (!keep_stream && ev_sync) { cudaEventDestroy(ev_sync); ev_sync = nullptr; }
+            if (!keep_stream && stream) { cudaStreamDestroy(stream); stream = nullptr; }
             width = 0;
             pending = false;
         }
@@ -3409,10 +3429,11 @@ public:
         }
 
         cudaError_t init(unsigned w) {
-            release();
+            release(true);
+            if (failed) return cudaErrorUnknown;
             width = w;
             cudaError_t e;
-            if ((e = cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking)) != cudaSuccess ||
+            if ((!stream && (e = cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking)) != cudaSuccess) ||
                 (e = cudaMalloc(&d_error, sizeof(unsigned))) != cudaSuccess ||
                 (e = cudaMalloc(&d_sticky_error, sizeof(unsigned))) != cudaSuccess ||
                 (e = cudaMalloc(&d_plan, sizeof(DeviceScanPlan))) != cudaSuccess ||
@@ -3426,7 +3447,7 @@ public:
                 (e = cudaMalloc(&d_counts, size_t(w) * sizeof(BatchCounts))) != cudaSuccess ||
                 (e = cudaMallocHost(&h_error, sizeof(unsigned))) != cudaSuccess ||
                 (e = cudaMallocHost(&h_plan, sizeof(DeviceScanPlan))) != cudaSuccess ||
-                (e = cudaEventCreateWithFlags(&ev_sync, cudaEventDisableTiming)) != cudaSuccess) {
+                (!ev_sync && (e = cudaEventCreateWithFlags(&ev_sync, cudaEventDisableTiming)) != cudaSuccess)) {
                 release();
                 return e;
             }
@@ -3651,7 +3672,7 @@ public:
             }
             if (any_v16 && max_ns) {
                 v17_bcj_inverse_kernel<<<dim3(max_ns, height), 64, 0, stream>>>(
-                    d_v16_sbs, d_counts, d_raw, d_v7, out_buf, d_error);
+                    d_v16_sbs, d_counts, d_raw, d_v7, d_direct, d_struct, out_buf, d_error);
                 if ((e = cudaGetLastError()) != cudaSuccess) return e;
             }
             if (max_nver) {
@@ -3669,6 +3690,7 @@ public:
 
         fg_status submit_host(const std::vector<IndexedBatch> &batches, const size_t *batch_indices,
                               size_t start_idx, unsigned height, HostCopyPool *pool = nullptr) {
+            if (failed || pending) return FG_GPU_ERROR;
             const auto staging = ensure_staging();
             if (staging != cudaSuccess) return from_cuda(staging);
             active_height = height;
@@ -3699,6 +3721,16 @@ public:
                     std::memcpy(copy_jobs[i].dst, copy_jobs[i].src, copy_jobs[i].len);
             }
 
+            // finish_host owns the drain only after every enqueue succeeds.
+            struct SubmissionGuard {
+                Slot &slot;
+                ~SubmissionGuard() {
+                    if (!slot.pending) {
+                        slot.drain();
+                        cudaGetLastError();
+                    }
+                }
+            } guard{*this};
             for (unsigned y = 0u; y < height; ++y) {
                 const size_t bi = batch_indices ? batch_indices[start_idx + y] : (start_idx + y);
                 const auto &b = batches[bi];
@@ -3783,7 +3815,6 @@ public:
                                      cudaMemcpyHostToDevice, stream)) != cudaSuccess)
                 return from_cuda(e);
 
-            pending = true;
             if ((e = launch_kernels(d_data, height, max_ns, max_ng, max_nv7, max_nraw, max_ndir,
                                     max_nstr, max_nver, max_raw_bytes, any_indep, any_dep, any_v12, any_v16,
                                     any_v7_ent, any_v18)) != cudaSuccess)
@@ -3807,13 +3838,15 @@ public:
                         return from_cuda(e);
                 }
             }
+            pending = true;
             return FG_OK;
         }
 
         fg_status finish_host(byte *dst, HostCopyPool *pool, const byte **view = nullptr) {
+            if (failed) return FG_GPU_ERROR;
             if (!pending) return FG_OK;
+            if (drain() != cudaSuccess) return FG_GPU_ERROR;
             pending = false;
-            if (cudaStreamSynchronize(stream) != cudaSuccess) return FG_GPU_ERROR;
             if (!dst) return FG_OK;
             if (*h_error) return FG_BAD_DATA;
             if (view && active_height == 1 && out_offsets[0] == 0) {
@@ -3846,19 +3879,35 @@ public:
     unsigned slot_width = default_width;
     bool initialized = false;
 
-    HighDecoder() = default;
+    HighDecoder() {
+        if (cudaGetDevice(&device) != cudaSuccess) device = -1;
+    }
     HighDecoder(const HighDecoder &) = delete;
     HighDecoder &operator=(const HighDecoder &) = delete;
+
+    fg_status trim() {
+        initialized = false;
+        for (auto &slot : slots) {
+            slot.release(true);
+            if (slot.failed) return FG_GPU_ERROR;
+        }
+        return FG_OK;
+    }
+
+    bool on_device() const {
+        int current = -1;
+        return cudaGetDevice(&current) == cudaSuccess && current == device;
+    }
 
     fg_status ensure_init(unsigned width = default_width, bool reuse_wider = false) {
         // Streams and host buffers can reuse wider resident slots without
         // changing the configured device-to-device launch width.
+        if (!on_device()) return FG_GPU_ERROR;
+        for (const auto &slot : slots)
+            if (slot.failed) return FG_GPU_ERROR;
         if (initialized) {
-            int current = -1;
-            if (cudaGetDevice(&current) != cudaSuccess || current != device) return FG_GPU_ERROR;
             if (slots[0].width == width || (reuse_wider && slots[0].width > width)) return FG_OK;
         }
-        if (cudaGetDevice(&device) != cudaSuccess) return FG_GPU_ERROR;
         if (!reuse_wider) slot_width = width;
         for (unsigned i = 0u; i < num_slots; ++i) {
             const auto e = slots[i].init(width);
@@ -4052,7 +4101,7 @@ public:
 
     byte *finished_stream_input(unsigned slot_idx) {
         static_assert(data_stride >= group_size + (group_size >> 4));
-        if (slot_idx >= num_slots || slots[slot_idx].pending) return nullptr;
+        if (slot_idx >= num_slots || slots[slot_idx].failed || slots[slot_idx].pending) return nullptr;
         return slots[slot_idx].h_data;
     }
 
@@ -4096,7 +4145,7 @@ public:
             if ((e = cudaGetLastError()) != cudaSuccess ||
                 (e = cudaMemcpyAsync(slot.h_plan, slot.d_plan, sizeof(DeviceScanPlan),
                                      cudaMemcpyDeviceToHost, slot.stream)) != cudaSuccess ||
-                (e = cudaStreamSynchronize(slot.stream)) != cudaSuccess)
+                (e = slot.drain()) != cudaSuccess)
                 { err_status = from_cuda(e); break; }
 
             const DeviceScanPlan plan = *slot.h_plan;
@@ -4150,7 +4199,7 @@ public:
         // if we cannot install the completion dependency on the caller stream.
         const auto drain = [&](fg_status status) {
             for (unsigned s = 0u; s < num_slots; ++s)
-                cudaStreamSynchronize(slots[s].stream);
+                slots[s].drain();
             return status;
         };
         if (err_status != FG_OK) return drain(err_status);
@@ -4173,7 +4222,7 @@ public:
         }
         if ((e = cudaMemcpyAsync(slots[0].h_error, slots[0].d_sticky_error, sizeof(unsigned),
                                  cudaMemcpyDeviceToHost, slots[0].stream)) != cudaSuccess ||
-            (e = cudaStreamSynchronize(slots[0].stream)) != cudaSuccess)
+            (e = slots[0].drain()) != cudaSuccess)
             return drain(from_cuda(e));
         if (override_status != FG_OK) return fg_status(override_status);
         return *slots[0].h_error ? FG_BAD_DATA : FG_OK;
@@ -4208,7 +4257,7 @@ public:
             const unsigned si = wave % num_slots;
             auto &slot = slots[si];
             if (slot_pending[si]) {
-                if ((e = cudaStreamSynchronize(slot.stream)) != cudaSuccess) {
+                if ((e = slot.drain()) != cudaSuccess) {
                     result = from_cuda(e);
                     break;
                 }
@@ -4353,7 +4402,7 @@ public:
         }
         for (unsigned s = 0u; s < num_slots; ++s) {
             if (!slot_pending[s]) continue;
-            const auto se = cudaStreamSynchronize(slots[s].stream);
+            const auto se = slots[s].drain();
             if (result == FG_OK && se != cudaSuccess) result = from_cuda(se);
             if (result == FG_OK && *slots[s].h_error) result = FG_BAD_DATA;
         }

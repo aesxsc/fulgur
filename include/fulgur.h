@@ -73,6 +73,19 @@ FG_API void fg_encoder_destroy(fg_encoder *encoder);
 FG_API size_t fg_compress_bound(size_t size);
 FG_API size_t fg_compress_checked_bound(size_t size);
 
+/* Each item is an independent frame. The arrays have count entries, except
+   that statuses may be NULL. Outputs must be disjoint from all inputs and
+   other outputs. An item's own input/output overlap is rejected. Failed
+   items have zero written bytes. Returns the first failure in index order.
+   Zero count needs no arguments. Nonzero checked selects FGIC framing. */
+FG_API fg_status fg_compress_batch(fg_encoder *encoder, const void *const *srcs,
+                                   const size_t *src_sizes, void *const *dsts,
+                                   const size_t *dst_capacities, size_t *written,
+                                   fg_status *statuses, size_t count, int checked);
+FG_API fg_status fg_decompress_batch(const void *const *srcs, const size_t *src_sizes,
+                                     void *const *dsts, const size_t *dst_capacities,
+                                     size_t *written, fg_status *statuses, size_t count);
+
 /* Buffers must not overlap. Size outputs are zero on failure. A NULL buffer
    is accepted for zero capacity/size. Output may be partially written on error. */
 FG_API fg_status fg_compress(fg_encoder *encoder, const void *src, size_t size,
@@ -105,12 +118,12 @@ FG_API fg_status fg_inspect_stream(fg_read_fn read, void *user, fg_frame_info *i
                                    fg_frame_info *inner);
 FG_API fg_status fg_compress_stream(fg_encoder *encoder, fg_read_fn read,
                                    fg_write_fn write, void *user);
-/* Allows up to two batches of read-ahead for CUDA FG_HIGH or one for
-   CPU Fast, Balanced and High and CUDA Fast and Balanced. The encoder can use
+/* Allows up to two batches of read-ahead for ranked CUDA Balanced and High,
+   or one for CUDA Fast and CPU Fast, Balanced and High. The encoder can use
    less read-ahead if optional buffers, CUDA contexts or workers are unavailable.
    CUDA encoders may keep pinned staging until fg_encoder_destroy. This
-   uses up to 24 MiB plus 36 KiB for High or 16 MiB plus 24 KiB for Fast
-   and Balanced, in addition to any separate buffer API allocations.
+   uses up to 24 MiB plus 36 KiB for ranked Balanced and High or
+   16 MiB plus 24 KiB for Fast, in addition to any separate buffer API allocations.
    The callback threading, error behavior and output format are the same. */
 FG_API fg_status fg_compress_stream_pipelined(fg_encoder *encoder, fg_read_fn read,
                                              fg_write_fn write, void *user);

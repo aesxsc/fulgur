@@ -11,29 +11,38 @@ from report import measure, validate_cpu_v2  # noqa: E402
 WIDTH = 1120
 MARGIN = 32
 
-CODECS = [
+HOST_CODECS = [
+    ("fulgur-high", "Fulgur High", True),
+    ("fulgur-balanced", "Fulgur Balanced", True),
+    ("fulgur-fast", "Fulgur Fast", True),
+    ("nvcomp-zstd-256k", "nvCOMP Zstd-256k", False),
+    ("nvcomp-zstd", "nvCOMP Zstd", False),
+    ("nvcomp-gdeflate-1", "nvCOMP GDeflate 1", False),
+    ("nvcomp-lz4", "nvCOMP LZ4", False),
+]
+
+DEVICE_CODECS = [
     ("fulgur-high", "Fulgur High", True),
     ("nvcomp-lz4", "nvCOMP LZ4", False),
     ("nvcomp-gdeflate-1", "nvCOMP GDeflate 1", False),
-    ("nvcomp-zstd-256k", "nvCOMP Zstandard", False),
+    ("nvcomp-zstd-256k", "nvCOMP Zstd-256k", False),
 ]
 
 LABELS = {
-    "analytics": "Analytics (Parquet)",
-    "camera_raw": "Camera RAW",
+    "already_compressed": "Already compressed",
+    "audio": "Audio (WAV)",
+    "binary_assets": "Binary assets",
     "database": "SQLite database",
-    "debug_symbols": "Debug symbols",
-    "disk_image": "Disk image (ISO)",
-    "font": "Font",
+    "documents": "Documents (PDF/XLSX)",
+    "executables": "Executables",
     "game_assets": "Game assets",
-    "genomic": "Genomic (FASTA)",
-    "geospatial": "Geospatial",
-    "office": "Office archive",
-    "packet_capture": "Packet capture",
-    "pdf": "PDF",
-    "sdr": "SDR recording",
+    "imagery": "Imagery (RAW/EXR/FITS)",
+    "logs": "System logs",
+    "numerical": "Numerical / SDR",
     "small_files": "Small files",
-    "web": "Web archive",
+    "source": "Source archives",
+    "structured": "Structured (CSV)",
+    "text": "Plain text",
 }
 
 STYLE = """
@@ -166,23 +175,24 @@ def draw_metric_table(elements, top, rows, enc_unit, dec_unit, enc_max, dec_max,
     return y
 
 
-def host_rows():
-    overall = load("beta1-warm-host")["summary"]["overall"]
+def host_rows(subset=None):
+    overall = load("release-warm-host")["summary"]["overall"]
     rows = []
-    for key, name, is_fg in CODECS:
+    for key, name, is_fg in HOST_CODECS:
+        if subset is not None and key not in subset:
+            continue
         r = overall[key]
-        enc = r["encode_mb_s"]["median"] / 1000.0
-        dec = r["decode_mb_s"]["median"] / 1000.0
+        enc = (r["encode_mb_s"]["median"] if isinstance(r["encode_mb_s"], dict) else r["encode_mb_s"]) / 1000.0
+        dec = (r["decode_mb_s"]["median"] if isinstance(r["decode_mb_s"], dict) else r["decode_mb_s"]) / 1000.0
         sto = 100.0 * r["archive_fraction"]
-        tag = "CPU" if is_fg else "GPU"
-        rows.append((name, is_fg, enc, f"{enc:.2f}", dec, f"{dec:.2f}", tag, sto))
+        rows.append((name, is_fg, enc, f"{enc:.2f}", dec, f"{dec:.2f}", "", sto))
     return rows
 
 
 def device_rows():
-    overall = load("beta1-resident")["summary"]["overall"]
+    overall = load("release-resident")["summary"]["overall"]
     rows = []
-    for key, name, is_fg in CODECS:
+    for key, name, is_fg in DEVICE_CODECS:
         r = overall[key]
         enc = r["encode_mb_s"] / 1000.0
         dec = None if r.get("decode_mb_s") is None else r["decode_mb_s"] / 1000.0
@@ -192,13 +202,14 @@ def device_rows():
 
 
 def cold_cli_rows(subset=None):
-    result = load("beta3-cli")
+    result = load("release-holdout-cli")
     validate_cpu_v2(result)
     order = [
-        ("cuda-high", "Fulgur CUDA High", True),
-        ("cuda-balanced", "Fulgur CUDA Balanced", True),
-        ("cpu-high", "Fulgur CPU High", True),
+        ("auto-high", "Fulgur High (default)", True),
+        ("auto-balanced", "Fulgur Balanced (auto)", True),
         ("auto-fast", "Fulgur Fast (auto)", True),
+        ("cpu-high", "Fulgur CPU High", True),
+        ("cuda-high", "Fulgur CUDA High", True),
         ("zstd6-auto", "Zstandard 6 (-T0)", False),
         ("zstd3-auto", "Zstandard 3 (-T0)", False),
         ("zstd1-auto", "Zstandard 1 (-T0)", False),
@@ -221,25 +232,26 @@ def draw_overview():
         text(MARGIN, 70, "Linux x86-64 · AMD Ryzen 9 5900XT (32 threads) · NVIDIA RTX 4070 Ti SUPER · CUDA 13.5", "sub"),
         rect(MARGIN, 84, WIDTH - 2 * MARGIN, 1, "grid"),
 
-        # Panel 1: Warm GPU encoding from host memory vs nvCOMP
-        text(MARGIN, 114, "Warm GPU compression from host memory (vs nvCOMP 6.1)", "section"),
-        text(MARGIN, 134, "15 real files · 3.54 GB · Reused encoders · Host–GPU transfers included · Fulgur restores on CPU, nvCOMP on GPU", "sub"),
+        # Panel 1: Warm GPU encoding & GPU restoration from host memory vs nvCOMP
+        text(MARGIN, 114, "Warm GPU host SDK (vs nvCOMP 6.1)", "section"),
+        text(MARGIN, 134, "15 real files · 3.54 GB · Reused GPU encoders & decoders · Host–GPU transfers included · Median of 3 repeats", "sub"),
     ]
     y = draw_metric_table(
-        elements, 162, host_rows(),
-        enc_unit="GB/s (0–5)", dec_unit="GB/s (0–7)",
-        enc_max=5.0, dec_max=7.0, stored_digits=1, show_tags=True,
+        elements, 162,
+        host_rows(subset={"fulgur-high", "fulgur-balanced", "fulgur-fast", "nvcomp-zstd-256k", "nvcomp-gdeflate-1", "nvcomp-lz4"}),
+        enc_unit="GB/s (0–7)", dec_unit="GB/s (0–10)",
+        enc_max=7.0, dec_max=10.0, dec_heading="GPU restore ↑", stored_digits=1, show_tags=False,
     )
 
     y += 14
     elements.extend([
         rect(MARGIN, y, WIDTH - 2 * MARGIN, 1, "grid"),
-        text(MARGIN, y + 30, "Single-file command-line compression (vs Zstandard 1.6.0 & LZ4 1.11.1)", "section"),
-        text(MARGIN, y + 50, "33 real files · 4.60 GB · Fresh process per file · RAM-backed output · Median of 3 runs per file", "sub"),
+        text(MARGIN, y + 30, "Cold single-file CLI on frozen Holdout-33 (vs Zstandard 1.6.0 & LZ4 1.11.1)", "section"),
+        text(MARGIN, y + 50, "33 unseen real files · 4.60 GB · Fresh process per file · Stream checksums on · RAM-backed · Median of 3 runs", "sub"),
     ])
     y = draw_metric_table(
         elements, y + 78,
-        cold_cli_rows(subset={"cuda-high", "cpu-high", "auto-fast", "zstd6-auto", "zstd3-auto", "lz4-1-auto"}),
+        cold_cli_rows(subset={"auto-high", "auto-balanced", "cpu-high", "zstd6-auto", "zstd3-auto", "lz4-1-auto"}),
         enc_unit="MB/s (0–1,800)", dec_unit="MB/s (0–2,400)",
         enc_max=1800.0, dec_max=2400.0, stored_digits=2, show_tags=False,
     )
@@ -248,39 +260,39 @@ def draw_overview():
     elements.append(rect(MARGIN, y, WIDTH - 2 * MARGIN, 1, "grid"))
     elements.append(text(
         MARGIN, y + 24,
-        "Higher throughput is better. Lower stored % means a smaller archive. Every measurement verifies byte-exact reconstruction.",
+        "Higher throughput is better; lower stored % is smaller. Single-process batch (15 files): Fulgur 2,517 MB/s enc / 2,005 dec / 61.7% vs Zstd 3 -T0 1,560 / 1,709 / 67.3%.",
         "foot",
     ))
     write(
         "overview", int(y + 44),
-        "Fulgur performance overview: warm GPU host compression and cold single-file CLI",
-        "Two-panel comparison. Top: warm GPU host compression on 15 files (3.54 GB) vs nvCOMP. "
-        "Bottom: cold process-per-file CLI on 33 files (4.60 GB) vs Zstandard and LZ4.",
+        "Fulgur performance overview: warm GPU host SDK and cold single-file CLI",
+        "Two-panel comparison. Top: warm GPU host SDK (encode and GPU restore) on 15 files (3.54 GB) vs nvCOMP 6.1. "
+        "Bottom: cold process-per-file CLI on 33 unseen holdout files (4.60 GB) vs Zstandard 1.6.0 and LZ4 1.11.1.",
         elements,
     )
 
 
 def draw_host():
     elements = [
-        text(MARGIN, 46, "Warm GPU compression from host memory", "title"),
-        text(MARGIN, 70, "15 real files · 3.54 GB · Reused encoders · Host–GPU transfers included · RTX 4070 Ti SUPER · nvCOMP 6.1", "sub"),
+        text(MARGIN, 46, "Warm GPU host SDK vs nvCOMP 6.1", "title"),
+        text(MARGIN, 70, "15 real files · 3.54 GB · Reused GPU encoders & decoders · Host–GPU transfers included · RTX 4070 Ti SUPER", "sub"),
     ]
     y = draw_metric_table(
         elements, 102, host_rows(),
-        enc_unit="GB/s (0–5)", dec_unit="GB/s (0–7)",
-        enc_max=5.0, dec_max=7.0, stored_digits=1, show_tags=True,
+        enc_unit="GB/s (0–7)", dec_unit="GB/s (0–10)",
+        enc_max=7.0, dec_max=10.0, dec_heading="GPU restore ↑", stored_digits=1, show_tags=False,
     )
     y += 8
     elements.append(rect(MARGIN, y, WIDTH - 2 * MARGIN, 1, "grid"))
     elements.append(text(
         MARGIN, y + 24,
-        "Higher throughput is better. Lower stored % means a smaller archive. Fulgur restored on CPU; nvCOMP restored on GPU.",
+        "Higher throughput is better; lower stored % is smaller. Fulgur High beats nvCOMP Zstd-256k by 2.54x encode, 1.63x GPU restore, and 11.3% smaller size.",
         "foot",
     ))
     write(
         "host", int(y + 44),
-        "Warm GPU compression from host memory vs nvCOMP",
-        "Fulgur High encodes faster and writes smaller archives than nvCOMP LZ4, GDeflate 1, and Zstandard across 15 files.",
+        "Warm GPU host SDK vs nvCOMP 6.1",
+        "Fulgur High and Balanced beat nvCOMP LZ4, GDeflate 1, and Zstandard on encode speed, GPU restore speed, and archive size across 15 files.",
         elements,
     )
 
@@ -299,21 +311,21 @@ def draw_device():
     elements.append(rect(MARGIN, y, WIDTH - 2 * MARGIN, 1, "grid"))
     elements.append(text(
         MARGIN, y + 24,
-        "Higher throughput is better. Lower stored % means a smaller archive. — Fulgur device restoration was not measured in this run.",
+        "Higher throughput is better; lower stored % is smaller. Fulgur High encodes 1.84x faster and 12.4% smaller than nvCOMP Zstd-256k. — Device restore not timed in this script.",
         "foot",
     ))
     write(
         "device", int(y + 44),
-        "Compression in GPU device memory vs nvCOMP",
-        "Fulgur High leads device encoding throughput and compression ratio across 7 samples against nvCOMP LZ4, GDeflate 1, and Zstandard.",
+        "Compression in GPU device memory vs nvCOMP 6.1",
+        "Fulgur High leads device compression ratio while nearly matching nvCOMP LZ4 encode speed across 7 real samples.",
         elements,
     )
 
 
 def draw_beta3():
     elements = [
-        text(MARGIN, 46, "Single-file command-line performance", "title"),
-        text(MARGIN, 70, "33 real files · 4.60 GB · Fresh process per file · RAM-backed output · Median of 3 runs · Ryzen 9 5900XT + RTX 4070 Ti SUPER", "sub"),
+        text(MARGIN, 46, "Cold single-file command-line performance (Holdout-33)", "title"),
+        text(MARGIN, 70, "33 unseen real files · 4.60 GB · Fresh process per file · Stream checksums on · Median of 3 runs · Ryzen 9 5900XT + RTX 4070 Ti SUPER", "sub"),
     ]
     y = draw_metric_table(
         elements, 102, cold_cli_rows(),
@@ -324,47 +336,50 @@ def draw_beta3():
     elements.append(rect(MARGIN, y, WIDTH - 2 * MARGIN, 1, "grid"))
     elements.append(text(
         MARGIN, y + 24,
-        "CUDA High stored 56.2 MB less than Zstandard 6 (12 of 14 categories). LZ4 and Zstandard led cold process-per-file throughput.",
+        "Default Fulgur High (auto) beats Zstandard 6 (-T0) on both speed (+25%) and size (−46.7 MB), and saves 115.8 MB (−4.1%) vs Zstandard 3 (-T0).",
         "foot",
     ))
     write(
         "beta3", int(y + 44),
-        "Single-file command-line performance across 33 real files",
-        "Eight encoders compared on 33 files (4.60 GB) with one fresh process per file. CUDA High produces the smallest total archive; LZ4 is fastest.",
+        "Cold single-file command-line performance across 33 unseen holdout files",
+        "Nine encoders compared on 33 frozen holdout files (4.60 GB) with one fresh process per file. Default Fulgur High beats Zstandard 6 on speed and size.",
         elements,
     )
 
 
 def draw_cli():
-    data = load("beta1-cli")["files"]
+    data = load("release-holdout-cli")["files"]
     raw_by_cat = {}
-    sizes = {"high": {}, "zstd3-auto": {}}
+    sizes = {"auto-high": {}, "zstd3-auto": {}}
     for row in data:
         cat = row["category"]
         if row["codec"] in sizes:
             sizes[row["codec"]][cat] = sizes[row["codec"]].get(cat, 0) + row["output"]
-            raw_by_cat[cat] = raw_by_cat.get(cat, 0) + row["input"] // 1
+            raw_by_cat[cat] = raw_by_cat.get(cat, 0) + row["input"]
 
-    # Deduplicate raw_by_cat (counted once per codec above -> divide by 2)
     raw_by_cat = {cat: total // 2 for cat, total in raw_by_cat.items()}
 
     rows = []
-    for cat, fg_out in sizes["high"].items():
+    total_fg = total_zs = 0
+    for cat, fg_out in sizes["auto-high"].items():
         zs_out = sizes["zstd3-auto"][cat]
+        total_fg += fg_out
+        total_zs += zs_out
         raw = raw_by_cat[cat]
         diff = 100.0 * (fg_out / zs_out - 1.0)
-        rows.append((diff, LABELS[cat], 100.0 * fg_out / raw, 100.0 * zs_out / raw))
+        rows.append((diff, LABELS.get(cat, cat), 100.0 * fg_out / raw, 100.0 * zs_out / raw))
     rows.sort(key=lambda item: item[0])
+    overall_diff = 100.0 * (1.0 - total_fg / total_zs)
 
     x_name = MARGIN + 10
     x_fg = 310
     x_zs = 410
-    x_axis = 775  # 0% line
-    scale = 14.0  # px per 1% (handles -21% to +10%)
+    x_axis = 740  # 0% line
+    scale = 14.0  # px per 1% (handles -16% to +16%)
 
     elements = [
-        text(MARGIN, 46, "Archive size by file type", "title"),
-        text(MARGIN, 70, "Fulgur High vs Zstandard 3 (-T0) · 15 development files · 3.54 GB · Negative means smaller Fulgur archive", "sub"),
+        text(MARGIN, 46, "Archive size by file type (Holdout-33)", "title"),
+        text(MARGIN, 70, "Fulgur High (default auto) vs Zstandard 3 (-T0) · 33 unseen files · 4.60 GB · Negative means smaller Fulgur archive", "sub"),
         text(x_name, 108, "File type", "head"),
         text(x_fg, 108, "Fulgur", "head", "end"),
         text(x_zs, 108, "Zstd 3", "head", "end"),
@@ -392,7 +407,7 @@ def draw_cli():
         elements.append(text(x_zs, cy, f"{zs_pct:.1f}%", "val", "end"))
 
         if abs(diff) >= 0.05:
-            bw = abs(diff) * scale
+            bw = min(abs(diff) * scale, 240.0)
             bx = x_axis - bw if diff < 0 else x_axis
             cls = "win" if diff < 0 else "loss"
             elements.append(rect(bx, y + 9, bw, 12, cls, 3))
@@ -405,13 +420,13 @@ def draw_cli():
     elements.append(rect(MARGIN, foot_y, WIDTH - 2 * MARGIN, 1, "grid"))
     elements.append(text(
         MARGIN, foot_y + 24,
-        "Stored columns show % of uncompressed input. Difference = (Fulgur bytes / Zstandard bytes − 1) × 100. Overall Fulgur High saved 3.8%.",
+        f"Stored columns show % of uncompressed input. Difference = (Fulgur / Zstandard − 1) × 100. Overall Fulgur saved {overall_diff:.1f}% (115.8 MB).",
         "foot",
     ))
     write(
         "cli", int(foot_y + 44),
-        "Archive size by file type: Fulgur High vs Zstandard 3",
-        "Diverging bar chart of 15 development file categories comparing Fulgur High against Zstandard 3.",
+        "Archive size by file type: Fulgur High vs Zstandard 3 on Holdout-33",
+        "Diverging bar chart of 14 unseen holdout file categories comparing default Fulgur High against Zstandard 3.",
         elements,
     )
 

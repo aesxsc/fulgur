@@ -52,3 +52,31 @@ def test_numpy():
     assert dst.tobytes() == src.tobytes()
     with pytest.raises((ValueError, BufferError)):
         fg.compress(src.T, backend="cpu")
+
+
+@pytest.mark.parametrize("checked", [False, True])
+def test_batch(checked):
+    raw = [b"", bytearray(b"sample"), memoryview(b"abc" * 10000)] * 9
+    assert fg.compress_batch([]) == fg.decompress_batch([]) == []
+    frames = fg.compress_batch(iter(raw), backend="cpu", checked=checked)
+    assert all(fg.inspect(frame).checked == checked for frame in frames)
+    assert fg.decompress_batch(frames, max_output_size=30000) == raw
+    with pytest.raises(fg.FulgurError) as err:
+        fg.decompress_batch(frames, max_output_size=29999)
+    assert err.value.status == fg.FG_NO_SPACE
+    with fg.Encoder("fast", backend="cpu") as enc:
+        with pytest.raises(TypeError):
+            enc.compress_batch([b"first", None])
+        packed = enc.compress_batch(raw, checked=checked)
+        assert all(fg.inspect(frame).checked == checked for frame in packed)
+        assert fg.decompress_batch(packed) == raw
+        assert fg.decompress_batch(enc.compress_batch([b"x"] * 257)) == [b"x"] * 257
+    with pytest.raises(RuntimeError):
+        enc.compress_batch([])
+    frames[1] = fg.compress(raw[1], level="max-ratio", backend="cpu", checked=checked)
+    assert fg.decompress_batch(frames) == raw
+    with pytest.raises(fg.FulgurError) as err:
+        fg.decompress_batch(frames[:2], max_output_size=5)
+    assert err.value.status == fg.FG_NO_SPACE
+    with pytest.raises(fg.FulgurError):
+        fg.decompress_batch([frames[0], b"BAD!"])

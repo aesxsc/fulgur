@@ -18,7 +18,7 @@ typedef struct {
     fg_encoder *host;
     fg_preset level;
     fg_backend backend;
-    int device, queues, busy, closed;
+    int device, queues, busy, closed, poisoned;
 #ifdef FG_PY_CUDA_DEVICE_API
     fg_cuda_encoder *enc;
     fg_cuda_decoder *dec;
@@ -41,7 +41,7 @@ static PyObject *invalid(const char *msg) {
     PyErr_SetString(PyExc_ValueError, msg);
     return NULL;
 }
-static int begin(Context *c) {
+static int acquire_context(Context *c, int closing) {
     if (!c)
         return 1;
     if (c->closed || c->busy) {
@@ -49,9 +49,20 @@ static int begin(Context *c) {
                         c->closed ? "context is closed" : "context is already in use");
         return 0;
     }
+    if (c->poisoned && !closing) {
+        PyErr_SetString(PyExc_RuntimeError, "CUDA context failed; close it and create a new one");
+        return 0;
+    }
     c->busy = 1;
     return 1;
 }
+static int begin(Context *c) { return acquire_context(c, 0); }
+
+static void check_context(Context *c, fg_status s) {
+    if (c && (s == FG_GPU_ERROR || s == FG_NO_MEMORY))
+        c->poisoned = 1;
+}
+
 static int options(Context *c, const char *level, const char *backend, int device, int queues) {
     for (int i = 1; i <= 4; i++)
         if (!strcmp(level, levels[i]))
@@ -197,13 +208,15 @@ static void destroy(Context *c) {
 static PyObject *close_context(Context *c, PyObject *ignored) {
     if (c->closed)
         Py_RETURN_NONE;
-    if (!begin(c))
+    if (!acquire_context(c, 1))
         return NULL;
     fg_status s;
     Py_BEGIN_ALLOW_THREADS
     s = release(c);
     Py_END_ALLOW_THREADS
-    c->closed = 1;
+    c->closed = s == FG_OK;
+    if (!c->closed)
+        c->poisoned = 1;
     c->busy = 0;
     if (s != FG_OK)
         return fail(s, NULL);
@@ -323,6 +336,7 @@ static PyObject *stream_decode(Context *c, Py_buffer *src, size_t limit) {
 #endif
         s = fg_decompress_stream(read_span, write_span, &b);
     Py_END_ALLOW_THREADS
+    check_context(c, s);
     if (c && s == FG_OK)
         c->backend = backend;
     PyObject *out = s == FG_OK ? PyBytes_FromStringAndSize((char *)b.out, b.used) : fail(s, NULL);
@@ -388,8 +402,10 @@ static PyObject *host_operation(Context *c, int encode, PyObject *data, PyObject
     }
     Py_BEGIN_ALLOW_THREADS
     if (encode) {
-        s = (checked ? fg_compress_checked : fg_compress)(c->host, src.buf, src.len, target.buf,
-                                                          cap, &written);
+        s = c->host ? FG_OK : open_host(c);
+        if (s == FG_OK)
+            s = (checked ? fg_compress_checked : fg_compress)(
+                c->host, src.buf, src.len, target.buf, cap, &written);
     }
 #ifdef FG_PY_CUDA_DEVICE_API
     else if (c) {
@@ -405,6 +421,7 @@ static PyObject *host_operation(Context *c, int encode, PyObject *data, PyObject
     else
         s = fg_decompress(src.buf, src.len, target.buf, cap, &written);
     Py_END_ALLOW_THREADS
+    if (!encode) check_context(c, s);
     if (s != FG_OK) {
         fail(s, NULL);
         goto done;
@@ -455,12 +472,6 @@ static PyObject *compress_args(Context *c, PyObject *args, PyObject *kw, int int
     Context temp = {0};
     if (!options(&temp, level, backend, device, 1))
         return NULL;
-    fg_status s;
-    Py_BEGIN_ALLOW_THREADS
-    s = open_host(&temp);
-    Py_END_ALLOW_THREADS
-    if (s != FG_OK)
-        return fail(s, NULL);
     PyObject *result = host_operation(&temp, 1, src, dst, checked, NULL);
     Py_BEGIN_ALLOW_THREADS
     release(&temp);
@@ -653,6 +664,7 @@ static PyObject *device_buffers(Context *c, PyObject *src, PyObject *dst, PyObje
     Py_BEGIN_ALLOW_THREADS
     s = device_call(c, a, b, (cudaStream_t)handle, &written, &bad);
     Py_END_ALLOW_THREADS
+    check_context(c, s);
     if (bad)
         return invalid("expected device or managed memory accessible on this CUDA device");
     return s == FG_OK ? PyLong_FromSize_t(written) : fail(s, NULL);
@@ -673,6 +685,188 @@ static PyObject *device_into(Context *c, PyObject *args, PyObject *kw) {
 }
 static PyObject *build_features(PyObject *m, PyObject *ignored) {
     return PyLong_FromUnsignedLong(fg_build_features());
+}
+
+// Keep each exporter alive through the GIL-free call. Unknown-size frames
+// bypass the native arrays but retain their place in the result.
+enum { batch_size = 256 };
+typedef struct {
+    Py_buffer views[batch_size];
+    PyObject *outputs[batch_size];
+    const void *srcs[batch_size];
+    void *dsts[batch_size];
+    size_t sizes[batch_size], capacities[batch_size], written[batch_size], indices[batch_size];
+} HostBatch;
+
+static PyObject *host_batch(Context *c, PyObject *items, int checked, size_t limit) {
+    PyObject *it = PyObject_GetIter(items);
+    if (!it)
+        return NULL;
+    PyObject *result = PyList_New(0);
+    HostBatch *b = PyMem_Calloc(1, sizeof(*b));
+    if (!b)
+        PyErr_NoMemory();
+    if (!b || !result)
+        goto error;
+    for (;;) {
+        size_t n = 0, count = 0;
+        fg_status s = FG_OK;
+        for (; n < batch_size; ++n) {
+            PyObject *item = PyIter_Next(it);
+            if (!item) {
+                if (PyErr_Occurred())
+                    goto error;
+                break;
+            }
+            Py_buffer *view = &b->views[n];
+            int rc = PyObject_GetBuffer(item, view, PyBUF_C_CONTIGUOUS);
+            Py_DECREF(item);
+            if (rc < 0)
+                goto error;
+            size_t cap;
+            if (c) {
+                cap = bound(view->len, checked);
+                if (!cap || cap > PY_SSIZE_T_MAX) {
+                    PyErr_SetString(PyExc_OverflowError, "compression bound exceeds Python bytes limit");
+                    goto error;
+                }
+            } else {
+                fg_frame_info info;
+                s = inspect_buffer(view, &info);
+                if (s != FG_OK) {
+                    fail(s, NULL);
+                    goto error;
+                }
+                if (!(info.flags & FG_FRAME_SIZE_KNOWN)) {
+                    b->outputs[n] = stream_decode(NULL, view, limit);
+                    if (!b->outputs[n])
+                        goto error;
+                    continue;
+                }
+                if (info.decoded_size > limit) {
+                    fail(FG_NO_SPACE, "decoded size exceeds output limit");
+                    goto error;
+                }
+                cap = (size_t)info.decoded_size;
+            }
+            b->outputs[n] = PyBytes_FromStringAndSize(NULL, cap);
+            if (!b->outputs[n])
+                goto error;
+            b->indices[count] = n;
+            b->srcs[count] = view->buf;
+            b->sizes[count] = view->len;
+            b->dsts[count] = PyBytes_AS_STRING(b->outputs[n]);
+            b->capacities[count++] = cap;
+        }
+        if (count) {
+            Py_BEGIN_ALLOW_THREADS
+            if (c && !c->host)
+                s = open_host(c);
+            if (s == FG_OK)
+                s = c ? fg_compress_batch(c->host, b->srcs, b->sizes, b->dsts, b->capacities,
+                                          b->written, NULL, count, checked)
+                      : fg_decompress_batch(b->srcs, b->sizes, b->dsts, b->capacities,
+                                            b->written, NULL, count);
+            Py_END_ALLOW_THREADS
+            if (s != FG_OK) {
+                fail(s, NULL);
+                goto error;
+            }
+        }
+        for (size_t i = 0; i < count; ++i) {
+            size_t len = b->written[i];
+            if (len > b->capacities[i] || (!c && len != b->capacities[i])) {
+                fail(FG_BAD_DATA, "inconsistent output length");
+                goto error;
+            }
+            if (len != b->capacities[i] && _PyBytes_Resize(&b->outputs[b->indices[i]], len) < 0)
+                goto error;
+        }
+        for (size_t i = 0; i < n; ++i) {
+            PyBuffer_Release(&b->views[i]);
+            if (PyList_Append(result, b->outputs[i]) < 0)
+                goto error;
+            Py_CLEAR(b->outputs[i]);
+        }
+        if (n < batch_size)
+            break;
+    }
+    Py_DECREF(it);
+    PyMem_Free(b);
+    return result;
+error:
+    if (b) {
+        for (size_t i = 0; i < batch_size; ++i) {
+            if (b->views[i].obj)
+                PyBuffer_Release(&b->views[i]);
+            Py_XDECREF(b->outputs[i]);
+        }
+        PyMem_Free(b);
+    }
+    Py_XDECREF(result);
+    Py_DECREF(it);
+    return NULL;
+}
+
+static PyObject *compress_batch(PyObject *m, PyObject *args, PyObject *kw) {
+    static char *names[] = {"items", "level", "backend", "device", "checked", NULL};
+    PyObject *items;
+    const char *level = "high", *backend = "auto";
+    int device = -1, checked = 0;
+    Context temp = {0};
+    if (!PyArg_ParseTupleAndKeywords(args, kw, "O|$ssip:compress_batch", names, &items, &level,
+                                     &backend, &device, &checked) ||
+        !options(&temp, level, backend, device, 1))
+        return NULL;
+    PyObject *result = host_batch(&temp, items, checked, 0);
+    Py_BEGIN_ALLOW_THREADS
+    release(&temp);
+    Py_END_ALLOW_THREADS
+    return result;
+}
+
+static PyObject *reuse_batch(Context *c, PyObject *args, PyObject *kw) {
+    static char *names[] = {"items", "checked", NULL};
+    PyObject *items;
+    int checked = 0;
+    if (!PyArg_ParseTupleAndKeywords(args, kw, "O|$p:compress_batch", names, &items, &checked) ||
+        !begin(c))
+        return NULL;
+    PyObject *result = host_batch(c, items, checked, 0);
+    c->busy = 0;
+    return result;
+}
+
+static PyObject *decompress_batch(PyObject *m, PyObject *args, PyObject *kw) {
+    static char *names[] = {"items", "max_output_size", NULL};
+    PyObject *items, *maximum = Py_None;
+    if (!PyArg_ParseTupleAndKeywords(args, kw, "O|$O:decompress_batch", names, &items, &maximum))
+        return NULL;
+    size_t limit = maximum == Py_None ? PY_SSIZE_T_MAX : PyLong_AsSize_t(maximum);
+    if (PyErr_Occurred())
+        return NULL;
+    return host_batch(NULL, items, 0, limit > PY_SSIZE_T_MAX ? PY_SSIZE_T_MAX : limit);
+}
+
+static PyObject *trim(Context *c, PyObject *ignored) {
+    if (!begin(c))
+        return NULL;
+    fg_status s = FG_UNSUPPORTED;
+#ifdef FG_PY_CUDA_DEVICE_API
+    Py_BEGIN_ALLOW_THREADS
+    int old;
+    s = select_device(c, &old);
+    if (s == FG_OK) {
+        s = c->enc ? fg_cuda_encoder_trim(c->enc) : fg_cuda_decoder_trim(c->dec);
+        s = restore(c, old, s);
+    }
+    Py_END_ALLOW_THREADS
+#endif
+    check_context(c, s);
+    c->busy = 0;
+    if (s != FG_OK)
+        return fail(s, NULL);
+    Py_RETURN_NONE;
 }
 
 #define WRAPPER(name, fn, ctx, into)                                                               \
@@ -698,14 +892,18 @@ static PyMethodDef functions[] = {{"build_features", build_features, METH_NOARGS
                                   METHOD("inspect", inspect_frame),
                                   METHOD("compress_bound", compress_bound),
                                   METHOD("compress", compress),
+                                  METHOD("compress_batch", compress_batch),
                                   METHOD("compress_into", compress_into),
                                   METHOD("decompress", decompress),
+                                  METHOD("decompress_batch", decompress_batch),
                                   METHOD("decompress_into", decompress_into),
                                   {NULL}};
 static PyMethodDef encoder_methods[] = {
-    COMMON, METHOD("compress", reuse), METHOD("compress_into", reuse_into), {NULL}};
-static PyMethodDef cuda_encoder_methods[] = {COMMON, METHOD("compress_into", device_into), {NULL}};
-static PyMethodDef cuda_decoder_methods[] = {COMMON,
+    COMMON, METHOD("compress", reuse), METHOD("compress_batch", reuse_batch),
+    METHOD("compress_into", reuse_into), {NULL}};
+#define CUDA_COMMON COMMON, {"trim", (PyCFunction)trim, METH_NOARGS, NULL}
+static PyMethodDef cuda_encoder_methods[] = {CUDA_COMMON, METHOD("compress_into", device_into), {NULL}};
+static PyMethodDef cuda_decoder_methods[] = {CUDA_COMMON,
                                              METHOD("decompress_into", device_into),
                                              METHOD("decompress_host", host_decode),
                                              METHOD("decompress_host_into", host_into),

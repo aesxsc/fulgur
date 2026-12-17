@@ -106,10 +106,19 @@ def test_roundtrip(runtime, alloc, mode):
         frame = packed.view(shape=(n,))
         assert dec.decompress_into(frame, dst, stream) == len(data)
         assert dst.get(len(data)) == data
+        assert enc.trim() is None
+        assert dec.trim() is None
+        n = enc.compress_into(src, packed, stream)
+        frame = packed.view(shape=(n,))
+        assert dec.decompress_into(frame, dst, stream) == len(data)
+        assert dst.get(len(data)) == data
         packed.put(b"BAD!")
         with pytest.raises(fg.FulgurError):
             dec.decompress_into(frame, dst, stream)
     assert enc.closed and dec.closed
+    for ctx in (enc, dec):
+        with pytest.raises(RuntimeError):
+            ctx.trim()
 
 
 def test_cpu_frame(alloc):

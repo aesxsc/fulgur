@@ -129,6 +129,10 @@ struct recent_distances {
 
 #ifdef FG_CUDA
 fg_status gpu_create(GpuEncoder **encoder, fg_preset preset, int device);
+struct FastBatchTile { uint32_t src_off, raw_len, dst_off; };
+fg_status gpu_fast_batch(GpuEncoder &enc, const FastBatchTile *tiles, unsigned count,
+                         const void *const *sources, const byte *&result);
+fg_status gpu_create_lazy_peer(GpuEncoder **peer, const GpuEncoder &encoder);
 fg_status gpu_create_peer(GpuEncoder **peer, const GpuEncoder &encoder, bool shared_staging = false);
 #ifdef FG_RESIDENT_SHARED_RANS
 GpuEncoder *gpu_create_buffer_peer(GpuEncoder &encoder);

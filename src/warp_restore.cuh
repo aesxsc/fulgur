@@ -194,6 +194,11 @@ class Decoder : public StreamAccelerator {
 
         ~Slot() {
             if (stream) cudaStreamSynchronize(stream);
+            trim();
+            if (stream) cudaStreamDestroy(stream);
+        }
+
+        void trim() {
             if (input) cudaFree(input);
             if (output) cudaFree(output);
             if (scratch) cudaFree(scratch);
@@ -203,12 +208,16 @@ class Decoder : public StreamAccelerator {
             if (restored) cudaFreeHost(restored);
             if (rows) cudaFreeHost(rows);
             if (status) cudaFreeHost(status);
-            if (stream) cudaStreamDestroy(stream);
+            input = output = scratch = host = restored = nullptr;
+            meta = rows = nullptr;
+            error = status = nullptr;
+            pending = false;
+            count = 0;
         }
 
         cudaError_t init() {
             cudaError_t e;
-            if ((e = cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking)) != cudaSuccess ||
+            if ((!stream && (e = cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking)) != cudaSuccess) ||
                 (e = cudaMalloc(&input, batch)) != cudaSuccess ||
                 (e = cudaMalloc(&output, batch)) != cudaSuccess ||
                 (e = cudaMalloc(&scratch, batch)) != cudaSuccess ||
@@ -265,7 +274,7 @@ class Decoder : public StreamAccelerator {
     fg_status ensure_slots() {
         int current;
         if (!ready || cudaGetDevice(&current) != cudaSuccess || current != device) return FG_GPU_ERROR;
-        if (slots[0].stream) return FG_OK;
+        if (slots[0].input) return FG_OK;
         for (auto &slot : slots) {
             const auto e = slot.init();
             if (e != cudaSuccess) {
@@ -355,6 +364,14 @@ public:
         auto status = slots[index].finish(dst);
         if (status == FG_GPU_ERROR || status == FG_NO_MEMORY) ready = false;
         return status;
+    }
+
+    fg_status trim() {
+        for (auto &slot : slots) {
+            if (slot.stream && cudaStreamSynchronize(slot.stream) != cudaSuccess) return FG_GPU_ERROR;
+            slot.trim();
+        }
+        return FG_OK;
     }
 
     Decoder() = default;

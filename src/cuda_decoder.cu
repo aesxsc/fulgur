@@ -56,10 +56,17 @@ fg_status fg_cuda_decoder_create(fg_cuda_decoder **decoder) {
     *decoder = nullptr;
     auto *ctx = new (std::nothrow) fg_cuda_decoder;
     if (!ctx) return FG_NO_MEMORY;
-    const auto status = ctx->impl.init();
+    const auto status = ctx->high.on_device() ? ctx->impl.init() : FG_GPU_ERROR;
     if (status != FG_OK) delete ctx;
     else *decoder = ctx;
     return status;
+}
+
+fg_status fg_cuda_decoder_trim(fg_cuda_decoder *decoder) {
+    if (!decoder) return FG_INVALID_ARGUMENT;
+    if (!decoder->high.on_device()) return FG_GPU_ERROR;
+    const auto status = decoder->high.trim();
+    return status == FG_OK ? decoder->impl.trim() : status;
 }
 
 void fg_cuda_decoder_destroy(fg_cuda_decoder *decoder) {
@@ -72,6 +79,7 @@ fg_status fg_cuda_decompress_host(fg_cuda_decoder *decoder, const void *src, siz
     if (!written) return FG_INVALID_ARGUMENT;
     *written = 0;
     if (!decoder) return FG_INVALID_ARGUMENT;
+    if (!decoder->high.on_device()) return FG_GPU_ERROR;
     const auto *in = static_cast<const fg::byte *>(src);
     auto *out = static_cast<fg::byte *>(dst);
     if ((!in && size) || (!out && capacity)) return FG_INVALID_ARGUMENT;
@@ -105,6 +113,7 @@ fg_status fg_cuda_decompress_stream(fg_cuda_decoder *decoder, fg_read_fn reader,
                                     fg_write_fn writer, void *user, fg_backend *backend) {
     if (backend) *backend = FG_BACKEND_NONE;
     if (!decoder) return FG_INVALID_ARGUMENT;
+    if (!decoder->high.on_device()) return FG_GPU_ERROR;
     decoder->impl.used = false;
     UnifiedStreamAccel accel(*decoder);
     auto result = fg::accelerated_stream(reader, writer, user, accel);
@@ -120,6 +129,7 @@ fg_status fg_cuda_decompress(fg_cuda_decoder *decoder, const void *src, size_t s
     if ((reinterpret_cast<uintptr_t>(dst) & 3u) != 0u ||
         (reinterpret_cast<uintptr_t>(result) & (alignof(fg_cuda_decode_result) - 1u)) != 0u)
         return FG_INVALID_ARGUMENT;
+    if (!decoder->high.on_device()) return FG_GPU_ERROR;
     return decoder->high.decode_device(
         static_cast<const fg::byte *>(src), size,
         static_cast<fg::byte *>(dst), capacity, result,
