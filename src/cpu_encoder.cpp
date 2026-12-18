@@ -532,7 +532,8 @@ fg_status cpu_compress(CpuEncoder *encoder, const byte *src, unsigned size, byte
         chunk.start = i * block;
         chunk.raw = std::min(block, size - chunk.start);
         constexpr unsigned tile = max_tile;
-        chunk.room = chunk.raw + (preset == FG_EXTREME ? extreme::overhead : preset == FG_MAX_RATIO ? 12 : record * (1 + (chunk.raw - 1) / tile));
+        chunk.room = chunk.raw + (preset == FG_EXTREME ? extreme::overhead :
+                                  preset == FG_MAX_RATIO ? 12 : record * (1 + (chunk.raw - 1) / tile));
         chunk.offset = needed;
         needed += chunk.room;
     }

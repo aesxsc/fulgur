@@ -3,6 +3,7 @@
 #include "bwt_inverse.h"
 #include "internal.h"
 #include "extreme.h"
+#include "parallelism.h"
 
 #include <algorithm>
 #include <array>
@@ -53,9 +54,11 @@ unsigned member_stride(unsigned raw) {
     return stride;
 }
 
-fg_status nested_fulgur(const byte *src, unsigned packed, byte *dst, unsigned raw) {
+fg_status nested_fulgur(const byte *src, unsigned packed, byte *dst, unsigned raw, unsigned version) {
     // FBW members nest only the ordinary FULG format, never another FBW frame.
     if (packed < 4 || std::memcmp(src, magic, 4) != 0) return FG_BAD_DATA;
+    if (version == 54 && (packed < 8 || (src[4] != 7 && src[4] != 49) ||
+                          src[5] || src[6] || src[7])) return FG_BAD_DATA;
     size_t written = 0;
     const auto status = fg_decompress(src, packed, dst, raw, &written);
     if (status == FG_NO_SPACE) return FG_BAD_DATA;
@@ -94,7 +97,7 @@ fg_status decode_record(const byte *&input, const byte *end, unsigned raw, unsig
         if (packed == period) {
             std::memcpy(output, input, period);
         } else {
-            const auto status = nested_fulgur(input, packed, output, period);
+            const auto status = nested_fulgur(input, packed, output, period, version);
             if (status != FG_OK) return status;
         }
         for (unsigned at = period; at < raw;) {
@@ -111,7 +114,7 @@ fg_status decode_record(const byte *&input, const byte *end, unsigned raw, unsig
         if (!read_word(input, end, packed) || !packed ||
             size_t(packed) > fg_compress_bound(raw) || packed > size_t(end - input))
             return FG_BAD_DATA;
-        const auto status = nested_fulgur(input, packed, output, raw);
+        const auto status = nested_fulgur(input, packed, output, raw, version);
         if (status != FG_OK) return status;
         input += packed;
         return FG_OK;
@@ -140,7 +143,8 @@ fg_status decode_record(const byte *&input, const byte *end, unsigned raw, unsig
     work.transformed.resize(raw);
     // A software member can have four independent entropy tiles in 1 MiB.
     // Keep the previous per-MiB schedule for cheap stored tiles.
-    const unsigned workers = std::max(coded, 1 + (raw - 1) / (1u << 20));
+    unsigned workers = std::max(coded, 1 + (raw - 1) / (1u << 20));
+    if (version == 54) workers = std::min(workers, available_threads());
     const bool decoded = bwt::parallel_ranges(tiles, serial ? 1 : workers,
         [&](unsigned first, unsigned last) {
             for (unsigned tile = first; tile < last; ++tile) {

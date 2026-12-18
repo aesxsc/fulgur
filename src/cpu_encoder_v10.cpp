@@ -197,16 +197,29 @@ unsigned verified_period(const byte *input, unsigned size) {
     return 0;
 }
 
-constexpr unsigned column_period = 4;
 constexpr unsigned column_streams = 4;
+constexpr unsigned max_column_period = 8;
 using ByteHistogram = std::array<unsigned, 256>;
-using ColumnHistograms = std::array<ByteHistogram, column_period>;
+
+struct ColumnConfig {
+    unsigned period = 0;
+    unsigned transform = 0;
+    explicit operator bool() const { return period != 0u; }
+};
 
 double entropy_bits(const ByteHistogram &histogram, unsigned total) {
+    if (!total) return 0.0;
     double bits = total * std::log2(double(total));
     for (unsigned count : histogram)
         if (count) bits -= count * std::log2(double(count));
     return bits;
+}
+
+inline byte transform_byte(const byte *input, unsigned pos, unsigned P, unsigned tr) {
+    const byte v = input[pos];
+    if (tr == 0u) return v;
+    if (tr == 1u) return byte(v - input[pos - P]);
+    return byte(v ^ input[pos - P]);
 }
 
 struct ColumnBook {
@@ -286,38 +299,91 @@ struct ColumnBook {
     }
 };
 
-unsigned encode_column_record(const byte *input, unsigned size, byte *output, unsigned limit) {
-    const unsigned rows = size / column_period;
-    const unsigned tail = size % column_period;
-    if (rows < column_streams) return size;
-    std::array<ColumnHistograms, column_streams> samples{};
-    ColumnHistograms columns{};
-    for (unsigned stream = 0; stream < column_streams; ++stream) {
-        const unsigned first = rows * stream / column_streams;
-        const unsigned last = rows * (stream + 1u) / column_streams;
-        for (unsigned row = first; row < last; ++row)
-            for (unsigned c = 0; c < column_period; ++c)
-                ++samples[stream][c][input[row * column_period + c]];
-        for (unsigned c = 0; c < column_period; ++c)
-            for (unsigned s = 0; s < columns[c].size(); ++s)
-                columns[c][s] += samples[stream][c][s];
+unsigned encode_column_record(const byte *input, unsigned size, byte *output, unsigned limit,
+                              ColumnConfig cfg) {
+    const unsigned P = cfg.period;
+    const unsigned tr = cfg.transform;
+    const unsigned prefix = tr ? P : 0u;
+    if (P < 2u || P > max_column_period || size < prefix + P * column_streams) return size;
+    const unsigned rows = (size - prefix) / P;
+    const unsigned tail = (size - prefix) - rows * P;
+
+    // Collect per-stream, per-column histograms of the transformed bytes.
+    std::array<std::array<ByteHistogram, max_column_period>, column_streams> col_samples{};
+    std::array<ByteHistogram, max_column_period> col_hist{};
+    const auto accum_hist = [&](auto get_byte) {
+        for (unsigned stream = 0; stream < column_streams; ++stream) {
+            const unsigned first = rows * stream / column_streams;
+            const unsigned last = rows * (stream + 1u) / column_streams;
+            for (unsigned row = first; row < last; ++row) {
+                const unsigned base = prefix + row * P;
+                for (unsigned c = 0; c < P; ++c)
+                    ++col_samples[stream][c][get_byte(base + c)];
+            }
+            for (unsigned c = 0; c < P; ++c)
+                for (unsigned s = 0; s < 256u; ++s)
+                    col_hist[c][s] += col_samples[stream][c][s];
+        }
+    };
+    if (tr == 0u) accum_hist([&](unsigned pos) { return input[pos]; });
+    else if (tr == 1u) accum_hist([&](unsigned pos) { return byte(input[pos] - input[pos - P]); });
+    else accum_hist([&](unsigned pos) { return byte(input[pos] ^ input[pos - P]); });
+
+    // Mark nearly uniform noisy columns as verbatim bypass (model 0).
+    byte pos_map[max_column_period]{};
+    unsigned kept_cols[max_column_period]{};
+    unsigned kept = 0u, bypass_cols = 0u;
+    for (unsigned c = 0; c < P; ++c) {
+        const double h = entropy_bits(col_hist[c], rows);
+        if (h > 7.80 * rows) {
+            pos_map[c] = 0u;
+            ++bypass_cols;
+        } else {
+            kept_cols[kept++] = c;
+        }
     }
-    const ColumnBook books[] = {ColumnBook(columns[0]), ColumnBook(columns[1]),
-                                ColumnBook(columns[2]), ColumnBook(columns[3])};
-    unsigned packed = 4u + tail;
+    if (kept == 0u) return size;
+
+    const unsigned num_models = kept;
+    std::array<ByteHistogram, sppe_max_models> model_hist{};
+    std::array<std::array<ByteHistogram, sppe_max_models>, column_streams> model_samples{};
+    for (unsigned ki = 0; ki < kept; ++ki) {
+        const unsigned c = kept_cols[ki];
+        pos_map[c] = byte(ki + 1u);
+        model_hist[ki] = col_hist[c];
+        for (unsigned stream = 0; stream < column_streams; ++stream)
+            model_samples[stream][ki] = col_samples[stream][c];
+    }
+
+    std::vector<ColumnBook> books;
+    books.reserve(num_models);
     bool coded = false;
-    for (const auto &book : books) {
-        packed += book.table_bytes();
-        coded |= book.symbols > 1u;
+    unsigned table_total = 0u;
+    for (unsigned m = 0; m < num_models; ++m) {
+        books.emplace_back(model_hist[m]);
+        table_total += books.back().table_bytes();
+        coded |= books.back().symbols > 1u;
     }
+
+    const bool has_bypass = bypass_cols > 0u;
+    unsigned map_bytes = 0u;
+    if (num_models == 1u && !has_bypass) map_bytes = 0u;
+    else if (num_models == 1u) map_bytes = (P + 7u) >> 3u;
+    else if (num_models <= 3u) map_bytes = (P + 3u) >> 2u;
+    else map_bytes = (P + 1u) >> 1u;
+
+    const unsigned body_raw_bytes = rows * bypass_cols;
+    unsigned packed = 2u + map_bytes + table_total + prefix + body_raw_bytes + tail;
     unsigned stream_bytes[column_streams]{};
     if (coded) {
         packed += 4u * column_streams;
         for (unsigned stream = 0; stream < column_streams; ++stream) {
-            unsigned bits = 0;
-            for (unsigned c = 0; c < column_period; ++c)
-                for (unsigned s = 0; s < columns[c].size(); ++s)
-                    bits += samples[stream][c][s] * books[c].lengths[s];
+            unsigned bits = 0u;
+            for (unsigned m = 0; m < num_models; ++m) {
+                if (books[m].symbols <= 1u) continue;
+                for (unsigned s = 0; s < 256u; ++s)
+                    bits += model_samples[stream][m][s] * books[m].lengths[s];
+            }
             stream_bytes[stream] = (bits + 7u) / 8u;
             packed += stream_bytes[stream];
         }
@@ -325,10 +391,23 @@ unsigned encode_column_record(const byte *input, unsigned size, byte *output, un
     if (packed >= size || packed > limit) return size;
 
     byte *out = output;
-    *out++ = byte(((column_period - 1u) << 2u) | (coded ? 2u << 5u : 0u));
-    *out++ = column_period - 1u;
-    *out++ = 0x21;
-    *out++ = 0x43;
+    *out++ = byte(tr | ((num_models - 1u) << 2u) | (coded ? (2u << 5u) : 0u) |
+                  (has_bypass ? 0x80u : 0u));
+    *out++ = byte(P - 1u);
+    if (map_bytes) {
+        std::memset(out, 0, map_bytes);
+        if (num_models == 1u) {
+            for (unsigned j = 0; j < P; ++j)
+                out[j >> 3u] |= byte((pos_map[j] & 1u) << (j & 7u));
+        } else if (num_models <= 3u) {
+            for (unsigned j = 0; j < P; ++j)
+                out[j >> 2u] |= byte((pos_map[j] & 3u) << ((j & 3u) * 2u));
+        } else {
+            for (unsigned j = 0; j < P; ++j)
+                out[j >> 1u] |= byte((pos_map[j] & 15u) << ((j & 1u) * 4u));
+        }
+        out += map_bytes;
+    }
     for (const auto &book : books) out = book.write(out);
     if (coded) {
         for (unsigned bytes : stream_bytes) {
@@ -336,48 +415,66 @@ unsigned encode_column_record(const byte *input, unsigned size, byte *output, un
             out += 4u;
         }
     }
-    std::memcpy(out, input + rows * column_period, tail);
-    out += tail;
+    if (prefix) {
+        std::memcpy(out, input, prefix);
+        out += prefix;
+    }
+    if (has_bypass) {
+        for (unsigned row = 0; row < rows; ++row) {
+            const unsigned base = prefix + row * P;
+            for (unsigned c = 0; c < P; ++c)
+                if (pos_map[c] == 0u) *out++ = transform_byte(input, base + c, P, tr);
+        }
+    }
+    if (tail) {
+        std::memcpy(out, input + prefix + rows * P, tail);
+        out += tail;
+    }
     if (!coded) return packed;
 
-    for (unsigned stream = 0; stream < column_streams; ++stream) {
-        const unsigned first = rows * stream / column_streams;
-        const unsigned last = rows * (stream + 1u) / column_streams;
-        uint64_t accumulator = 0;
-        unsigned pending = 0;
-        for (unsigned row = first; row < last; ++row) {
-            for (unsigned c = 0; c < column_period; ++c) {
-                const unsigned value = input[row * column_period + c];
-                accumulator |= uint64_t(books[c].codes[value]) << pending;
-                pending += books[c].lengths[value];
+    const auto emit_streams = [&](auto get_byte) {
+        for (unsigned stream = 0; stream < column_streams; ++stream) {
+            const unsigned first = rows * stream / column_streams;
+            const unsigned last = rows * (stream + 1u) / column_streams;
+            uint64_t accumulator = 0;
+            unsigned pending = 0;
+            for (unsigned row = first; row < last; ++row) {
+                const unsigned base = prefix + row * P;
+                for (unsigned c = 0; c < P; ++c) {
+                    const unsigned cid = pos_map[c];
+                    if (cid == 0u) continue;
+                    const auto &book = books[cid - 1u];
+                    if (book.symbols <= 1u) continue;
+                    const unsigned value = get_byte(base + c);
+                    accumulator |= uint64_t(book.codes[value]) << pending;
+                    pending += book.lengths[value];
+                    if (pending >= 32u) {
+                        put32(out, unsigned(accumulator));
+                        out += 4u;
+                        accumulator >>= 32u;
+                        pending -= 32u;
+                    }
+                }
             }
-            if (pending >= 32u) {
-                put32(out, unsigned(accumulator));
-                out += 4u;
-                accumulator >>= 32u;
-                pending -= 32u;
-            }
-            if (pending >= 16u) {
-                put16(out, unsigned(accumulator));
-                out += 2u;
-                accumulator >>= 16u;
-                pending -= 16u;
-            }
+            for (unsigned bits = 0; bits < pending; bits += 8u) *out++ = byte(accumulator >> bits);
         }
-        for (unsigned bits = 0; bits < pending; bits += 8u) *out++ = byte(accumulator >> bits);
-    }
+    };
+    if (tr == 0u) emit_streams([&](unsigned pos) { return input[pos]; });
+    else if (tr == 1u) emit_streams([&](unsigned pos) { return byte(input[pos] - input[pos - P]); });
+    else emit_streams([&](unsigned pos) { return byte(input[pos] ^ input[pos - P]); });
     return packed;
 }
 
 fg_status encode_column_records(const byte *input, unsigned begin, unsigned end,
-                                byte *output, size_t capacity, size_t &written) {
+                                byte *output, size_t capacity, size_t &written,
+                                ColumnConfig cfg) {
     size_t offset = 0;
     for (unsigned start = begin; start < end;) {
         const unsigned raw = std::min(largest_record, end - start);
         if (capacity - offset < record) return FG_NO_SPACE;
         byte *header = output + offset;
         const unsigned limit = unsigned(std::min<size_t>(raw, capacity - offset - record));
-        const unsigned packed = encode_column_record(input + start, raw, header + record, limit);
+        const unsigned packed = encode_column_record(input + start, raw, header + record, limit, cfg);
         if (packed > limit) return FG_NO_SPACE;
         if (packed == raw) std::memcpy(header + record, input + start, raw);
         put32(header, raw);
@@ -676,49 +773,112 @@ fg_status encode_records(const byte *input, unsigned begin, unsigned size, unsig
     return FG_OK;
 }
 
-bool prefer_column_models(const byte *input, unsigned size) {
-    if (size < (1u << 20)) return false;
-    constexpr unsigned windows = 8, window = 512;
-    ColumnHistograms columns{};
-    for (unsigned i = 0; i < windows; ++i) {
-        const unsigned begin = ((size - window) * i / (windows - 1u)) & ~3u;
-        for (unsigned j = 0; j < window; j += column_period)
-            for (unsigned c = 0; c < column_period; ++c)
-                ++columns[c][input[begin + j + c]];
-    }
+ColumnConfig prefer_column_models(const byte *input, unsigned size) {
+    if (size < (256u << 10u)) return {};
+    constexpr unsigned windows = 8, window = 1024;
     ByteHistogram merged{};
-    double column_bits = 0.0;
-    for (const auto &histogram : columns) {
-        column_bits += entropy_bits(histogram, windows * window / column_period);
-        for (unsigned symbol = 0; symbol < merged.size(); ++symbol)
-            merged[symbol] += histogram[symbol];
+    unsigned wstarts[windows];
+    for (unsigned i = 0; i < windows; ++i) {
+        const unsigned raw_begin = (size - window - 32u) * i / (windows - 1u) + 16u;
+        wstarts[i] = raw_begin & ~15u;
+        for (unsigned j = 0; j < window; ++j) ++merged[input[wstarts[i] + j]];
     }
-    // Require substantial position-dependent entropy and room below raw bytes.
     constexpr unsigned samples = windows * window;
-    if (!(column_bits <= 6.0 * samples &&
-          column_bits + 0.65 * samples < entropy_bits(merged, samples)))
-        return false;
+    const double merged_bits = entropy_bits(merged, samples);
 
-    // Verify that order-0 column coding actually beats LZ+rANS on real slices.
-    // Periodic inputs (e.g. period 18, 32, 64, 100, 256) reduce mod-4 entropy
-    // without benefiting from order-0 coding over LZ matches.
-    constexpr unsigned slice = 64u << 10u;
-    constexpr size_t cap = slice + ((slice + max_tile - 1u) / max_tile) * record;
+    ColumnConfig best{};
+    double best_bits = merged_bits;
+    for (unsigned P : {2u, 3u, 4u, 6u, 8u}) {
+        std::array<ByteHistogram, max_column_period> h_raw{}, h_del{}, h_xor{};
+        unsigned col_rows[max_column_period]{};
+        for (unsigned i = 0; i < windows; ++i) {
+            const unsigned base = (wstarts[i] / P) * P;
+            const unsigned w_rows = window / P;
+            for (unsigned r = 0; r < w_rows; ++r) {
+                const unsigned pos = base + r * P;
+                for (unsigned c = 0; c < P; ++c) {
+                    const byte v = input[pos + c];
+                    const byte prev = input[pos + c - P];
+                    ++h_raw[c][v];
+                    ++h_del[c][byte(v - prev)];
+                    ++h_xor[c][byte(v ^ prev)];
+                }
+            }
+            for (unsigned c = 0; c < P; ++c) col_rows[c] += w_rows;
+        }
+        const unsigned total_sampled = col_rows[0] * P;
+        const auto score = [&](const std::array<ByteHistogram, max_column_period> &h) {
+            double bits = 0.0;
+            for (unsigned c = 0; c < P; ++c) {
+                unsigned distinct = 0u;
+                for (unsigned v : h[c]) distinct += (v != 0u);
+                // Bias-corrected entropy; treat nearly-uniform noisy columns as 8 bits/byte (bypass).
+                const double mm = distinct > 1u ? 0.7213475 * double(distinct - 1u) : 0.0;
+                double col_b = entropy_bits(h[c], col_rows[c]) + mm;
+                if (distinct > 180u || col_b > 7.65 * col_rows[c]) col_b = 8.0 * col_rows[c];
+                bits += col_b;
+            }
+            return bits * (double(samples) / double(total_sampled)) + double(P) * 64.0;
+        };
+        const double scores[3] = {
+            score(h_raw),
+            score(h_del) + 0.08 * samples,
+            score(h_xor) + 0.08 * samples,
+        };
+        // Reject harmonic multiples of an already-winning smaller period unless they
+        // deliver a substantial real entropy drop.
+        const double harmonic_margin = (best && (P % best.period == 0u)) ? 0.15 * samples : 0.0;
+        for (unsigned tr = 0; tr < 3u; ++tr) {
+            if (scores[tr] + harmonic_margin < best_bits) {
+                best_bits = scores[tr];
+                best = {P, tr};
+            }
+        }
+    }
+    if (!best || !(best_bits <= 6.8 * samples && best_bits + 0.50 * samples < merged_bits))
+        return {};
+
+    // Verify that structured column coding actually beats LZ+rANS on real 16 KiB tiles.
+    // Periodic inputs (e.g. period 18, 32, 64, 100, 256, 1000) reduce column entropy
+    // without benefiting over LZ matches.
+    constexpr unsigned slice = max_tile;
+    constexpr size_t cap = slice + record;
     std::unique_ptr<byte[]> col_buf(new (std::nothrow) byte[cap]);
     std::unique_ptr<byte[]> lz_buf(new (std::nothrow) byte[cap]);
-    if (!col_buf || !lz_buf) return false;
-    const unsigned offsets[2] = {0u, ((size - slice) / 2u) & ~3u};
+    if (!col_buf || !lz_buf) return {};
+    const unsigned offsets[3] = {
+        (((size - slice) / 6u) / best.period) * best.period,
+        (((size - slice) / 2u) / best.period) * best.period,
+        (((size - slice) * 5u / 6u) / best.period) * best.period,
+    };
+    const unsigned count = size >= (512u << 10u) ? 3u : 1u;
+    const auto measure_cfg = [&](ColumnConfig cfg, size_t &total) {
+        total = 0;
+        for (unsigned k = 0; k < count; ++k) {
+            size_t w = 0;
+            if (encode_column_records(input, offsets[k], offsets[k] + slice, col_buf.get(), cap, w, cfg) != FG_OK)
+                return false;
+            total += w;
+        }
+        return true;
+    };
     size_t col_total = 0, lz_total = 0;
-    for (unsigned off : offsets) {
-        size_t col_written = 0, lz_written = 0;
-        if (encode_column_records(input, off, off + slice, col_buf.get(), cap, col_written) != FG_OK)
-            return false;
-        if (encode_records(input + off, 0u, slice, 0u, lz_buf.get(), cap, lz_written, true) != FG_OK)
-            return false;
-        col_total += col_written;
+    if (!measure_cfg(best, col_total)) return {};
+    if (best.transform != 0u) {
+        size_t raw_total = 0;
+        const ColumnConfig raw_cfg{best.period, 0u};
+        if (measure_cfg(raw_cfg, raw_total) && raw_total <= col_total + col_total / 100u) {
+            best = raw_cfg;
+            col_total = raw_total;
+        }
+    }
+    for (unsigned k = 0; k < count; ++k) {
+        size_t lz_written = 0;
+        if (encode_records(input + offsets[k], 0u, slice, 0u, lz_buf.get(), cap, lz_written, true) != FG_OK)
+            return {};
         lz_total += lz_written;
     }
-    return col_total + col_total / 32u < lz_total;
+    return col_total + col_total / 32u < lz_total ? best : ColumnConfig{};
 }
 
 struct Chunk {
@@ -731,7 +891,7 @@ constexpr unsigned max_partitions = 16u;
 constexpr unsigned min_partition = 128u << 10u;
 
 fg_status encode_parallel(const byte *input, unsigned size, byte *output, unsigned partitions,
-                          size_t &written, bool reset_history, bool columns) {
+                          size_t &written, bool reset_history, ColumnConfig columns) {
     const unsigned tiles = (size + max_tile - 1u) / max_tile;
     // Keep partition boundaries independent of available threads so the
     // same input emits identical bytes across machines.
@@ -753,7 +913,8 @@ fg_status encode_parallel(const byte *input, unsigned size, byte *output, unsign
             try {
                 if (columns) {
                     chunk.status = encode_column_records(input, chunk.start, chunk.start + chunk.size,
-                                                         output + chunk.offset, chunk.capacity, chunk.written);
+                                                         output + chunk.offset, chunk.capacity,
+                                                         chunk.written, columns);
                 } else {
                     // Group four partitions so later ones can seed their indexes
                     // from prior bytes. Rebase the input as well as the offsets:
@@ -801,7 +962,7 @@ fg_status cpu_compress_v10(const byte *src, unsigned size, byte *dst, size_t cap
     if (size > batch) return FG_INVALID_ARGUMENT;
     const unsigned period = verified_period(src, size);
     const unsigned partitions = std::min(max_partitions, size / min_partition);
-    const bool columns = !period && prefer_column_models(src, size);
+    const ColumnConfig columns = period ? ColumnConfig{} : prefer_column_models(src, size);
     const size_t raw_records = size + ((size + max_tile - 1u) / max_tile) * record;
     size_t packed = 0;
     try {

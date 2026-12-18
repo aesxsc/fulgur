@@ -902,6 +902,21 @@ static void fbw_sampled(unsigned size) {
             CHECK(failed_write.writes == 2);
         }
 
+        if (version == 53) {
+            Bytes v54{'F','B','W',54,18,26};
+            unsigned a = 1, b = 0;
+            for (auto v : original) {
+                a = (a + v) % 65521;
+                b = (b + a) % 65521;
+            }
+            for (unsigned value : {size, a | (b << 16), 0u, size}) word(v54, value);
+            v54.insert(v54.end(), archive.begin() + 10, archive.end());
+            CHECK(fg_decompress(v54.data(), v54.size(), output.data(), size, &written) == FG_OK);
+            CHECK(output == original);
+            ++v54[checkpoint + 12];
+            CHECK(fg_decompress(v54.data(), v54.size(), output.data(), size, &written) == FG_BAD_DATA);
+        }
+
         // An in-range but incorrect checkpoint must fail after tile verification.
         ++archive[checkpoint];
         CHECK(fg_decompress(archive.data(), archive.size(), output.data(), size, &written) == FG_BAD_DATA);
@@ -950,6 +965,39 @@ static void extreme(fg_backend backend) {
         CHECK(restore.output == input);
         return frame;
     };
+
+    if (backend == FG_BACKEND_CPU) {
+        // Wrap literal LZP tokens in a stored member with a valid inner
+        // checksum so mutations reach the filter parser.
+        const auto check_tokens = [](Bytes tokens, bool good) {
+            Bytes frame{'F','B','W',54,18,26}, expected(77, 'a'), output(expected.size());
+            const auto sum = [](const Bytes &data) {
+                unsigned a = 1, b = 0;
+                for (auto v : data) {
+                    a = (a + v) % 65521;
+                    b = (b + a) % 65521;
+                }
+                return a | (b << 16);
+            };
+            for (unsigned v : {77u, sum(expected), 1u, unsigned(tokens.size()), ~2u, sum(tokens)})
+                for (unsigned i = 0; i < 32; i += 8) frame.push_back(uint8_t(v >> i));
+            frame.insert(frame.end(), tokens.begin(), tokens.end());
+            frame.resize(frame.size() + 4);
+            size_t n = 0;
+            const auto status = fg_decompress(frame.data(), frame.size(), output.data(), output.size(), &n);
+            CHECK(status == (good ? FG_OK : FG_BAD_DATA));
+            CHECK(good ? n == expected.size() && output == expected : n == 0);
+            IO stream{frame, {}};
+            CHECK(fg_decompress_stream(read_some, write_some, &stream) == status);
+            CHECK(good ? stream.output == expected : stream.output.empty());
+        };
+        check_tokens({'a','a','a','a','a',242,72,0}, true);
+        check_tokens({'a','a','a','a',242,73,0}, false);
+        check_tokens({'a','a','a','a','a',242,71,0}, false);
+        check_tokens({'a','a','a','a','a',242,73,0}, false);
+        check_tokens({'a','a','a','a','a',242,72}, false);
+        check_tokens({'a','a','a','a','a',242,72,0,0}, false);
+    }
 
     std::mt19937 random(55201);
     for (unsigned length : {0u, 1u, 15u, 16u, 8193u}) {
@@ -1551,7 +1599,7 @@ static void v10_cpu_columns() {
     archive.resize(written);
     CHECK(archive.size() > 44 && archive[4] == 10);
     CHECK(archive[12] == 12 && archive[14] == 0x40 && archive[20] == 0x0c);
-    CHECK((archive[38] & 0x40) != 0 && archive[44] == 0x4c);
+    CHECK((archive[38] & 0x40) != 0 && (archive[44] & 0x60) == 0x40);
 
     Bytes restored(input.size());
     CHECK(fg_decompress(archive.data(), archive.size(), restored.data(), restored.size(), &written) == FG_OK);
@@ -1562,6 +1610,26 @@ static void v10_cpu_columns() {
     IO decoded{archive, {}};
     CHECK(fg_decompress_stream(read_some, write_some, &decoded) == FG_OK);
     CHECK(decoded.output == input);
+
+    // Smooth float32 / multi-stride delta-P structured inputs must trigger
+    // multi-stride SPPE with bypass and compress far below raw size.
+    {
+        Bytes floats(1u << 20);
+        for (size_t i = 0; i < floats.size() / 4u; ++i) {
+            const float val = 100.0f + 0.01f * float(i % 4096u) + 1e-4f * float(i / 4096u);
+            std::memcpy(floats.data() + i * 4u, &val, 4u);
+        }
+        Bytes packed(fg_compress_bound(floats.size()));
+        size_t packed_size = 0;
+        CHECK(fg_compress(encoder, floats.data(), floats.size(), packed.data(), packed.size(),
+                          &packed_size) == FG_OK);
+        CHECK(packed_size < floats.size() * 65u / 100u);
+        Bytes check(floats.size());
+        size_t restored_size = 0;
+        CHECK(fg_decompress(packed.data(), packed_size, check.data(), check.size(),
+                            &restored_size) == FG_OK);
+        CHECK(restored_size == floats.size() && check == floats);
+    }
 
     // Periodic inputs >= 1 MiB whose period shares a factor with 4 must not
     // mis-select order-0 column coding over LZ+rANS.

@@ -74,6 +74,9 @@ def test_batch(checked):
         assert fg.decompress_batch(enc.compress_batch([b"x"] * 257)) == [b"x"] * 257
     with pytest.raises(RuntimeError):
         enc.compress_batch([])
+    extreme = fg.compress_batch(raw, level="extreme", backend="cpu", checked=checked)
+    assert all(fg.inspect(frame).version == 54 for frame in extreme)
+    assert fg.decompress_batch(extreme) == raw
     frames[1] = fg.compress(raw[1], level="max-ratio", backend="cpu", checked=checked)
     assert fg.decompress_batch(frames) == raw
     with pytest.raises(fg.FulgurError) as err:
