@@ -92,6 +92,27 @@ to a file.
 Specify an output path with
 .B \-o
 to let Fulgur stage the output before publishing it.
+.SH SELF-EXTRACTING ARCHIVES
+.B \-\-sfx
+creates a self-extracting executable with a .run suffix on POSIX or .exe on
+Windows. Use \-o to name it, \-a to archive a directory and \-\-verify to
+check the staged result.
+The default stub copies the current executable with its library dependencies.
+Use a trusted SFX-capable standalone binary for portability, for example
+.BR "\-\-sfx\-stub fulgur-linux-x86_64-static" .
+Directory bundles require archive support in the stub.
+Only run trusted executables. Checksums detect payload damage but cannot
+authenticate the executable.
+.PP
+Run the bundle without arguments to extract in the current directory.
+Use \-C DIR (\-\-output\-dir DIR) for a new or existing directory, or
+\-o PATH for a single file. Use \-f (\-\-force) to replace existing files.
+Publication into existing directories can complete in multiple steps.
+Extracted files are never executed.
+.PP
+Use \-t (\-\-test) to verify without writing, \-\-info to inspect metadata,
+\-l (\-\-list) to list archive members, \-q (\-\-quiet) to suppress status,
+or \-h (\-\-help) for help.
 .SH OPTIONS
 .TP
 .BR \-d ", " \-\-decompress

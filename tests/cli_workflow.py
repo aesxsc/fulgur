@@ -4,6 +4,7 @@ import errno
 import hashlib
 import json
 import os
+import shutil
 import signal
 import struct
 import subprocess
@@ -208,15 +209,16 @@ def check_source_removal_sync(root, shim, payload):
         # Replace the input pathname as the staged file closes. Even identical
         # replacement bytes must not authorize removing a different inode.
         replacement = root / "replacement"
-        replacement.write_bytes(payload)
-        failed = subprocess.run(
-            [EXE, "-f", "--rm", "--backend", "cpu", "-o", target, source],
-            capture_output=True, pass_fds=(fd,), timeout=10,
-            env={**env, "FG_FAULT_LINK_FROM": str(replacement), "FG_FAULT_LINK_TO": str(source)},
-        )
-        assert failed.returncode == 1 and b"verification failed" in failed.stderr, failed
-        assert source.read_bytes() == payload and target.read_bytes() == b"previous destination"
-        assert not list(root.glob(".fulgur-*.tmp"))
+        for extra in ([], ["--sfx"]):
+            replacement.write_bytes(payload)
+            failed = subprocess.run(
+                [EXE, *extra, "-f", "--rm", "--backend", "cpu", "-o", target, source],
+                capture_output=True, pass_fds=(fd,), timeout=10,
+                env={**env, "FG_FAULT_LINK_FROM": str(replacement), "FG_FAULT_LINK_TO": str(source)},
+            )
+            assert failed.returncode == 1 and b"verification failed" in failed.stderr, failed
+            assert source.read_bytes() == payload and target.read_bytes() == b"previous destination"
+            assert not list(root.glob(".fulgur-*.tmp"))
 
         failed = invoke("file", "--rm")
         assert failed.returncode == 1 and b"cannot sync output (source kept)" in failed.stderr, failed
@@ -241,9 +243,105 @@ def check_source_removal_sync(root, shim, payload):
             assert run("-d", "-c", target).stdout == payload
 
 
+def check_sfx(root, archives):
+    suffix = ".exe" if WINDOWS_TARGET else ".run"
+    source = root / "report.pdf"
+    data = hashlib.shake_128(b"SFX input").digest(600000)
+    source.write_bytes(data)
+    bundle = root / ("report.pdf" + suffix)
+    run("--sfx", "--verify", source)
+    assert source.read_bytes() == data
+    assert WINDOWS_TARGET or bundle.stat().st_mode & 0o100
+    env = os.environ.copy()
+    if WINDOWS_TARGET:
+        env["PATH"] = str(EXE.parent) + os.pathsep + env["PATH"]
+
+    def invoke(path, *args, fail=False, cwd=root):
+        result = subprocess.run([path, *args], cwd=cwd, env=env, capture_output=True)
+        assert (result.returncode != 0) == fail, (args, result.returncode, result.stderr)
+        if fail:
+            assert result.stderr
+        return result.stdout
+
+    if POSIX_TARGET:
+        (root / "linked").symlink_to(root)
+        invoke(bundle, "-C", "linked/missing", fail=True)
+        assert not (root / "missing").exists()
+    assert b"report.pdf" in invoke(bundle, "--info")
+    assert b"self-extracting" in invoke(bundle, "--help")
+    invoke(bundle, "--test")
+    invoke(bundle, "--unknown", fail=True)
+    invoke(bundle, "-l", fail=True)
+    invoke(bundle, "-C", "fresh")
+    assert (root / "fresh" / source.name).read_bytes() == data
+    restored = root / "copy"
+    invoke(bundle, "-o", restored)
+    assert restored.read_bytes() == data
+    restored.write_bytes(b"keep")
+    invoke(bundle, "-o", restored, fail=True)
+    assert restored.read_bytes() == b"keep"
+    invoke(bundle, "-f", "-o", restored)
+    assert restored.read_bytes() == data
+    for flag in ("-c", "-d", "-t", "--info", "-r"):
+        assert b"--sfx" in run("--sfx", flag, source, expected=2).stderr
+    custom = root / ("custom" + suffix)
+    run("--sfx", "--rm", "--sfx-stub", bundle, "-o", custom, source, expected=1)
+    assert source.read_bytes() == data and not custom.exists()
+    run("--sfx", "--rm", "--sfx-stub", EXE, "-o", custom, source)
+    assert not source.exists()
+    invoke(custom)
+    assert source.read_bytes() == data
+    raw = bundle.read_bytes()
+    magic, offset, size, flags, length = struct.unpack_from("<8s4Q", raw, len(raw) - 64)
+    assert magic == b"FGSFX01\0" and offset == EXE.stat().st_size and flags == 0
+    assert offset + size + length + 64 == len(raw)
+    bad = root / ("corrupt" + suffix)
+    for pos in (offset + 18, -64, -56, -40, -24, -1, None):
+        changed = bytearray(raw)
+        if pos is None:
+            changed.pop()
+        else:
+            changed[pos] ^= 2
+        bad.write_bytes(changed)
+        bad.chmod(0o700)
+        invoke(bad, "--test", fail=True)
+        invoke(bad, "-C", "bad-out", fail=True)
+        assert not (root / "bad-out").exists()
+
+    if archives:
+        tree = root / "tree"
+        (tree / "sub").mkdir(parents=True)
+        files = {"a": b"abc", "sub/b": data}
+        for name, content in files.items():
+            (tree / name).write_bytes(content)
+        pkg = root / ("pkg" + suffix)
+        run("-a", "--sfx", "--verify", "-o", pkg, tree)
+        assert b"archive" in invoke(pkg, "--info")
+        assert b"tree/sub/b" in invoke(pkg, "--list")
+        invoke(pkg, "-t")
+        with tempfile.TemporaryDirectory() as other:
+            remote = Path(other)
+            copy = remote / ("standalone-test" + (".exe" if WINDOWS_TARGET else ""))
+            shutil.copy2(pkg, copy)
+            invoke(copy, "-C", "extracted", cwd=remote)
+            for name, content in files.items():
+                assert (remote / "extracted/tree" / name).read_bytes() == content
+            invoke(copy, cwd=remote)
+            invoke(copy, cwd=remote, fail=True)
+            (remote / "tree/a").write_bytes(b"replace")
+            invoke(copy, "-f", cwd=remote)
+            assert (remote / "tree/a").read_bytes() == files["a"]
+            if POSIX_TARGET:
+                (remote / "tree/sub").rename(remote / "outside")
+                (remote / "tree/sub").symlink_to(remote / "outside")
+                invoke(copy, "-f", cwd=remote, fail=True)
+
+
 with tempfile.TemporaryDirectory() as temporary:
     root = Path(temporary)
     help_output = run("--help").stdout.decode()
+    with tempfile.TemporaryDirectory() as work:
+        check_sfx(Path(work), "--archive" in help_output)
     assert "Usage: fulgur" in help_output
     assert "Examples:" in help_output
     assert "--force" in help_output and "--level PRESET" in help_output

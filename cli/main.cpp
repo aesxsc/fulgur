@@ -9,9 +9,12 @@
 #endif
 #ifdef FG_ARCHIVE
 #include "tar_archive.h"
+#endif
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #define XXH_INLINE_ALL
 #include "../third_party/xxhash/xxhash.h"
-#endif
 
 #include <algorithm>
 #include <array>
@@ -137,6 +140,11 @@ size_t write_stdout_pipe(const void *data, size_t size, std::error_code &error) 
 
 struct Options {
     bool decode = false, stdout_output = false, force = false, verbose = false, quiet = false;
+    bool sfx = false;
+    std::string stub;
+#ifndef _WIN32
+    mode_t sfx_mode = 0700;
+#endif
     bool archive = false, extract = false, list = false, test = false, info = false;
     std::optional<bool> stream_checksum;
     bool verify = false, json = false, remove_source = false, keep_source = false;
@@ -185,7 +193,17 @@ Palette palette(FILE *stream, std::string_view mode) {
     return {"\033[36m", "\033[1m", "\033[2m", "\033[32m", "\033[31m", "\033[0m"};
 }
 
+struct Digest {
+    XXH3_state_t state{};
+    Digest() { reset(); }
+    void reset() { XXH3_128bits_reset(&state); }
+    void add(const void *data, size_t size) { XXH3_128bits_update(&state, data, size); }
+    XXH128_hash_t value() const { return XXH3_128bits_digest(&state); }
+};
+
 struct FileIO {
+    uint64_t limit = UINT64_MAX;
+    Digest *digest = nullptr;
     FILE *input = nullptr, *output = nullptr;
     size_t input_bytes = 0, output_bytes = 0;
     uint64_t total_input_bytes = 0;
@@ -274,6 +292,7 @@ fg_status read_input(FileIO &io, void *dst, size_t capacity, size_t *count) {
     // The handler must see the pipe if interruption races with starting the read.
     if (pipe) active_stdin_pipe.store(stdin_pipe);
 #endif
+    capacity = std::min<uint64_t>(capacity, io.limit - io.input_bytes);
     *count = interrupted ? 0 : std::fread(dst, 1, capacity, io.input);
     if (std::ferror(io.input)) io.read_error = stdio_error();
 #ifdef _WIN32
@@ -332,6 +351,7 @@ fg_status write_file(void *user, const void *src, size_t size) {
         count = std::fwrite(src, 1, size, io.output);
         if (count != size) io.write_error = stdio_error();
     }
+    if (io.digest) io.digest->add(src, count);
     io.output_bytes += count;
     if (!io.input && io.progress_label) {
         emit_progress(io, true);
@@ -605,6 +625,175 @@ bool seek_input(FileIO &io, int64_t position) {
     return false;
 }
 
+#ifdef _WIN32
+constexpr auto sfx_suffix = ".exe";
+#else
+constexpr auto sfx_suffix = ".run";
+#endif
+
+fs::path executable_path() {
+#ifdef _WIN32
+    std::wstring path(32768, 0);
+    const auto n = GetModuleFileNameW(nullptr, path.data(), DWORD(path.size()));
+    if (!n || n >= path.size()) return {};
+    path.resize(n);
+    return path;
+#elif defined(__APPLE__)
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    std::vector<char> path(size);
+    if (_NSGetExecutablePath(path.data(), &size)) return {};
+    return path.data();
+#elif defined(__linux__)
+    return "/proc/self/exe";
+#else
+    return {};
+#endif
+}
+
+bool safe_sfx_name(const std::string &name) {
+    if (name.empty() || name.size() > 255 || name.back() == '.' || name.back() == ' ' ||
+        name.find_first_of("/\\:") != std::string::npos) return false;
+    for (unsigned char c : name)
+        if (c < 32 || c == 127) return false;
+#ifdef _WIN32
+    auto stem = name.substr(0, name.find('.'));
+    for (auto &c : stem) if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
+    if (stem == "CON" || stem == "NUL" || stem == "AUX" || stem == "PRN" ||
+        (stem.size() == 4 && stem[3] >= '0' && stem[3] <= '9' &&
+         (stem.substr(0, 3) == "COM" || stem.substr(0, 3) == "LPT"))) return false;
+#endif
+    return true;
+}
+
+struct Sfx {
+    static constexpr char magic[] = "FGSFX01";
+    static constexpr char end[] = "XFSGF01";
+    static constexpr size_t chunk = 256u << 10;
+    unsigned char trailer[64]{};
+    uint64_t offset = 0, size = 0;
+    bool archive = false;
+    std::string name;
+    Digest digest;
+
+    uint64_t get(unsigned pos) const {
+        uint64_t n = 0;
+        for (unsigned i = 0; i < 8; ++i) n |= uint64_t(trailer[pos+i]) << (8*i);
+        return n;
+    }
+    void put(unsigned pos, uint64_t n) {
+        for (unsigned i = 0; i < 8; ++i) trailer[pos+i] = static_cast<unsigned char>(n >> (8*i));
+    }
+
+    enum class Kind { plain, embedded, invalid };
+
+    Kind probe(FILE *file, uint64_t &length) {
+        fg_cli::SourceFileInfo info;
+        if (info.query(input_handle(file)) || !info.regular()) return Kind::invalid;
+        length = info.size();
+        if (length < 4096) return Kind::invalid;
+        FileIO io;
+        io.input = file;
+        if (!seek_input(io, length - sizeof trailer) ||
+            std::fread(trailer, 1, sizeof trailer, file) != sizeof trailer) return Kind::invalid;
+        if (std::memcmp(trailer, magic, 8)) {
+            // A truncated trailer shifts the leading magic towards EOF.
+            if (!std::memcmp(trailer + 56, end, 8) ||
+                std::search(trailer + 1, trailer + 64, magic, magic + 8) != trailer + 64)
+                return Kind::invalid;
+            return Kind::plain;
+        }
+        offset = get(8);
+        size = get(16);
+        archive = get(24) == 1;
+        const auto namesize = get(32);
+        if (std::memcmp(trailer + 56, end, 8) || offset < 4096 || size < 4 ||
+            get(24) > 1 || namesize > 255 || archive != (namesize == 0) ||
+            offset > length - 64 - namesize || size != length - 64 - namesize - offset)
+            return Kind::invalid;
+        name.resize(namesize);
+        return Kind::embedded;
+    }
+
+    XXH128_hash_t checksum() {
+        digest.add(name.data(), name.size());
+        digest.add(trailer, 40);
+        return digest.value();
+    }
+
+    bool validate(FileIO &io) {
+        if (!seek_input(io, offset)) return false;
+        auto buf = std::make_unique<unsigned char[]>(chunk);
+        for (auto left = size; left;) {
+            const auto n = std::min<uint64_t>(left, chunk);
+            if (interrupted || std::fread(buf.get(), 1, n, io.input) != n) return false;
+            if (left == size && std::memcmp(buf.get(), archive ? "FGAR" : "FGIC", 4))
+                return false;
+            digest.add(buf.get(), n);
+            left -= n;
+        }
+        if (!archive && (std::fread(name.data(), 1, name.size(), io.input) != name.size() ||
+                         !safe_sfx_name(name))) return false;
+        const auto hash = checksum();
+        io.limit = io.total_input_bytes = size;
+        return get(40) == hash.low64 && get(48) == hash.high64 && seek_input(io, offset);
+    }
+
+    bool begin(FileIO &io, const Options &opt, const fs::path &source, bool directory) {
+        archive = directory;
+        if (!archive) {
+            const auto bytes = source.filename().u8string();
+            name.assign(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+            if (!safe_sfx_name(name)) {
+                path_error(source, "unsafe SFX output name");
+                return false;
+            }
+        }
+        const auto path = opt.stub.empty() ? executable_path() : argument_path(opt.stub);
+        OpenFile stub(open_input(path));
+        FileIO input;
+        input.input = stub.get();
+        if (!stub || probe(stub.get(), offset) != Kind::plain || !seek_input(input, 0)) {
+            path_error(path, "expected a readable, non-SFX Fulgur stub");
+            return false;
+        }
+        auto buf = std::make_unique<unsigned char[]>(chunk);
+        io.digest = nullptr;
+        for (auto left = offset; left;) {
+            const auto n = std::min<uint64_t>(left, chunk);
+            if (std::fread(buf.get(), 1, n, stub.get()) != n ||
+                write_file(&io, buf.get(), n) != FG_OK) return false;
+            left -= n;
+        }
+        digest.reset();
+        io.digest = &digest;
+        return true;
+    }
+
+    bool finish(FileIO &io, [[maybe_unused]] const Options &opt) {
+        size = io.output_bytes - offset;
+        std::memcpy(trailer, magic, 8);
+        std::memcpy(trailer + 56, end, 8);
+        put(8, offset);
+        put(16, size);
+        put(24, archive);
+        put(32, name.size());
+        const auto hash = checksum();
+        put(40, hash.low64);
+        put(48, hash.high64);
+        io.digest = nullptr;
+        if ((!name.empty() && write_file(&io, name.data(), name.size()) != FG_OK) ||
+            write_file(&io, trailer, sizeof trailer) != FG_OK) return false;
+#ifndef _WIN32
+        if (fchmod(fileno(io.output), opt.sfx_mode)) {
+            io.write_error = stdio_error();
+            return false;
+        }
+#endif
+        return true;
+    }
+};
+
 #ifdef FG_CUDA
 void reset_attempt(FileIO &io) {
     io.prefix_offset = io.prefix_size = 0;
@@ -770,6 +959,8 @@ const char help[] =
 #else
     "      --backend NAME       auto (default) or cpu\n"
 #endif
+    "      --sfx                Create a self-extracting executable (inherits stub dependencies)\n"
+    "      --sfx-stub PATH      Use a trusted standalone Fulgur binary for portability\n"
     "      --verify             Read back compressed files before publishing\n"
     "      --stream-checksum    Verify record order with a whole-stream checksum (default)\n"
     "      --no-stream-checksum Write without the whole-stream checksum\n"
@@ -953,6 +1144,34 @@ bool inspect_stream_info(const Options &opt, const std::string &name, std::strin
 }
 
 #ifdef FG_ARCHIVE
+// An existing directory cannot be replaced as a unit. Check all conflicts
+// before publishing, then move complete new subtrees or individual files.
+std::error_code merge_sfx(const fs::path &from, const fs::path &to, bool force, bool publish) {
+    std::error_code ec;
+    if (!fg_archive::safe_ancestors(to, ec))
+        return ec ? ec : std::make_error_code(std::errc::not_a_directory);
+    for (const auto &entry : fs::directory_iterator(from)) {
+        if (interrupted) return std::make_error_code(std::errc::interrupted);
+        const auto target = to / entry.path().filename();
+        const auto status = fs::symlink_status(target, ec);
+        if (ec && ec != std::errc::no_such_file_or_directory) return ec;
+        if (fs::is_directory(status) && entry.is_directory()) {
+            ec = merge_sfx(entry.path(), target, force, publish);
+            if (ec) return ec;
+            continue;
+        }
+        const bool replace = force && fs::is_regular_file(status) && entry.is_regular_file();
+        if (replace && fs::equivalent(target, executable_path()))
+            return std::make_error_code(std::errc::text_file_busy);
+        if (fs::exists(status) && !replace) return std::make_error_code(std::errc::file_exists);
+        if (publish) {
+            ec = rename_output(entry.path(), target, replace);
+            if (ec) return ec;
+        }
+    }
+    return {};
+}
+
 fg_archive::Options make_archive_options(const Options &opt) {
     fg_archive::Options ao;
     if (!opt.recursive) {
@@ -985,6 +1204,7 @@ bool inspect_or_extract(const Options &opt, const std::string &name,
     std::error_code ec;
     fs::path destination;
     Staging staging(true);
+    bool merge = false;
     const bool extract_to_disk = (action == fg_archive::Action::extract && !opt.to_stdout);
     if (extract_to_disk) {
         if (!opt.output.empty()) destination = argument_path(opt.output);
@@ -1013,7 +1233,9 @@ bool inspect_or_extract(const Options &opt, const std::string &name,
             path_error(destination, "cannot inspect extraction destination", ec);
             return false;
         }
-        if (fs::exists(destination_status)) {
+        if (opt.sfx && fs::is_directory(destination_status) && fg_archive::safe_ancestors(destination, ec)) {
+            merge = true;
+        } else if (fs::exists(destination_status)) {
             path_error(destination, "extraction destination exists (choose a new directory)");
             return false;
         }
@@ -1033,7 +1255,7 @@ bool inspect_or_extract(const Options &opt, const std::string &name,
     const auto handle = input_handle(io.input);
     int64_t input_position = -1;
     if (handle != invalid_input_handle && !info.query(handle) && info.regular()) {
-        input_position = from_stdin ? stdin_position() : 0;
+        input_position = opt.sfx ? -1 : from_stdin ? stdin_position() : 0;
         if (input_position >= 0) io.total_input_bytes = remaining_file_size(info, input_position);
     }
     DecodeContext decoder{opt, io
@@ -1049,7 +1271,7 @@ bool inspect_or_extract(const Options &opt, const std::string &name,
     const auto create_staging = [&] {
         if (!extract_to_disk) return true;
         const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
-        staging.path = destination.parent_path() / (".fulgur-extract-" + std::to_string(nonce) + ".tmp");
+        staging.path = (merge ? destination : destination.parent_path()) / (".fulgur-extract-" + std::to_string(nonce) + ".tmp");
         if (!fg_archive::create_staging(staging.path, ec)) {
             path_error(destination, "cannot create extraction staging directory", ec);
             return false;
@@ -1140,9 +1362,14 @@ bool inspect_or_extract(const Options &opt, const std::string &name,
     }
     if (interrupted || flush_error) status = FG_IO_ERROR;
     if (staging.owned && status == FG_OK) {
-        publish_error = rename_output(staging.path, destination, false);
+        if (merge) {
+            publish_error = merge_sfx(staging.path, destination, opt.force, false);
+            if (!publish_error) publish_error = merge_sfx(staging.path, destination, opt.force, true);
+        } else {
+            publish_error = rename_output(staging.path, destination, false);
+            if (!publish_error) staging.owned = false;
+        }
         if (publish_error) status = FG_IO_ERROR;
-        else staging.owned = false;
     }
 #else
     if (interrupted) status = FG_IO_ERROR;
@@ -1331,6 +1558,7 @@ bool check_target(const Options &opt, const fs::path &source, const std::string 
     const bool from_stdin = name == "-";
     if (!flat_target.empty()) target = flat_target;
     else if (!opt.output.empty()) target = argument_path(opt.output);
+    else if (opt.sfx) { target = source; target += sfx_suffix; }
     else if (!opt.decode) { target = source; target += is_archive ? ".tar.fg" : ".fg"; }
     else if (source.extension() == ".fg") { target = source; target.replace_extension(); }
     else {
@@ -1700,20 +1928,11 @@ bool publish_chunk(SmallBatch &batch, const Options &opt,
 }
 
 #ifdef FG_ARCHIVE
-// Hash exactly what the encoder consumes, including any replayed probe prefix.
-struct TarDigest {
-    XXH3_state_t state{};
-    TarDigest() { reset(); }
-    void reset() { XXH3_128bits_reset(&state); }
-    void add(const void *data, size_t size) { XXH3_128bits_update(&state, data, size); }
-    XXH128_hash_t value() const { return XXH3_128bits_digest(&state); }
-};
-
 struct TarStream {
     fg_read_fn read;
     fg_write_fn write;
     void *user;
-    TarDigest &digest;
+    Digest &digest;
 
     static fg_status pull(void *opaque, void *data, size_t size, size_t *count) {
         auto &stream = *static_cast<TarStream *>(opaque);
@@ -1736,7 +1955,7 @@ struct Verification {
     std::unique_ptr<unsigned char[]> buffer;
     static constexpr size_t capacity = 256u << 10;
 #ifdef FG_ARCHIVE
-    TarDigest decoded;
+    Digest decoded;
 #endif
 
     static fg_status compare(void *opaque, const void *data, size_t size) {
@@ -1771,9 +1990,9 @@ struct Verification {
 };
 
 bool verify_output(const fs::path &path, const fs::path &source, FileIO &io,
-                   uint64_t expected, const fg_cli::SourceFileInfo &initial
+                   uint64_t expected, const fg_cli::SourceFileInfo &initial, const Sfx *sfx
 #ifdef FG_ARCHIVE
-                   , const TarDigest &tar
+                   , const Digest &tar
 #endif
                    ) {
     if (io.input && !input_matches_file(io.input, source)) {
@@ -1794,6 +2013,16 @@ bool verify_output(const fs::path &path, const fs::path &source, FileIO &io,
     Verification v;
     v.encoded.input = staged.get();
     v.encoded.total_input_bytes = io.output_bytes;
+    if (sfx) {
+        Sfx check;
+        uint64_t length;
+        if (check.probe(staged.get(), length) != Sfx::Kind::embedded ||
+            std::memcmp(check.trailer, sfx->trailer, sizeof check.trailer) ||
+            !check.validate(v.encoded)) {
+            path_error(path, "verification failed: corrupt SFX");
+            return false;
+        }
+    }
     v.source = io.input;
     if (v.source) {
         if (!seek_input(io, 0)) {
@@ -1827,7 +2056,7 @@ bool verify_output(const fs::path &path, const fs::path &source, FileIO &io,
     clear_progress(v.encoded);
     if (interrupted) v.failure = "interrupted";
     else if (!v.failure && status != FG_OK) v.failure = fg_status_string(status);
-    else if (!v.failure && (v.offset != expected || v.encoded.input_bytes != io.output_bytes))
+    else if (!v.failure && (v.offset != expected || v.encoded.input_bytes != v.encoded.total_input_bytes))
         v.failure = "length mismatch";
     if (!v.failure && v.source) {
         fg_cli::SourceFileInfo current;
@@ -2035,7 +2264,7 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
 
     const bool pipelined = opt.preset == FG_HIGH && (regular_input || is_archive);
 #ifdef FG_ARCHIVE
-    TarDigest tar;
+    Digest tar;
 #endif
     auto compress_stream = [&](fg_encoder *input_encoder, fg_read_fn reader,
                                fg_write_fn writer, void *user) {
@@ -2077,7 +2306,9 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
 #ifdef FG_ARCHIVE
     fg_archive::Stats archive_stats{};
 #endif
+    Sfx sfx;
     auto compress = [&]() -> fg_status {
+        if (opt.sfx && !sfx.begin(io, opt, source, is_archive)) return FG_IO_ERROR;
 #ifdef FG_ARCHIVE
         if (is_archive) {
             try {
@@ -2170,6 +2401,7 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
             status = FG_IO_ERROR;
         }
     }
+    if (status == FG_OK && opt.sfx && !sfx.finish(io, opt)) status = FG_IO_ERROR;
     const bool remove_source = opt.remove_source;
     const auto sync_error = remove_source && status == FG_OK && !interrupted
         ? sync_staged_output(output.get()) : std::error_code{};
@@ -2188,7 +2420,7 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
             }
         }
         if (opt.verify && !verify_output(staging.path, source, io,
-                is_archive ? archive_input_bytes : initial.size(), initial
+                is_archive ? archive_input_bytes : initial.size(), initial, opt.sfx ? &sfx : nullptr
 #ifdef FG_ARCHIVE
                 , tar
 #endif
@@ -2408,7 +2640,154 @@ int install_handlers(const Options &opt) {
     return 0;
 }
 
+// Walk from the root so creating a missing directory cannot follow an
+// existing symlink. Windows junctions are reparse points, too.
+bool prepare_sfx_directory(const fs::path &dir, bool create) {
+    const auto path = fs::absolute(dir);
+    auto current = path.root_path();
+    for (const auto &part : path.relative_path()) {
+        current /= part;
+        std::error_code ec;
+        auto status = fs::symlink_status(current, ec);
+        if (create && status.type() == fs::file_type::not_found) {
+            fs::create_directory(current, ec);
+            if (!ec) status = fs::symlink_status(current, ec);
+        }
+        if (ec || !fs::is_directory(status)
+#ifdef _WIN32
+            || (GetFileAttributesW(current.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT)
+#endif
+        ) {
+            path_error(current, "expected a link-free output directory", ec);
+            return false;
+        }
+    }
+    return true;
+}
+
+int run_sfx(const std::vector<std::string> &args, OpenFile input, Sfx &sfx) {
+    Options opt;
+    opt.sfx = opt.decode = true;
+    opt.backend = FG_BACKEND_CPU;
+    std::string dir;
+    for (size_t i = 1; i < args.size(); ++i) {
+        const auto &a = args[i];
+        if (a == "-h" || a == "--help") {
+            std::puts("Fulgur self-extracting archive\n"
+                      "  -C, --output-dir DIR   Extract here (default current directory)\n"
+                      "  -o FILE                Choose a single-file output\n"
+                      "  -t, --test             Verify without extracting\n"
+                      "      --info             Inspect the embedded stream\n"
+                      "  -l, --list             List archive members\n"
+                      "  -f, --force            Replace existing files\n"
+                      "  -q, --quiet            Suppress status\n"
+                      "  -h, --help             Show this help");
+            return 0;
+        }
+        if (a == "-t" || a == "--test") opt.test = true;
+        else if (a == "--info") opt.info = true;
+        else if (a == "-l" || a == "--list") opt.list = true;
+        else if (a == "-q" || a == "--quiet") opt.quiet = true;
+        else if (a == "-f" || a == "--force") opt.force = true;
+        else if (a == "-C" || a == "--output-dir" || a == "-o") {
+            if (++i == args.size() || args[i].empty()) return usage_error("missing SFX output path");
+            (a == "-o" ? opt.output : dir) = args[i];
+        } else return usage_error("unknown SFX option", a.c_str());
+    }
+    const int actions = int(opt.info) + int(opt.test) + int(opt.list);
+    if (actions > 1 || (actions && (!dir.empty() || !opt.output.empty())) ||
+        (!opt.output.empty() && (sfx.archive || !dir.empty())) || (opt.list && !sfx.archive))
+        return usage_error("incompatible SFX options");
+    if (install_handlers(opt)) return 1;
+    FileIO io;
+    io.input = input.get();
+    if (!sfx.validate(io)) {
+        std::fputs("fulgur: corrupt SFX checksum or unsafe filename\n", stderr);
+        return 1;
+    }
+    if (opt.info) {
+        fg_frame_info info{}, inner{};
+        info.struct_size = sizeof(info);
+        inner.struct_size = sizeof(inner);
+        if (fg_inspect_stream(read_file, &io, &info, &inner) != FG_OK ||
+            (info.format == FG_FORMAT_FGAR) != sfx.archive) {
+            std::fputs("fulgur: invalid SFX stream\n", stderr);
+            return 1;
+        }
+        const auto decoded = info.flags & FG_FRAME_SIZE_KNOWN ?
+            std::to_string(info.decoded_size) : "unknown";
+        std::printf("Fulgur SFX v1 (%s)\nName: %s\nStub bytes: %llu\nPayload bytes: %llu\n"
+                    "Decoded bytes: %s\nSFX checksum: OK\n", sfx.archive ? "archive" : "single file",
+                    sfx.archive ? "-" : sfx.name.c_str(), (unsigned long long)sfx.offset,
+                    (unsigned long long)sfx.size, decoded.c_str());
+        return finish_stdout_report() ? 0 : 1;
+    }
+    if (dir.empty()) dir = ".";
+    if (sfx.archive) {
+#ifdef FG_ARCHIVE
+        opt.output = dir;
+        std::string json;
+#ifdef FG_CUDA_DEVICE_API
+        CudaDecoder cuda(nullptr, fg_cuda_decoder_destroy);
+#endif
+        return inspect_or_extract(opt, "SFX",
+#ifdef FG_CUDA_DEVICE_API
+                                  cuda,
+#endif
+                                  json, std::move(input), io) ? 0 : 1;
+#else
+        return usage_error("SFX stub lacks archive support");
+#endif
+    }
+    const auto target = opt.output.empty() ? argument_path(dir) / argument_path(sfx.name)
+                                           : argument_path(opt.output);
+    Staging staging(false);
+    OpenFile out;
+    if (!opt.test) {
+        if (target.has_parent_path() &&
+            !prepare_sfx_directory(target.parent_path(), opt.output.empty())) return 1;
+        if (input_matches_file(input.get(), target)) {
+            path_error(target, "cannot overwrite the running SFX");
+            return 1;
+        }
+        out.reset(create_staged_output(target, staging.path));
+        if (!out) {
+            path_error(target, "cannot create staged output", stdio_error());
+            return 1;
+        }
+        staging.owned = true;
+        io.output = out.get();
+    }
+    const fg_write_fn discard = [](void *, const void *, size_t) {
+        return interrupted ? FG_IO_ERROR : FG_OK;
+    };
+    const auto status = fg_decompress_stream(read_file, opt.test ? discard : write_file, &io);
+    const bool failed = out && std::fclose(out.release());
+    if (status != FG_OK || failed || interrupted || io.input_bytes != sfx.size) {
+        path_error(target, status == FG_OK ? "incomplete SFX extraction" : fg_status_string(status));
+        return 1;
+    }
+    if (!opt.test) {
+        if (const auto ec = publish_file(staging, target, opt.force, false)) {
+            path_error(target, "cannot publish SFX output (use -f to replace a file)", ec);
+            return 1;
+        }
+    }
+    if (!opt.quiet) std::fputs("Fulgur SFX: OK\n", stderr);
+    return 0;
+}
+
 int run(const std::vector<std::string> &args) {
+    if (OpenFile self{open_input(executable_path())}) {
+        Sfx sfx;
+        uint64_t length;
+        const auto kind = sfx.probe(self.get(), length);
+        if (kind == Sfx::Kind::invalid) {
+            std::fputs("fulgur: unreadable executable or corrupt SFX trailer\n", stderr);
+            return 1;
+        }
+        if (kind == Sfx::Kind::embedded) return run_sfx(args, std::move(self), sfx);
+    }
     if (args.size() > 1 && (args[1] == "bench" || args[1] == "-b" || args[1] == "--benchmark")) {
         Options signals;
         signals.stdout_output = true;
@@ -2491,6 +2870,11 @@ int run(const std::vector<std::string> &args) {
         if (const auto flag = std::find_if(std::begin(flags), std::end(flags),
                                           [a](const Flag &f) { return f.name == a; });
             flag != std::end(flags)) opt.*(flag->member) = true;
+        else if (a == "--sfx") opt.sfx = true;
+        else if (option == "--sfx-stub") {
+            if (!read_value()) return usage_error("missing --sfx-stub path");
+            opt.stub = value;
+        }
         else if (a == "--verify") opt.verify = true;
         else if (a == "--info") opt.info = true;
         else if (a == "--stream-checksum" || a == "--no-stream-checksum") {
@@ -2574,6 +2958,20 @@ int run(const std::vector<std::string> &args) {
         !opt.archive && !opt.extract && !opt.recursive && !opt.remove_source &&
         !opt.info && !opt.list && !opt.test && !opt.to_stdout)
         opt.stdout_output = true;
+#ifndef _WIN32
+    if (opt.sfx) {
+        // Read and restore umask before creating any encoder workers.
+        const auto mask = umask(077);
+        umask(mask);
+        opt.sfx_mode = (0755 & ~mask) | 0100;
+    }
+#endif
+    if (!opt.stub.empty() && !opt.sfx) return usage_error("--sfx-stub requires --sfx");
+    if (opt.sfx && (opt.decode || opt.info || opt.recursive || opt.stdout_output ||
+                    opt.output == "-" || opt.to_stdout || !opt.output_dir_flat.empty() ||
+                    !opt.stream_checksum.value_or(true) || opt.symlinks ||
+                    std::find(opt.inputs.begin(), opt.inputs.end(), "-") != opt.inputs.end()))
+        return usage_error("--sfx requires checked file compression to a named file. Use -a --sfx for directories without symlinks");
     if (opt.verify && (opt.decode || opt.info))
         return usage_error("--verify requires compression. Use --test to check existing files");
     if (opt.remove_source && !opt.decode && !opt.info) opt.verify = true;
@@ -2719,7 +3117,7 @@ int run(const std::vector<std::string> &args) {
     const fs::path no_flat_target;
     std::set<FileIdentity> flat_outputs;
     std::vector<std::string> json_records;
-    const bool use_batch = opt.inputs.size() >= 4 && !opt.archive && !binary_stdout &&
+    const bool use_batch = !opt.sfx && opt.inputs.size() >= 4 && !opt.archive && !binary_stdout &&
         !opt.test && !opt.list && !opt.extract && !opt.info &&
         (opt.recursive || !opt.filtered()) && !(opt.decode && opt.backend == FG_BACKEND_CUDA);
     SmallBatch batch;

@@ -134,6 +134,42 @@ uncompressed bytes per second divided by one million.
 JSON displays invalid UTF-8 bytes in filenames as `U+FFFD`. File operations
 use the original filename bytes.
 
+## Self-extracting archives
+
+`fulgur --sfx report.pdf` writes `report.pdf.run` on POSIX or `report.pdf.exe`
+on Windows. Use `-o` to choose a different name. To bundle a directory and
+verify the staged output before publication, run
+
+```sh
+fulgur -a --sfx --verify -o app.run ./app
+./app.run --info
+./app.run -t
+./app.run -l
+./app.run -C restored
+```
+
+With no arguments the executable extracts into the current directory.
+`-C DIR` or `--output-dir DIR` selects a new or existing directory.
+For a single file, `-o PATH` overrides the stored basename. Existing files
+are protected unless you pass `-f` or `--force`. Publication into an existing
+tree happens one file or subtree at a time. Use a new directory for atomic
+archive publication. The extractor never runs restored files or scripts.
+
+Use `-t` or `--test` to decode and verify without writing files, `--info`
+to inspect sizes and the SFX checksum, and `-l` or `--list` to list directory
+archives. Use `-q` or `--quiet` to hide status and `-h` or `--help` for usage.
+
+Only run executables from trusted sources. The checksum detects damage
+to the payload and metadata. It cannot authenticate executable code.
+By default the stub is a copy of the running Fulgur binary, including its
+platform and library requirements. A shared build may need libfulgur and
+other libraries at the destination. For a portable Linux x86-64 bundle,
+use a trusted SFX-capable standalone build, for example
+`fulgur --sfx --sfx-stub fulgur-linux-x86_64-static report.pdf`.
+This also lets a CUDA encoder package a CPU extractor. Directory bundles
+require archive support in the stub. Use the target platform's executable
+suffix and preserve execute permissions when copying.
+
 ## Archive a directory
 
 ```text

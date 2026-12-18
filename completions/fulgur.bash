@@ -23,11 +23,11 @@ _fulgur_complete() {
     local presets="fast balanced high max-ratio extreme"
     local backends="auto cpu cuda"
     local devices="0 1 2 3"
-    local bench_opts="-l --level --preset --backend --device --duration --extended -v --verbose --json -h --help"
+    local bench_opts="-l --level --preset --backend --device --duration --compare --quick --runs --extended -v --verbose --json -h --help"
     local main_opts="
         -d --decompress -t --test --info
         -a --archive -x --extract --list --strip-components -O --to-stdout --symlinks -L --dereference
-        -c --stdout -o --output --output-dir-flat -f --force -k --keep --rm --verify --color -r --recursive --include --exclude
+        -c --stdout -o --output --output-dir-flat -f --force -k --keep --rm --verify --sfx --sfx-stub --color -r --recursive --include --exclude
         -l --level --preset --backend --device --stream-checksum --no-stream-checksum
         --json -q --quiet -v --verbose -h --help -V --version
         -b --benchmark bench
@@ -58,6 +58,14 @@ _fulgur_complete() {
                 ;;
             --device)
                 COMPREPLY=($(compgen -P "$eq_prefix" -W "$devices" -- "$cur"))
+                return
+                ;;
+            --compare)
+                COMPREPLY=($(compgen -P "$eq_prefix" -W "zstd lz4 xz all" -- "$cur"))
+                return
+                ;;
+            --runs)
+                COMPREPLY=($(compgen -P "$eq_prefix" -W "1 3 5 10" -- "$cur"))
                 return
                 ;;
             --duration)
@@ -98,7 +106,7 @@ _fulgur_complete() {
                 COMPREPLY=($(compgen -P "$eq_prefix" -d -- "$cur"))
                 return
                 ;;
-            -o|--output)
+            -o|--output|--sfx-stub)
                 COMPREPLY=($(compgen -P "$eq_prefix" -f -- "$cur"))
                 return
                 ;;

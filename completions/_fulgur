@@ -5,6 +5,9 @@ _fulgur_bench() {
         '(-l --level --preset)'{-l+,--level=,--preset=}'[Compression preset]:preset:(fast balanced high max-ratio extreme)' \
         '--backend=[Select encoder backend]:backend:(auto cpu cuda)' \
         '--device=[Select CUDA device index]:device:(0 1 2 3)' \
+        '--compare=[Compare CLI codecs]:codecs:(zstd lz4 xz all)' \
+        '--quick[Run one CLI pass]' \
+        '--runs=[Run 1 to 100 CLI passes]:passes:' \
         '--duration=[Target benchmark duration in seconds]:seconds:(5 10 22 60 90 180)' \
         '--extended[Run larger workload including max-ratio and extreme]' \
         '(-v --verbose)'{-v,--verbose}'[Show per-workload sizes and rates]' \
@@ -49,6 +52,8 @@ _fulgur() {
         '--output-dir-flat=[Write individual outputs into an existing directory]:directory:_directories' \
         '(-f --force)'{-f,--force}'[Replace an existing output file]' \
         '(-k --keep)'{-k,--keep}'[Keep source files]' \
+        '--sfx[Create a self-extracting executable]' \
+        '--sfx-stub=[Select a trusted Fulgur stub]:stub:_files' \
         '--verify[Read back compressed output before publication]' \
         '--color=[Select terminal colors]:mode:(auto always never)' \
         '--rm[Sync and publish output before removing source]' \
