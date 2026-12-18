@@ -9,6 +9,8 @@
 #endif
 #ifdef FG_ARCHIVE
 #include "tar_archive.h"
+#define XXH_INLINE_ALL
+#include "../third_party/xxhash/xxhash.h"
 #endif
 
 #include <algorithm>
@@ -137,7 +139,7 @@ struct Options {
     bool decode = false, stdout_output = false, force = false, verbose = false, quiet = false;
     bool archive = false, extract = false, list = false, test = false, info = false;
     std::optional<bool> stream_checksum;
-    bool json = false, remove_source = false, keep_source = false;
+    bool verify = false, json = false, remove_source = false, keep_source = false;
     bool recursive = false, to_stdout = false, symlinks = false, dereference = false;
     unsigned strip_components = 0;
     int device = -1;
@@ -149,6 +151,39 @@ struct Options {
 
     bool filtered() const { return !includes.empty() || !excludes.empty(); }
 };
+
+struct Palette {
+    const char *accent = "", *bold = "", *dim = "", *ok = "", *error = "", *reset = "";
+};
+
+Palette out_style, err_style;
+bool live_progress = false;
+
+bool terminal(FILE *stream) {
+#ifdef _WIN32
+    return _isatty(_fileno(stream)) != 0;
+#else
+    return isatty(fileno(stream)) != 0;
+#endif
+}
+
+Palette palette(FILE *stream, std::string_view mode) {
+    if (mode == "never") return {};
+    if (mode == "auto") {
+        const char *off = std::getenv("NO_COLOR"), *term = std::getenv("TERM");
+        if (!terminal(stream) || (off && *off) || (term && !std::strcmp(term, "dumb"))) return {};
+    }
+#ifdef _WIN32
+    if (terminal(stream)) {
+        HANDLE handle = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(stream)));
+        DWORD flags;
+        if ((!GetConsoleMode(handle, &flags) ||
+             !SetConsoleMode(handle, flags | ENABLE_VIRTUAL_TERMINAL_PROCESSING)) && mode == "auto")
+            return {};
+    }
+#endif
+    return {"\033[36m", "\033[1m", "\033[2m", "\033[32m", "\033[31m", "\033[0m"};
+}
 
 struct FileIO {
     FILE *input = nullptr, *output = nullptr;
@@ -176,24 +211,19 @@ void emit_progress(FileIO &io, bool archive_mode) {
     const auto now = std::chrono::steady_clock::now();
     if (now < io.next_progress) return;
     const double secs = std::chrono::duration<double>(now - io.start_time).count();
-    const double done_mib = double(archive_mode ? io.output_bytes : io.input_bytes) / double(1u << 20);
-    const double mbps = secs > 0.0 ? double(archive_mode ? io.output_bytes : io.input_bytes) / secs / 1e6 : 0.0;
-    if (!archive_mode && io.total_input_bytes > 0) {
-        const double total_mib = double(io.total_input_bytes) / double(1u << 20);
-        const double pct = std::min(100.0, 100.0 * double(io.input_bytes) / double(io.total_input_bytes));
-        std::fprintf(stderr, "\r%s: %.1f / %.1f MiB (%.0f%%, %.0f MB/s)\033[K",
-                     io.progress_label, done_mib, total_mib, pct, mbps);
-    } else if (!archive_mode && io.output) {
-        const double out_mib = double(io.output_bytes) / double(1u << 20);
-        std::fprintf(stderr, "\r%s: %.1f MiB -> %.1f MiB (%.0f MB/s)\033[K",
-                     io.progress_label, done_mib, out_mib, mbps);
-    } else {
-        std::fprintf(stderr, "\r%s: %.1f MiB %s (%.0f MB/s)\033[K",
-                     io.progress_label, done_mib, archive_mode ? "archived" : "read", mbps);
-    }
+    const double bytes = double(archive_mode ? io.output_bytes : io.input_bytes);
+    const double mbps = secs > 0 ? bytes / secs / 1e6 : 0;
+    const char spinner[] = "|/-\\";
+    std::fprintf(stderr, "\r%s%c %-12s%s ", err_style.accent,
+                 spinner[static_cast<unsigned>(secs * 10) % 4], io.progress_label, err_style.reset);
+    if (!archive_mode && io.total_input_bytes)
+        std::fprintf(stderr, "%5.1f%%", std::min(100.0, 100 * bytes / io.total_input_bytes));
+    else
+        std::fprintf(stderr, "%.1f MB", bytes / 1e6);
+    std::fprintf(stderr, "  %.0f MB/s  %.1f s\033[K", mbps, secs);
     std::fflush(stderr);
     io.progress_shown = true;
-    io.next_progress = now + std::chrono::milliseconds(250);
+    io.next_progress = now + std::chrono::milliseconds(100);
 }
 
 std::error_code stdio_error() {
@@ -201,13 +231,7 @@ std::error_code stdio_error() {
                  : std::make_error_code(std::errc::io_error);
 }
 
-bool interactive_stderr() {
-#ifdef _WIN32
-    return _isatty(_fileno(stderr)) != 0;
-#else
-    return isatty(fileno(stderr)) != 0;
-#endif
-}
+bool interactive_stderr() { return terminal(stderr); }
 
 bool redirected_stdin() {
 #ifdef _WIN32
@@ -256,7 +280,7 @@ fg_status read_input(FileIO &io, void *dst, size_t capacity, size_t *count) {
     if (pipe) active_stdin_pipe.store(nullptr);
 #endif
     io.input_bytes += *count;
-    if (io.progress_label && io.input_bytes >= (4u << 20)) {
+    if (io.progress_label) {
         emit_progress(io, false);
     }
     return interrupted || io.read_error ? FG_IO_ERROR : FG_OK;
@@ -309,7 +333,7 @@ fg_status write_file(void *user, const void *src, size_t size) {
         if (count != size) io.write_error = stdio_error();
     }
     io.output_bytes += count;
-    if (!io.input && io.progress_label && io.output_bytes >= (4u << 20)) {
+    if (!io.input && io.progress_label) {
         emit_progress(io, true);
     }
     return count == size ? FG_OK : FG_IO_ERROR;
@@ -557,7 +581,8 @@ FILE *create_staged_output(const fs::path &target, fs::path &temp) {
 
 void path_error(const fs::path &path, const char *message, std::error_code error = {}) {
     const auto utf8 = path.u8string();
-    std::fprintf(stderr, "fulgur: %s: %s%s%s\n", reinterpret_cast<const char *>(utf8.c_str()),
+    std::fprintf(stderr, "%sfulgur:%s %s: %s%s%s\n", err_style.error, err_style.reset,
+                 reinterpret_cast<const char *>(utf8.c_str()),
                  message, error ? ": " : "", error ? error.message().c_str() : "");
 }
 
@@ -729,7 +754,7 @@ const char help[] =
     "      --output-dir-flat DIR Write individual outputs into an existing directory\n"
     "  -f, --force              Replace an existing output file\n"
     "  -k, --keep               Keep source files (default)\n"
-    "      --rm                 Sync and publish output before removing the source\n"
+    "      --rm                 Verify compression, sync and publish before removal\n"
     "  -r, --recursive          Process regular files inside directories individually\n"
     "      --include GLOB       Include only matching paths (repeatable)\n"
     "      --exclude GLOB       Exclude matching paths (repeatable)\n"
@@ -745,9 +770,11 @@ const char help[] =
 #else
     "      --backend NAME       auto (default) or cpu\n"
 #endif
+    "      --verify             Read back compressed files before publishing\n"
     "      --stream-checksum    Verify record order with a whole-stream checksum (default)\n"
     "      --no-stream-checksum Write without the whole-stream checksum\n"
     "\nReporting\n"
+    "      --color MODE         auto (default), always or never\n"
     "      --json               Emit JSON (stored_pct = compressed / decoded x 100)\n"
     "  -q, --quiet              Suppress verbose and progress reporting\n"
     "  -v, --verbose            Show backend, sizes, speed, time and compression ratio\n"
@@ -758,7 +785,7 @@ const char help[] =
     "  -V, --version            Show the build version\n";
 
 int usage_error(const char *msg, const char *argument = nullptr) {
-    std::fprintf(stderr, "fulgur: %s%s%s. See --help.\n", msg, argument ? ": " : "",
+    std::fprintf(stderr, "%sfulgur:%s %s%s%s. See --help.\n", err_style.error, err_style.reset, msg, argument ? ": " : "",
                  argument ? argument : "");
     return 2;
 }
@@ -895,10 +922,25 @@ bool inspect_stream_info(const Options &opt, const std::string &name, std::strin
             ",\"ratio_pct\":" + stored + ",\"stored_pct\":" + stored +
             ",\"records\":" + std::to_string(info.record_count) + "}";
     } else {
-        std::printf("%s: %s v%u", name.c_str(), format_name(info.format), info.version);
+        std::printf("%s%s%s: %s%s v%u%s", out_style.bold, name.c_str(), out_style.reset,
+                    out_style.accent, format_name(info.format), info.version, out_style.reset);
         if (archive) std::printf(" (%s v%u)", format_name(inner.format), inner.version);
-        std::printf("%s, %llu compressed bytes", checked ? " (checked)" : "",
-                    static_cast<unsigned long long>(comp_bytes));
+        if (*out_style.bold) {
+            std::printf("\n  %sStored    %s%llu %sbytes%s\n", out_style.bold, out_style.reset,
+                        static_cast<unsigned long long>(comp_bytes), out_style.dim, out_style.reset);
+            if (size_known) {
+                std::printf("  %sDecoded   %s%llu %sbytes%s  (", out_style.bold, out_style.reset,
+                            static_cast<unsigned long long>(info.decoded_size), out_style.dim, out_style.reset);
+                if (info.decoded_size) std::printf("%s%% stored, ", stored.c_str());
+                std::printf("%llu record%s)\n", static_cast<unsigned long long>(info.record_count),
+                            info.record_count == 1 ? "" : "s");
+            }
+            std::printf("  %sFGIC      %s%s%s\n", out_style.bold, checked ? out_style.ok : out_style.dim,
+                        checked ? "valid" : "absent", out_style.reset);
+            return true;
+        }
+        if (checked) std::printf(" (checked)");
+        std::printf(", %llu compressed bytes", static_cast<unsigned long long>(comp_bytes));
         if (size_known) {
             std::printf(" -> %llu decoded bytes (", static_cast<unsigned long long>(info.decoded_size));
             if (info.decoded_size) std::printf("%s%%, ", stored.c_str());
@@ -977,8 +1019,8 @@ bool inspect_or_extract(const Options &opt, const std::string &name,
         }
     }
 #endif
-    if (!opt.quiet && !opt.json && interactive_stderr()) {
-        io.progress_label = name.c_str();
+    if (live_progress) {
+        io.progress_label = opt.test ? "testing" : opt.list ? "listing" : "extracting";
         io.next_progress = start + std::chrono::milliseconds(500);
     }
     if (!from_stdin && !input) input = open_decode_input(source);
@@ -1158,7 +1200,7 @@ bool inspect_or_extract(const Options &opt, const std::string &name,
                 "\",\"backend\":\"" + backend + "\",\"ok\":true,\"compressed_bytes\":" +
                 std::to_string(io.input_bytes) + ",\"seconds\":" + sec_buf + "}";
 #endif
-        } else if (opt.verbose && !opt.quiet) {
+        } else if (!opt.quiet && (opt.verbose || interactive_stderr())) {
 #ifdef FG_ARCHIVE
             if (opt.list) {
                 std::fprintf(stderr, "%s [%s]: %llu members, %llu bytes (%zu compressed bytes in %.3f s)\n",
@@ -1346,19 +1388,26 @@ void report_success(const Options &opt, const std::string &name, const fs::path 
                 ",\"skipped\":" + std::to_string(static_cast<unsigned long long>(skipped));
         }
 #endif
+        if (opt.verify) json_out += ",\"verified\":true";
         if (opt.remove_source) {
             json_out += ",\"source_removed\":true";
         }
         json_out += "}";
+    } else if (!opt.quiet && interactive_stderr() && !opt.verbose) {
+        const auto destination = target.u8string();
+        std::fprintf(stderr, "%s -> %s  %llu -> %zu bytes  %.1f MB/s  %s%s%s\n",
+                     name.c_str(), to_stdout ? "-" : reinterpret_cast<const char *>(destination.c_str()),
+                     static_cast<unsigned long long>(input_bytes), output_bytes,
+                     mbps, err_style.ok, opt.verify ? "verified" : "OK", err_style.reset);
     } else if (opt.verbose && !opt.quiet && opt.decode) {
         std::fprintf(stderr, "%s [%s]: %llu -> %zu bytes restored in %.3f s (%.2f MB/s)\n",
                      name.c_str(), backend, static_cast<unsigned long long>(input_bytes),
                      output_bytes, seconds, mbps);
     } else if (opt.verbose && !opt.quiet) {
-        std::fprintf(stderr, "%s [%s]: %llu%s -> %zu bytes in %.3f s (%.2f MB/s, %.2f%% of input)\n",
+        std::fprintf(stderr, "%s [%s]: %llu%s -> %zu bytes in %.3f s (%.2f MB/s, %.2f%% of input)%s%s%s\n",
                      name.c_str(), backend, static_cast<unsigned long long>(input_bytes),
                      is_archive ? " tar bytes" : " bytes", output_bytes, seconds,
-                     mbps, ratio);
+                     mbps, ratio, err_style.ok, opt.verify ? " verified" : "", err_style.reset);
     }
 }
 
@@ -1532,7 +1581,8 @@ bool publish_chunk(SmallBatch &batch, const Options &opt,
                    const std::set<FileIdentity> &batch_inputs,
                    std::set<FileIdentity> &flat_outputs, bool flat,
                    std::vector<std::string> &json_records, bool &success) {
-    if (batch.count < 8) return false;
+    // Keep batched encoding, but verify each closed file in process() before publication.
+    if (opt.verify || batch.count < 8) return false;
     std::set<FileIdentity> seen;
     for (size_t i = 0; i < batch.count; ++i) {
         auto &file = batch.files[i];
@@ -1649,6 +1699,159 @@ bool publish_chunk(SmallBatch &batch, const Options &opt,
     return true;
 }
 
+#ifdef FG_ARCHIVE
+// Hash exactly what the encoder consumes, including any replayed probe prefix.
+struct TarDigest {
+    XXH3_state_t state{};
+    TarDigest() { reset(); }
+    void reset() { XXH3_128bits_reset(&state); }
+    void add(const void *data, size_t size) { XXH3_128bits_update(&state, data, size); }
+    XXH128_hash_t value() const { return XXH3_128bits_digest(&state); }
+};
+
+struct TarStream {
+    fg_read_fn read;
+    fg_write_fn write;
+    void *user;
+    TarDigest &digest;
+
+    static fg_status pull(void *opaque, void *data, size_t size, size_t *count) {
+        auto &stream = *static_cast<TarStream *>(opaque);
+        auto status = stream.read(stream.user, data, size, count);
+        if (status == FG_OK && *count) stream.digest.add(data, *count);
+        return status;
+    }
+    static fg_status push(void *opaque, const void *data, size_t size) {
+        auto &stream = *static_cast<TarStream *>(opaque);
+        return stream.write(stream.user, data, size);
+    }
+};
+#endif
+
+struct Verification {
+    FileIO encoded;
+    FILE *source = nullptr;
+    uint64_t offset = 0;
+    const char *failure = nullptr;
+    std::unique_ptr<unsigned char[]> buffer;
+    static constexpr size_t capacity = 256u << 10;
+#ifdef FG_ARCHIVE
+    TarDigest decoded;
+#endif
+
+    static fg_status compare(void *opaque, const void *data, size_t size) {
+        auto &v = *static_cast<Verification *>(opaque);
+        if (interrupted) return FG_IO_ERROR;
+#ifdef FG_ARCHIVE
+        if (!v.source) {
+            v.decoded.add(data, size);
+            v.offset += size;
+            return FG_OK;
+        }
+#endif
+        auto bytes = static_cast<const unsigned char *>(data);
+        while (size && !interrupted) {
+            const size_t wanted = std::min(size, capacity);
+            const size_t got = std::fread(v.buffer.get(), 1, wanted, v.source);
+            if (std::memcmp(bytes, v.buffer.get(), got)) {
+                v.offset += std::mismatch(bytes, bytes + got, v.buffer.get()).first - bytes;
+                v.failure = "byte mismatch";
+                return FG_IO_ERROR;
+            }
+            v.offset += got;
+            if (got != wanted) {
+                v.failure = std::ferror(v.source) ? "source read error" : "decoded data exceeds source length";
+                return FG_IO_ERROR;
+            }
+            bytes += got;
+            size -= got;
+        }
+        return interrupted ? FG_IO_ERROR : FG_OK;
+    }
+};
+
+bool verify_output(const fs::path &path, const fs::path &source, FileIO &io,
+                   uint64_t expected, const fg_cli::SourceFileInfo &initial
+#ifdef FG_ARCHIVE
+                   , const TarDigest &tar
+#endif
+                   ) {
+    if (io.input && !input_matches_file(io.input, source)) {
+        path_error(source, "verification failed: source replaced");
+        return false;
+    }
+    OpenFile staged(open_input(path));
+    if (!staged) {
+        path_error(path, "verification failed opening staged output", stdio_error());
+        return false;
+    }
+    fg_cli::SourceFileInfo written;
+    if (written.query(input_handle(staged.get())) || !written.regular() ||
+        written.size() != io.output_bytes) {
+        path_error(source, "verification failed: staged output size changed");
+        return false;
+    }
+    Verification v;
+    v.encoded.input = staged.get();
+    v.encoded.total_input_bytes = io.output_bytes;
+    v.source = io.input;
+    if (v.source) {
+        if (!seek_input(io, 0)) {
+            path_error(source, "verification failed rewinding source", io.read_error);
+            return false;
+        }
+        v.buffer.reset(new unsigned char[Verification::capacity]);
+    }
+#ifdef FG_ARCHIVE
+    else {
+        // FGAR v1 precedes the codec stream. Check the version and reserved bytes too.
+        constexpr unsigned char signature[] = {'F', 'G', 'A', 'R', 1, 0, 0, 0};
+        unsigned char header[sizeof signature];
+        if (std::fread(header, 1, sizeof header, staged.get()) != sizeof header ||
+            std::memcmp(header, signature, sizeof header)) {
+            path_error(source, "verification failed: invalid archive signature");
+            return false;
+        }
+        v.encoded.input_bytes = sizeof header;
+    }
+#endif
+    if (io.progress_label) {
+        v.encoded.progress_label = "verifying...";
+        v.encoded.start_time = std::chrono::steady_clock::now();
+        emit_progress(v.encoded, false);
+    }
+    const auto status = fg_decompress_stream(
+        [](void *ctx, void *dst, size_t size, size_t *count) {
+            return read_file(&static_cast<Verification *>(ctx)->encoded, dst, size, count);
+        }, Verification::compare, &v);
+    clear_progress(v.encoded);
+    if (interrupted) v.failure = "interrupted";
+    else if (!v.failure && status != FG_OK) v.failure = fg_status_string(status);
+    else if (!v.failure && (v.offset != expected || v.encoded.input_bytes != io.output_bytes))
+        v.failure = "length mismatch";
+    if (!v.failure && v.source) {
+        fg_cli::SourceFileInfo current;
+        if (std::fgetc(v.source) != EOF || std::ferror(v.source) ||
+            current.query(input_handle(v.source)) || !current.matches(initial) ||
+            !input_matches_file(v.source, source))
+            v.failure = "source changed or unreadable";
+    }
+#ifdef FG_ARCHIVE
+    if (!v.failure && !v.source && !XXH128_isEqual(tar.value(), v.decoded.value()))
+        v.failure = "tar digest mismatch";
+#endif
+    fg_cli::SourceFileInfo after;
+    if (!v.failure && (after.query(input_handle(staged.get())) || !after.matches(written) ||
+                       !input_matches_file(staged.get(), path)))
+        v.failure = "staged output changed";
+    if (v.failure) {
+        path_error(source, ("verification failed: " + std::string(v.failure) +
+                            " at decoded offset " + std::to_string(v.offset)).c_str());
+        return false;
+    }
+    return true;
+}
+
 bool process(const Options &opt, const std::string &name, Encoder &encoder,
 #ifdef FG_CUDA_DEVICE_API
              CudaDecoder &cuda_decoder,
@@ -1750,6 +1953,10 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
 #else
     constexpr bool is_archive = false;
 #endif
+    if (opt.verify && !is_archive && !fs::is_regular_file(source, error)) {
+        path_error(source, "--verify requires a regular input file", error);
+        return false;
+    }
     if (!is_archive && !opt.recursive && opt.filtered()) {
         path_error(source, "--include/--exclude require a directory archive or --recursive");
         return false;
@@ -1779,8 +1986,8 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
 #endif
     }
 
-    if (!opt.quiet && !opt.json && interactive_stderr()) {
-        io.progress_label = name.c_str();
+    if (live_progress) {
+        io.progress_label = opt.decode ? "decompress" : is_archive ? "archive" : "compress";
         io.next_progress = start + std::chrono::milliseconds(500);
     }
     Staging staging(false);
@@ -1809,6 +2016,10 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
             if (regular_input) io.total_input_bytes = remaining_file_size(initial, input_position);
         }
     }
+    if (opt.verify && !is_archive && !regular_input) {
+        path_error(source, "--verify requires a regular input file");
+        return false;
+    }
     if (opt.remove_source && !regular_input) {
         path_error(source, "--rm requires a regular file");
         return false;
@@ -1823,6 +2034,9 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
     }
 
     const bool pipelined = opt.preset == FG_HIGH && (regular_input || is_archive);
+#ifdef FG_ARCHIVE
+    TarDigest tar;
+#endif
     auto compress_stream = [&](fg_encoder *input_encoder, fg_read_fn reader,
                                fg_write_fn writer, void *user) {
         bool read_ahead = pipelined || (regular_input && io.total_input_bytes >= (16ULL << 20) &&
@@ -1833,6 +2047,15 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
         if (regular_input && opt.inputs.size() == 1 && io.total_input_bytes < min_shared_input &&
             fg_encoder_backend(input_encoder) == FG_BACKEND_CUDA)
             read_ahead = false;
+#endif
+#ifdef FG_ARCHIVE
+        TarStream stream{reader, writer, user, tar};
+        if (opt.verify && is_archive) {
+            tar.reset(); // Discard bytes from a failed GPU attempt.
+            reader = TarStream::pull;
+            writer = TarStream::push;
+            user = &stream;
+        }
 #endif
         if (opt.stream_checksum.value_or(true))
             return fg_compress_stream_checked(input_encoder, reader, writer, user, read_ahead);
@@ -1953,9 +2176,27 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
     const int flush = to_stdout ? std::fflush(io.output) : std::fclose(output.release());
     const auto flush_error = flush ? stdio_error() : std::error_code{};
     std::error_code publish_error;
+    std::optional<FileIdentity> verified_id;
     clear_progress(io);
     if (interrupted && status == FG_OK) status = FG_IO_ERROR;
     if (!flush && !sync_error && status == FG_OK && !to_stdout) {
+        if (opt.verify && remove_source) {
+            verified_id = file_identity(staging.path);
+            if (!verified_id) {
+                path_error(target, "cannot identify staged output (source kept)");
+                return false;
+            }
+        }
+        if (opt.verify && !verify_output(staging.path, source, io,
+                is_archive ? archive_input_bytes : initial.size(), initial
+#ifdef FG_ARCHIVE
+                , tar
+#endif
+                )) return false;
+        if (interrupted) {
+            path_error(source, "interrupted before publication");
+            return false;
+        }
         // Compare with the open input even if its original name has moved.
         if (opt.force && io.input && input_matches_file(io.input, target)) {
             path_error(target, "destination is the input");
@@ -2007,6 +2248,16 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
 #endif
         if (interrupted) {
             path_error(source, "interrupted (source kept)");
+            return false;
+        }
+        if (verified_id && !(file_identity(target) == verified_id)) {
+            path_error(target, "verified output changed (source kept)");
+            return false;
+        }
+        fg_cli::SourceFileInfo current;
+        if (current.query(source_handle) || !current.matches(initial) ||
+            !input_matches_file(io.input, source)) {
+            path_error(source, "input changed before removal (source kept)");
             return false;
         }
         input.reset(); // Close handle before unlink (required on Windows).
@@ -2186,6 +2437,8 @@ int run(const std::vector<std::string> &args) {
         {'v', "--verbose", &Options::verbose},
     };
     Options opt;
+    bool show_usage = false;
+    std::string_view color = "auto";
     bool positional = false;
     for (size_t i = 1; i < args.size(); ++i) {
         std::string_view a = args[i];
@@ -2227,11 +2480,18 @@ int run(const std::vector<std::string> &args) {
             else if (value.empty() && i + 1 < args.size()) value = args[++i];
             return !value.empty();
         };
-        if (a == "--help") { std::fputs(help, stdout); return 0; }
+        if (a == "--help") { show_usage = true; continue; }
+        if (option == "--color") {
+            if (!read_value() || (value != "auto" && value != "always" && value != "never"))
+                return usage_error("--color requires auto, always or never");
+            color = value;
+            continue;
+        }
         if (a == "--version") { std::printf("fulgur %s\n", fg_version_string()); return 0; }
         if (const auto flag = std::find_if(std::begin(flags), std::end(flags),
                                           [a](const Flag &f) { return f.name == a; });
             flag != std::end(flags)) opt.*(flag->member) = true;
+        else if (a == "--verify") opt.verify = true;
         else if (a == "--info") opt.info = true;
         else if (a == "--stream-checksum" || a == "--no-stream-checksum") {
             const bool enabled = a == "--stream-checksum";
@@ -2292,6 +2552,16 @@ int run(const std::vector<std::string> &args) {
                 return usage_error("invalid device index");
         } else return usage_error("unknown option", args[i].c_str());
     }
+    if (opt.quiet || opt.json) color = "never";
+    if (!opt.stdout_output && !opt.to_stdout && opt.output != "-") out_style = palette(stdout, color);
+    if (interactive_stderr()) err_style = palette(stderr, color);
+    live_progress = *err_style.reset != 0;
+    if (show_usage) {
+        if (*out_style.accent)
+            std::printf("%s   ___\n  / _/   F U L G U R\n /__ >\n   /%s\n", out_style.accent, out_style.reset);
+        std::fputs(help, stdout);
+        return 0;
+    }
     opt.decode = opt.decode || opt.test || opt.extract || opt.list;
     if (opt.inputs.empty()) {
         if (!redirected_stdin()) return usage_error("missing input");
@@ -2304,6 +2574,13 @@ int run(const std::vector<std::string> &args) {
         !opt.archive && !opt.extract && !opt.recursive && !opt.remove_source &&
         !opt.info && !opt.list && !opt.test && !opt.to_stdout)
         opt.stdout_output = true;
+    if (opt.verify && (opt.decode || opt.info))
+        return usage_error("--verify requires compression. Use --test to check existing files");
+    if (opt.remove_source && !opt.decode && !opt.info) opt.verify = true;
+    if (opt.verify && std::find(opt.inputs.begin(), opt.inputs.end(), "-") != opt.inputs.end())
+        return usage_error("--verify cannot reread stdin. Save the input to a file first");
+    if (opt.verify && (opt.stdout_output || opt.output == "-"))
+        return usage_error("--verify cannot reopen stdout. Use -o FILE or omit --verify and --rm");
     if ((opt.decode || opt.info) && opt.stream_checksum.has_value())
         return usage_error("--stream-checksum and --no-stream-checksum require compression");
     if (opt.info && (opt.decode || opt.archive || opt.stdout_output || !opt.output.empty()))

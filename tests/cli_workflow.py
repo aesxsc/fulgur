@@ -205,6 +205,19 @@ def check_source_removal_sync(root, shim, payload):
                 pass_fds=(fd,), timeout=10,
             )
 
+        # Replace the input pathname as the staged file closes. Even identical
+        # replacement bytes must not authorize removing a different inode.
+        replacement = root / "replacement"
+        replacement.write_bytes(payload)
+        failed = subprocess.run(
+            [EXE, "-f", "--rm", "--backend", "cpu", "-o", target, source],
+            capture_output=True, pass_fds=(fd,), timeout=10,
+            env={**env, "FG_FAULT_LINK_FROM": str(replacement), "FG_FAULT_LINK_TO": str(source)},
+        )
+        assert failed.returncode == 1 and b"verification failed" in failed.stderr, failed
+        assert source.read_bytes() == payload and target.read_bytes() == b"previous destination"
+        assert not list(root.glob(".fulgur-*.tmp"))
+
         failed = invoke("file", "--rm")
         assert failed.returncode == 1 and b"cannot sync output (source kept)" in failed.stderr, failed
         assert target.read_bytes() == b"previous destination"
@@ -275,6 +288,52 @@ with tempfile.TemporaryDirectory() as temporary:
         assert not restored.exists()
     packed.unlink()
 
+    payload = b"verified file content"
+    verify_dir = root / "verify"
+    verify_dir.mkdir()
+    sample = verify_dir / "sample"
+    sample.write_bytes(payload)
+    run("--color=maybe", sample, expected=2)
+    for flags in (("-c",), ("-o", "-"), ("-d",)):
+        rejected = run("--verify", *flags, sample, expected=2)
+        assert b"--verify" in rejected.stderr and not rejected.stdout
+    assert b"stdin" in run("--verify", "-", input_data=payload, expected=2).stderr
+    assert sample.read_bytes() == payload
+    if "--archive" in help_output:
+        packed = root / "verified.tar.fg"
+        run("--verify", "-a", "--rm", "-o", packed, verify_dir, expected=2)
+        assert not packed.exists() and sample.read_bytes() == payload
+        run("--verify", "-a", "-o", packed, verify_dir)
+        run("-t", packed)
+    for k in range(10):
+        (verify_dir / str(k)).write_bytes(payload[:k])
+    records = json.loads(run("--verify", "-r", "--rm", "--json", "--color=always",
+                             "--backend", "cpu", verify_dir).stdout)
+    assert len(records) == 11 and all(r["verified"] and r["source_removed"] for r in records)
+    assert all(path.suffix == ".fg" for path in verify_dir.iterdir())
+    assert run("-dc", verify_dir / "sample.fg").stdout == payload
+    big = root / "verify-big"
+    big.write_bytes(hashlib.shake_128(b"verify").digest(5 << 20))
+    verified = run("--verify", "--no-stream-checksum", "--backend", "cpu", "-v", big)
+    assert b"verified" in verified.stderr and b"\r" not in verified.stderr and b"\x1b" not in verified.stderr
+    big_fg = root / "verify-big.fg"
+    assert run("--color=always", "-dc", big_fg).stdout == big.read_bytes()
+    assert b"\x1b[" in run("--color=always", "--info", big_fg).stdout
+    assert b"\x1b[" not in run("--color=never", "--info", big_fg).stdout
+    if POSIX_TARGET:
+        import select
+        master, slave = os.openpty()
+        try:
+            completed = subprocess.run([EXE, "--color=always", "--verify", "-f", "--backend=cpu", big],
+                                       stdout=subprocess.PIPE, stderr=slave, timeout=10)
+            assert completed.returncode == 0 and not completed.stdout
+            screen = b""
+            while select.select([master], [], [], 0.1)[0]:
+                screen += os.read(master, 8192)
+            assert b"verifying..." in screen and b"verified" in screen and b"\x1b[" in screen
+        finally:
+            os.close(master)
+            os.close(slave)
     empty = root / "empty"
     empty.write_bytes(b"")
     if sys.argv[2:] == ["0"]:
@@ -283,7 +342,7 @@ with tempfile.TemporaryDirectory() as temporary:
             assert not failure.stdout
             assert b"this build has no CUDA encoder" in failure.stderr, failure.stderr
             assert b"use --backend cpu without --device" in failure.stderr, failure.stderr
-    run("-q", "--backend", "cpu", "-o", root / "empty.fg", empty)
+    run("-q", "--verify", "--backend", "cpu", "-o", root / "empty.fg", empty)
     assert run("--test", root / "empty.fg").stdout == b""
     run("-q", "-d", "-o", root / "empty.restored", root / "empty.fg")
     assert (root / "empty.restored").read_bytes() == b""

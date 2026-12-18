@@ -27,7 +27,7 @@ _fulgur_complete() {
     local main_opts="
         -d --decompress -t --test --info
         -a --archive -x --extract --list --strip-components -O --to-stdout --symlinks -L --dereference
-        -c --stdout -o --output --output-dir-flat -f --force -k --keep --rm -r --recursive --include --exclude
+        -c --stdout -o --output --output-dir-flat -f --force -k --keep --rm --verify --color -r --recursive --include --exclude
         -l --level --preset --backend --device --stream-checksum --no-stream-checksum
         --json -q --quiet -v --verbose -h --help -V --version
         -b --benchmark bench
@@ -76,6 +76,10 @@ _fulgur_complete() {
         case $prev in
             -l|--level|--preset)
                 COMPREPLY=($(compgen -P "$eq_prefix" -W "$presets" -- "$cur"))
+                return
+                ;;
+            --color)
+                COMPREPLY=($(compgen -P "$eq_prefix" -W "auto always never" -- "$cur"))
                 return
                 ;;
             --backend)

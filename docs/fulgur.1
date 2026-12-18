@@ -245,9 +245,34 @@ requires the usual extraction command.
 Keep source files (default).
 .TP
 .B \-\-rm
+Compression automatically enables
+.B \-\-verify
+for every file, including recursive jobs. Decompression relies on a successful
+decode and any checksums present in the stream.
 Sync and publish each output before removing its regular input file. If
 syncing fails, report the error and keep the source. Directory archiving
 and extraction keep their inputs.
+.TP
+.B \-\-verify
+During compression, reopen the staged output before publication and stream it
+through the portable CPU decoder. Compare every byte and the exact length with
+the regular source using a 256 KiB buffer. Recheck source identity and metadata.
+Verification failure keeps the source and previous destination even with
+.BR \-\-force .
+For directory archives, compare the decoded tar byte count and XXH3-128 digest
+with those of the generated tar stream without rereading individual members.
+Archive creation rejects
+.BR \-\-rm .
+Requires named paths. For existing files use
+.BR \-\-test .
+.TP
+.BI \-\-color= MODE
+Use auto (default), always or never. Auto styles terminal streams only,
+unless NO_COLOR is nonempty or TERM is dumb. Always forces styling even on
+redirected help and info. Redirected diagnostics stay plain. Live progress
+requires a styled terminal on standard error.
+Quiet and JSON modes disable styling and progress. Binary output and version
+text remain plain.
 .TP
 .B \-\-info
 Read files or pipes through EOF with bounded memory. Check framing and

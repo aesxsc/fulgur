@@ -44,6 +44,8 @@ complete -c fulgur -n __fulgur_not_bench -s o -l output -r -F -d 'Set output pat
 complete -c fulgur -n __fulgur_not_bench -l output-dir-flat -x -a '(__fish_complete_directories)' -d 'Write individual outputs into an existing directory'
 complete -c fulgur -n __fulgur_not_bench -s f -l force -d 'Replace an existing output file'
 complete -c fulgur -n __fulgur_not_bench -s k -l keep -d 'Keep source files'
+complete -c fulgur -n __fulgur_not_bench -l verify -d 'Read back compressed output before publication'
+complete -c fulgur -n __fulgur_not_bench -l color -x -a 'auto always never' -d 'Select terminal colors'
 complete -c fulgur -n __fulgur_not_bench -l rm -d 'Sync and publish output before removing source'
 complete -c fulgur -n __fulgur_not_bench -s r -l recursive -d 'Process regular files inside directories individually'
 complete -c fulgur -n __fulgur_not_bench -l include -x -d 'Include only matching paths'

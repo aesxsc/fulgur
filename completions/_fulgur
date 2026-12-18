@@ -49,6 +49,8 @@ _fulgur() {
         '--output-dir-flat=[Write individual outputs into an existing directory]:directory:_directories' \
         '(-f --force)'{-f,--force}'[Replace an existing output file]' \
         '(-k --keep)'{-k,--keep}'[Keep source files]' \
+        '--verify[Read back compressed output before publication]' \
+        '--color=[Select terminal colors]:mode:(auto always never)' \
         '--rm[Sync and publish output before removing source]' \
         '(-r --recursive)'{-r,--recursive}'[Process regular files inside directories individually]' \
         '*--include=[Include only matching paths]:glob:' \

@@ -33,6 +33,39 @@ Compression leaves source files in place (`-k`/`--keep`, the default). Pass
 `--rm` to remove regular source files after Fulgur syncs and publishes the
 replacement. If syncing fails, Fulgur reports the error and keeps the source.
 `--rm` requires regular files. Directory archiving and extraction keep their inputs.
+
+### Verify before publishing
+
+Run `fulgur --verify report.bin` to reopen the closed staging file and decode
+it with the portable CPU decoder, including after CUDA compression. Fulgur
+compares every byte and the exact length with the open source file using a
+256 KiB comparison buffer. It rechecks file identity, size and modification
+times. A mismatch or decode failure discards the staged output and preserves
+the source and any previous destination, even with `--force`.
+
+Compression with `--rm` always performs this check for each file, including
+recursive and batch jobs. Decompression with `--rm` relies on successful
+decoding and the checksums present in the stream. Use `--test` to check an
+existing archive. `--verify` requires compression with named input and output
+files. Save stdin to a file first and use `-o FILE` instead of stdout.
+
+For `fulgur --verify logs/` or `-a --verify`, Fulgur compares the decoded
+tar stream's length and XXH3-128 digest with those of the exact tar bytes
+fed to the encoder. It uses bounded memory and creates no temporary tar.
+This checks the generated stream without rereading the directory or comparing
+each member to disk. Directory archives do not support `--rm`.
+
+### Terminal output
+
+`--color=auto` styles each terminal stream independently unless `NO_COLOR`
+is nonempty or `TERM=dumb`. Use `--color=always` to force styling, including
+in captured help and info, or `--color=never` for plain text. Progress appears on
+interactive standard error with color enabled. Redirected diagnostics stay
+plain. `-q` and `--json` disable styling and progress.
+Binary output and `--version` stay plain.
+
+### Multiple files
+
 Use `-r`/`--recursive` to compress, inspect, test, or restore files in a tree
 individually instead of bundling them into a `.tar.fg` archive. Pass multiple
 files to process each in one invocation. Use `--info` to inspect archive
@@ -46,7 +79,8 @@ shows the inner format and version (`inner_format` and `inner_version` in
 JSON). Use `--test` to decode and check the contents.
 
 Compression, archiving, decompression and inspection report `stored_pct` in
-JSON. This is 100 times compressed bytes divided by decoded bytes, or
+JSON. Successful readback adds `"verified": true` to the record. The stored
+percentage is 100 times compressed bytes divided by decoded bytes, or
 `null` for empty or unknown decoded sizes. Archives use the decoded tar size.
 The existing `ratio_pct` uses output divided by input for codec operations
 and compressed divided by decoded for inspection. Verbose decompression

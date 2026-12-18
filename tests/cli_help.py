@@ -1,4 +1,5 @@
 """Check compiled capabilities without initializing a device or starting a benchmark."""
+import os
 import subprocess
 import sys
 
@@ -14,6 +15,26 @@ def help_text(*args):
 
 assert help_text("-V") == help_text("--version")
 main = help_text("--help")
+assert b"--verify" in main and b"--color" in main
+assert b"\x1b[" not in main and b"\x1b[" in help_text("--help", "--color=always")
+assert main == help_text("--color", "never", "-h") == help_text("--color=always", "-qh")
+assert main == help_text("--json", "--color=always", "-h")
+assert help_text("--color=always", "-V").splitlines() == [help_text("-V").strip()]
+if os.name == "posix" and not exe.lower().endswith(".exe"):
+    import select
+    master, slave = os.openpty()
+    try:
+        for changes in ({"NO_COLOR": "1"}, {"TERM": "dumb"}):
+            proc = subprocess.Popen([exe, "-h"], stdout=slave,
+                                    env={**os.environ, "TERM": "xterm", "NO_COLOR": "", **changes})
+            output = b""
+            while len(output.replace(b"\r", b"")) < len(main):
+                assert select.select([master], [], [], 5)[0]
+                output += os.read(master, 8192)
+            assert proc.wait(timeout=5) == 0 and output.replace(b"\r", b"") == main
+    finally:
+        os.close(master)
+        os.close(slave)
 assert b"fast, balanced, high (default), max-ratio, or extreme" in main
 assert b"-V, --version" in main and b"-o, --output PATH" in main
 assert b"--stream-checksum" in main and b"--no-stream-checksum" in main
