@@ -1,16 +1,65 @@
 # The .fg format
 
-The CLI uses `.fg` for a compressed byte stream and `.tar.fg` for a
-directory archive. A directory archive wraps a compressed tar stream.
-An optional integrity envelope covers an entire compressed stream.
-For commands and restore behavior, see the [CLI guide](usage.md).
+## Independent Recovery
 
-| Marker | What follows |
-| --- | --- |
-| `FGAR` | Directory archive containing a compressed tar stream |
-| `FGIC` | A compressed stream with a whole-stream checksum |
-| `FULG` | A block stream with versioned records |
-| `FBW3`, `FBW5`, or `FBW6` | A block-sort stream (`max-ratio` / `extreme`). See [FBW framing](#fbw-versions-51-53-and-54) for the full markers. |
+Save the [rescue directory](../rescue/) with your archives. With only that
+directory and a C++20 compiler, run the following inside it.
+
+```sh
+c++ -std=c++20 -O2 -pthread fulgur_rescue.cpp -o fulgur-rescue
+./fulgur-rescue --info input.fg
+./fulgur-rescue --test input.fg
+./fulgur-rescue input.fg recovered
+```
+
+Check exit status before trusting any bytes. Compare with a trusted digest
+if available. For FGAR, inspect the recovered tar before unpacking it.
+[Permanent examples and SHA-256 values](../tests/fixtures/) allow testing
+a new reader without access to an encoder. The [CLI guide](usage.md)
+describes the full utility.
+
+## Supported Versions Matrix
+
+| ID | Magic | Producer or role | Coding | Portable reader |
+| --- | --- | --- | --- | --- |
+| 1 | FULG | Legacy | Stored or LZ | Yes |
+| 2 | FULG | Legacy | Adds byte rANS | Yes |
+| 3 | FULG | Legacy | Linked history | Yes |
+| 4 | FULG | Legacy | Split models and repeat distance | Yes |
+| 5 | FULG | Legacy | 8 MiB history | Yes |
+| 6 | FULG | Legacy | Three recent distances | Yes |
+| 7 | FULG | CPU Fast/Balanced, CUDA Fast | LZ, optional control slots | Yes |
+| 10 | FULG | CPU High | Context groups, SPPE, direct rANS | Yes |
+| 12, 64 | FULG | Earlier CUDA High | Shared striped rANS | Yes |
+| 16 | FULG | Earlier CUDA | Super-block rANS | Yes |
+| 17 | FULG | CUDA Balanced | Adds WPPE and BCJ | Yes |
+| 18 | FULG | CUDA High | Adds short matches and conditional controls | Yes |
+| 35, 36, 49, 50 | FULG | Adaptive variants, including nested 49 | LZ and range coding | Yes |
+| 51 | FBW3 | Legacy | Block sort and learned mixing | Yes |
+| 53 | FBW5 | CPU/CUDA Max Ratio | Block sort and fixed mixing | Yes |
+| 54 | FBW6 | CPU/CUDA Extreme | Filtered block sort and adaptive mixing | Yes |
+| 3 | FGIC | Optional integrity envelope | XXH3-128 | Yes |
+| 1 | FGAR | Directory archive | Compressed POSIX tar/PAX | Strip 8 bytes before library decode |
+
+All offsets are zero-based in bytes. Fields are packed without implicit
+alignment. `u8/u16/u32` denote unsigned little-endian integers of the indicated
+bit widths. Magic strings are ASCII without NUL. Check lengths against the
+remaining input **before** advancing or allocating. Reject unsupported versions.
+There is no separate FG or FGS magic. File, buffer and pipe writers share
+the same framing. A decoder consumes exactly one frame through EOF.
+Concatenated frames are invalid. One frame can contain many data records.
+
+| Layer | Offset 0 | Offset 4 | Body | End |
+| --- | --- | --- | --- | --- |
+| Optional outer | FGAR | u32 1 | At 8, checked or bare stream | No extra bytes |
+| Optional checked | FGIC | u32 3 | At 8, bare stream | 16-byte digest |
+| Bare LZ | FULG | u32 version | At 8, records | 12 zero bytes |
+| Bare block sort | FBW + u8 version | u8 18, u8 26 | At 6, members | 4 zero bytes |
+
+EOF after an inner terminator means the end of that layer. For checked
+frames the digest follows immediately. At digest offsets 0 and 8 store
+the high and low halves respectively as **big-endian** u64 values.
+Neither the FGAR prefix nor the digest itself is hashed.
 
 ## Directory archive envelope
 
@@ -65,15 +114,47 @@ tar size for `stored_pct`. FBW inspection leaves the decoded size unknown.
 
 ## FULG stream
 
-All fixed-width fields are unsigned and little-endian. The stream starts with four magic bytes `46 55 4c 47` followed by a 32-bit version number. The Balanced preset writes version 7. The decoder also accepts versions 1–6.
+| Record offset | Width | Meaning |
+| --- | --- | --- |
+| 0 | u32 | Reconstructed count R |
+| 4 | u32 | Stored length with version-specific flags |
+| 8 | u32 | Adler-32 over R original bytes |
+| 12 | P bytes | Payload, followed immediately by the next header |
 
-Every following record starts with three 32-bit fields in order: uncompressed byte count, payload byte count, Adler-32 of the reconstructed bytes. An all-zero record ends the stream. EOF must immediately follow that record. Any other zero-sized record is invalid. An empty stream is 20 bytes.
+Remove only the flags defined for this version to obtain P. Unknown bits
+remain part of the length and will exceed the applicable bound. A terminator
+requires all three words zero. Otherwise R and P are positive. Bare empty
+FULG takes 20 bytes. Adler starts with A=1, B=0. For each byte x update
+A=(A+x) mod 65521 then B=(B+A) mod 65521. Store (B<<16)|A.
 
-A data record represents 1 to 16,384 bytes. If payload size equals the uncompressed size, its payload is verbatim. A smaller nonzero payload is a sequence of LZ commands. Every command begins with the literal count, followed by exactly that many literal bytes. If that fills the record output, the payload must end. Otherwise a match-length field and a backward-distance field follow, in that order. The match length is the field value plus four. Distance is measured from the current output position within the record and must be positive and within already produced bytes. Copies advance one byte at a time in ascending index order, allowing the source and destination to overlap. A match may fill the record, in which case the payload must end. Records have no external dictionary.
+| Bit | Meaning | Versions |
+| --- | --- | --- |
+| 31 | Byte rANS | All from 2 |
+| 30 | Linked | All from 3 |
+| 29 | Repeat distances | All from 4 |
+| 28 | Split, requires 31 | All from 4 |
+| 27 | Slots, requires 28 | All from 7 |
+| 26, 24 | Short repeats, exact prediction | 49, 50 |
+| 25 | Adaptive, requires 29 and excludes 31 | 35, 36, 49, 50 |
+| 23, 22 | Direct rANS, SPPE respectively | 10, 12, 16–18, 64 |
+| 21 | Context group | 10 |
+| 21, 20 | Shared rANS, install tables (requires 21) | 12, 16–18, 64 |
 
-Command numbers are canonical unsigned base-128 integers, least-significant seven bits first, with continuation in the high bit. Literal counts, match lengths and distances in versions 1 and 2 are bounded by the record size. Adler-32 uses its standard modulus 65,521 and starts with A=1, B=0. The checksum word is B shifted left 16 bits OR A.
+Direct and SPPE are mutually exclusive, carry no other flags, and require
+P < R ≤ 262144. Shared rANS permits only installation and linking alongside
+bit 21. Context groups carry only bit 21. History resets on every unlinked
+record except a context group. Check each linked or implicit continuation
+against the remaining group capacity. A linked record needs prior history.
+Use the specific size exceptions below before applying the ordinary rules.
 
-The checksum checks reconstructed record bytes. Omission or reordering of intact records is outside this checksum's coverage. Decoder resource use is bounded by the maximum record size. No file path, timestamp, directory structure, or ACL is stored.
+The following base rules apply to ordinary records in every version.
+R is 1..16384 unless a size exception applies. Require P ≤ R and strict
+inequality for entropy or adaptive coding. For ordinary LZ without entropy,
+use the following procedure. If payload size equals the uncompressed size, its payload is verbatim. A smaller nonzero payload is a sequence of LZ commands. Every command begins with the literal count, followed by exactly that many literal bytes. If that fills the record output, the payload must end. Otherwise a match-length field and a backward-distance field follow, in that order. The match length is the field value plus four. Distance is measured from the current output position within the record and must be positive and within already produced bytes. Copies advance one byte at a time in ascending index order, allowing the source and destination to overlap. A match may fill the record, in which case the payload must end. Records have no external dictionary.
+
+Command numbers are canonical unsigned base-128 integers, least-significant seven bits first, with continuation in the high bit. Literal counts, match lengths and distances in versions 1 and 2 are bounded by the record size. Reject overlong encodings and more than four bytes per number.
+
+Record checksums cover reconstructed bytes. Omission or reordering of intact records is outside this checksum's coverage. Record scratch and linked history are bounded separately. No file path, timestamp, directory structure, or ACL is stored.
 
 ## Version 2 entropy records
 
@@ -105,7 +186,7 @@ When bit 29 is set, codes 0, 1 and 2 select the three most recently used distinc
 
 ## Version 7 control slots
 
-Bit 27 enables control slots and requires both entropy and split markers. The payload starts with 16-bit counts for total rANS symbols and literal bytes, followed by a 32-bit count of side-stream bits. The total symbol count is below the raw record size. The control region contains at least three symbols, with count congruent to zero or one modulo three.
+Bit 27 enables control slots and requires both entropy and split markers. The payload starts with 16-bit counts for total rANS symbols and literal bytes, followed by a 32-bit count of side-stream bits. The total symbol count is below R and can be less than or equal to P. The side-bit count is at most seven times the record capacity. The control region contains at least three symbols, with count congruent to zero or one modulo three.
 
 Four sparse tables follow for literals, literal counts, match lengths minus four, and distance codes. The literal table has a 32-byte bitmap. Each control table has an eight-byte bitmap and permits symbols 0 through 63. Frequencies and the sixteen rANS streams follow the version 4 rules. The slot model at decoded symbol position `p` in the control region is `1 + (total_symbols - 1 - p) % 3`, where model zero describes literals. Consume control slots in reverse symbol order.
 
@@ -114,7 +195,7 @@ Slots 0 through 15 directly represent their own value. A larger slot represents 
 ## Version 10 contextual entropy groups
 
 Both decoder APIs read v10. The default software High writer emits it
-for an input of at most 8 MiB. Version 10 shares the ordinary v7 records
+in bounded batches. Version 10 shares the ordinary v7 records
 and the independent direct rANS, structured entropy and large verbatim
 records described below for v12.
 
@@ -135,7 +216,7 @@ each bitmap in ascending symbol order. A populated control table totals
 1,024 and a populated literal table totals 256. An unused table has a
 zero bitmap.
 
-Each member begins with its side-bit count. Four rANS lanes follow in
+Each member begins with its side-bit count, at most seven times its raw length. Four rANS lanes follow in
 order, each prefixed by its byte length. The first two alternate control
 symbols in field order. The next two alternate literal bytes, reading a
 high nibble and then its low nibble from the same lane. The high model
@@ -147,24 +228,108 @@ bits and bytes must be consumed, unused padding bits must be zero and all
 lanes must end at `2^23`. Counts, frequencies and lane lengths are unsigned
 base-128 integers of up to four bytes.
 
-## Version 12 CUDA High records
+## Structured periodic entropy (SPPE)
+
+Bit 22 selects the following independent payload. Pack consecutive fields
+within a map byte from its low bits upward and zero unused high bits.
+
+| Offset or order | Encoding | Value |
+| --- | --- | --- |
+| 0 | u8 bits 0–1 | Transform 0 none, 1 delta, 2 XOR, 3 invalid |
+| 0 | bits 2–4 | Model count M minus one, M=1..7 |
+| 0 | bits 5–6 | log2 of stream count G, G=1,2,4,8 |
+| 0 | bit 7 | Bypass present |
+| 1 | u8 | Period D minus one, D=1..256 |
+| 2 | ceil(D × width / 8) bytes | Column map |
+| Next | M descriptions | Models in ID order |
+| Next | G u32 byte lengths | Omit if no Huffman-coded columns |
+| Next | Raw section | Prefix, bypass residuals, tail |
+| Last | G byte streams | Concatenated in index order |
+
+Map width is zero for one model without bypass (implicit ID 1), one for
+one model with bypass, two for 2–3 models, four for 4–7. ID zero means
+bypass. IDs 1..M can repeat and all must appear. Reject larger IDs or
+a bypass flag inconsistent with the map.
+
+Each model starts with a u8 tag. Nibble pairs put the earlier length in the
+low half and zero any unused high half.
+
+| Tag | Following fields |
+| --- | --- |
+| 0 | One u8 constant symbol, consuming no bits |
+| 1 | 128 bytes of lengths for symbols 0..255, zero for absent |
+| 2 | 32-byte presence bitmap as in v4, then lengths for set symbols in order |
+| 3 | u8 count minus one (2..64 symbols), strictly increasing u8 symbols, then their lengths |
+
+Reject other tags. Nonconstant models need at least two present symbols,
+lengths L in 1..11 and exact Kraft sum `sum(1 << (11-L)) = 2048`.
+Assign canonical codes in increasing (length, symbol) order, starting at
+zero, incrementing and left-shifting by the length increase for the next code.
+Read codes most significant bit first from a stream traversed low bit first
+within each byte. Require exact byte consumption and zero high padding.
+
+Prefix length F is D for delta/XOR and zero otherwise. There must be at
+least one full row after it. Let N=floor((R-F)/D). The raw section stores
+F original bytes, N rows of bypass bytes in column order and the remaining
+R-F-N×D original tail bytes. Stream g supplies nonconstant coded columns
+in row-major order for rows [floor(gN/G),floor((g+1)N/G)). Empty ranges
+consume zero bytes. If all columns are constant or bypass, G must be one
+and no bitstreams follow. Reassemble complete rows from all three sources.
+For every transformed row byte including bypass, add modulo 256 or XOR
+the reconstructed byte D positions earlier. Leave the tail untouched.
+
+## Direct rANS
+
+Bit 23 starts with one mode byte. Bits 0–2 select the transform, bits 3–4
+give k, bit 5 selects interleaving, bit 6 is zero, and bit 7 is reserved
+for WPPE below. Transform IDs 0..7 use 1,2,4,2,4,4,1,3 models respectively.
+Require R at least the model count. Lookup by byte position modulo model
+count. IDs 0..2 are identity. IDs 3,4,6 undo delta with strides 2,4,1.
+ID 5 undoes XOR with stride 4. Start each scan at the stride. ID 7 requires
+interleaved v16–18 and is described below.
+
+For each model in order, read u8 tag 0 and one constant byte, tag 1 and
+256 unsigned varint frequencies, or tag 2 and a 32-byte v4 bitmap followed
+by positive varint frequencies for set symbols. Require total 4096 per
+model. Use the v2 rANS update with 12 index bits and the corresponding
+frequency scale. Always consume every byte and verify every final state.
+
+- Ordinary mode requires k=0 or 1. Read 16 or 32 u16 byte lengths respectively,
+  then that many byte rANS lanes with v2 state bounds. Divide complete
+  model cycles by the v2 floor formula among lanes and append any partial
+  cycle to the last lane.
+- Interleaved mode reads 2^k u16 word counts then that many groups. Each
+  contains 32 u32 initial states followed by the specified count of u16
+  refill words. Divide full 32-symbol stripes by the floor formula among
+  groups, giving the final partial stripe to the last group. Within each
+  stripe process active lanes in ascending order starting at lane zero.
+  Use lower bound 65536, appending one u16 low word when below it after a
+  symbol update. Initial states are at least 65536 and all end at 65536.
+
+## Version 12 shared records
 
 Both decoder APIs accept version 12 streams with striped shared rANS
 records, direct rANS, structured entropy and legacy records.
 
 Bit 21 marks a striped shared rANS record, and bit 20 marks a table
 installation on such a record. A three-byte installation header gives the
-group span (1–32 records), the set of seven present models and the subset
-encoded as 32-byte symbol bitmaps. Other present tables store a symbol
-count minus one followed by ascending symbols and their frequencies.
+group span (1–32 records), a seven-bit present-model mask and the subset
+encoded as 32-byte symbol bitmaps. For set symbols, read positive frequencies in ascending order. Other present tables store a
+u8 symbol count minus one followed by ascending (u8 symbol, frequency) pairs.
+Require a nonzero present mask, no unknown bits and a dense mask contained
+in the present mask. Read tables in model order and require every referenced
+model to be present.
 Frequencies are canonical base-128 integers and sum to 4,096 per model.
 The four literal models use the preceding literal or matched byte within
 the record, shifted right by six bits. At output offset zero, use model zero.
 The remaining three models describe literal counts, match lengths minus
 four and recent-distance codes.
 
-Three unsigned 16-bit lengths precede the four rANS byte streams, each
-of which starts with its state. Symbols use stripes in
+Shared R is 5..16384. After any tables, the striped body is at least 22
+bytes and strictly smaller than R. An installation permits P up to R+5386.
+Three u16 lengths for stripes 0..2 precede the four rANS byte streams.
+The last length is the remaining body size after the first three streams.
+Lengths include the initial u32 states. Symbols use stripes in
 round-robin order, including each byte of a base-128 field. Each stripe
 uses a 12-bit frequency index, starts in the interval `[2^23, 2^31)` and
 ends at `2^23` with no bytes left. A group begins with a table installation
@@ -179,42 +344,85 @@ records retain the ordinary Adler-32 check and the stream terminator.
 
 ## Version 16 warp-parallel super-block records
 
-The CPU and CUDA buffer and stream decoders accept version 16 streams.
+Versions 16–18 use bit 21 for super-blocks. R ≤ 262144. An installation
+(bit 20) precedes the super-block header. Use the v12 table scheme with
+a nonzero present mask, bitmap mask contained in it, no unknown bits,
+and bitmap sizes rounded up to whole bytes for each alphabet. Sparse
+entries interleave each u8 symbol with its positive varint frequency.
+Versions 16–17 have a three-byte installation header and alphabets
+256,256,256,256,40,40,176. Version 18 **always** uses the five-byte
+installation and alphabets below. Readers accept spans 1..32 including
+the installation record. Writers typically group two super-blocks.
+Subsequent records in the span must be linked and cannot reinstall.
+Installed record P ≤ R + 2723 (3966 in v18). Without installation,
+P < R in v16 and P ≤ R + 144 in v17–18. Every shared P is at least 16.
 
-Version 16 groups LZ super-blocks of up to 256 KiB (`16 × 16 KiB` tiles) with
-shared 12-bit rANS frequency tables spanning up to 2 super-blocks (512 KiB).
-Each compressed super-block starts with a 16-byte header (`num_lits`, `num_seqs`,
-`extra_bytes`, `tile_count`, `lit_groups`, `ctrl_groups`, and reserved byte 0),
-a per-tile directory (`seq_count`, `lit_count`, and byte-aligned `extra_offset`
-starting at 0), warp-interleaved 16-bit rANS literal and control planes (4 literal
-contexts `prev >> 6` where the first literal of each run uses model 2 for
-match-independent decode, plus 2-bucket literal-length and match-length slots and
-8-bucket distance slots), and byte-aligned packed extra bits.
+| Super-block offset | Type | Meaning |
+| --- | --- | --- |
+| 0 | u32 | Total literal count L |
+| 4 | u32 | Total sequence count S |
+| 8 | u32 | Total extra bytes E |
+| 12 | u8 | T = ceil(R/16384), 1..16 |
+| 13 | u8 | Literal group count, 0, 1, 2 or 4 |
+| 14 | u8 | Control group count, 0 iff S=0, otherwise 1, 2 or 4 |
+| 15 | u8 | Flags, zero in v16, only defined bits in later versions |
+| 16 | T × 8 bytes | Per tile u16 sequences, u16 literals, u32 extra byte offset |
+| Next | Literal plane | L raw bytes for zero groups, otherwise coded groups |
+| Next | Control plane | Coded groups when S is positive |
+| Last | E bytes | Tile side streams |
 
-Version 16 also shares independent verbatim (up to 256 KiB, optionally linked
-across super-blocks), structured entropy, and parallel direct rANS records,
-including reversible 3-channel RGB-delta transform (`tr == 7`: `(R-G, G, B-G)`
-followed by horizontal delta-3 across 3 models and warp-interleaved streams).
-All records retain Adler-32 checksums and the 12-byte all-zero terminator.
+Tile counts must sum to L and S. Tiles contain 16384 output bytes except
+possibly the last. Literal count plus sequence count times minimum match
+length must fit each tile. Extra offsets start at zero, never decrease,
+and end implicitly at E. No alignment gap precedes either plane.
+
+Each coded plane starts with one u32 refill word count per group, then
+the groups in order with the same 32 states and u16 refill rule as direct
+interleaving. Divide L literals or S sequences into contiguous groups by
+the v2 floor formula, **then** divide each group into 32 contiguous lanes
+by that formula. Process one item per active lane per round, skipping
+exhausted lanes. Literal context starts at model 2 per lane and changes
+to the last decoded literal in that lane shifted right by six. Control
+rounds decode all active literal-count slots (model 4), then all match
+slots (5), then all distance slots (6), in ascending lane order within
+each field. Apply v18 conditioning when selected. Only present models
+may be referenced.
+
+Reassemble both planes in logical order, then expand tiles sequentially.
+Reset the v6 recent list per tile. Consume side bits low first in field
+order. Literal and match slots 0..37 use the v7 formula. Add the minimum
+match length to the match value. Distance slots below 19 equal the v6
+code. For slots 19..170 put k=slot−19 and n=1+floor(k/8). The code is
+`3 + ((8 + k%8) << n) + extra` with n extra bits. Reject larger slots.
+Copy the sequence literals then its match using available linked history
+and preceding tile output. Append remaining literals to fill the tile
+exactly. Require exact consumption with zero high padding per tile.
+
+An ordinary stored record can be linked up to 256 KiB in these versions.
+Direct transform 7 first undoes delta-3 then adds the middle byte to the
+first and third modulo 256 in each complete RGB triple.
 
 ## Version 17 WPPE and 4 KiB-parallel x86 BCJ records
 
-The CPU and CUDA buffer and stream decoders accept version 17 streams.
+The portable reader accepts version 17 streams.
 CUDA `balanced` writes version 17 by default and CUDA `high` writes version 18
 with the additional extension below. Older readers return `FG_UNSUPPORTED`.
 
 Version 17 extends version 16 with two GPU-native features:
 
-- **128-lane Warp-Parallel Periodic rANS (`WPPE`):** Inside a `direct_rans`
+- **Warp-Parallel Periodic rANS (`WPPE`):** Inside a `direct_rans`
   record (bit 23), setting bit 7 (`0x80`) of payload byte 0 selects WPPE. Byte 0
   encodes transform (`bits 0–1`: `0` raw, `1` `delta-P`, `2` `xor-P`), model count
   minus one (`bits 2–3`, `1..4` models), warp group log (`bits 4–5`, `G ∈ {1,2,4,8}`
   groups of 32 lanes), and `has_bypass` (`bit 6`). Byte 1 stores `period - 1`
-  (`P ∈ [2, 64]`). A power-of-2 bitpacked column map assigns each column to a
-  model (`1..models`) or verbatim bypass (`0`), followed by `models` 12-bit rANS
+  (`P ∈ [2, 64]`). Use SPPE row geometry and map packing. Without
+  bypass, omit the map for one model, otherwise use two bits per column
+  with zero-based model IDs. With bypass, use SPPE widths and IDs.
+  Require every model and the declared bypass to occur.
+  Next read `models` direct 12-bit rANS
   tables, `G` 16-bit group word counts, verbatim `prefix` / raw `bypass` / `tail`
   bytes, and `G` warp-interleaved 32-lane 16-bit rANS streams over the coded
-  columns. When `tr ∈ {1, 2}`, the inverse prefix scan runs exclusively across
+  columns in row order with direct stripe partitioning. When `tr ∈ {1, 2}`, the inverse prefix scan runs exclusively across
   coded columns, leaving verbatim bypass bytes untouched.
 - **Auto-gated 4 KiB-parallel exact XZ x86-64 BCJ:** Bit 0 (`0x01`) of reserved
   byte 15 in the version 16 super-block header marks an exact 7-Zip/XZ `prev_mask`
@@ -223,13 +431,12 @@ Version 17 extends version 16 with two GPU-native features:
   `base_offset = history_offset + chunk_offset`, unifying call targets across
   the full 8 MiB linked window while enabling massively parallel GPU forward and
   inverse execution. Within any linked history batch, either all super-blocks
-  carry bit 0 (allowing raw-literal BCJ super-blocks up to `raw + 144` bytes when
-  incompressible) or none do; mixed linked batches are rejected with `FG_BAD_DATA`.
+  carry bit 0 or none do. Mixed linked batches are rejected with `FG_BAD_DATA`.
   Record Adler-32 checksums always verify the original unfiltered bytes.
 
 ## Version 18 match length 3 and conditional sequence entropy
 
-The CPU and CUDA buffer and stream decoders accept version 18 streams. CUDA
+The portable reader accepts version 18 streams. CUDA
 `high` writes version 18 by default; Fast and Balanced keep versions 7 and 17.
 Version 18 keeps the version 16 super-block layout and version 17 flags plus
 two extension bits in reserved super-block header byte 15:
@@ -238,8 +445,7 @@ two extension bits in reserved super-block header byte 15:
   sequence counts and literal bounds are validated against the same minimum.
   A 16 KiB tile holds at most 5,461 sequences and a 256 KiB super-block at
   most 87,381.
-- **Bit 2 (`0x04`) selects conditional sequence entropy.** The group table
-  installation header grows from three to five bytes: group span, 16-bit
+- **Bit 2 (`0x04`) selects conditional sequence entropy.** For all v18 installations the five bytes are group span, 16-bit
   present-model mask, and 16-bit dense-bitmap mask. Twelve models are
   available: four literal models (alpha 256), literal-count model 4 (alpha
   40), match-length models 5–6 conditioned on whether the literal count slot
@@ -249,15 +455,15 @@ two extension bits in reserved super-block header byte 15:
   serialization; dense symbol bitmaps are 32 bytes for literals, 5 bytes for
   models 4–6, 22 bytes for models 7–10, and 2 bytes for model 11.
 
-When bit 2 is clear inside a version 18 stream, super-blocks use the version
-16 three control models with the version 18 minimum-match flag. When bit 2 is
+With bit 2 clear, use model IDs 4, 5 and 6 for controls as in v16,
+retaining the v18 installation alphabets and minimum-match flag. When bit 2 is
 set, each sequence stores literal-count, match-length and distance slots in the
-first three bytes of its control word. If the distance slot is 43 or greater,
+first three bytes of its decoded control word. If the distance slot is 43 or greater,
 the low four bits of its extra-bit value are removed from the extra-bit stream
-and stored as align4 in the fourth control byte; decoding reconstructs
+and decoded as align4 in a fourth round for just those lanes and placed in the fourth control byte. During expansion, decoding reconstructs
 `(distance_ex << 4) | align4`. All other rANS lane, stripe, checksum and
-history rules match version 16/17. The 12-model group table occupies at most
-3,966 bytes including its five-byte header.
+history rules match version 16/17. The v18 installation record permits
+3,966 bytes of overhead including its five-byte installation header.
 
 ## Version 64 CUDA High records
 
@@ -267,14 +473,34 @@ zero. Subsequent literals use the previous byte shifted right by six.
 This lets readers decode literals before resolving earlier matches.
 Group spans still range from 1 to 32. Both decoder APIs support this rule.
 
-CUDA High buffer compression selects version 64 for inputs from 1 MiB
-up to but excluding 16 MiB when at least one shared table is installed.
-Streaming and device encoders continue to write version 12. Older readers
-without version 64 support return `FG_UNSUPPORTED`.
-
 ## Adaptive FULG records in versions 35, 36, 49, and 50
 
-The decoder also accepts experimental adaptive LZ records with up to 64 MiB of linked history. With the repeated-distance flag, versions 35 and 49 allow up to 128 KiB of raw data per record and versions 36 and 50 up to 256 KiB. Other records keep the 16 KiB bound. Bit 25 of the stored length selects the adaptive range coder. Versions 49 and 50 can use bit 26 to encode recent-distance codes before the length and allow two-byte recent matches. When that flag is set, bit 24 enables the one-byte rep0 literal prediction. The encoder still writes FULG version 7 by default.
+The decoder also accepts experimental adaptive LZ records with up to 64 MiB of linked history. With the repeated-distance flag, versions 35 and 49 allow up to 128 KiB of raw data per record and versions 36 and 50 up to 256 KiB. Other records keep the 16 KiB bound. Bit 25 of the stored length selects the adaptive range coder. Versions 49 and 50 can use bit 26 to encode recent-distance codes before the length and allow two-byte recent matches. When that flag is set, bit 24 enables the one-byte rep0 literal prediction.
+
+The adaptive payload uses one range stream per record. Start range at
+0xffffffff and read a zero byte then a big-endian u32 code less than range.
+For probability p of zero, split at (range >> 12) × p. If code is smaller,
+emit zero and set range to split. Otherwise emit one and subtract split
+from both code and range. While range < 2^24, shift both left eight and
+append the next input byte to code. End with code zero and no bytes left.
+Train p by adding (4096−p)>>5 for zero or subtracting p>>5 for one.
+Initialize probabilities at 2048 except exact prediction at 3840.
+
+Read counts and codes as six-bit MSB-first binary trees keyed by field
+kind and preceding bit prefix. Reject slots above 61. Use v7 slot arithmetic,
+reading side bits MSB first via separate probabilities keyed by kind,
+highest-set-bit position and bit index. Kinds are literal count, ordinary
+length, distance code and short repeat length. Commands follow v6 except
+for the order and minimum changes above. Bit 26 requires 25, bit 24 requires 26.
+
+Literal trees read eight bits MSB first. Context uses the previous output
+byte's top three bits (zero at group start) and group position modulo 8.
+With a recent distance, predict the byte that far back. While its prefix
+matches, use a separate tree indexed by previous top three bits, expected
+bit and current prefix. Switch to plain after a mismatch. With bit 24,
+for literal index i ≥ 1 within a run and a predictor, first decode an
+exact-match bit keyed by min(i−1,3) and position modulo 4. One copies
+the prediction. On zero, force the last bit to differ if still matching.
 
 ## FBW versions 51, 53, and 54
 
@@ -287,12 +513,30 @@ are unsupported. Each block starts with a 32-bit raw size and member selector
 ID, transformed length, and member selector). A zero raw size ends the stream
 and must be followed immediately by EOF.
 
-Selector `0xfffffffd` stores an Adler-32 word followed by verbatim raw bytes. Selector `0xffffffff` stores a 32-bit nested FULG payload length followed by that payload. Selector `0xfffffffe` stores a period, packed prefix length, Adler-32 of the expanded block, and either a raw prefix when both lengths match or a nested FULG prefix. Periods are nonzero, at most 65,536 bytes, and at most half the block. Nested payloads must be FULG, not recursively nested FBW frames.
+| Member offset | v51 / v53 | v54 |
+| --- | --- | --- |
+| 0 | u32 original size R | u32 original size R |
+| 4 | u32 selector | u32 original Adler-32 |
+| 8 | Body begins | u32 filter |
+| 12 | — | u32 transformed size N |
+| 16 | — | u32 selector |
+| 20 | — | Body begins |
 
-Intact FBW blocks can be removed or reordered while retaining valid checksums
+For the zero terminator read **only** the size word. Otherwise validate
+R ≤ 67108864. In v51/53 set N=R. In v54 require N=R except for filter
+1, which requires R ≥ 77 and 8 ≤ N < R. All selectors, tile and checkpoint
+calculations, period bounds and inner checksums below operate on **N**
+bytes before inverse filtering. All body integers are u32. A nested frame
+of decoded size n must consume its entire declared length and return
+exactly n bytes. For selector 0xffffffff the length must be positive and
+at most n + max(34,20+12×ceil(n/8192)).
+
+Selector `0xfffffffd` stores an Adler-32 word followed by verbatim raw bytes. Selector `0xffffffff` stores a 32-bit nested FULG payload length followed by that payload. Selector `0xfffffffe` stores a period, packed prefix length, Adler-32 of the expanded block, and either a raw prefix when both lengths match or a nested FULG prefix. Require 1 ≤ packed prefix length ≤ period ≤ min(65536,floor(N/2)). Repeat the decoded prefix to fill N, truncating the last copy as needed. Nested payloads must be FULG, not recursively nested FBW frames.
+
+In an unchecked stream intact FBW blocks can be removed or reordered while retaining valid checksums
 and a valid stream ending.
 
-Other selectors are a primary BWT row index. Blocks shorter than 16 bytes use selector zero and omit the inverse transform; larger blocks require an index from 1 through the raw size. Sampled inverse checkpoints follow the primary index. The checkpoint stride starts at 256 KiB and doubles until `ceil(raw / stride) <= 255`; `floor((raw - 1) / stride)` additional indexes are stored. Each tile then has a packed length, Adler-32 of its transformed bytes XORed with the primary index, and its payload. A packed length equal to the tile's raw length selects verbatim bytes; otherwise the payload uses reverse-MTF range coding. Version 51 uses learned linear weights in the exponent model. Version 53 uses fixed weights of one half for the byte-local estimate and one quarter each for the magnitude and trend estimates. All three estimates continue adapting. Mantissa coding is unchanged. All lengths, checkpoint indexes, tile outputs, nested output sizes, checksums, and final stream boundaries are validated.
+Other selectors are a primary BWT row index. Blocks shorter than 16 bytes use selector zero and omit the inverse transform; larger blocks require an index from 1 through N. Sampled inverse checkpoints follow the primary index. The checkpoint stride starts at 256 KiB and doubles until `ceil(N / stride) <= 255`; `floor((N - 1) / stride)` additional indexes are stored. All checkpoint indexes must be in 1..N. Divide N bytes into consecutive 262144-byte tiles with a possibly shorter last tile. Each tile then has a positive packed length at most its tile size, Adler-32 of its BWT output bytes XORed with the primary index, and its payload. A packed length equal to the tile's raw length selects verbatim bytes; otherwise the payload uses reverse-MTF range coding. Version 51 uses learned linear weights in the exponent model. Version 53 uses fixed weights of one half for the byte-local estimate and one quarter each for the magnitude and trend estimates. All three estimates continue adapting. Mantissa coding is unchanged. All lengths, checkpoint indexes, tile outputs, nested output sizes, checksums, and final stream boundaries are validated.
 
 Version 54 (`extreme`) extends version 53 with rank-conditioned adaptive
 exponent/run modeling and an optional per-member reversible prefilter: `0`
@@ -305,3 +549,93 @@ Software members currently consume up to 1 MiB each (`max-ratio`) or bounded
 software members (`extreme`). The optional CUDA encoder (`FULGUR_BWT=ON`) uses
 up to 64 MiB members. FBW decoding is portable, multi-threaded on CPU, and uses
 the same `fg_decompress` and `fg_decompress_stream` APIs as FULG.
+
+### Decoding a compressed tile
+
+A tile resets its models. Read a u32 rank-stream byte length followed by
+that stream and a run stream occupying the remainder. Each has at least
+five bytes. Use the adaptive section's range decoder with independent
+states, including the leading zero and exact end check. The models below
+replace its probability rules. Train(p,b,s) adds (4096−p)>>s for bit zero
+and subtracts p>>s for one. All divisions below round down unless stated.
+
+Read live−1 and then exactly live distinct symbols from the rank stream, each as eight MSB-first bits with fixed
+p=2048. Require live ≤ tile length. Preserve list order. While live > 1,
+take head x and decode a retire bit from the rank stream (initial p=4064,
+train with shift 6). Retirement sets rank to zero. Otherwise decode a
+positive rank at most live−1. Reserve live−retire output bytes for later.
+Decode a positive run length at most the remaining space after that
+reservation from the run stream. Emit x that many times. Remove the head
+and either retire it or insert it at zero-based index rank. The last live
+symbol fills the remaining nonempty suffix.
+
+Both positive fields use truncated gamma coding. Start exponent e=0.
+While 2^(e+1) ≤ limit, read an exponent bit. Stop on zero, increment e on
+one. Start value at 2^e. For bit positions e−1 down to 0, read the bit
+only when setting it would stay within limit, otherwise assume zero without
+training. All tables start at 2048 unless specified. Rank and run have
+separate models. Magnitude history h[x] starts at zero and becomes min(e,3)
+after the exponent. Clamp exponent bit probabilities to [32,4064].
+
+- **51 and 53.** For exponent bit e, use probabilities A[x,e], B[h[x],e],
+  C[t,e] with t the previous field magnitude bucket (initial zero). Train
+  with shifts 4,5,5 respectively. In 53 mix as (2A+B+C+2)/4. Mantissa bit
+  j uses (U[x,k]+V[x>>5,j]+1)/2, training both with shift 5. Start k=0
+  and set k=1+bit after every position including implicit zeros.
+- **51 mixer.** Instead of the fixed mix, keep weights per (x>>5,e),
+  initialized to (21845,21845,21846). Put d=(A,B,C)−2048 componentwise,
+  m=2048+round(dot(w,d)/65536). Use clamped m for the bit. For observed
+  bit b, error=4096×(1−b)−clamp(m,0,4096). Add
+  round((4d[i]−sum(d))×error/32768) to each weight, clipping to
+  [−32768,131072]. Round here means floor(value+0.5).
+- **54.** Replace t with a four-bit register initialized to zero. For a
+  run with rank > 1 add 16 to the context index for C. After the exponent
+  update t=(4t+min(e,3)) mod 16. Compute p=(2A+B+C)/4, i=p>>8, f=p mod 256.
+  Select calibration row M by min(e,3)+4×(h[x]≠0), using the current bit
+  index e and old history. Each row starts M[j]=256j for j=0..16. Let
+  q=((256−f)M[i]+fM[i+1])/256. Use clamped (p+3q)/4. Train M[i+(f≥128)]
+  with shift 6 and A,B,C with shifts 4,6,4. For mantissas start path=1.
+  Read from table [min(final exponent,15), path if path<16 else 0],
+  train with shift 6, then set path=2×path+bit including implicit zeros.
+
+### Inverse block sort and filters
+
+Concatenate the decoded tiles. For N ≥ 16, number sorted rows 1..N
+and reserve row 0 for the virtual sentinel. Assign each transformed byte
+at zero-based position i its one-based stable sorted rank r (ties in
+input order). Set link[r]=i+(i≥primary). Starting at primary, emit the
+sorted byte at the current row then follow its link, exactly N times.
+Require nonzero rows before each emission, agreement with each sampled
+row at its stride boundary and final row zero.
+
+Undo the v54 filter before checking the original checksum.
+
+- 0 copies bytes. For D=2..32 require D ≤ R. Consume input in order,
+  filling output positions c,c+D,c+2D,... below R for columns c=0..D−1.
+- 1 uses independent 1 MiB output chunks. Clear 32768 saved positions to
+  zero per chunk. A byte other than 242 is literal. After 242 read u16
+  length, zero meaning literal 242. Otherwise require 72..4096 fitting
+  the chunk and a nonzero saved position. At chunk position i ≥ 4, form
+  big-endian u32 c from the preceding four output bytes. The slot is
+  (c XOR (c>>15) XOR (c>>3)) AND 32767. Copy forward from the position
+  saved before this token, permitting overlap. Update the slot to i before
+  **each** emitted byte with i ≥ 4, including inside matches. Consume N exactly.
+- 33 uses the following inverse BCJ procedure with member-relative offsets.
+  FULG uses the same procedure with linked-history offsets and keeps
+  filtered bytes in match history until the chain is complete.
+
+### Inverse x86 BCJ
+
+Reset mask=0 and previous=−5 per 4096-byte chunk. Scan i from zero while
+five bytes fit. Skip non-E8/E9 bytes. For a candidate let d=i−previous,
+then previous=i. Set mask=0 if d>3, otherwise (mask<<(d−1)) AND 7.
+Let k=(0x33332210>>(4×mask)) AND 3. Reject this candidate if mask is
+nonzero and either bit mask of 0x17 is clear or byte i+4−k is 00 or FF.
+Also reject if byte i+4 is neither 00 nor FF. On rejection set
+mask=(2×mask+1) AND 7 and advance one.
+
+Otherwise load little-endian u32 src at i+1. Compute dst=src−(chunk base+i+5)
+modulo 2^32. If mask is nonzero and byte 3−k of dst (low byte numbered
+zero) equals 00 or FF, replace src with dst XOR (2^(32−8k)−1) and repeat
+the subtraction and check. Store the low three bytes of dst little-endian
+followed by FF if bit 24 is set, else 00. Advance five bytes.

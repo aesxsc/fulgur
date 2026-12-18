@@ -332,6 +332,10 @@ if(WIN32 AND FULGUR_CUDA AND FULGUR_CUDA_RUNTIME_DLL)
     install(FILES "${FULGUR_CUDA_RUNTIME_DLL}" DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT Runtime)
 endif()
 include(CTest)
+add_executable(fulgur-rescue EXCLUDE_FROM_ALL rescue/fulgur_rescue.cpp)
+target_compile_features(fulgur-rescue PRIVATE cxx_std_20)
+target_link_libraries(fulgur-rescue PRIVATE Threads::Threads)
+
 if(BUILD_TESTING)
     add_executable(fg_test tests/roundtrip.cpp)
     target_compile_features(fg_test PRIVATE cxx_std_17)
@@ -376,6 +380,9 @@ if(BUILD_TESTING)
         set_tests_properties(benchmark_faults PROPERTIES FAIL_REGULAR_EXPRESSION "schema")
     endif()
     if(FULGUR_BUILD_CLI AND Python3_Interpreter_FOUND)
+        add_test(NAME rescue_compat COMMAND ${Python3_EXECUTABLE}
+                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/rescue_compat.py
+                 $<TARGET_FILE:fulgur> "${CMAKE_CXX_COMPILER}")
         add_test(NAME cli_help COMMAND ${Python3_EXECUTABLE}
                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_help.py $<TARGET_FILE:fulgur>
                  "$<BOOL:${FULGUR_CUDA}>" "$<BOOL:${FULGUR_CUDA_DEVICE_API}>" "$<BOOL:${FULGUR_BWT}>")

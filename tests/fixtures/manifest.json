@@ -1,0 +1,247 @@
+{
+  "encoder": "0.1.0-beta.6",
+  "fixtures": [
+    {
+      "file": "empty.fg",
+      "flags": "--backend cpu -l high --stream-checksum -c -",
+      "raw_bytes": 0,
+      "raw_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "archive_sha256": "cb00cc88f832ded952798f5f8edf3abf8e4035198565966abf2b55200565cf8a",
+      "magic": "FULG",
+      "version": 10,
+      "checked": true,
+      "is_tar": false
+    },
+    {
+      "file": "one.fg",
+      "flags": "--backend cpu -l high --stream-checksum -c -",
+      "raw_bytes": 1,
+      "raw_sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881",
+      "archive_sha256": "0c802f3d9b5d0d48990792c77c1a86d67d1a92b182bc06323e5c871c8f74d2ba",
+      "magic": "FULG",
+      "version": 10,
+      "checked": true,
+      "is_tar": false
+    },
+    {
+      "file": "tiny.fg",
+      "flags": "--backend cpu -l high --stream-checksum -c -",
+      "raw_bytes": 13,
+      "raw_sha256": "315f5bdb76d078c43b8ac0064e4a0164612b1fce77c869345bfc94c75894edd3",
+      "archive_sha256": "1093d7432a43fb2a2bce9ffb340552edda0dcc2626ab6b843689497ac008381f",
+      "magic": "FULG",
+      "version": 10,
+      "checked": true,
+      "is_tar": false
+    },
+    {
+      "file": "unchecked.fg",
+      "flags": "--backend cpu -l balanced --no-stream-checksum -c -",
+      "raw_bytes": 9990,
+      "raw_sha256": "48f9d2957dabbbcf25a286479baaf73019e14943489383b54ceaae100b8f7555",
+      "archive_sha256": "07f6fa7f0ac2ec9685cf80c0694a8bfbb3123e914b53c7df010ed7ca1e8c34cf",
+      "magic": "FULG",
+      "version": 7,
+      "checked": false,
+      "is_tar": false
+    },
+    {
+      "file": "cpu-fast.fg",
+      "flags": "--backend cpu -l fast --stream-checksum -c -",
+      "raw_bytes": 64361,
+      "raw_sha256": "61beffa6d20b96f0a7e80ca51708029bfa7dcef9a9256160da3a63a5b2689db3",
+      "archive_sha256": "debd82f5f3f3a5a17bf638324e15763a5f96f4986c6c3e324757847fd644d464",
+      "magic": "FULG",
+      "version": 7,
+      "checked": true,
+      "is_tar": false
+    },
+    {
+      "file": "cpu-balanced.fg",
+      "flags": "--backend cpu -l balanced --stream-checksum -c -",
+      "raw_bytes": 64361,
+      "raw_sha256": "61beffa6d20b96f0a7e80ca51708029bfa7dcef9a9256160da3a63a5b2689db3",
+      "archive_sha256": "0eba5717a1df0b891f7a6058766a39809bfc5449134bf111fd479344a23c0278",
+      "magic": "FULG",
+      "version": 7,
+      "checked": true,
+      "is_tar": false
+    },
+    {
+      "file": "cpu-high.fg",
+      "flags": "--backend cpu -l high --stream-checksum -c -",
+      "raw_bytes": 64361,
+      "raw_sha256": "61beffa6d20b96f0a7e80ca51708029bfa7dcef9a9256160da3a63a5b2689db3",
+      "archive_sha256": "7f7474cc879e3190694ebab1774bf5aeef73c268fc7d8d6c2dd894a7ca504772",
+      "magic": "FULG",
+      "version": 10,
+      "checked": true,
+      "is_tar": false
+    },
+    {
+      "file": "cpu-extreme.fg",
+      "flags": "--backend cpu -l extreme --stream-checksum -c -",
+      "raw_bytes": 64361,
+      "raw_sha256": "61beffa6d20b96f0a7e80ca51708029bfa7dcef9a9256160da3a63a5b2689db3",
+      "archive_sha256": "223fc0477b7a95f26ec15ec6b56951afacd98acc5d252cab72c800f1b445ae93",
+      "magic": "FBW",
+      "version": 54,
+      "checked": true,
+      "is_tar": false
+    },
+    {
+      "file": "cuda-fast.fg",
+      "flags": "--backend cuda -l fast --stream-checksum -c -",
+      "raw_bytes": 64361,
+      "raw_sha256": "61beffa6d20b96f0a7e80ca51708029bfa7dcef9a9256160da3a63a5b2689db3",
+      "archive_sha256": "157d8d8e564db0d03329c396369c4d5d5e3f0d9c7837e8f0dfafba8b899383ef",
+      "magic": "FULG",
+      "version": 7,
+      "checked": true,
+      "is_tar": false
+    },
+    {
+      "file": "cuda-balanced.fg",
+      "flags": "--backend cuda -l balanced --stream-checksum -c -",
+      "raw_bytes": 64361,
+      "raw_sha256": "61beffa6d20b96f0a7e80ca51708029bfa7dcef9a9256160da3a63a5b2689db3",
+      "archive_sha256": "623fbdb0cf918242a9ea5a388911548461d3e52eaaddc16e6cf26c430f600d9b",
+      "magic": "FULG",
+      "version": 17,
+      "checked": true,
+      "is_tar": false
+    },
+    {
+      "file": "cuda-high.fg",
+      "flags": "--backend cuda -l high --stream-checksum -c -",
+      "raw_bytes": 64361,
+      "raw_sha256": "61beffa6d20b96f0a7e80ca51708029bfa7dcef9a9256160da3a63a5b2689db3",
+      "archive_sha256": "127c8ac9d70366a91cb39264c66c3cf1e8e3fb6c294e7e77a2f93ccb78f60d07",
+      "magic": "FULG",
+      "version": 18,
+      "checked": true,
+      "is_tar": false
+    },
+    {
+      "file": "cuda-extreme.fg",
+      "flags": "--backend cuda -l extreme --stream-checksum -c -",
+      "raw_bytes": 64361,
+      "raw_sha256": "61beffa6d20b96f0a7e80ca51708029bfa7dcef9a9256160da3a63a5b2689db3",
+      "archive_sha256": "223fc0477b7a95f26ec15ec6b56951afacd98acc5d252cab72c800f1b445ae93",
+      "magic": "FBW",
+      "version": 54,
+      "checked": true,
+      "is_tar": false
+    },
+    {
+      "file": "cpu-max-ratio.fg",
+      "flags": "--backend cpu -l max-ratio --stream-checksum -c -",
+      "raw_bytes": 64361,
+      "raw_sha256": "61beffa6d20b96f0a7e80ca51708029bfa7dcef9a9256160da3a63a5b2689db3",
+      "archive_sha256": "ff5b941d17b3b1ba02e9c7a3cd5bbab5e48ebdc6ce9adbc96ed59698a8b6888f",
+      "magic": "FBW",
+      "version": 53,
+      "checked": true,
+      "is_tar": false
+    },
+    {
+      "file": "cpu-high-sppe.fg",
+      "flags": "--backend cpu -l high --stream-checksum -c -",
+      "raw_bytes": 262144,
+      "raw_sha256": "115e4a1578025de3e1d20a479351af9888a42105e7759919025e6acc817cc275",
+      "archive_sha256": "701ad43c86fa06c293929574c75889d549b38c8d7869d7302dd15ed11d70c1a4",
+      "magic": "FULG",
+      "version": 10,
+      "checked": true,
+      "is_tar": false
+    },
+    {
+      "file": "streaming.fg",
+      "flags": "--backend cpu -l balanced --stream-checksum -c -",
+      "raw_bytes": 8640000,
+      "raw_sha256": "a96742c499821d35cf1adc9f9737cd88bdd5ae57886c58177bb3388c083b963f",
+      "archive_sha256": "666a2c6edb389a64c8b7bdbcb07b86c3a5c62f986bfda32a138e78099ff89b74",
+      "magic": "FULG",
+      "version": 7,
+      "checked": true,
+      "is_tar": false
+    },
+    {
+      "file": "tar-archive.fg",
+      "flags": "--backend cpu -l high --stream-checksum -c -a one two",
+      "raw_bytes": 3072,
+      "raw_sha256": "934ff1ac79845194479cf1a8e98cfa3dbd576655d97c89cbb82fe08b9caf42ab",
+      "archive_sha256": "13e21bbf6f9ddb67c0ebf1caa6fa81444885b3605830b2fba4e4b557aebb95c4",
+      "magic": "FULG",
+      "version": 10,
+      "checked": true,
+      "is_tar": true
+    },
+    {
+      "file": "shared-12.fg",
+      "flags": "hand-built shared group from roundtrip.cpp",
+      "raw_bytes": 128,
+      "raw_sha256": "6836cf13bac400e9105071cd6af47084dfacad4e5e302c94bfed24e013afb73e",
+      "archive_sha256": "bbc57446f7a40cc6649fc4c26ef130e1fce5a76bdb785a9cb5461313ec37f488",
+      "magic": "FULG",
+      "version": 12,
+      "checked": false,
+      "is_tar": false
+    },
+    {
+      "file": "shared-64.fg",
+      "flags": "hand-built shared group from roundtrip.cpp",
+      "raw_bytes": 128,
+      "raw_sha256": "6836cf13bac400e9105071cd6af47084dfacad4e5e302c94bfed24e013afb73e",
+      "archive_sha256": "e3ccd2c6db495847268617b72028a5e3f6906acd33b6d499694d52c01bd4aab9",
+      "magic": "FULG",
+      "version": 64,
+      "checked": false,
+      "is_tar": false
+    },
+    {
+      "file": "superblock-16.fg",
+      "flags": "CUDA balanced common subset with v16 header",
+      "raw_bytes": 64361,
+      "raw_sha256": "61beffa6d20b96f0a7e80ca51708029bfa7dcef9a9256160da3a63a5b2689db3",
+      "archive_sha256": "c72f04cb07371d2619d7f33c21ec617c2c54a4b5cb2d3a7d43905f99a1c62d51",
+      "magic": "FULG",
+      "version": 16,
+      "checked": false,
+      "is_tar": false
+    },
+    {
+      "file": "periodic-51.fg",
+      "flags": "hand-built periodic member",
+      "raw_bytes": 100,
+      "raw_sha256": "c7f0d9258cbfa32241423dc831494b5b02e26a3ec1676e4335b4cce72ff6cb8a",
+      "archive_sha256": "6bcfe3c486a9d353d7a2cdd346f67ad1a8fcb5583d8c0f0931a1e838a902dbf4",
+      "magic": "FBW",
+      "version": 51,
+      "checked": false,
+      "is_tar": false
+    },
+    {
+      "file": "sppe-shared.fg",
+      "flags": "hand-built v10 delta-4 with shared constant and bypass",
+      "raw_bytes": 256,
+      "raw_sha256": "2e0999af291cc0f345e666b7d50307ec391dbef7efc74e7d23866bd03fb2ec28",
+      "archive_sha256": "8bd87a33da12019ff017616c379dd33e64a599393ab8a7a9a76cf0a3066babee",
+      "magic": "FULG",
+      "version": 10,
+      "checked": false,
+      "is_tar": false
+    },
+    {
+      "file": "cuda-wppe.fg",
+      "flags": "--backend cuda -l high --stream-checksum -c -",
+      "raw_bytes": 65536,
+      "raw_sha256": "1a0e13c8c1c54610a61a008fe35f0f87f7fd9286b9d0c35e378c01c1fcebaf46",
+      "archive_sha256": "15fad3a723651b6a3e42d5a2d2a5168ec3683903166bc34c12a8d457e4dc38e8",
+      "magic": "FULG",
+      "version": 18,
+      "checked": true,
+      "is_tar": false
+    }
+  ]
+}
