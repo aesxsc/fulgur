@@ -8,6 +8,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <new>
 #include <system_error>
@@ -331,28 +332,73 @@ unsigned encode_column_record(const byte *input, unsigned size, byte *output, un
 
     // Mark nearly uniform noisy columns as verbatim bypass (model 0).
     byte pos_map[max_column_period]{};
-    unsigned kept_cols[max_column_period]{};
-    unsigned kept = 0u, bypass_cols = 0u;
+    unsigned col_cluster[max_column_period]{};
+    ByteHistogram cluster_hist[max_column_period]{};
+    double cluster_h[max_column_period]{};
+    unsigned cluster_cols[max_column_period]{};
+    unsigned num_models = 0u, bypass_cols = 0u;
     for (unsigned c = 0; c < P; ++c) {
         const double h = entropy_bits(col_hist[c], rows);
         if (h > 7.80 * rows) {
             pos_map[c] = 0u;
+            col_cluster[c] = max_column_period;
             ++bypass_cols;
         } else {
-            kept_cols[kept++] = c;
+            col_cluster[c] = num_models;
+            cluster_hist[num_models] = col_hist[c];
+            cluster_h[num_models] = h;
+            cluster_cols[num_models] = 1u;
+            ++num_models;
         }
     }
-    if (kept == 0u) return size;
+    if (num_models == 0u) return size;
 
-    const unsigned num_models = kept;
+    // SPPE encodes at most sppe_max_models (7) distinct models; when all 8
+    // columns of a stride-8 block are kept, merge the pair with the smallest
+    // entropy penalty so columns share a model cleanly without overflowing.
+    while (num_models > sppe_max_models) {
+        unsigned best_a = 0u, best_b = 1u;
+        double best_cost = std::numeric_limits<double>::infinity();
+        ByteHistogram merged{};
+        for (unsigned a = 0; a < num_models; ++a) {
+            for (unsigned b = a + 1u; b < num_models; ++b) {
+                for (unsigned s = 0; s < 256u; ++s)
+                    merged[s] = cluster_hist[a][s] + cluster_hist[b][s];
+                const double mh = entropy_bits(merged, (cluster_cols[a] + cluster_cols[b]) * rows);
+                const double cost = mh - cluster_h[a] - cluster_h[b];
+                if (cost < best_cost) {
+                    best_cost = cost;
+                    best_a = a;
+                    best_b = b;
+                }
+            }
+        }
+        for (unsigned s = 0; s < 256u; ++s) cluster_hist[best_a][s] += cluster_hist[best_b][s];
+        cluster_cols[best_a] += cluster_cols[best_b];
+        cluster_h[best_a] = entropy_bits(cluster_hist[best_a], cluster_cols[best_a] * rows);
+        const unsigned last = num_models - 1u;
+        for (unsigned c = 0; c < P; ++c) {
+            if (col_cluster[c] == best_b) col_cluster[c] = best_a;
+            else if (col_cluster[c] == last) col_cluster[c] = best_b;
+        }
+        if (best_b != last) {
+            cluster_hist[best_b] = cluster_hist[last];
+            cluster_cols[best_b] = cluster_cols[last];
+            cluster_h[best_b] = cluster_h[last];
+        }
+        --num_models;
+    }
+
     std::array<ByteHistogram, sppe_max_models> model_hist{};
     std::array<std::array<ByteHistogram, sppe_max_models>, column_streams> model_samples{};
-    for (unsigned ki = 0; ki < kept; ++ki) {
-        const unsigned c = kept_cols[ki];
-        pos_map[c] = byte(ki + 1u);
-        model_hist[ki] = col_hist[c];
+    for (unsigned c = 0; c < P; ++c) {
+        if (col_cluster[c] >= num_models) continue;
+        const unsigned m = col_cluster[c];
+        pos_map[c] = byte(m + 1u);
+        for (unsigned s = 0; s < 256u; ++s) model_hist[m][s] += col_hist[c][s];
         for (unsigned stream = 0; stream < column_streams; ++stream)
-            model_samples[stream][ki] = col_samples[stream][c];
+            for (unsigned s = 0; s < 256u; ++s)
+                model_samples[stream][m][s] += col_samples[stream][c][s];
     }
 
     std::vector<ColumnBook> books;

@@ -1631,6 +1631,35 @@ static void v10_cpu_columns() {
         CHECK(restored_size == floats.size() && check == floats);
     }
 
+    // Stride-8 inputs where every column stays below the bypass entropy
+    // threshold must merge down to sppe_max_models (7) without overflowing or
+    // emitting an invalid header (regression for P=8, kept=8).
+    {
+        Bytes stride8(512u << 10);
+        uint32_t rng = 0x12345678u;
+        const auto next_u32 = [&]() {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            return rng;
+        };
+        for (size_t row = 0; row < stride8.size() / 8u; ++row) {
+            for (unsigned c = 0; c < 8u; ++c) {
+                stride8[row * 8u + c] = static_cast<unsigned char>(c * 32u + (next_u32() & 15u));
+            }
+        }
+        Bytes packed(fg_compress_bound(stride8.size()));
+        size_t packed_size = 0;
+        CHECK(fg_compress(encoder, stride8.data(), stride8.size(), packed.data(), packed.size(),
+                          &packed_size) == FG_OK);
+        CHECK(packed_size < stride8.size() * 70u / 100u);
+        Bytes check(stride8.size());
+        size_t restored_size = 0;
+        CHECK(fg_decompress(packed.data(), packed_size, check.data(), check.size(),
+                            &restored_size) == FG_OK);
+        CHECK(restored_size == stride8.size() && check == stride8);
+    }
+
     // Periodic inputs >= 1 MiB whose period shares a factor with 4 must not
     // mis-select order-0 column coding over LZ+rANS.
     for (unsigned period : {18u, 32u, 64u, 100u, 256u, 1000u}) {

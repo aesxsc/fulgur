@@ -6,8 +6,8 @@ The installed Linux reference is `man fulgur`.
 Run `fulgur -V` or `fulgur --version` to check the build version.
 
 Long options that take a value accept a space or an equals sign, including
-in `fulgur bench`. For example, `--level high`, `--level=high` and `-lhigh`
-select the same preset. Use named presets instead of numbers.
+in `fulgur bench`. For example, `--level high`, `--preset high`, `--level=high`
+and `-lhigh` select the same preset. Use named presets instead of numbers.
 
 For files and streams, `--output=FILE`, `-o FILE` and `-oFILE` set the
 destination. You can group short flags as in `-dc`. Within a group, `-l`
@@ -205,16 +205,18 @@ arguments. A handled interrupt returns 130. A handled SIGTERM on Linux returns
 
 ## Compression choices
 
-The CLI defaults to `high`. Use `-l fast` or `-l balanced` for more speed
-or `-l max-ratio` for maximum compression. Use `-v` to see which backend
-handled a compression job and how many bytes were processed. In CUDA builds,
-`-v` also explains automatic encoder selection on stderr, including when
-small inputs favor the CPU or CUDA is unavailable. Both `-q` and `--json`
-suppress this explanation.
+The CLI defaults to `high` on both CPU and GPU. Use `-l fast` or `-l balanced`
+for higher speed, `-l max-ratio` for FBW v53 block-sort compression, or
+`-l extreme` (alias `--preset extreme`) for maximum density using FBW v54
+rank-conditioned adaptive tiles and automatic reversible prefilters. Use `-v` to
+see which backend handled a compression job and how many bytes were processed.
+In CUDA builds, `-v` also explains automatic encoder selection on stderr,
+including when small inputs favor the CPU or CUDA is unavailable. Both `-q` and
+`--json` suppress this explanation.
 
 Run `fulgur --help` to see which backends your build supports. CPU builds
-accept `auto` and `cpu` for all four presets. CUDA encoding at `max-ratio`
-requires a build with `FULGUR_BWT=ON`.
+accept `auto` and `cpu` for all five presets. CUDA encoding at `max-ratio` and
+`extreme` requires a build with `FULGUR_BWT=ON`.
 
 In CUDA builds with `--backend auto`, regular-file jobs use the CPU up to
 and including the following total input sizes. Linux counts threads using

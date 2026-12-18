@@ -59,76 +59,76 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, syste
 <rect x="32.0" y="110.0" width="1056.0" height="33.0" rx="6" class="row-tint"/>
 <text x="42.0" y="131.0" class="row-hi" text-anchor="start">Fulgur High</text>
 <rect x="240.0" y="121.0" width="195.0" height="11.0" rx="3" class="track"/>
-<rect x="240.0" y="121.0" width="126.9" height="11.0" rx="3" class="enc"/>
-<text x="445.0" y="131.0" class="val-hi" text-anchor="start">4.69 GB/s</text>
+<rect x="240.0" y="121.0" width="129.8" height="11.0" rx="3" class="enc"/>
+<text x="445.0" y="131.0" class="val-hi" text-anchor="start">4.79 GB/s</text>
 <rect x="555.0" y="121.0" width="195.0" height="11.0" rx="3" class="track"/>
-<rect x="555.0" y="121.0" width="178.9" height="11.0" rx="3" class="dec"/>
-<text x="760.0" y="131.0" class="val-hi" text-anchor="start">9.63 GB/s</text>
+<rect x="555.0" y="121.0" width="180.7" height="11.0" rx="3" class="dec"/>
+<text x="760.0" y="131.0" class="val-hi" text-anchor="start">9.73 GB/s</text>
 <rect x="870.0" y="121.0" width="140.0" height="11.0" rx="3" class="track"/>
 <rect x="870.0" y="121.0" width="86.4" height="11.0" rx="3" class="sto"/>
 <text x="1020.0" y="131.0" class="val-hi" text-anchor="start">61.7%</text>
 <rect x="32.0" y="148.0" width="1056.0" height="33.0" rx="6" class="row-tint"/>
 <text x="42.0" y="169.0" class="row-hi" text-anchor="start">Fulgur Balanced</text>
 <rect x="240.0" y="159.0" width="195.0" height="11.0" rx="3" class="track"/>
-<rect x="240.0" y="159.0" width="167.8" height="11.0" rx="3" class="enc"/>
-<text x="445.0" y="169.0" class="val-hi" text-anchor="start">6.20 GB/s</text>
+<rect x="240.0" y="159.0" width="171.8" height="11.0" rx="3" class="enc"/>
+<text x="445.0" y="169.0" class="val-hi" text-anchor="start">6.34 GB/s</text>
 <rect x="555.0" y="159.0" width="195.0" height="11.0" rx="3" class="track"/>
-<rect x="555.0" y="159.0" width="176.6" height="11.0" rx="3" class="dec"/>
-<text x="760.0" y="169.0" class="val-hi" text-anchor="start">9.51 GB/s</text>
+<rect x="555.0" y="159.0" width="178.5" height="11.0" rx="3" class="dec"/>
+<text x="760.0" y="169.0" class="val-hi" text-anchor="start">9.61 GB/s</text>
 <rect x="870.0" y="159.0" width="140.0" height="11.0" rx="3" class="track"/>
 <rect x="870.0" y="159.0" width="89.7" height="11.0" rx="3" class="sto"/>
 <text x="1020.0" y="169.0" class="val-hi" text-anchor="start">64.1%</text>
 <rect x="32.0" y="186.0" width="1056.0" height="33.0" rx="6" class="row-tint"/>
 <text x="42.0" y="207.0" class="row-hi" text-anchor="start">Fulgur Fast</text>
 <rect x="240.0" y="197.0" width="195.0" height="11.0" rx="3" class="track"/>
-<rect x="240.0" y="197.0" width="185.7" height="11.0" rx="3" class="enc"/>
-<text x="445.0" y="207.0" class="val-hi" text-anchor="start">6.85 GB/s</text>
+<rect x="240.0" y="197.0" width="186.7" height="11.0" rx="3" class="enc"/>
+<text x="445.0" y="207.0" class="val-hi" text-anchor="start">6.89 GB/s</text>
 <rect x="555.0" y="197.0" width="195.0" height="11.0" rx="3" class="track"/>
-<rect x="555.0" y="197.0" width="149.2" height="11.0" rx="3" class="dec"/>
-<text x="760.0" y="207.0" class="val-hi" text-anchor="start">8.04 GB/s</text>
+<rect x="555.0" y="197.0" width="150.0" height="11.0" rx="3" class="dec"/>
+<text x="760.0" y="207.0" class="val-hi" text-anchor="start">8.07 GB/s</text>
 <rect x="870.0" y="197.0" width="140.0" height="11.0" rx="3" class="track"/>
 <rect x="870.0" y="197.0" width="115.7" height="11.0" rx="3" class="sto"/>
 <text x="1020.0" y="207.0" class="val-hi" text-anchor="start">82.6%</text>
 <text x="42.0" y="245.0" class="row" text-anchor="start">nvCOMP Zstd-256k</text>
 <rect x="240.0" y="235.0" width="195.0" height="11.0" rx="3" class="track"/>
-<rect x="240.0" y="235.0" width="46.8" height="11.0" rx="3" class="enc"/>
-<text x="445.0" y="245.0" class="val" text-anchor="start">1.73 GB/s</text>
+<rect x="240.0" y="235.0" width="48.1" height="11.0" rx="3" class="enc"/>
+<text x="445.0" y="245.0" class="val" text-anchor="start">1.77 GB/s</text>
 <rect x="555.0" y="235.0" width="195.0" height="11.0" rx="3" class="track"/>
-<rect x="555.0" y="235.0" width="107.6" height="11.0" rx="3" class="dec"/>
-<text x="760.0" y="245.0" class="val" text-anchor="start">5.79 GB/s</text>
+<rect x="555.0" y="235.0" width="108.8" height="11.0" rx="3" class="dec"/>
+<text x="760.0" y="245.0" class="val" text-anchor="start">5.86 GB/s</text>
 <rect x="870.0" y="235.0" width="140.0" height="11.0" rx="3" class="track"/>
 <rect x="870.0" y="235.0" width="97.3" height="11.0" rx="3" class="sto"/>
 <text x="1020.0" y="245.0" class="val" text-anchor="start">69.5%</text>
 <text x="42.0" y="283.0" class="row" text-anchor="start">nvCOMP Zstd</text>
 <rect x="240.0" y="273.0" width="195.0" height="11.0" rx="3" class="track"/>
-<rect x="240.0" y="273.0" width="51.7" height="11.0" rx="3" class="enc"/>
-<text x="445.0" y="283.0" class="val" text-anchor="start">1.91 GB/s</text>
+<rect x="240.0" y="273.0" width="53.1" height="11.0" rx="3" class="enc"/>
+<text x="445.0" y="283.0" class="val" text-anchor="start">1.96 GB/s</text>
 <rect x="555.0" y="273.0" width="195.0" height="11.0" rx="3" class="track"/>
-<rect x="555.0" y="273.0" width="114.0" height="11.0" rx="3" class="dec"/>
-<text x="760.0" y="283.0" class="val" text-anchor="start">6.14 GB/s</text>
+<rect x="555.0" y="273.0" width="114.6" height="11.0" rx="3" class="dec"/>
+<text x="760.0" y="283.0" class="val" text-anchor="start">6.17 GB/s</text>
 <rect x="870.0" y="273.0" width="140.0" height="11.0" rx="3" class="track"/>
 <rect x="870.0" y="273.0" width="99.6" height="11.0" rx="3" class="sto"/>
 <text x="1020.0" y="283.0" class="val" text-anchor="start">71.1%</text>
 <text x="42.0" y="321.0" class="row" text-anchor="start">nvCOMP GDeflate 1</text>
 <rect x="240.0" y="311.0" width="195.0" height="11.0" rx="3" class="track"/>
-<rect x="240.0" y="311.0" width="67.7" height="11.0" rx="3" class="enc"/>
-<text x="445.0" y="321.0" class="val" text-anchor="start">2.50 GB/s</text>
+<rect x="240.0" y="311.0" width="69.4" height="11.0" rx="3" class="enc"/>
+<text x="445.0" y="321.0" class="val" text-anchor="start">2.56 GB/s</text>
 <rect x="555.0" y="311.0" width="195.0" height="11.0" rx="3" class="track"/>
-<rect x="555.0" y="311.0" width="118.7" height="11.0" rx="3" class="dec"/>
-<text x="760.0" y="321.0" class="val" text-anchor="start">6.39 GB/s</text>
+<rect x="555.0" y="311.0" width="119.5" height="11.0" rx="3" class="dec"/>
+<text x="760.0" y="321.0" class="val" text-anchor="start">6.43 GB/s</text>
 <rect x="870.0" y="311.0" width="140.0" height="11.0" rx="3" class="track"/>
 <rect x="870.0" y="311.0" width="106.8" height="11.0" rx="3" class="sto"/>
 <text x="1020.0" y="321.0" class="val" text-anchor="start">76.3%</text>
 <text x="42.0" y="359.0" class="row" text-anchor="start">nvCOMP LZ4</text>
 <rect x="240.0" y="349.0" width="195.0" height="11.0" rx="3" class="track"/>
-<rect x="240.0" y="349.0" width="75.6" height="11.0" rx="3" class="enc"/>
-<text x="445.0" y="359.0" class="val" text-anchor="start">2.79 GB/s</text>
+<rect x="240.0" y="349.0" width="77.2" height="11.0" rx="3" class="enc"/>
+<text x="445.0" y="359.0" class="val" text-anchor="start">2.85 GB/s</text>
 <rect x="555.0" y="349.0" width="195.0" height="11.0" rx="3" class="track"/>
-<rect x="555.0" y="349.0" width="119.4" height="11.0" rx="3" class="dec"/>
-<text x="760.0" y="359.0" class="val" text-anchor="start">6.43 GB/s</text>
+<rect x="555.0" y="349.0" width="120.6" height="11.0" rx="3" class="dec"/>
+<text x="760.0" y="359.0" class="val" text-anchor="start">6.49 GB/s</text>
 <rect x="870.0" y="349.0" width="140.0" height="11.0" rx="3" class="track"/>
 <rect x="870.0" y="349.0" width="113.3" height="11.0" rx="3" class="sto"/>
 <text x="1020.0" y="359.0" class="val" text-anchor="start">81.0%</text>
 <rect x="32.0" y="384.0" width="1056.0" height="1.0" class="grid"/>
-<text x="32.0" y="406.0" class="foot" text-anchor="start">Median of 3 rotated repeats. Fulgur High beats nvCOMP Zstd-256k by 2.58x encode, 1.66x GPU restore, and 11.3% smaller size.</text>
+<text x="32.0" y="406.0" class="foot" text-anchor="start">Median of three rotated runs. Both directions include PCIe transfers and synchronization.</text>
 </svg>

@@ -4,6 +4,7 @@ import json
 import math
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -121,3 +122,88 @@ if sys.platform.startswith("linux"):
     p.send_signal(signal.SIGINT)
     out, err = p.communicate(timeout=15)
     assert not out and p.returncode == 130 and b"interrupted" in err
+
+for name in ("bogus", "zstd,nonexistent", "xz,", ",lz4"):
+    assert b"zstd,lz4,xz" in run("bench", "--compare", name, status=2).stderr
+
+if os.name != "posix":
+    assert b"POSIX" in run("bench", "--compare", "all", status=2).stderr
+    sys.exit(0)
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    scratch = root / "scratch"
+    scratch.mkdir()
+    env["TMPDIR"] = str(scratch)
+    dataset = root / "my café"
+    dataset.mkdir()
+    base = ("bench", "--quick", "--backend=cpu", "-lhigh")
+    assert b"empty dataset" in run(*base, dataset, status=2).stderr
+    assert b"not found" in run(*base, dataset / "missing", status=2).stderr
+    first = dataset / "my file $(touch pwn).bin"
+    first.write_bytes(bytes(range(256)) * 256)
+    result = run(*base, first, cwd=root)
+    assert b"65536 bytes" in result.stdout and b"OK" in result.stdout
+    assert b"\x1b" not in result.stdout
+    nested = dataset / "nested"
+    nested.mkdir()
+    second = nested / "-file"
+    second.write_bytes(b"abc" * 123)
+    (nested / "loop").symlink_to(dataset)
+    os.mkfifo(nested / "fifo")
+    result = run(*base, "--json", dataset)
+    assert result.stderr.count(b"Skipping") == 2
+    assert json.loads(result.stdout)["dataset"]["files"] == 2
+    repeated = json.loads(run("bench", "--runs=2", "-lfast", "--json", "--", second, first).stdout)
+    assert repeated["results"][0]["runs"] == 2 and repeated["dataset"]["files"] == 2
+
+    peers = {name for name in ("zstd", "lz4", "xz") if shutil.which(name)}
+    for names in ["all", *sorted(peers)]:
+        if not peers:
+            break
+        result = run(*base, "--compare", names.upper(), "--json", dataset, cwd=root)
+        report = json.loads(result.stdout)
+        expected = peers if names == "all" else {names}
+        assert report["verified"] and "CLI" in report["boundary"]
+        assert report["dataset"]["path"] == str(dataset)
+        size = report["dataset"]["total_bytes"]
+        assert size == 65536 + 369
+        assert {t["name"] for t in report["tools"] if t["found"] and t["version"]} == expected | {"fulgur"}
+        assert {v["codec"] for v in report["results"]} == expected | {"fulgur"}
+        for v in report["results"]:
+            assert v["verified"] and v["runs"] == 1 and v["flags"] and v["decode_flags"]
+            assert math.isclose(v["ratio"], size / v["compressed_bytes"])
+            assert math.isclose(v["stored_pct"], 100 * v["compressed_bytes"] / size)
+            for action in ("encode", "decode"):
+                assert v[action + "_peak_rss_mib"] > 0
+                assert math.isclose(v[action + "_mb_s"], size / 1e6 / v[action + "_s"])
+    if peers & {"zstd", "lz4"}:
+        report = json.loads(run(*base, "--compare=zstd,lz4", "--json").stdout)
+        assert [w["name"] for w in report["workloads"]] == ["events", "pages", "random"]
+        for i, row in enumerate(report["results"]):
+            assert row["compressed_bytes"] == sum(w["results"][i]["compressed_bytes"]
+                                                  for w in report["workloads"])
+    assert not (root / "pwn").exists() and not list(scratch.iterdir())
+
+    env["PATH"] = str(root)
+    assert b"not found (skipped)" in run(*base, "--compare=xz", first, status=1).stderr
+    fake = root / "xz"
+    fake.write_text("#!/bin/sh\necho wrong\n")
+    fake.chmod(0o700)
+    failed = run(*base, "--compare=xz", "--json", first, status=1)
+    assert not failed.stdout and b"FAIL xz" in failed.stderr and not list(scratch.iterdir())
+    fake.write_text("#!/bin/sh\nif [ \"$1\" = --version ]; then echo mock; exit; fi\necho broken >&2\nexit 7\n")
+    failed = run(*base, "--compare=xz", first, status=1)
+    assert b"broken" in failed.stderr and b"exit 7" in failed.stderr
+    assert not list(scratch.iterdir())
+    fake.write_text("#!/bin/sh\necho ready > ready\nexec /bin/sleep 30\n")
+    p = subprocess.Popen([exe, *base, "--compare=xz", first], env=env, cwd=root,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    for _ in range(200):
+        if (root / "ready").exists():
+            break
+        time.sleep(.02)
+    p.send_signal(signal.SIGINT)
+    out, err = p.communicate(timeout=10)
+    assert (root / "ready").exists() and p.returncode == 130 and not out
+    assert b"interrupted" in err and not list(scratch.iterdir())

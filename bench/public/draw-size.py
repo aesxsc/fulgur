@@ -151,6 +151,8 @@ def draw_metric_table(elements, top, rows, enc_max, dec_max,
         ])
         y += 18
 
+    enc_max = max(enc_max, *(row[2] for row in rows))
+    dec_max = max(dec_max, *(row[4] for row in rows))
     pitch = 38
     for row in rows:
         name, is_fg, enc_val, enc_lbl, dec_val, dec_lbl, sto_pct = row
@@ -194,7 +196,7 @@ def host_rows(subset=None, compact_names=False):
         enc = (r["encode_mb_s"]["median"] if isinstance(r["encode_mb_s"], dict) else r["encode_mb_s"]) / 1000.0
         dec = (r["decode_mb_s"]["median"] if isinstance(r["decode_mb_s"], dict) else r["decode_mb_s"]) / 1000.0
         sto = 100.0 * r["archive_fraction"]
-        label = "nvCOMP Zstd" if compact_names and key == "nvcomp-zstd-256k" else name
+        label = "nvCOMP Zstd 256k" if compact_names and key == "nvcomp-zstd-256k" else name
         rows.append((label, is_fg, enc, f"{enc:.2f} GB/s", dec, f"{dec:.2f} GB/s", sto))
     return rows
 
@@ -209,7 +211,7 @@ def device_rows(subset=None, compact_names=False):
         enc = r["encode_mb_s"] / 1000.0
         dec = r["decode_mb_s"] / 1000.0
         sto = 100.0 * r["archive_fraction"]
-        label = "nvCOMP Zstd" if compact_names and key == "nvcomp-zstd-256k" else name
+        label = "nvCOMP Zstd 256k" if compact_names and key == "nvcomp-zstd-256k" else name
         rows.append((label, is_fg, enc, f"{enc:.2f} GB/s", dec, f"{dec:.2f} GB/s", sto))
     return rows
 
@@ -272,7 +274,7 @@ def draw_overview():
     y += 10
     elements.append(rect(MARGIN, y, WIDTH - 2 * MARGIN, 1, "grid"))
     elements.append(text(MARGIN, y + 26, "Command Line", "section"))
-    elements.append(text(165, y + 26, "33 unseen files · 4.60 GB · fresh process per file · vs Zstd 1.6 & LZ4 1.11", "sub"))
+    elements.append(text(165, y + 26, "33 files · 4.60 GB · fresh process per file", "sub"))
     y = draw_metric_table(
         elements, y + 38,
         cold_cli_rows(subset={"auto-high", "zstd6-auto", "zstd3-auto", "lz4-1-auto"}),
@@ -308,7 +310,7 @@ def draw_host():
     elements.append(rect(MARGIN, y, WIDTH - 2 * MARGIN, 1, "grid"))
     elements.append(text(
         MARGIN, y + 22,
-        "Median of 3 rotated repeats. Fulgur High beats nvCOMP Zstd-256k by 2.58x encode, 1.66x GPU restore, and 11.3% smaller size.",
+        "Median of three rotated runs. Both directions include PCIe transfers and synchronization.",
         "foot",
     ))
     write(
@@ -333,7 +335,7 @@ def draw_device():
     elements.append(rect(MARGIN, y, WIDTH - 2 * MARGIN, 1, "grid"))
     elements.append(text(
         MARGIN, y + 22,
-        "Fulgur High beats nvCOMP Zstd-256k on encode (1.88x), GPU restore (1.35x), and size (−12.4%). Fulgur Fast encodes at 13.30 GB/s.",
+        "Input and output stay in device memory. Restore throughput uses the original byte count.",
         "foot",
     ))
     write(
@@ -344,10 +346,10 @@ def draw_device():
     )
 
 
-def draw_beta3():
+def draw_holdout():
     elements = [
         text(MARGIN, 44, "Cold Single-File CLI (Holdout-33)", "title"),
-        text(MARGIN, 66, "33 unseen real files · 4.60 GB · fresh process per file · stream checksums on", "sub"),
+        text(MARGIN, 66, "33 files · 4.60 GB · fresh process per file · stream checksums on", "sub"),
     ]
     draw_legend(elements, 42)
     y = draw_metric_table(
@@ -358,11 +360,11 @@ def draw_beta3():
     elements.append(rect(MARGIN, y, WIDTH - 2 * MARGIN, 1, "grid"))
     elements.append(text(
         MARGIN, y + 22,
-        "Default Fulgur High beats Zstd 6 (-T0) on speed (+25%) and size (−46.7 MB), and saves 115.8 MB (−4.1%) vs Zstd 3 (-T0).",
+        "Rates use total input bytes and the sum of per-file median times. Each direction starts a fresh process.",
         "foot",
     ))
     write(
-        "beta3", int(y + 38),
+        "holdout", int(y + 38),
         "Cold single-file command-line performance across 33 unseen holdout files",
         "Nine encoders compared on 33 frozen holdout files (4.60 GB) with one fresh process per file.",
         elements,
@@ -401,7 +403,7 @@ def draw_cli():
 
     elements = [
         text(MARGIN, 44, "Archive Size by File Type (Holdout-33)", "title"),
-        text(MARGIN, 66, "Default Fulgur High vs Zstd 3 (-T0) · 33 unseen files · 4.60 GB", "sub"),
+        text(MARGIN, 66, "Default Fulgur High vs Zstd 3 (-T0) · 33 files · 4.60 GB", "sub"),
         text(x_name, 102, "File type", "head"),
         text(x_fg, 102, "Fulgur", "head", "end"),
         text(x_zs, 102, "Zstd 3", "head", "end"),
@@ -442,7 +444,7 @@ def draw_cli():
     elements.append(rect(MARGIN, foot_y, WIDTH - 2 * MARGIN, 1, "grid"))
     elements.append(text(
         MARGIN, foot_y + 22,
-        f"Overall Fulgur saved {overall_diff:.1f}% (115.8 MB). Delta = (Fulgur / Zstd − 1) × 100.",
+        f"Overall Fulgur saved {overall_diff:.1f}% ({(total_zs - total_fg) / 1e6:.1f} MB). Delta = (Fulgur / Zstd − 1) × 100.",
         "foot",
     ))
     write(
@@ -457,6 +459,6 @@ if __name__ == "__main__":
     draw_overview()
     draw_host()
     draw_device()
-    draw_beta3()
+    draw_holdout()
     draw_cli()
     print("Generated all 5 performance SVGs.")

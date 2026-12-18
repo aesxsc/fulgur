@@ -103,3 +103,56 @@ calls is `count` multiplied by the number of workloads.
 `skipped` lists omissions. `elapsed_s` includes
 generation, discovery, setup, measurement, verification and encoder teardown
 up to report formatting. Exit status 2 means invalid options, 1 a runtime error.
+
+## Compare local tools and datasets on POSIX
+
+```sh
+fulgur bench --compare zstd,lz4,xz ./dataset/
+fulgur bench --compare zstd,lz4
+fulgur bench --level high --backend cpu archive.tar ./logs/
+fulgur bench --quick --compare all --json ./dataset/ > results.json
+fulgur bench --runs 5 --level extreme --compare zstd -- -sample.bin
+```
+
+A path, `--compare`, `--quick` or `--runs` selects a separate CLI benchmark.
+Without paths it writes corpus v1 to a private temporary directory and reports
+each workload as well as the total. With paths it sorts regular files, recurses
+into directories and warns about skipped symlinks, special files and unreadable
+entries. Each occurrence counts, including overlapping roots. Keep the inputs
+unchanged and save reports outside the dataset. The dataset must contain at
+least one byte. Windows builds support the in-memory benchmark only.
+
+Fulgur runs Fast, Balanced and High with automatic backend selection and
+normal stream checksums. Use `--level` to select one preset or `--extended`
+to add Max Ratio and Extreme. `--backend` and `--device` select the encoder.
+Fulgur always restores with `-d -c --backend cpu`. Peer names are
+case-insensitive. The benchmark looks in PATH and prints versions and flags.
+Use a trusted PATH. Zstandard runs at `-3 -T0` and adds `-19 -T0` when
+Extreme is included. LZ4 uses `-1` with its installed threading default.
+XZ uses `-6 -T0`. Peers restore with `-d -c`. A missing peer is skipped
+with a warning. If all requested peers are missing the command exits 1.
+
+Every file gets a fresh process for each direction, with regular files
+connected to stdin and stdout. Wall time covers fork through process exit,
+including startup, file opens and buffered I/O. There is no warm-up, cache
+flush or forced disk sync. Tiny files often measure startup. Allow space in
+`TMPDIR` (normally `/tmp`) for one compressed file and its restore, plus
+the generated corpus when applicable. The parent retains file metadata and
+checks every restore in bounded chunks outside both timers. It removes both
+outputs after each trial. A failed process or byte mismatch aborts the report
+with a diagnostic and exit 1.
+
+Each row uses the median of whole-pass encode and restore seconds separately.
+Rates divide input bytes by those times and by one million. Size is the first
+verified pass's total compressed bytes. Peak RSS is the largest child
+`wait4` reading in MiB per direction across all files and passes. It excludes
+GPU memory. All rows run three passes unless any first pass takes over five
+seconds of combined encode and restore time, in which case all use one.
+Use `--quick` for one pass or `--runs N` for 1–100. The SDK time budget
+`--duration` applies only to the in-memory benchmark.
+
+CLI JSON includes `boundary`, `dataset` (first path or corpus label, all
+supplied paths, file count and total bytes), `tools`, `skipped_tools`,
+aggregate `results` and generated `workloads` with their own results.
+Each result includes both sets of flags, compressed bytes, stored percentage,
+ratio, wall seconds, rates, peak RSS, measured runs and verification status.

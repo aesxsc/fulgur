@@ -1,8 +1,8 @@
 # ![Fulgur](assets/fulgur-masthead.svg)
 
-Lossless compression for NVIDIA GPUs and CPUs — CLI, zero-dependency Python
-package, and standalone C/CUDA library. Every archive compressed on a GPU
-restores byte-for-byte on any CPU with no CUDA or NVIDIA driver required.
+Fast, high-density lossless compression for NVIDIA GPUs and CPUs — beating
+nvCOMP on speed and size, outpacing multi-threaded Zstandard, and restoring
+every GPU archive byte-for-byte on any CPU without CUDA or an NVIDIA driver.
 
 [Quick start](#quick-start) · [Performance](#performance) ·
 [Download](#download--linux-x86-64) · [C & CUDA SDK](#c--cuda-sdk) ·
@@ -10,21 +10,20 @@ restores byte-for-byte on any CPU with no CUDA or NVIDIA driver required.
 
 ## Quick start
 
-Original files are kept by default, every CLI output carries a whole-stream
-XXH3-128 checksum (opt-in via `checked=True` in the C/Python APIs), and Fulgur
-automatically picks CPU for small files and your NVIDIA GPU for large files and
-batches:
+Use **High** for everyday compression or **Extreme** when archive size comes
+first. The CLI keeps the original, adds a whole-stream XXH3-128 checksum and
+selects a backend automatically.
 
 ```sh
-fulgur dataset.csv                        # writes dataset.csv.fg
-fulgur --info dataset.csv.fg              # inspect format, ratio, and stream checksum
-fulgur -d -o restored.csv dataset.csv.fg  # restores exact original bytes on any CPU or GPU
-fulgur -a -o backup.tar.fg logs/          # pack a whole directory
-fulgur bench                              # benchmark your own CPU & GPU in ~20 seconds
+fulgur dataset.csv                        # High writes dataset.csv.fg
+fulgur --preset extreme archive.tar       # Extreme writes archive.tar.fg
+fulgur --info archive.tar.fg              # inspect without extracting
+fulgur -d -o restored.tar archive.tar.fg  # restore on a CPU
+fulgur -a -o backup.tar.fg logs/          # pack a directory
+fulgur bench                              # measure this machine
 ```
 
-Need to compress a directory of hundreds of files individually? Pass `-r` —
-Fulgur batches small files across CPU cores or GPU queues automatically:
+To compress files individually, use `-r`. Fulgur batches small files automatically.
 
 ```sh
 mkdir -p compressed && fulgur -r --output-dir-flat compressed data/
@@ -32,7 +31,9 @@ mkdir -p compressed && fulgur -r --output-dir-flat compressed data/
 
 ### Python (host buffers & zero-copy GPU tensors)
 
-Install the zero-dependency CPython extension (`bindings/python`, Python 3.9+):
+Install the Python 3.9+ extension with CUDA support for Fast, Balanced and High.
+Extreme runs on the CPU with this build. For CUDA Extreme, use the
+[CUDA SDK or build with libcubwt](bindings/python/README.md).
 
 ```sh
 python -m pip install ./bindings/python -Ccmake.define.FULGUR_CUDA=ON
@@ -41,11 +42,14 @@ python -m pip install ./bindings/python -Ccmake.define.FULGUR_CUDA=ON
 ```python
 import fulgur as fg
 
-packed = fg.compress(data)                      # bytes, bytearray, memoryview, or NumPy
-raw = fg.decompress(packed)
-frames = fg.compress_batch([buf1, buf2, buf3])  # parallel CPU or coalesced GPU batch
+data = b"Fulgur" * 1000
+packed = fg.compress(data, level="extreme", checked=True)
+assert fg.decompress(packed) == data
+```
 
-# Zero-copy GPU tensors (CuPy / PyTorch) — data never leaves VRAM
+For GPU tensors, pass device buffers and a CUDA stream directly.
+
+```python
 with fg.CudaEncoder("high") as enc, fg.CudaDecoder() as dec:
     n = enc.compress_into(gpu_src, gpu_buf, stream=stream_ptr)
     dec.decompress_into(gpu_buf[:n], gpu_out, stream=stream_ptr)
@@ -56,16 +60,71 @@ with fg.CudaEncoder("high") as enc, fg.CudaDecoder() as dec:
 
 ## Performance
 
-Every measurement below verifies byte-exact reconstruction.
+### Extreme on Wikipedia text
 
-[![Fulgur performance: GPU host SDK, GPU device memory, and command line.](assets/performance-overview.svg)](docs/performance.md)
+**Fulgur Extreme** (`--preset extreme`) compressed `enwik9` to
+**190,843,307 bytes** (**1.5267 bpb**) on CUDA — **44.5 MB smaller** than
+`zstd -19 -T0` at **2.87×** the encode speed (**64.80 vs 22.60 MB/s**), and
+**42.6 MB smaller** than `xz -6 -T0` at **1.86×** the encode speed
+(**64.80 vs 34.84 MB/s**). Zstandard and XZ decode faster.
 
-- **GPU Host SDK** (3.54 GB, PCIe transfers included): Fulgur High is **2.71× faster** to encode (**4.69 vs 1.73 GB/s**), **1.66× faster** to restore on GPU, and **11.3% smaller** than nvCOMP Zstd-256k; Fulgur Balanced beats nvCOMP LZ4 on encode (**2.22×**, **6.20 GB/s**), restore (**1.48×**, **9.51 GB/s**), and size (**−20.8%**).
-- **GPU Device Memory** (734 MB, zero host copies): Fulgur High is **2.00× faster** than nvCOMP Zstd-256k (**5.21 vs 2.61 GB/s** — even outpacing nvCOMP LZ4 at **4.99 GB/s** while storing **53.9% vs 77.4%**), **1.29× faster** to restore (**18.73 vs 14.55 GB/s**), and **12.4% smaller**. Fulgur Balanced encodes at **7.92 GB/s** (**1.59×** nvCOMP LZ4), and Fast encodes at **12.89 GB/s** and restores at **22.31 GB/s**.
-- **CLI batches & small files**: Single-process multi-file batch hits **2.52 GB/s** encode / **2.01 GB/s** restore at **61.7%** vs 32-thread `zstd -3 -T0` (1.56 / 1.71 GB/s, 67.3%). On 100–1,000 small-file directories, batched `fulgur -r` runs **1.15–2.24× faster** than `zstd -3 -T0`, and warm `fg_compress_batch` hits **2.94 GB/s** (CUDA Fast) on 1,000 × 64 KiB buffers.
-- **Cold single-file CLI** (33 unseen files, 4.60 GB): Default `fulgur` beats `zstd -6 -T0` on both speed (**+25%**) and size (**−46.7 MB**). LZ4 and `zstd -1` remain faster on cold single files, and Zstandard stores repetitive logs and plain text smaller.
+CUDA Extreme also produced smaller archives in less time than `zstd -19 -T0`
+on the [CPython and Go tarballs and Whisper Tiny weights](docs/performance.md#extreme-on-archives-and-model-weights).
+On Whisper Tiny it stored **42.69%** of the input against **49.36%** for
+Zstandard. High edged out Extreme at **42.68%** on those weights.
 
-[Full benchmarks, category breakdowns, and replay scripts](docs/performance.md)
+Matt Mahoney’s [Large Text Compression Benchmark](https://mattmahoney.net/dc/text.html)
+uses 1,000,000,000 bytes of Wikipedia XML. These are archive sizes alone.
+The official score also counts the packaged decompressor.
+
+| Encoder | Archive bytes | Stored | Bits/byte | Encode MB/s | CPU decode MB/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **Fulgur Extreme (CUDA)** | 190,843,307 | 19.084% | 1.5267 | 64.80 | 144.02 |
+| `xz -6` | 233,403,104 | 23.340% | 1.8672 | 34.84 | 1,361.21 |
+| `zstd -19` | 235,328,939 | 23.533% | 1.8826 | 22.60 | 1,410.92 |
+| **Fulgur Extreme (CPU)** | 237,582,123 | 23.758% | 1.9007 | 15.03 | 218.99 |
+| `bzip2 -9` | 253,977,891 | 25.398% | 2.0318 | 22.36 | 46.96 |
+| **Fulgur High (CUDA)** | 274,830,954 | 27.483% | 2.1986 | 2,179.41 | 2,474.53 |
+| `zstd -3` | 312,109,709 | 31.211% | 2.4969 | 1,715.21 | 1,341.48 |
+| **Fulgur High (CPU)** | 312,506,867 | 31.251% | 2.5001 | 883.55 | 2,465.90 |
+
+Each encode and decode starts a fresh process with files on Linux tmpfs.
+Fulgur uses the CPU-only decoder for every archive. Peers use their native
+decoders. All restores passed MD5 and byte-for-byte comparisons on a
+Ryzen 9 5900XT and RTX 4070 Ti SUPER.
+
+[Full enwik9 and enwik8 results, wall times and flags](docs/performance.md#large-text-compression-benchmark)
+
+### High for throughput
+
+On `enwik9`, CUDA High led every encoder tested at **2,179.41 MB/s** encode
+and **2,474.53 MB/s** portable CPU decode — faster than `lz4 -1`
+(1,957.18 / 2,216.17 MB/s) in both directions while storing **27.48%**
+instead of **50.63%**, and beating `zstd -3 -T0` on both speed and size
+(−37.3 MB).
+
+On the [33-file holdout](docs/performance.md#one-process-per-file) (4.60 GB,
+fresh process per file), default High stored **58.32%** at **1,362 MB/s**
+encode and **1,896 MB/s** decode — beating `zstd -6 -T0` by **62.2 MB**
+(59.67%) and **+54.6%** encode speed, and beating `zstd -3 -T0` across
+**10 of 14 categories** (**−131.3 MB**). LZ4 1 and `zstd -1 -T0` remain
+faster on cold single-file encodes.
+
+In **one CLI batch** of 15 files (3.54 GB on tmpfs), High encoded at
+**2,405 MB/s** and decoded at **1,962 MB/s**, storing **61.68%**.
+`zstd -3 -T0` reached 1,477 and 1,697 MB/s and stored 67.27%.
+On [1,000 files of 64 KiB each](docs/performance.md#small-directories),
+`fulgur -r` encoded at 322.6 MB/s against 215.1 MB/s for `zstd -3 -T0 -r`.
+
+With **reused host buffers**, High encoded at **4.79 GB/s** and decoded
+at **9.73 GB/s** including PCIe transfers, saving **277.6 MB** against
+nvCOMP Zstd-256k on 3.54 GB. With **data in GPU memory**, High reached
+**5.42 GB/s** encode and **19.29 GB/s** decode on 734 MB. Fast led encoding
+at **13.23 GB/s**. nvCOMP LZ4 led GPU decoding at **39.56 GB/s**.
+
+[![Host SDK, device memory and single-file CLI results](assets/performance-overview.svg)](docs/performance.md)
+
+[All benchmarks and category results](docs/performance.md)
 
 ## Download · Linux x86-64
 
@@ -114,12 +173,9 @@ target_link_libraries(my_app PRIVATE Fulgur::fulgur)
 
 ## Format compatibility
 
-Newer Fulgur readers decode all earlier `.fg` formats. Upgrade readers before
-enabling a writer that uses a newer format version (`v17` for CUDA Balanced and
-`v18` for CUDA High require `0.1.0-beta.4` or newer; use `-l fast` for `v7`
-compatibility with older readers). Run `fulgur --info archive.fg` to inspect
-version, inner archive format, checksum status, and decoded size without
-extracting.
+Newer Fulgur readers decode earlier `.fg` formats. Run `fulgur --info archive.fg`
+to inspect the version, inner archive format, checksum status and decoded size
+without extracting the file.
 
 [BSD 3-Clause](LICENSE) · [Third-party notices](licenses/third-party.md) ·
 [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)

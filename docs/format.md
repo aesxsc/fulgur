@@ -10,7 +10,7 @@ For commands and restore behavior, see the [CLI guide](usage.md).
 | `FGAR` | Directory archive containing a compressed tar stream |
 | `FGIC` | A compressed stream with a whole-stream checksum |
 | `FULG` | A block stream with versioned records |
-| `FBW3` or `FBW5` | A block-sort stream. See [FBW framing](#fbw-versions-51-and-53) for the full markers. |
+| `FBW3`, `FBW5`, or `FBW6` | A block-sort stream (`max-ratio` / `extreme`). See [FBW framing](#fbw-versions-51-53-and-54) for the full markers. |
 
 ## Directory archive envelope
 
@@ -276,9 +276,16 @@ without version 64 support return `FG_UNSUPPORTED`.
 
 The decoder also accepts experimental adaptive LZ records with up to 64 MiB of linked history. With the repeated-distance flag, versions 35 and 49 allow up to 128 KiB of raw data per record and versions 36 and 50 up to 256 KiB. Other records keep the 16 KiB bound. Bit 25 of the stored length selects the adaptive range coder. Versions 49 and 50 can use bit 26 to encode recent-distance codes before the length and allow two-byte recent matches. When that flag is set, bit 24 enables the one-byte rep0 literal prediction. The encoder still writes FULG version 7 by default.
 
-## FBW versions 51 and 53
+## FBW versions 51, 53, and 54
 
-The buffer and stream decoders accept the six-byte hexadecimal headers `46 42 57 33 12 1a` for version 51 and `46 42 57 35 12 1a` for version 53. Both use 256 KiB entropy tiles and at most 64 MiB per block. Other tile or block logs are unsupported. Each block starts with a 32-bit raw size and member selector. A zero raw size ends the stream and must be followed immediately by EOF.
+The buffer and stream decoders accept the six-byte hexadecimal headers
+`46 42 57 33 12 1a` for version 51, `46 42 57 35 12 1a` for version 53
+(`max-ratio`), and `46 42 57 36 12 1a` for version 54 (`extreme`). All three
+use 256 KiB entropy tiles and at most 64 MiB per block. Other tile or block logs
+are unsupported. Each block starts with a 32-bit raw size and member selector
+(or, for version 54, raw size, whole-member original Adler-32, reversible filter
+ID, transformed length, and member selector). A zero raw size ends the stream
+and must be followed immediately by EOF.
 
 Selector `0xfffffffd` stores an Adler-32 word followed by verbatim raw bytes. Selector `0xffffffff` stores a 32-bit nested FULG payload length followed by that payload. Selector `0xfffffffe` stores a period, packed prefix length, Adler-32 of the expanded block, and either a raw prefix when both lengths match or a nested FULG prefix. Periods are nonzero, at most 65,536 bytes, and at most half the block. Nested payloads must be FULG, not recursively nested FBW frames.
 
@@ -287,4 +294,14 @@ and a valid stream ending.
 
 Other selectors are a primary BWT row index. Blocks shorter than 16 bytes use selector zero and omit the inverse transform; larger blocks require an index from 1 through the raw size. Sampled inverse checkpoints follow the primary index. The checkpoint stride starts at 256 KiB and doubles until `ceil(raw / stride) <= 255`; `floor((raw - 1) / stride)` additional indexes are stored. Each tile then has a packed length, Adler-32 of its transformed bytes XORed with the primary index, and its payload. A packed length equal to the tile's raw length selects verbatim bytes; otherwise the payload uses reverse-MTF range coding. Version 51 uses learned linear weights in the exponent model. Version 53 uses fixed weights of one half for the byte-local estimate and one quarter each for the magnitude and trend estimates. All three estimates continue adapting. Mantissa coding is unchanged. All lengths, checkpoint indexes, tile outputs, nested output sizes, checksums, and final stream boundaries are validated.
 
-Both encoders write version 53 for `max-ratio`. Software members currently consume up to 1 MiB each. The optional CUDA encoder can use larger members. FBW decoding is CPU-only and uses the same `fg_decompress` and `fg_decompress_stream` APIs as FULG.
+Version 54 (`extreme`) extends version 53 with rank-conditioned adaptive
+exponent/run modeling and an optional per-member reversible prefilter: `0`
+(identity), `1` (1 MiB chunked LZP with 15-bit context hash, lengths 72–4096),
+`2..32` (byte-plane stride transposition), or `33` (4 KiB-parallel x86-64 BCJ).
+Nested FULG members in version 54 are restricted to versions 7 and 49.
+
+Both encoders write version 53 for `max-ratio` and version 54 for `extreme`.
+Software members currently consume up to 1 MiB each (`max-ratio`) or bounded
+software members (`extreme`). The optional CUDA encoder (`FULGUR_BWT=ON`) uses
+up to 64 MiB members. FBW decoding is portable, multi-threaded on CPU, and uses
+the same `fg_decompress` and `fg_decompress_stream` APIs as FULG.
