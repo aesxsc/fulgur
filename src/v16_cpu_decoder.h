@@ -400,11 +400,13 @@ public:
                                         const unsigned slot = st[l] & 4095u;
                                         al = sym_al[slot];
                                         st[l] = unsigned(fr_al[al]) * (st[l] >> 12) + (slot - unsigned(st_al[al]));
-                                        if (st[l] < fg::ans16_lower) { st[l] = (st[l] << 16) | rd16(q); q += 2; }
                                     }
                                     sout[lane_off[l] + step] = uint32_t(ll_arr[l]) | (uint32_t(ml_arr[l]) << 8) |
                                                                (uint32_t(ds_arr[l]) << 16) | (al << 24);
                                 }
+                                // Non-aligned lanes were already normalized by the
+                                // distance refill. The fourth round still has 64 bytes reserved.
+                                refill(st, q);
                             } else {
                                 for (unsigned l = 0u; l < 32u; ++l) {
                                     sout[lane_off[l] + step] = uint32_t(ll_arr[l]) | (uint32_t(ml_arr[l]) << 8) |
@@ -599,18 +601,7 @@ public:
             const byte *const eend = extra_base + t_extra_off[t + 1u];
             uint64_t bitbuf = 0ull;
             unsigned bits_avail = 0u;
-            auto read_bits = [&](unsigned nb, unsigned &val) -> bool {
-                if (!nb) { val = 0u; return true; }
-                while (bits_avail < nb) {
-                    if (ep == eend) return false;
-                    bitbuf |= uint64_t(*ep++) << bits_avail;
-                    bits_avail += 8u;
-                }
-                val = unsigned(bitbuf & ((1ull << nb) - 1ull));
-                bitbuf >>= nb;
-                bits_avail -= nb;
-                return true;
-            };
+            const unsigned history_out = history + out_base;
 
             fg::recent_distances recent;
             unsigned pos = 0u, lit_used = 0u;
@@ -624,11 +615,28 @@ public:
                     !decode_ll_ml((packed_seq >> 8) & 255u, ml_base, ml_nb) ||
                     !decode_dist((packed_seq >> 16) & 255u, ds_base, ds_nb))
                     return FG_BAD_DATA;
-                unsigned ll_ex, ml_ex, ds_ex;
                 const bool use_al = has_v18_seq && ((packed_seq >> 16) & 255u) >= v18_align_slot_min;
                 const unsigned ds_read_nb = use_al ? (ds_nb - 4u) : ds_nb;
-                if (!read_bits(ll_nb, ll_ex) || !read_bits(ml_nb, ml_ex) || !read_bits(ds_read_nb, ds_ex))
-                    return FG_BAD_DATA;
+                // Validated slots need at most 13 + 13 + 19 bits. Refill in
+                // little-endian words when they fit, then handle a short tail.
+                const unsigned len_nb = ll_nb + ml_nb;
+                const unsigned total_nb = len_nb + ds_read_nb;
+                while (bits_avail < total_nb) {
+                    if (bits_avail <= 32u && size_t(eend - ep) >= 4u) {
+                        bitbuf |= uint64_t(rd32(ep)) << bits_avail;
+                        ep += 4;
+                        bits_avail += 32u;
+                    } else {
+                        if (ep == eend) return FG_BAD_DATA;
+                        bitbuf |= uint64_t(*ep++) << bits_avail;
+                        bits_avail += 8u;
+                    }
+                }
+                const unsigned ll_ex = unsigned(bitbuf) & ((1u << ll_nb) - 1u);
+                const unsigned ml_ex = unsigned(bitbuf >> ll_nb) & ((1u << ml_nb) - 1u);
+                unsigned ds_ex = unsigned(bitbuf >> len_nb) & ((1u << ds_read_nb) - 1u);
+                bitbuf >>= total_nb;
+                bits_avail -= total_nb;
                 if (use_al) ds_ex = (ds_ex << 4) | ((packed_seq >> 24) & 15u);
                 const unsigned ll = ll_base + ll_ex;
                 const unsigned ml = ml_base + ml_ex + min_ml;
@@ -641,7 +649,7 @@ public:
                     lit_used += ll;
                 }
                 const unsigned dist = recent.resolve(code);
-                const unsigned avail_hist = history + out_base + pos;
+                const unsigned avail_hist = history_out + pos;
                 if (!dist || dist > avail_hist) return FG_BAD_DATA;
                 recent.use(dist);
                 byte *const m_dst = tout + pos;
@@ -650,6 +658,13 @@ public:
                     std::memcpy(m_dst, m_src, ml);
                 } else if (dist == 1u) {
                     std::memset(m_dst, m_src[0], ml);
+                } else if (dist >= 8u) {
+                    // Each individual copy is disjoint. Later chunks may read
+                    // bytes produced by earlier chunks of this same match.
+                    unsigned j = 0u;
+                    for (; j + 8u <= ml; j += 8u)
+                        std::memcpy(m_dst + j, m_src + j, 8u);
+                    if (j < ml) std::memcpy(m_dst + j, m_src + j, ml - j);
                 } else {
                     for (unsigned j = 0u; j < ml; ++j) m_dst[j] = m_src[j];
                 }
@@ -660,7 +675,7 @@ public:
             if (tail_lits != nl - lit_used) return FG_BAD_DATA;
             if (tail_lits) std::memcpy(tout + pos, tlits + lit_used, tail_lits);
             // Verify exact consumption of tile's extra-bit bytes and zero padding bits.
-            if (ep != eend || bitbuf != 0ull) return FG_BAD_DATA;
+            if (ep != eend || bits_avail >= 8u || bitbuf != 0ull) return FG_BAD_DATA;
 
             seq_cursor += ns;
             lit_cursor += nl;

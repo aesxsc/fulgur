@@ -10,7 +10,7 @@
 
 static PyObject *Error;
 static PyTypeObject Encoder, CudaEncoder, CudaDecoder;
-static const char *levels[] = {NULL, "fast", "balanced", "high", "max-ratio"};
+static const char *levels[] = {NULL, "fast", "balanced", "high", "max-ratio", "extreme"};
 static const char *backends[] = {"none", "auto", "cpu", "cuda"};
 
 typedef struct {
@@ -36,6 +36,14 @@ static PyObject *fail(fg_status status, const char *detail) {
         Py_DECREF(exc);
     }
     return NULL;
+}
+static PyObject *fail_context(const Context *c, fg_status status) {
+    if (c && status == FG_UNSUPPORTED && c->level >= FG_MAX_RATIO &&
+        c->backend == FG_BACKEND_CUDA && !(fg_build_features() & FG_FEATURE_CUDA_MAX_RATIO))
+        return fail(status, "CUDA max-ratio and extreme are not enabled in this build; rebuild with "
+                            "FULGUR_BWT=ON and FULGUR_LIBCUBWT_SOURCE_DIR, link an installed "
+                            "CUDA SDK, or use backend='cpu'/'auto'");
+    return fail(status, NULL);
 }
 static PyObject *invalid(const char *msg) {
     PyErr_SetString(PyExc_ValueError, msg);
@@ -64,14 +72,14 @@ static void check_context(Context *c, fg_status s) {
 }
 
 static int options(Context *c, const char *level, const char *backend, int device, int queues) {
-    for (int i = 1; i <= 4; i++)
+    for (int i = 1; i <= FG_EXTREME; i++)
         if (!strcmp(level, levels[i]))
             c->level = (fg_preset)i;
     for (int i = 1; i <= 3; i++)
         if (!strcmp(backend, backends[i]))
             c->backend = (fg_backend)i;
     if (!c->level)
-        invalid("expected fast, balanced, high or max-ratio");
+        invalid("expected fast, balanced, high, max-ratio, or extreme");
     else if (!c->backend)
         invalid("expected auto, cpu or cuda");
     else if (device < -1 || (device != -1 && c->backend != FG_BACKEND_CUDA))
@@ -169,7 +177,7 @@ static PyObject *create(PyTypeObject *type, PyObject *args, PyObject *kw) {
             if (!PyArg_ParseTupleAndKeywords(args, kw, "|sii:CudaEncoder", enc_kw, &level, &device,
                                              &queues))
                 return NULL;
-            if (!strcmp(level, "max-ratio"))
+            if (!strcmp(level, "max-ratio") || !strcmp(level, "extreme"))
                 return invalid("CudaEncoder supports fast, balanced and high");
         } else if (!PyArg_ParseTupleAndKeywords(args, kw, "|i:CudaDecoder", dec_kw, &device))
             return NULL;
@@ -194,8 +202,9 @@ static PyObject *create(PyTypeObject *type, PyObject *args, PyObject *kw) {
 #endif
     Py_END_ALLOW_THREADS
     if (s != FG_OK) {
+        PyObject *err = fail_context(c, s);
         Py_DECREF(c);
-        return fail(s, NULL);
+        return err;
     }
     return (PyObject *)c;
 }
@@ -402,6 +411,8 @@ static PyObject *host_operation(Context *c, int encode, PyObject *data, PyObject
     }
     Py_BEGIN_ALLOW_THREADS
     if (encode) {
+        if (!c->host && c->backend == FG_BACKEND_AUTO && src.len < (256u << 10))
+            c->backend = FG_BACKEND_CPU;
         s = c->host ? FG_OK : open_host(c);
         if (s == FG_OK)
             s = (checked ? fg_compress_checked : fg_compress)(
@@ -423,7 +434,7 @@ static PyObject *host_operation(Context *c, int encode, PyObject *data, PyObject
     Py_END_ALLOW_THREADS
     if (!encode) check_context(c, s);
     if (s != FG_OK) {
-        fail(s, NULL);
+        fail_context(c, s);
         goto done;
     }
     if (written > cap || (!dst && !encode && written != cap)) {
@@ -769,7 +780,7 @@ static PyObject *host_batch(Context *c, PyObject *items, int checked, size_t lim
                                             b->written, NULL, count);
             Py_END_ALLOW_THREADS
             if (s != FG_OK) {
-                fail(s, NULL);
+                fail_context(c, s);
                 goto error;
             }
         }
@@ -882,32 +893,71 @@ WRAPPER(reuse_into, compress_args, (Context *)self, 1)
 WRAPPER(host_decode, decode_args, (Context *)self, 0)
 WRAPPER(host_into, decode_args, (Context *)self, 1)
 
-#define METHOD(name, fn) {name, (PyCFunction)(void (*)(void))fn, METH_VARARGS | METH_KEYWORDS, NULL}
+#define METHOD(name, fn, doc) {name, (PyCFunction)(void (*)(void))fn, METH_VARARGS | METH_KEYWORDS, doc}
 #define COMMON                                                                                     \
-    {"close", (PyCFunction)close_context, METH_NOARGS, NULL},                                      \
+    {"close", (PyCFunction)close_context, METH_NOARGS, "Release codec resources."},                \
         {"__enter__", (PyCFunction)enter, METH_NOARGS, NULL}, {                                    \
         "__exit__", (PyCFunction)close_context, METH_VARARGS, NULL                                 \
     }
-static PyMethodDef functions[] = {{"build_features", build_features, METH_NOARGS, NULL},
-                                  METHOD("inspect", inspect_frame),
-                                  METHOD("compress_bound", compress_bound),
-                                  METHOD("compress", compress),
-                                  METHOD("compress_batch", compress_batch),
-                                  METHOD("compress_into", compress_into),
-                                  METHOD("decompress", decompress),
-                                  METHOD("decompress_batch", decompress_batch),
-                                  METHOD("decompress_into", decompress_into),
-                                  {NULL}};
+static PyMethodDef functions[] = {
+    {"build_features", build_features, METH_NOARGS,
+     "Return the FG_FEATURE_* bitmask compiled into the linked codec."},
+    METHOD("inspect", inspect_frame,
+           "inspect(data) -> dict\n\nValidate framing and any outer checksum without decoding."),
+    METHOD("compress_bound", compress_bound,
+           "compress_bound(size, checked=False) -> int\n\n"
+           "Return the worst-case compressed frame size in bytes."),
+    METHOD("compress", compress,
+           "compress(data, level='high', backend='auto', device=-1, checked=False) -> bytes\n\n"
+           "Compress a C-contiguous host buffer. With backend='auto', inputs under 256 KiB "
+           "use CPU directly."),
+    METHOD("compress_batch", compress_batch,
+           "compress_batch(items, *, level='high', backend='auto', device=-1, checked=False) "
+           "-> list[bytes]\n\nCompress an iterable of C-contiguous host buffers in one batch."),
+    METHOD("compress_into", compress_into,
+           "compress_into(src, dst, level='high', backend='auto', device=-1, checked=False) "
+           "-> int\n\nCompress src into writable buffer dst and return bytes written."),
+    METHOD("decompress", decompress,
+           "decompress(data, max_output_size=None) -> bytes\n\n"
+           "Decompress a Fulgur frame (FULG, FBW, or FGIC) on the host."),
+    METHOD("decompress_batch", decompress_batch,
+           "decompress_batch(items, *, max_output_size=None) -> list[bytes]\n\n"
+           "Decompress an iterable of Fulgur frames on the host in one batch."),
+    METHOD("decompress_into", decompress_into,
+           "decompress_into(src, dst) -> int\n\n"
+           "Decompress a Fulgur frame into writable buffer dst and return bytes written."),
+    {NULL}};
 static PyMethodDef encoder_methods[] = {
-    COMMON, METHOD("compress", reuse), METHOD("compress_batch", reuse_batch),
-    METHOD("compress_into", reuse_into), {NULL}};
-#define CUDA_COMMON COMMON, {"trim", (PyCFunction)trim, METH_NOARGS, NULL}
-static PyMethodDef cuda_encoder_methods[] = {CUDA_COMMON, METHOD("compress_into", device_into), {NULL}};
-static PyMethodDef cuda_decoder_methods[] = {CUDA_COMMON,
-                                             METHOD("decompress_into", device_into),
-                                             METHOD("decompress_host", host_decode),
-                                             METHOD("decompress_host_into", host_into),
-                                             {NULL}};
+    COMMON,
+    METHOD("compress", reuse, "compress(data, checked=False) -> bytes\n\nCompress a buffer."),
+    METHOD("compress_batch", reuse_batch,
+           "compress_batch(items, *, checked=False) -> list[bytes]\n\n"
+           "Compress an iterable of buffers in one batch."),
+    METHOD("compress_into", reuse_into,
+           "compress_into(src, dst, checked=False) -> int\n\n"
+           "Compress src into writable buffer dst and return bytes written."),
+    {NULL}};
+#define CUDA_COMMON                                                                                \
+    COMMON, {"trim", (PyCFunction)trim, METH_NOARGS,                                               \
+             "Release idle GPU staging and scratch workspaces."}
+static PyMethodDef cuda_encoder_methods[] = {
+    CUDA_COMMON,
+    METHOD("compress_into", device_into,
+           "compress_into(src, dst, stream=None) -> int\n\n"
+           "Compress a GPU array into a GPU destination array and return bytes written."),
+    {NULL}};
+static PyMethodDef cuda_decoder_methods[] = {
+    CUDA_COMMON,
+    METHOD("decompress_into", device_into,
+           "decompress_into(src, dst, stream=None) -> int\n\n"
+           "Decompress a GPU frame array into a GPU destination array and return bytes written."),
+    METHOD("decompress_host", host_decode,
+           "decompress_host(data, max_output_size=None) -> bytes\n\n"
+           "Decompress a host frame buffer using the GPU decoder with CPU fallback."),
+    METHOD("decompress_host_into", host_into,
+           "decompress_host_into(src, dst) -> int\n\n"
+           "Decompress a host frame buffer into writable buffer dst using the GPU decoder."),
+    {NULL}};
 #define PROP(name, fn) {name, (getter)fn, NULL, NULL, NULL}
 static PyGetSetDef encoder_props[] = {
     PROP("closed", closed), PROP("level", level_name), PROP("backend", backend_name), {NULL}};
@@ -918,17 +968,30 @@ static PyGetSetDef cuda_encoder_props[] = {PROP("closed", closed),
                                            {NULL}};
 static PyGetSetDef cuda_decoder_props[] = {
     PROP("closed", closed), PROP("device", device_id), PROP("last_backend", backend_name), {NULL}};
-#define TYPE(name, methods, props)                                                                 \
-    {PyVarObject_HEAD_INIT(NULL, 0) .tp_name = "fulgur." name,                                      \
+#define TYPE(name, doc, methods, props)                                                            \
+    {PyVarObject_HEAD_INIT(NULL, 0) .tp_name = "fulgur." name,                                     \
      .tp_basicsize = sizeof(Context),                                                              \
      .tp_dealloc = (destructor)destroy,                                                            \
      .tp_flags = Py_TPFLAGS_DEFAULT,                                                               \
+     .tp_doc = doc,                                                                                \
      .tp_methods = methods,                                                                        \
      .tp_getset = props,                                                                           \
      .tp_new = create}
-static PyTypeObject Encoder = TYPE("Encoder", encoder_methods, encoder_props);
-static PyTypeObject CudaEncoder = TYPE("CudaEncoder", cuda_encoder_methods, cuda_encoder_props);
-static PyTypeObject CudaDecoder = TYPE("CudaDecoder", cuda_decoder_methods, cuda_decoder_props);
+static PyTypeObject Encoder = TYPE(
+    "Encoder",
+    "Encoder(level='high', backend='auto', device=-1)\n\n"
+    "Reusable host-buffer encoder context keeping its backend and workspaces across calls.",
+    encoder_methods, encoder_props);
+static PyTypeObject CudaEncoder = TYPE(
+    "CudaEncoder",
+    "CudaEncoder(level='high', device=0, queues=1)\n\n"
+    "Device-resident CUDA encoder operating on __cuda_array_interface__ buffers.",
+    cuda_encoder_methods, cuda_encoder_props);
+static PyTypeObject CudaDecoder = TYPE(
+    "CudaDecoder",
+    "CudaDecoder(device=0)\n\n"
+    "CUDA decoder for __cuda_array_interface__ device buffers and GPU-accelerated host decoding.",
+    cuda_decoder_methods, cuda_decoder_props);
 static struct PyModuleDef module = {PyModuleDef_HEAD_INIT, .m_name = "_fulgur", .m_size = -1,
                                     .m_methods = functions};
 
@@ -986,6 +1049,7 @@ PyMODINIT_FUNC PyInit__fulgur(void) {
     CONSTANT(FG_INVALID_ARGUMENT);
     CONSTANT(FG_IO_ERROR);
     CONSTANT(FG_MAX_RATIO);
+    CONSTANT(FG_EXTREME);
     CONSTANT(FG_NO_MEMORY);
     CONSTANT(FG_NO_SPACE);
     CONSTANT(FG_OK);

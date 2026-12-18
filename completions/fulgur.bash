@@ -20,15 +20,15 @@ _fulgur_complete() {
         fi
     fi
 
-    local presets="fast balanced high max-ratio"
+    local presets="fast balanced high max-ratio extreme"
     local backends="auto cpu cuda"
     local devices="0 1 2 3"
-    local bench_opts="-l --level --backend --device --duration --extended -v --verbose --json -h --help"
+    local bench_opts="-l --level --preset --backend --device --duration --extended -v --verbose --json -h --help"
     local main_opts="
         -d --decompress -t --test --info
         -a --archive -x --extract --list --strip-components -O --to-stdout --symlinks -L --dereference
         -c --stdout -o --output --output-dir-flat -f --force -k --keep --rm -r --recursive --include --exclude
-        -l --level --backend --device --stream-checksum --no-stream-checksum
+        -l --level --preset --backend --device --stream-checksum --no-stream-checksum
         --json -q --quiet -v --verbose -h --help -V --version
         -b --benchmark bench
     "
@@ -48,7 +48,7 @@ _fulgur_complete() {
 
     if $is_bench; then
         case $prev in
-            -l|--level)
+            -l|--level|--preset)
                 COMPREPLY=($(compgen -P "$eq_prefix" -W "$presets" -- "$cur"))
                 return
                 ;;
@@ -74,7 +74,7 @@ _fulgur_complete() {
 
     if ! $end_opts; then
         case $prev in
-            -l|--level)
+            -l|--level|--preset)
                 COMPREPLY=($(compgen -P "$eq_prefix" -W "$presets" -- "$cur"))
                 return
                 ;;

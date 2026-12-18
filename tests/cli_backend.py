@@ -16,9 +16,6 @@ parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
 parser.add_argument("exe", type=Path)
 parser.add_argument("device_api", nargs="?", choices=("0", "1"), default="1")
 parser.add_argument("--require-gpu", action="store_true")
-parser.add_argument("--balanced-version", type=int, choices=(7, 17), default=17)
-parser.add_argument("--cpu-high-version", type=int, choices=(7, 10), default=10)
-parser.add_argument("--high-version", type=int, choices=(7, 18), default=18)
 args = parser.parse_args()
 EXE = args.exe.resolve()
 os.environ.pop("FULGUR_AUTO_LIMIT_MIB", None)
@@ -92,7 +89,7 @@ with tempfile.TemporaryDirectory() as directory:
     check_stream(default, b"cpu", expected)
     assert default.stdout == call("--backend", "cpu", "-l", "high", "-c", source).stdout
     info = json.loads(call("--info", "--json", "-", data=default.stdout).stdout)
-    assert info["checked"] and info["version"] == args.cpu_high_version, info
+    assert info["checked"] and info["version"] == 10, info
 
     auto_env = os.environ.copy()
     auto_env["FULGUR_AUTO_LIMIT_MIB"] = "1"
@@ -106,7 +103,7 @@ with tempfile.TemporaryDirectory() as directory:
         check_stream(default, b"cuda", expected)
         assert default.stdout == forced.stdout
         info = json.loads(call("--info", "--json", "-", data=default.stdout).stdout)
-        assert info["checked"] and info["version"] == args.high_version, info
+        assert info["checked"] and info["version"] == 18, info
         check_stream(call("-v", "-l", "high", "-c", "-", data=expected), b"cuda", expected)
         source.write_bytes(expected + b"b")
         selected = call("-v", "-l", "high", "-c", source, env=auto_env)
@@ -151,8 +148,8 @@ with tempfile.TemporaryDirectory() as directory:
         gpu_src = root / "gpu-decode-src.bin"
         gpu_src.write_bytes(gpu_sample)
         for preset, expected_version in (("fast", 7),
-                                         ("balanced", args.balanced_version),
-                                         ("high", args.high_version)):
+                                         ("balanced", 17),
+                                         ("high", 18)):
             gpu_fg = root / f"{preset}.fg"
             call("--backend", "cuda", "-l", preset, "-o", gpu_fg, gpu_src)
             info = json.loads(call("--info", "--json", gpu_fg).stdout)
@@ -178,8 +175,8 @@ with tempfile.TemporaryDirectory() as directory:
         no_device_env = auto_env.copy()
         no_device_env["CUDA_VISIBLE_DEVICES"] = ""
         no_device_source = root / "no-device-input"
-        for preset in ("fast", "balanced", "high", "max-ratio"):
-            size = (64 << 10) + 1 if preset == "max-ratio" else (1 << 20) + 1
+        for preset in ("fast", "balanced", "high", "max-ratio", "extreme"):
+            size = (64 << 10) + 1 if preset in ("max-ratio", "extreme") else (1 << 20) + 1
             with no_device_source.open("wb") as stream:
                 stream.truncate(size)
             options = () if preset == "high" else ("-l", preset)
@@ -187,7 +184,7 @@ with tempfile.TemporaryDirectory() as directory:
             automatic = call("-v", *options, "-c", no_device_source,
                              env=no_device_env)
             assert b" [cpu]:" in automatic.stderr, automatic.stderr
-            if preset != "max-ratio":
+            if preset not in ("max-ratio", "extreme"):
                 assert b"auto backend: cpu (CUDA unavailable" in automatic.stderr
             assert automatic.stdout == expected
             assert call("-q", "-d", "-c", "-", data=automatic.stdout,

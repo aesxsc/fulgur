@@ -129,7 +129,9 @@ unsigned encode_lz(const byte *input, unsigned start, unsigned raw, unsigned siz
             const auto next_key = MatchIndex::key(next_word);
             const auto &bucket = index.find(next_key);
             bool defer = false;
-            const unsigned next_cost = literal_bits + prices.literal_run(next - anchor);
+            // Gain already discounts the skipped literal. Retain half a
+            // literal of margin against an uncertain one-byte lookahead.
+            const unsigned next_cost = literal_bits / 2u + prices.literal_run(next - anchor);
             const unsigned minimum = gain + next_cost + (prices.observed ? 0u : 4u * ParsePrices::units);
             for (unsigned entry : bucket.entries) {
                 const unsigned candidate = MatchIndex::position(entry, MatchIndex::tag(next_key));
@@ -205,29 +207,6 @@ double entropy_bits(const ByteHistogram &histogram, unsigned total) {
     for (unsigned count : histogram)
         if (count) bits -= count * std::log2(double(count));
     return bits;
-}
-
-bool prefer_column_models(const byte *input, unsigned size) {
-    if (size < (1u << 20)) return false;
-    constexpr unsigned windows = 8, window = 512;
-    ColumnHistograms columns{};
-    for (unsigned i = 0; i < windows; ++i) {
-        const unsigned begin = ((size - window) * i / (windows - 1u)) & ~3u;
-        for (unsigned j = 0; j < window; j += column_period)
-            for (unsigned c = 0; c < column_period; ++c)
-                ++columns[c][input[begin + j + c]];
-    }
-    ByteHistogram merged{};
-    double column_bits = 0.0;
-    for (const auto &histogram : columns) {
-        column_bits += entropy_bits(histogram, windows * window / column_period);
-        for (unsigned symbol = 0; symbol < merged.size(); ++symbol)
-            merged[symbol] += histogram[symbol];
-    }
-    // Require substantial position-dependent entropy and room below raw bytes.
-    constexpr unsigned samples = windows * window;
-    return column_bits <= 6.0 * samples &&
-           column_bits + 0.65 * samples < entropy_bits(merged, samples);
 }
 
 struct ColumnBook {
@@ -460,10 +439,15 @@ struct GroupPool {
              unsigned record_checksum) {
         if (tiles.size() >= group_codec::max_members) return false;
         if (!tiles.empty() && start != next_start) return false;
-        for (unsigned i = split.literals; i < split.count; ++i) {
-            const unsigned ordinal = split.count - 1u - i;
-            ++control[ordinal % 3u][split.symbols[i]];
+        // partition_lz writes LL, ML, distance backwards, optionally
+        // followed by a final literal run.
+        unsigned end = split.count;
+        while (end - split.literals >= 3u) {
+            ++control[0][split.symbols[--end]];
+            ++control[1][split.symbols[--end]];
+            ++control[2][split.symbols[--end]];
         }
+        if (end != split.literals) ++control[0][split.symbols[--end]];
         for (unsigned i = 0; i < 16; ++i) {
             for (unsigned j = 0; j < 16; ++j) {
                 model.high[i][j] += tile.high[i][j];
@@ -690,6 +674,51 @@ fg_status encode_records(const byte *input, unsigned begin, unsigned size, unsig
     flush_group();
     written = offset;
     return FG_OK;
+}
+
+bool prefer_column_models(const byte *input, unsigned size) {
+    if (size < (1u << 20)) return false;
+    constexpr unsigned windows = 8, window = 512;
+    ColumnHistograms columns{};
+    for (unsigned i = 0; i < windows; ++i) {
+        const unsigned begin = ((size - window) * i / (windows - 1u)) & ~3u;
+        for (unsigned j = 0; j < window; j += column_period)
+            for (unsigned c = 0; c < column_period; ++c)
+                ++columns[c][input[begin + j + c]];
+    }
+    ByteHistogram merged{};
+    double column_bits = 0.0;
+    for (const auto &histogram : columns) {
+        column_bits += entropy_bits(histogram, windows * window / column_period);
+        for (unsigned symbol = 0; symbol < merged.size(); ++symbol)
+            merged[symbol] += histogram[symbol];
+    }
+    // Require substantial position-dependent entropy and room below raw bytes.
+    constexpr unsigned samples = windows * window;
+    if (!(column_bits <= 6.0 * samples &&
+          column_bits + 0.65 * samples < entropy_bits(merged, samples)))
+        return false;
+
+    // Verify that order-0 column coding actually beats LZ+rANS on real slices.
+    // Periodic inputs (e.g. period 18, 32, 64, 100, 256) reduce mod-4 entropy
+    // without benefiting from order-0 coding over LZ matches.
+    constexpr unsigned slice = 64u << 10u;
+    constexpr size_t cap = slice + ((slice + max_tile - 1u) / max_tile) * record;
+    std::unique_ptr<byte[]> col_buf(new (std::nothrow) byte[cap]);
+    std::unique_ptr<byte[]> lz_buf(new (std::nothrow) byte[cap]);
+    if (!col_buf || !lz_buf) return false;
+    const unsigned offsets[2] = {0u, ((size - slice) / 2u) & ~3u};
+    size_t col_total = 0, lz_total = 0;
+    for (unsigned off : offsets) {
+        size_t col_written = 0, lz_written = 0;
+        if (encode_column_records(input, off, off + slice, col_buf.get(), cap, col_written) != FG_OK)
+            return false;
+        if (encode_records(input + off, 0u, slice, 0u, lz_buf.get(), cap, lz_written, true) != FG_OK)
+            return false;
+        col_total += col_written;
+        lz_total += lz_written;
+    }
+    return col_total + col_total / 32u < lz_total;
 }
 
 struct Chunk {

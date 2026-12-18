@@ -5,13 +5,13 @@ set -euo pipefail
 assets=$(realpath "${1:?release asset directory required}")
 inputs=$(realpath "${2:?libarchive cache directory required}")
 export SOURCE_DATE_EPOCH=1797120000 CMAKE_BUILD_PARALLEL_LEVEL=12
-source_file=fulgur-0.1.0-beta.3.tar.gz
-cuda=Fulgur-0.1.0-beta.3-linux-x86_64-cuda
+source_file=fulgur-0.1.0-beta.6.tar.gz
+cuda=Fulgur-0.1.0-beta.6-linux-x86_64-cuda
 (
     cd "$assets"
     sha256sum -c <<SUMS
-641932587555f788ffa17ba74fba586fb508fa283b50a105d171a98290045ef4  $source_file
-03ec2611809397d3ec33322014d03cdf21f0c2725ccf769f2eab0b4edf24877a  $cuda.tar.gz
+699a27127dcb2b11c80de007ce27c0219728019426a30e0ceb0eb17caa095128  $source_file
+7bcdc90e1b9b01fc2d9d38b03dfb960425c5ae91bd20f9f67b0f8734dd601214  $cuda.tar.gz
 SUMS
 )
 [[ -z $(ls -A) ]] || { echo "Run in an empty build directory" >&2; exit 1; }
@@ -65,7 +65,7 @@ cp build/fulgur standalone/fulgur-linux-x86_64-static
 cp "$cuda/bin/fulgur" standalone/fulgur-linux-x86_64-cuda
 cp build/CMakeFiles/fulgur.dir/cli/*.o build/libfulgur.a deps/build/libarchive/libarchive.a relink/
 cat >relink/README <<'END'
-Fulgur 0.1.0-beta.3 Linux x86-64 standalone CPU executable
+Fulgur 0.1.0-beta.6 Linux x86-64 standalone CPU executable
 Linked with GNU libc 2.41 (Debian 2.41-12+deb13u5), LGPL-2.1 or later.
 Use dpkg-source -x glibc_2.41-12+deb13u5.dsc to unpack the library source
 and Debian changes. See debian/rules for its build and installation steps.
@@ -90,16 +90,16 @@ cp /usr/share/common-licenses/{LGPL-2.1,GPL-3} relink/
 root=$PWD
 (
     echo 'The static CPU executable includes GNU libc 2.41 under LGPL-2.1 or later.'
-    echo 'See Fulgur-0.1.0-beta.3-linux-relink.tar.gz for glibc source and relinkable objects.'
+    echo 'See Fulgur-0.1.0-beta.6-linux-relink.tar.gz for glibc source and relinkable objects.'
     cd "$cuda/share/doc/Fulgur"
     for file in LICENSE xxhash-BSD-2-Clause.txt libarchive-COPYING Apache-2.0.txt \
         libsais-Apache-2.0-LLVM.txt libcubwt/LICENSE libcubwt/AUTHORS NVIDIA-CUDA-LICENSE "$root"/relink/{glibc-copyright,LGPL-2.1,gcc-copyright,GPL-3}; do
         printf '\n===== %s =====\n\n' "${file##*/}"
         cat "$file"
     done
-) >standalone/Fulgur-0.1.0-beta.3-linux-NOTICES.txt
+) >standalone/Fulgur-0.1.0-beta.6-linux-NOTICES.txt
 cp standalone/*-NOTICES.txt relink/NOTICES
 tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner \
-    --mode='a=r,u+w,a+X' -cf - relink | gzip -n >standalone/Fulgur-0.1.0-beta.3-linux-relink.tar.gz
+    --mode='a=r,u+w,a+X' -cf - relink | gzip -n >standalone/Fulgur-0.1.0-beta.6-linux-relink.tar.gz
 cd standalone
 for file in fulgur-* *.txt *.tar.gz; do sha256sum "$file" >"$file.sha256"; done

@@ -15,7 +15,7 @@ SCRIPTS = {
 }
 OPTION_LINE = re.compile(r"^\s*(?:-[A-Za-z],\s*)?--([a-z][a-z0-9-]*)(?=[\s=,]|$)", re.MULTILINE)
 ALSO_OPTION = re.compile(r"\(also\b[^)]*--([a-z][a-z0-9-]*)")
-REQUIRED_PRESETS = ("fast", "balanced", "high", "max-ratio")
+REQUIRED_PRESETS = ("fast", "balanced", "high", "max-ratio", "extreme")
 REQUIRED_BACKENDS = ("auto", "cpu", "cuda")
 
 

@@ -53,8 +53,11 @@ and compressed divided by decoded for inspection. Verbose decompression
 reports restored bytes, elapsed time and throughput.
 
 When an attempted operation fails, its JSON record contains `path` and
-`"ok": false`. Batch results stay in input order. Error messages still go
-to stderr, and the exit status signals failure.
+`"ok": false`. Preflight validation errors (such as missing trees or colliding
+`--output-dir-flat` destination names) abort before processing, writing the
+diagnostic to stderr and exiting non-zero with no per-file JSON records. Batch
+results stay in input order. Error messages still go to stderr, and the exit
+status signals failure.
 Replacing an existing output file requires `--force`.
 Files named as inputs in the same batch are protected even with `--force`.
 On POSIX filesystems that support permission bits, named output files
@@ -62,7 +65,9 @@ start at mode `0600` and honor a more restrictive umask. This also applies
 to files replaced by `--force`. Set sharing permissions after the command
 succeeds if other users need access.
 Compress stable files or use a filesystem snapshot. Fulgur aborts if it
-detects a named source file changing during compression.
+detects a named source file changing during compression. Standalone sparse
+files (such as VM disk images) are read and restored as ordinary byte streams,
+allocating zero ranges on restore.
 
 Use `-r` to process a directory one file at a time. Compression skips
 `.fg` files in the tree. Restoration, inspection and testing select them.
@@ -89,8 +94,9 @@ fulgur -d --output-dir-flat restored packed/*.fg
 ```
 
 Use `--json` for a summary on stdout, or `-v` for diagnostics
-on stderr. File compression and restoration report MB/s in uncompressed
-bytes per second divided by one million.
+on stderr. File compression and restoration report `seconds` for codec work
+(excluding process and CUDA runtime initialization) and `mb_per_s` in
+uncompressed bytes per second divided by one million.
 JSON displays invalid UTF-8 bytes in filenames as `U+FFFD`. File operations
 use the original filename bytes.
 
@@ -123,6 +129,10 @@ or `-L`/`--dereference` during archive creation to follow symbolic links with
 directory cycle detection.
 Hard-linked files are archived as independent copies, and sparse files are
 read as ordinary byte streams.
+For cross-platform safety across POSIX and Windows, archive member pathnames
+must be relative UTF-8 paths without control characters, `\ : * ? " < > |`,
+trailing spaces or dots, or reserved Windows device names (`CON`, `NUL`,
+`COM1`, etc.).
 Archives omit ownership, ACLs and extended attributes. Restore preserves
 modification times to the precision available in the archive and destination
 filesystem. On POSIX filesystems, it restores regular-file permission bits

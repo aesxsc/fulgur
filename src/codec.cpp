@@ -25,6 +25,8 @@
 #ifdef FG_CUDA
 static constexpr unsigned max_buffer_queues = 4;
 
+namespace fg { struct GpuBufferPool; }
+
 struct GpuPeerDeleter {
     void operator()(GpuEncoder *encoder) const { fg::gpu_destroy(encoder); }
 };
@@ -41,7 +43,9 @@ struct fg_encoder {
     bool measuring = false;
 #endif
     fg::byte *stream_upload = nullptr;
+    bool stream_registered = false;
     std::array<std::unique_ptr<GpuEncoder, GpuPeerDeleter>, 7> buffer_peers{};
+    std::unique_ptr<fg::GpuBufferPool> buffer_pool{};
 #endif
 };
 
@@ -1394,6 +1398,27 @@ static bool decode_structured_entropy(const byte *src, unsigned packed, byte *ds
     }
 
     if (coded_cols == 0u) {
+        if (num_runs == 1u && runs[0].kind == 1u) {
+            const size_t body_bytes = size_t(rows) * P;
+            if (transform == 0u) {
+                std::memset(dst + prefix, runs[0].param, body_bytes);
+                return true;
+            }
+            if ((transform == 1u || transform == 2u) && runs[0].param == 0u) {
+                const size_t total = size_t(prefix) + body_bytes;
+                if (P == 1u) {
+                    std::memset(dst + 1u, dst[0], body_bytes);
+                } else {
+                    size_t filled = P;
+                    while (filled < total) {
+                        const size_t step = std::min(filled, total - filled);
+                        std::memcpy(dst + filled, dst, step);
+                        filled += step;
+                    }
+                }
+                return true;
+            }
+        }
         const byte *bp = bypass_base;
         byte *out = dst + prefix;
         for (unsigned r = 0u; r < rows; ++r) {
@@ -1773,6 +1798,14 @@ static bool start_stream_worker(std::optional<Worker> &worker, Task task) {
     }
 }
 
+static const byte *encoding_magic(const fg_encoder &encoder) {
+    if (encoder.preset == FG_EXTREME) return extreme_magic;
+    if (encoder.preset == FG_MAX_RATIO) return fbw_magic;
+    if (encoder.preset == FG_HIGH) return encoder.cpu ? magic_v10 : v16::magic_v18;
+    if (!encoder.cpu && encoder.preset == FG_BALANCED) return v16::magic_v17;
+    return magic;
+}
+
 #ifdef FG_CUDA
 struct StreamBuffer {
     explicit StreamBuffer(unsigned chunk, bool borrow, byte *pinned = nullptr, bool share_staging = false)
@@ -1802,7 +1835,6 @@ struct StreamBuffer {
 
 using StreamWorker = StreamWorkerFor<GpuEncoder, StreamBuffer>;
 
-#ifdef FG_RESIDENT_SHARED_RANS
 struct GpuBufferBatch {
     const byte *input = nullptr;
     const byte *output = nullptr;
@@ -1811,10 +1843,14 @@ struct GpuBufferBatch {
     fg_status status = FG_OK;
     bool compact_raw = false;
 
-    void encode(GpuEncoder *encoder) {
+    void encode(GpuEncoder *encoder) noexcept try {
         constexpr unsigned capacity = batch + (batch / min_tile) * record;
         status = gpu_compress(encoder, input, size, nullptr, capacity, &packed, &output, nullptr,
-                              true, compact_raw);
+                              compact_raw);
+    } catch (const std::bad_alloc &) {
+        status = FG_NO_MEMORY;
+    } catch (...) {
+        status = FG_GPU_ERROR;
     }
 
     fg_status publish(byte *dst, size_t capacity, size_t &written) const {
@@ -1855,6 +1891,11 @@ struct GpuBufferBatch {
     }
 };
 
+struct GpuBufferPool {
+    using Worker = StreamWorkerFor<GpuEncoder, GpuBufferBatch>;
+    std::array<std::optional<Worker>, max_buffer_queues> workers;
+};
+
 static std::optional<fg_status> compress_buffer_queued(fg_encoder &encoder, const byte *input, size_t remaining,
                                                        byte *output, size_t capacity, size_t *written) {
     // Keep the first large call on two queues. Reuse additional arenas on later calls.
@@ -1877,8 +1918,7 @@ static std::optional<fg_status> compress_buffer_queued(fg_encoder &encoder, cons
     }
     if (available < 2u) return std::nullopt;
     std::array<GpuBufferBatch, max_buffer_queues> jobs;
-    using Worker = StreamWorkerFor<GpuEncoder, GpuBufferBatch>;
-    const auto submit = [&](Worker &worker, GpuBufferBatch &job) {
+    const auto submit = [&](GpuBufferPool::Worker &worker, GpuBufferBatch &job) {
         job.input = input;
         job.size = unsigned(std::min<size_t>(remaining, batch));
         job.compact_raw = encoder.preset == FG_FAST;
@@ -1887,35 +1927,30 @@ static std::optional<fg_status> compress_buffer_queued(fg_encoder &encoder, cons
         worker.submit(job);
     };
     try {
-        std::array<std::optional<Worker>, max_buffer_queues> workers;
-        if (!start_stream_worker(workers[0], encoder.gpu)) {
+        // Borrow the pool until success. On early exit its destructor joins
+        // pending work before the stack jobs go out of scope.
+        auto pool = std::move(encoder.buffer_pool);
+        if (!pool) pool.reset(new (std::nothrow) GpuBufferPool);
+        if (!pool) {
             for (auto &peer : encoder.buffer_peers) peer.reset();
             return std::nullopt;
         }
-        unsigned active = 1u;
+        auto &workers = pool->workers;
+        unsigned active = 0;
         for (; active < available; ++active) {
-            auto &peer = encoder.buffer_peers[active - 1u];
-            if (!start_stream_worker(workers[active], peer.get())) {
-                for (auto remaining_peer = encoder.buffer_peers.begin() + active - 1u;
-                     remaining_peer != encoder.buffer_peers.end(); ++remaining_peer) {
-                    remaining_peer->reset();
-                }
+            if (workers[active]) continue;
+            auto *gpu = active ? encoder.buffer_peers[active - 1u].get() : encoder.gpu;
+            if (!start_stream_worker(workers[active], gpu)) {
+                // Workers form a contiguous prefix. Release only unbound peers.
+                for (unsigned i = active ? active - 1u : 0u; i < encoder.buffer_peers.size(); ++i)
+                    encoder.buffer_peers[i].reset();
                 break;
             }
         }
         if (active < 2u) return std::nullopt;
         for (unsigned slot = 0; slot < active; ++slot) submit(*workers[slot], jobs[slot]);
-#ifdef FG_CONTENT_ANCHORS
-        const auto *queued_header = encoder.preset == FG_FAST ? magic
-                                  : (encoder.preset == FG_HIGH ? v16::magic_v18 : v16::magic_v17);
-        std::memcpy(output, queued_header, sizeof(magic));
+        std::memcpy(output, encoding_magic(encoder), sizeof(magic));
         size_t offset = sizeof(magic);
-#else
-        const auto *queued_header = encoder.preset == FG_FAST ? magic : magic_v12;
-        std::memcpy(output, queued_header, sizeof(magic));
-        size_t offset = sizeof(magic);
-        bool has_shared = false;
-#endif
         for (unsigned slot = 0; jobs[slot].size; slot = (slot + 1u == active) ? 0u : slot + 1u) {
             auto &job = jobs[slot];
             auto &worker = *workers[slot];
@@ -1924,33 +1959,21 @@ static std::optional<fg_status> compress_buffer_queued(fg_encoder &encoder, cons
             size_t published = 0;
             const auto status = job.publish(output + offset, capacity - record - offset, published);
             if (status != FG_OK) return status;
-#ifndef FG_CONTENT_ANCHORS
-            if (!has_shared && !job.compact_raw) {
-                for (size_t pos = 0; pos < job.packed;) {
-                    if (job.packed - pos < record) return FG_BAD_DATA;
-                    const Record info(job.output + pos, run_version);
-                    if (info.packed > job.packed - pos - record) return FG_BAD_DATA;
-                    if (info.shared_tables) { has_shared = true; break; }
-                    pos += record + info.packed;
-                }
-            }
-#endif
             offset += published;
             job.size = 0;
             if (remaining) submit(worker, job);
         }
-#ifndef FG_CONTENT_ANCHORS
-        if (has_shared) std::memcpy(output, magic_v64, sizeof(magic_v64));
-#endif
         std::memcpy(output + offset, end, record);
         *written = offset + record;
+        // Every submitted slot has been waited on. Batch calls can now
+        // borrow the same GPU contexts while these workers sleep.
+        encoder.buffer_pool = std::move(pool);
         return FG_OK;
     } catch (const std::system_error &) {
         for (auto &peer : encoder.buffer_peers) peer.reset();
         return std::nullopt;
     }
 }
-#endif
 
 // The first buffer is already submitted and the second was filled by the
 // two-stream caller. Add another slot while preserving input order.
@@ -2014,7 +2037,7 @@ fg_status fg_encoder_create_with_backend(fg_encoder **encoder, fg_preset preset,
     if (!encoder) return FG_INVALID_ARGUMENT;
     *encoder = nullptr;
     if ((preset != FG_FAST && preset != FG_BALANCED && preset != FG_HIGH &&
-         preset != FG_MAX_RATIO) || device < -1 ||
+         !is_fbw(preset)) || device < -1 ||
         (backend != FG_BACKEND_CUDA && backend != FG_BACKEND_AUTO && backend != FG_BACKEND_CPU) ||
         (backend != FG_BACKEND_CUDA && device != -1))
         return FG_INVALID_ARGUMENT;
@@ -2038,7 +2061,9 @@ fg_backend fg_encoder_backend(const fg_encoder *encoder) {
 void fg_encoder_destroy(fg_encoder *encoder) {
     if (!encoder) return;
 #ifdef FG_CUDA
-    if (encoder->stream_upload) gpu_free_upload_slab(*encoder->gpu, encoder->stream_upload);
+    encoder->buffer_pool.reset();
+    if (encoder->stream_upload)
+        gpu_free_upload_slab(*encoder->gpu, encoder->stream_upload, encoder->stream_registered);
     gpu_destroy(encoder->gpu);
 #endif
     cpu_destroy(encoder->cpu);
@@ -2051,10 +2076,8 @@ fg_status fg::gpu_measure(fg_encoder *encoder, gpu_metrics *metrics) {
     if (metrics) *metrics = {};
     encoder->measuring = !metrics;
     auto result = gpu_measure_context(encoder->gpu, metrics);
-#ifdef FG_RESIDENT_SHARED_RANS
     for (auto &peer : encoder->buffer_peers)
         if (peer && result == FG_OK) result = gpu_measure_context(peer.get(), metrics);
-#endif
     return result;
 }
 #endif
@@ -2063,7 +2086,9 @@ size_t fg_compress_bound(size_t size) {
     const size_t tiles = size / min_tile + (size % min_tile != 0);
     const size_t fixed_framing = sizeof(magic) + record;
     if (tiles > (SIZE_MAX - fixed_framing) / record) return 0;
-    const size_t framing = fixed_framing + tiles * record;
+    // FBW54 needs 10 frame bytes plus 24 per nonempty member. From
+    // two 8 KiB tiles onward the ordinary record allowance covers this.
+    const size_t framing = std::max<size_t>(size ? 34 : 10, fixed_framing + tiles * record);
     return size > SIZE_MAX - framing ? 0 : size + framing;
 }
 
@@ -2074,62 +2099,27 @@ size_t fg_compress_checked_bound(size_t size) {
     return bound && bound <= SIZE_MAX - checked_overhead ? bound + checked_overhead : 0;
 }
 
-static const byte *fulg_encoding_magic(fg_preset preset, bool cuda) {
-#if defined(FG_RESIDENT_SHARED_RANS) && defined(FG_CONTENT_ANCHORS)
-    if (cuda && preset == FG_HIGH) return v16::magic_v18;
-    if (cuda && preset == FG_BALANCED) return v16::magic_v17;
-#elif defined(FG_RESIDENT_SHARED_RANS)
-    if (cuda && preset == FG_HIGH) return magic_v12;
-#else
-    (void)preset;
-    (void)cuda;
-#endif
-    return magic;
-}
-
-static bool cpu_v10_enabled(const fg_encoder *encoder) {
-#ifdef FG_CPU_V10
-    return encoder->cpu && encoder->preset == FG_HIGH;
-#else
-    (void)encoder;
-    return false;
-#endif
-}
-
 fg_status fg_compress(fg_encoder *encoder, const void *src, size_t size,
                       void *dst, size_t capacity, size_t *written) {
     if (!written) return FG_INVALID_ARGUMENT;
     *written = 0;
     if (!encoder || (!src && size) || (!dst && capacity)) return FG_INVALID_ARGUMENT;
-    const bool fbw = encoder->preset == FG_MAX_RATIO;
-    const auto *header = fbw ? fbw_magic :
-        fulg_encoding_magic(encoder->preset, fg_encoder_backend(encoder) == FG_BACKEND_CUDA);
-    const bool use_v10 = cpu_v10_enabled(encoder);
-    if (use_v10) header = magic_v10;
+    const bool fbw = is_fbw(encoder->preset);
+    const auto *header = encoding_magic(*encoder);
     const size_t header_size = fbw ? sizeof(fbw_magic) : sizeof(magic);
     const size_t end_size = fbw ? 4 : record;
     const unsigned chunk_size = fbw && !encoder->cpu ? fbw_block_size : batch;
     if (capacity < header_size + end_size) return FG_NO_SPACE;
     auto *output = static_cast<byte *>(dst);
     auto *input = static_cast<const byte *>(src);
-#if defined(FG_CUDA) && defined(FG_RESIDENT_SHARED_RANS)
-    if (!batch_worker && encoder->gpu &&
-        (encoder->preset == FG_HIGH || encoder->preset == FG_FAST
-#ifdef FG_CONTENT_ANCHORS
-         || encoder->preset == FG_BALANCED
-#endif
-         ) && size / batch >= 2) {
+#ifdef FG_CUDA
+    if (!batch_worker && encoder->gpu && !fbw && size / batch >= 2) {
         const auto status = compress_buffer_queued(*encoder, input, size, output, capacity, written);
         if (status) return *status;
     }
 #endif
     std::memcpy(output, header, header_size);
     size_t offset = header_size;
-#ifdef FG_CUDA
-    // Only buffer calls expose the full length. Keep queued batches,
-    // streaming and device archives on the existing context rule.
-    const bool replay = header == magic_v12 && size >= (1u << 20);
-#endif
     while (size) {
         const auto chunk = unsigned(std::min<size_t>(size, chunk_size));
         unsigned count = 0;
@@ -2137,32 +2127,16 @@ fg_status fg_compress(fg_encoder *encoder, const void *src, size_t size,
         auto status = FG_UNSUPPORTED;
         if (encoder->cpu)
             status = cpu_compress(encoder->cpu, input, chunk, output + offset, available, &count,
-                                  use_v10, offset != header_size);
+                                  offset != header_size);
 #ifdef FG_CUDA
         else
-            status = gpu_compress(encoder->gpu, input, chunk, output + offset, available, &count,
-                                  nullptr, nullptr, replay);
+            status = gpu_compress(encoder->gpu, input, chunk, output + offset, available, &count);
 #endif
         if (status != FG_OK) return status;
         offset += count;
         input += chunk;
         size -= chunk;
     }
-#ifdef FG_CUDA
-    // Keep v12 compatibility when no record used the new literal rule.
-    if (replay) {
-        for (size_t pos = header_size; pos < offset;) {
-            if (offset - pos < record) return FG_BAD_DATA;
-            const Record info(output + pos, run_version);
-            if (info.packed > offset - pos - record) return FG_BAD_DATA;
-            if (info.shared_tables) {
-                std::memcpy(output, magic_v64, sizeof(magic_v64));
-                break;
-            }
-            pos += record + info.packed;
-        }
-    }
-#endif
     std::memcpy(output + offset, end, end_size);
     *written = offset + end_size;
     return FG_OK;
@@ -2334,7 +2308,7 @@ struct FileBatch {
         if (encoder && encoder->gpu) {
             if (encoder->preset == FG_FAST) remaining = fast(*encoder->gpu);
             workers = 1;
-            while (encoder->preset != FG_MAX_RATIO && workers < remaining && workers < 8) {
+            while (!is_fbw(encoder->preset) && workers < remaining && workers < 8) {
                 auto &peer = encoder->buffer_peers[workers - 1];
                 if (!peer) {
                     GpuEncoder *p = nullptr;
@@ -2975,16 +2949,12 @@ static fg_status compress_gpu_stream(fg_encoder &context, fg_read_fn reader,
                                      fg_write_fn writer, void *user, bool extra_read_ahead) {
     auto *encoder = context.gpu;
     const auto preset = context.preset;
-    const bool fbw = preset == FG_MAX_RATIO;
-    // High and pipelined CUDA file jobs can borrow output. Others keep separate output
+    const bool fbw = is_fbw(preset);
+    // Ranked and pipelined CUDA file jobs can borrow output. Others keep separate output
     // slots so a single encoder can run while the writer drains its last batch.
-    const bool gpu_ranked = preset == FG_HIGH
-#if defined(FG_RESIDENT_SHARED_RANS) && defined(FG_CONTENT_ANCHORS)
-                            || preset == FG_BALANCED
-#endif
-        ;
+    const bool gpu_ranked = preset == FG_HIGH || preset == FG_BALANCED;
     const bool borrow = gpu_ranked || (extra_read_ahead && !fbw);
-    const auto *header = fbw ? fbw_magic : fulg_encoding_magic(preset, true);
+    const auto *header = encoding_magic(context);
     const size_t header_size = fbw ? sizeof(fbw_magic) : sizeof(magic);
     const size_t end_size = fbw ? 4 : record;
     const unsigned chunk_size = fbw ? fbw_block_size : batch;
@@ -3015,7 +2985,8 @@ static fg_status compress_gpu_stream(fg_encoder &context, fg_read_fn reader,
     // partial batch still avoids allocating it, and pageable input is valid.
     if (reusable && !pinned) {
         const unsigned slots = gpu_ranked ? 3 : 2;
-        pinned = context.stream_upload = gpu_allocate_upload_slab(*encoder, slots * shared_stride);
+        pinned = context.stream_upload = gpu_allocate_upload_slab(
+            *encoder, slots * shared_stride, context.stream_registered);
         if (pinned) {
             std::memcpy(pinned, first.input, first.size);
             first.input = pinned;
@@ -3023,7 +2994,10 @@ static fg_status compress_gpu_stream(fg_encoder &context, fg_read_fn reader,
             first.owned_input.reset();
         }
     }
-    const auto free_upload = [encoder](byte *buffer) { gpu_free_upload_slab(*encoder, buffer); };
+    bool transient_registered = false;
+    const auto free_upload = [encoder, &transient_registered](byte *buffer) {
+        gpu_free_upload_slab(*encoder, buffer, transient_registered);
+    };
     std::unique_ptr<byte, decltype(free_upload)> transient(nullptr, free_upload);
     std::optional<StreamBuffer> second(std::in_place, chunk_size, borrow,
                                        pinned ? pinned + shared_stride : nullptr, reusable);
@@ -3051,7 +3025,7 @@ static fg_status compress_gpu_stream(fg_encoder &context, fg_read_fn reader,
                 // For ordinary High callbacks, wait for two full batches.
                 // Switch each slot after its current encode finishes.
                 if (borrow && !extra_read_ahead) {
-                    transient.reset(gpu_allocate_upload_slab(*encoder, 2 * batch));
+                    transient.reset(gpu_allocate_upload_slab(*encoder, 2 * batch, transient_registered));
                     pinned = transient.get();
                 }
                 GpuEncoder *context = nullptr;
@@ -3092,13 +3066,13 @@ static fg_status compress_gpu_stream(fg_encoder &context, fg_read_fn reader,
 struct CpuStreamBatch {
     byte *input, *output;
     size_t capacity, size;
-    bool reset_history, use_v10;
+    bool reset_history;
     unsigned packed = 0;
     fg_status status = FG_OK;
 
     void encode(CpuEncoder *encoder) {
         status = cpu_compress(encoder, input, unsigned(size), output, capacity,
-                              &packed, use_v10, reset_history);
+                              &packed, reset_history);
     }
 };
 
@@ -3109,7 +3083,7 @@ static bool can_overlap_high() {
 }
 
 static fg_status compress_cpu_pipelined(StreamWorkerFor<CpuEncoder, CpuStreamBatch> &worker,
-                                         CpuStreamBatch &first, CpuStreamBatch &second,
+                                         CpuStreamBatch &first, CpuStreamBatch &second, fg_preset preset,
                                          fg_read_fn reader, fg_write_fn writer, void *user) {
     auto *current = &first, *ahead = &second;
     using Worker = StreamWorkerFor<CpuEncoder, CpuStreamBatch>;
@@ -3125,7 +3099,7 @@ static fg_status compress_cpu_pipelined(StreamWorkerFor<CpuEncoder, CpuStreamBat
             const auto status = fill(reader, user, ahead->input, batch, ahead->size);
             if (status != FG_OK) return status;
         }
-        if (!current->reset_history && current->use_v10 && ahead->size == batch && can_overlap_high()) {
+        if (!current->reset_history && preset == FG_HIGH && ahead->size == batch && can_overlap_high()) {
             CpuEncoder *cpu = nullptr;
             if (cpu_create(&cpu, FG_HIGH) == FG_OK) {
                 context.reset(cpu);
@@ -3148,18 +3122,16 @@ static fg_status compress_cpu_pipelined(StreamWorkerFor<CpuEncoder, CpuStreamBat
 static fg_status compress_stream(fg_encoder *encoder, fg_read_fn reader,
                                  fg_write_fn writer, void *user, bool extra_read_ahead) {
     if (!encoder || !reader || !writer) return FG_INVALID_ARGUMENT;
-    const bool fbw = encoder->preset == FG_MAX_RATIO;
+    const bool fbw = is_fbw(encoder->preset);
 #ifdef FG_CUDA
     if (encoder->gpu) {
-#ifdef FG_RESIDENT_SHARED_RANS
         // Streaming manages its own read-ahead slots.
+        encoder->buffer_pool.reset();
         for (auto &peer : encoder->buffer_peers) peer.reset();
-#endif
         return compress_gpu_stream(*encoder, reader, writer, user, extra_read_ahead);
     }
 #endif
-    const bool use_v10 = cpu_v10_enabled(encoder);
-    const byte *header = fbw ? fbw_magic : (use_v10 ? magic_v10 : magic);
+    const byte *header = encoding_magic(*encoder);
     const size_t end_size = fbw ? 4 : record;
     auto status = writer(user, header, fbw ? sizeof(fbw_magic) : sizeof(magic));
     if (status != FG_OK) return status;
@@ -3194,18 +3166,18 @@ static fg_status compress_stream(fg_encoder *encoder, fg_read_fn reader,
         std::unique_ptr<byte[]> next_input(new (std::nothrow) byte[batch]);
         std::unique_ptr<byte[]> next_output(new (std::nothrow) byte[capacity]);
         if (next_input && next_output) {
-            CpuStreamBatch first{input, output.get(), capacity, size, false, use_v10};
-            CpuStreamBatch second{next_input.get(), next_output.get(), capacity, 0, true, use_v10};
+            CpuStreamBatch first{input, output.get(), capacity, size, false};
+            CpuStreamBatch second{next_input.get(), next_output.get(), capacity, 0, true};
             std::optional<StreamWorkerFor<CpuEncoder, CpuStreamBatch>> worker;
             if (start_stream_worker(worker, encoder->cpu))
-                return compress_cpu_pipelined(*worker, first, second, reader, writer, user);
+                return compress_cpu_pipelined(*worker, first, second, encoder->preset, reader, writer, user);
         }
     }
     bool reset_history = false;
     while (size) {
         unsigned packed = 0;
         status = cpu_compress(encoder->cpu, input, unsigned(size), output.get(), capacity,
-                              &packed, use_v10, reset_history);
+                              &packed, reset_history);
         if (status != FG_OK) return status;
         status = writer(user, output.get(), packed);
         if (status != FG_OK) return status;

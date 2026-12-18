@@ -1,6 +1,8 @@
 """Lossless compression for host and CUDA buffers."""
 
-from dataclasses import dataclass
+from __future__ import annotations
+
+from dataclasses import dataclass as _dataclass
 from . import _fulgur
 from ._fulgur import (
     __version__,
@@ -37,6 +39,7 @@ from ._fulgur import (
     FG_INVALID_ARGUMENT,
     FG_IO_ERROR,
     FG_MAX_RATIO,
+    FG_EXTREME,
     FG_NO_MEMORY,
     FG_NO_SPACE,
     FG_OK,
@@ -47,6 +50,7 @@ __all__ = [
     "__version__",
     "FulgurError",
     "Encoder",
+    "Decoder",
     "CudaEncoder",
     "CudaDecoder",
     "build_features",
@@ -78,6 +82,7 @@ __all__ = [
     "FG_INVALID_ARGUMENT",
     "FG_IO_ERROR",
     "FG_MAX_RATIO",
+    "FG_EXTREME",
     "FG_NO_MEMORY",
     "FG_NO_SPACE",
     "FG_OK",
@@ -89,8 +94,10 @@ __all__ = [
 ]
 
 
-@dataclass(frozen=True)
+@_dataclass(frozen=True)
 class FrameInfo:
+    """Metadata returned by inspect() for a Fulgur frame."""
+
     format: int
     version: int
     flags: int
@@ -99,18 +106,66 @@ class FrameInfo:
 
     @property
     def checked(self) -> bool:
+        """Whether the frame carries an FGIC whole-stream XXH3-128 checksum."""
         return bool(self.flags & FG_FRAME_CHECKED)
 
     @property
     def size_known(self) -> bool:
+        """Whether decoded_size is known from frame headers before decoding."""
         return bool(self.flags & FG_FRAME_SIZE_KNOWN)
 
 
-@dataclass(frozen=True)
+@_dataclass(frozen=True)
 class BuildFeatures:
+    """Compiled codec capabilities reported by features()."""
+
     cuda: bool
     cuda_device_api: bool
     cuda_max_ratio: bool
+
+
+class Decoder:
+    """Portable host-buffer decoder context matching Encoder and CudaDecoder."""
+
+    def __init__(self) -> None:
+        self._closed = False
+
+    @property
+    def closed(self) -> bool:
+        """Whether close() has been called on this decoder."""
+        return self._closed
+
+    def _require_open(self) -> None:
+        if self._closed:
+            raise RuntimeError("context is closed")
+
+    def close(self) -> None:
+        """Mark the decoder context closed."""
+        self._closed = True
+
+    def __enter__(self) -> "Decoder":
+        self._require_open()
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        self.close()
+
+    def decompress(self, data: object, max_output_size: int | None = None) -> bytes:
+        """Decompress a Fulgur frame on the host."""
+        self._require_open()
+        return decompress(data, max_output_size=max_output_size)
+
+    def decompress_into(self, src: object, dst: object) -> int:
+        """Decompress a Fulgur frame into writable buffer dst and return bytes written."""
+        self._require_open()
+        return decompress_into(src, dst)
+
+    def decompress_batch(
+        self, items: object, *, max_output_size: int | None = None
+    ) -> list[bytes]:
+        """Decompress an iterable of Fulgur frames on the host in one batch."""
+        self._require_open()
+        return decompress_batch(items, max_output_size=max_output_size)
 
 
 def inspect(data: object) -> FrameInfo:

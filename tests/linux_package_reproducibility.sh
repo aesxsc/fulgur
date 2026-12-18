@@ -25,14 +25,12 @@ reject_config() {
 
 source_cache=$1/CMakeCache.txt
 reject_config '-DCMAKE_INSTALL_LIBDIR=lib' -e 's/^CMAKE_INSTALL_LIBDIR:PATH=lib$/&64/'
-reject_config '-DFULGUR_CPU_V10=ON' -e 's/^FULGUR_CPU_V10:BOOL=.*/FULGUR_CPU_V10:BOOL=OFF/'
 reject_config 'invalid FULGUR_CUDA' -e '/^FULGUR_CUDA:/d'
 # TRUE must enter CUDA validation even on a CPU-only test host.
 cuda_config=(-e 's/^FULGUR_CUDA:BOOL=.*/FULGUR_CUDA:BOOL=TRUE/'
-             -e '/^FULGUR_CUDA_V12:/d' -e '/^FULGUR_CUDA_DEVICE_API:/d')
-reject_config '-DFULGUR_CUDA_V12=ON' "${cuda_config[@]}" -e '1i FULGUR_CUDA_V12:BOOL=OFF'
+             -e '/^FULGUR_CUDA_DEVICE_API:/d')
 reject_config '-DFULGUR_CUDA_DEVICE_API=ON' "${cuda_config[@]}" \
-    -e '1i FULGUR_CUDA_V12:BOOL=Yes' -e '1i FULGUR_CUDA_DEVICE_API:BOOL=0'
+    -e '1i FULGUR_CUDA_DEVICE_API:BOOL=0'
 
 # Reconfiguring can update CPack metadata while leaving an old binary in place.
 cp "$source_cache" "$scratch/CMakeCache.txt"

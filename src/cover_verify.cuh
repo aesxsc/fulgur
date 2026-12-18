@@ -2,7 +2,7 @@ __device__ __forceinline__ unsigned load4_cover(const byte *input, unsigned at, 
     const unsigned base_word = at >> 2;
     if ((base_word + 2u) * 4u <= size) {
         const auto *words = reinterpret_cast<const unsigned *>(input);
-        return __funnelshift_r(words[base_word], words[base_word + 1u], (at & 3u) << 3);
+        return __funnelshift_r(__ldg(words + base_word), __ldg(words + base_word + 1u), (at & 3u) << 3);
     }
     if (at + 4u <= size) return load4(input + at);
     unsigned value = 0;
@@ -16,10 +16,10 @@ __device__ __forceinline__ void load12_fast_cover(const byte *input, unsigned st
     const unsigned base_word = start >> 2;
     if ((base_word + 4u) * 4u <= size) {
         const auto *words = reinterpret_cast<const unsigned *>(input);
-        const unsigned w0 = words[base_word];
-        const unsigned w1 = words[base_word + 1u];
-        const unsigned w2 = words[base_word + 2u];
-        const unsigned w3 = words[base_word + 3u];
+        const unsigned w0 = __ldg(words + base_word);
+        const unsigned w1 = __ldg(words + base_word + 1u);
+        const unsigned w2 = __ldg(words + base_word + 2u);
+        const unsigned w3 = __ldg(words + base_word + 3u);
         const unsigned shift = (start & 3u) << 3;
         v0 = __funnelshift_r(w0, w1, shift);
         v1 = __funnelshift_r(w1, w2, shift);
@@ -31,6 +31,7 @@ __device__ __forceinline__ void load12_fast_cover(const byte *input, unsigned st
     v2 = load4_cover(input, start + 8u, size);
 }
 
+template<bool Dense>
 __device__ __forceinline__ void load_back_fast_cover(const byte *input, unsigned pos, unsigned size,
                                                      unsigned &b4, uint16_t &b2) {
     if (pos >= 6u) {
@@ -38,9 +39,9 @@ __device__ __forceinline__ void load_back_fast_cover(const byte *input, unsigned
         const unsigned base = at >> 2;
         if ((base + 3u) * 4u <= size) {
             const auto *words = reinterpret_cast<const unsigned *>(input);
-            const unsigned w0 = words[base];
-            const unsigned w1 = words[base + 1u];
-            const unsigned w2 = words[base + 2u];
+            const unsigned w0 = __ldg(words + base);
+            const unsigned w1 = __ldg(words + base + 1u);
+            const unsigned w2 = __ldg(words + base + 2u);
             const unsigned sh = (at & 3u) << 3;
             const unsigned u0 = __funnelshift_r(w0, w1, sh);
             const unsigned u1 = __funnelshift_r(w1, w2, sh);
@@ -56,6 +57,11 @@ __device__ __forceinline__ void load_back_fast_cover(const byte *input, unsigned
     if (pos >= 3u) b4 |= unsigned(input[pos - 3u]) << 8;
     if (pos >= 4u) b4 |= unsigned(input[pos - 4u]);
     if (pos >= 5u) b2 |= uint16_t(unsigned(input[pos - 5u]) << 8);
+    // Preserve High's zero-padded sixth byte on the short input tail.
+    // Balanced previously read all six bytes whenever pos >= 6.
+    if constexpr (!Dense) {
+        if (pos >= 6u) b2 |= uint16_t(input[pos - 6u]);
+    }
 }
 
 // Select one four-byte word per triple of possible starts. Truncate the
@@ -86,42 +92,6 @@ __device__ __forceinline__ unsigned shift_cand_cover(unsigned packed, unsigned k
     if (back < k) return 0u;
     const unsigned len = ((packed >> distance_bits) & 15u) + 3u + k;
     return (packed & 0x807fffffu) | (len << distance_bits);
-}
-
-// Loads input[pos-6 .. pos-1]: b4 holds [pos-4..pos-1] (pos-1 in bits 24..31),
-// b2 holds [pos-6, pos-5] (pos-5 in bits 8..15). Caller guarantees pos + 4 <= size.
-__device__ __forceinline__ void load_back_fast(const byte *input, unsigned pos,
-                                               unsigned &b4, uint16_t &b2) {
-    if (pos >= 6u) {
-        const unsigned at = pos - 6u;
-        const unsigned base = at >> 2;
-        const unsigned rem = at & 3u;
-        const auto *words = reinterpret_cast<const unsigned *>(input);
-        const unsigned w0 = words[base];
-        const unsigned w1 = words[base + 1u];
-        if (rem == 0u) {
-            b2 = uint16_t(w0 & 0xffffu);
-            b4 = __funnelshift_r(w0, w1, 16);
-        } else if (rem == 1u) {
-            b2 = uint16_t((w0 >> 8) & 0xffffu);
-            b4 = __funnelshift_r(w0, w1, 24);
-        } else if (rem == 2u) {
-            b2 = uint16_t(w0 >> 16);
-            b4 = w1;
-        } else {
-            const unsigned w2 = words[base + 2u];
-            b2 = uint16_t(__funnelshift_r(w0, w1, 24) & 0xffffu);
-            b4 = __funnelshift_r(w1, w2, 8);
-        }
-        return;
-    }
-    b4 = 0u;
-    b2 = 0u;
-    if (pos >= 1u) b4 |= unsigned(input[pos - 1u]) << 24;
-    if (pos >= 2u) b4 |= unsigned(input[pos - 2u]) << 16;
-    if (pos >= 3u) b4 |= unsigned(input[pos - 3u]) << 8;
-    if (pos >= 4u) b4 |= unsigned(input[pos - 4u]);
-    if (pos >= 5u) b2 |= uint16_t(unsigned(input[pos - 5u]) << 8);
 }
 
 __device__ __forceinline__ unsigned back_match_cover(unsigned cur_b4, uint16_t cur_b2,
@@ -242,11 +212,22 @@ __device__ void verify_rank_cover(unsigned size, unsigned slot,
     // every byte beyond the 16-byte prefix, including the tagged word.
     const unsigned bonus = pos + quick_limit + 4u <= end ? 4u : 0u;
     const unsigned best_span = limit_len + tile_max_back + bonus;
-    Match nearest, alt;
-    unsigned nearest_back = 0u, alt_back = 0u;
+    // Staging found the first exact key in this bucket. Price it once,
+    // outside the alternate search, without repeating its key test.
+    const unsigned first = slot - first_d;
+    const unsigned first_pos = tile.positions[first] & (group_size - 1u);
+    const unsigned first_dist = pos - first_pos;
+    const unsigned first_len = prefix_cached_cover(cur0, cur1, cur2, first, tile, limit_len);
+    const Match nearest{first_len, first_dist};
+    const unsigned nearest_back = back_match_cover(cur_b4, cur_bhi, tile.back4[first],
+                                                   tile.back_hi[first], min(tile_max_back, first_pos));
+    Match alt;
+    unsigned alt_back = 0u;
     int alt_sav = 0;
     bool bucket_exhausted = false;
-    for (unsigned d = first_d; d <= max_d && slot >= first_valid + d; ++d) {
+    const bool perfect = first_dist == 1u && first_len == limit_len && nearest_back == tile_max_back;
+    const unsigned last_d = perfect ? 0u : min(max_d, slot - first_valid);
+    for (unsigned d = first_d + 1u; d <= last_d; ++d) {
         const unsigned previous = slot - d;
         const unsigned diff = tile.keys[previous] ^ key;
         if (diff & key_mask) {
@@ -254,45 +235,32 @@ __device__ void verify_rank_cover(unsigned size, unsigned slot,
             break;
         }
         if (diff) continue;
-        const unsigned prev = tile.positions[previous] & (group_size - 1u);
+        const unsigned prev_raw = tile.positions[previous];
+        const unsigned prev = prev_raw & (group_size - 1u);
         const unsigned distance = pos - prev;
-        if (nearest.length && total_savings_cover(best_span, distance) <= alt_sav) {
+        // Reuse the distance cost for all bounds and the final score.
+        const int ceiling = total_savings_cover(best_span, distance);
+        if (ceiling <= alt_sav) {
             bucket_exhausted = true;
             break;
         }
-        if (nearest.length) {
-            const bool tag_same = ((raw_pos ^ tile.positions[previous]) >> distance_bits) == 0u;
-            const unsigned span_cap = limit_len + tile_max_back +
-                ((tag_same && limit_len == quick_limit) ? bonus : 0u);
-            if (total_savings_cover(span_cap, distance) <= alt_sav) continue;
-        }
+        const bool tag_same = ((raw_pos ^ prev_raw) >> distance_bits) == 0u;
+        // A nonzero bonus implies limit_len == quick_limit.
+        if (!tag_same && ceiling - int(bonus * 8u) <= alt_sav) continue;
         const unsigned fwd_len = prefix_cached_cover(cur0, cur1, cur2, previous, tile, limit_len);
-        if (!nearest.length) {
-            const unsigned b = back_match_cover(cur_b4, cur_bhi, tile.back4[previous],
-                                                tile.back_hi[previous], min(tile_max_back, prev));
-            nearest = {fwd_len, distance, distance};
-            nearest_back = b;
-            if (nearest.distance == 1u && nearest.length == limit_len &&
-                nearest_back == tile_max_back)
-                break;
-        } else {
-            const bool continuation = fwd_len == quick_limit &&
-                ((raw_pos ^ tile.positions[previous]) >> distance_bits) == 0u;
-            const unsigned max_span = fwd_len + tile_max_back + (continuation ? bonus : 0u);
-            if (total_savings_cover(max_span, distance) <= alt_sav) continue;
-            const unsigned b = back_match_cover(cur_b4, cur_bhi, tile.back4[previous],
-                                                tile.back_hi[previous], min(tile_max_back, prev));
-            const unsigned span = fwd_len + b + (continuation ? bonus : 0u);
-            const int sav = total_savings_cover(span, distance);
-            if (sav > alt_sav) {
-                alt = {fwd_len, distance, distance};
-                alt_back = b;
-                alt_sav = sav;
-                if (span == best_span) break;
-            }
+        const unsigned extra = (fwd_len == quick_limit && tag_same) ? bonus : 0u;
+        const int upper = ceiling - int((limit_len - fwd_len + bonus - extra) * 8u);
+        if (upper <= alt_sav) continue;
+        const unsigned b = back_match_cover(cur_b4, cur_bhi, tile.back4[previous],
+                                            tile.back_hi[previous], min(tile_max_back, prev));
+        const int sav = upper - int((tile_max_back - b) * 8u);
+        if (sav > alt_sav) {
+            alt = {fwd_len, distance};
+            alt_back = b;
+            alt_sav = sav;
+            if (sav == ceiling) break;
         }
     }
-    if (!nearest.length) return;
 
     if (!bucket_exhausted && bonus && total_savings_cover(best_span, 1u) > alt_sav) {
         for (unsigned idx = gap_start; idx < 16u; ++idx) {
@@ -312,7 +280,7 @@ __device__ void verify_rank_cover(unsigned size, unsigned slot,
             const unsigned b = back_match_cover(cur_b4, cur_bhi, tile.back4[previous],
                                                 tile.back_hi[previous], min(tile_max_back, prev));
             if (total_savings_cover(quick_limit + b + bonus, distance) > alt_sav) {
-                alt = {quick_limit, distance, distance};
+                alt = {quick_limit, distance};
                 alt_back = b;
                 break;
             }
@@ -345,8 +313,8 @@ __global__ void sorted_matches_staged_cover(const byte *input, unsigned size, un
     for (unsigned slot = threadIdx.x; slot < staged_ranks; slot += verify_threads) {
         if (slot < first_valid || slot >= valid_end) continue;
         const unsigned rank = base + slot - rank_halo;
-        tile.keys[slot] = keys[rank];
-        tile.positions[slot] = positions[rank];
+        tile.keys[slot] = __ldg(keys + rank);
+        tile.positions[slot] = __ldg(positions + rank);
     }
     __syncthreads();
 
@@ -405,15 +373,11 @@ __global__ void sorted_matches_staged_cover(const byte *input, unsigned size, un
 
         if (!need_stage) continue;
         const unsigned pos = tile.positions[slot] & (group_size - 1u);
-        if constexpr (Dense) {
-            load12_fast_cover(input, pos + 4u, size, tile.bytes[0][slot], tile.bytes[1][slot],
-                              tile.bytes[2][slot]);
-            load_back_fast_cover(input, pos, size, tile.back4[slot], tile.back_hi[slot]);
-        } else {
-            load12_fast(input, pos + 4u, size, tile.bytes[0][slot], tile.bytes[1][slot],
-                        tile.bytes[2][slot]);
-            load_back_fast(input, pos, tile.back4[slot], tile.back_hi[slot]);
-        }
+        // Both presets stage the same bytes. Funnel shifts also handle
+        // aligned anchors, with bounded byte loads at either input edge.
+        load12_fast_cover(input, pos + 4u, size, tile.bytes[0][slot], tile.bytes[1][slot],
+                          tile.bytes[2][slot]);
+        load_back_fast_cover<Dense>(input, pos, size, tile.back4[slot], tile.back_hi[slot]);
     }
     __syncthreads();
 

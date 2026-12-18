@@ -1,8 +1,5 @@
-// Included by gpu.cu when FG_ADAPTIVE_ENTROPY is enabled.
-// Experimental GPU-native adaptive model selection and direct 12-bit rANS fast path
-// for FULG v8. Bypasses global ranking on non-LZ / transform-dominated / incompressible
-// batches using deterministic near-match, long-range anchor, and stride-entropy evidence.
-
+// Route batches using match and stride statistics. Direct rANS and local LZ
+// can bypass global ranking.
 namespace ae {
 
 constexpr unsigned route_ranked = 0u;
@@ -21,21 +18,13 @@ constexpr unsigned max_sbs = batch / superblock_size; // 32
 constexpr unsigned max_tiles_per_batch = batch / max_tile; // 512
 constexpr unsigned coinc_transforms = 5u; // raw/s4, d1, d2, d4, x4
 
-#ifdef FG_PARALLEL_DIRECT_RANS
-#ifndef FG_PARALLEL_DIRECT_RANS_MAX_GROUPS
-#define FG_PARALLEL_DIRECT_RANS_MAX_GROUPS 4u
-#endif
-constexpr unsigned par_max_groups = FG_PARALLEL_DIRECT_RANS_MAX_GROUPS;
-static_assert(par_max_groups == 4u || par_max_groups == 8u);
+constexpr unsigned par_max_groups = 4u;
 constexpr unsigned par_warps_per_cta = 2u;
 constexpr unsigned par_ctas_per_sb = par_max_groups / par_warps_per_cta;
 
 __device__ __forceinline__ unsigned select_par_groups(unsigned sb_raw) {
     if (sb_raw < 32768u) return 1u;
     if (sb_raw < 98304u) return 2u;
-    if constexpr (par_max_groups == 8u) {
-        return (sb_raw >= 131072u) ? 8u : 4u;
-    }
     return 4u;
 }
 
@@ -44,7 +33,9 @@ __device__ __forceinline__ size_t group_stage_end_off(unsigned sb, unsigned sb_s
     return (size_t(2u) * sb_start_off + size_t(sb) * 2048u +
             size_t(2u) * g_last + size_t(128u) * (g + 1u)) & ~size_t(15u);
 }
-#endif
+
+constexpr unsigned bcj_scan_blocks = 64u;
+constexpr unsigned bcj_slices_per_block = 256u / bcj_scan_blocks;
 
 struct BatchProbeStats {
     unsigned total_m8;
@@ -57,6 +48,9 @@ struct BatchProbeStats {
     unsigned verbatim_candidate;
     float fast_advantage_bytes;
     unsigned route_decision;
+    // Part of FastWorkspace's zeroed prefix, reset before each batch.
+    unsigned bcj_hits, bcj_scanned;
+    unsigned rel_bits[1024], abs_bits[1024];
 };
 
 struct FastSBInfo {
@@ -75,22 +69,18 @@ struct FastRecordDesc {
     unsigned payload_kind; // 0 = input, 1 = entropy (direct_rans or v7 rANS), 2 = scratch (local LZ), 3 = SPPE
 };
 
-#ifdef FG_STRUCTURED_ENTROPY
 struct SppeSBInfo {
     unsigned period;
     unsigned transform;     // 0=raw, 1=delta-P, 2=xor-P
-    unsigned num_models;    // 1..7
+    unsigned num_models;    // 1..4
     unsigned has_bypass;    // 0 or 1
-    unsigned stream_log;    // 0..3 -> G = 1..8
+    unsigned stream_log;    // 0..2 -> G = 1..4
     unsigned bypass_cols;
     unsigned coded_cols;
-    unsigned header_bytes;  // mode + period + map + M tables (before G*4 stream_lens)
+    unsigned header_bytes;  // mode + period + map + M tables (before group lengths)
     unsigned raw_sec_bytes; // prefix + rows*bypass_cols + tail
     byte pos_map[sppe_max_period];
-    byte is_const[sppe_max_models + 1u];
-    byte const_sym[sppe_max_models + 1u];
 };
-#endif
 
 struct FastWorkspace {
     BatchProbeStats *stats;
@@ -99,30 +89,19 @@ struct FastWorkspace {
     unsigned *batch_hist;  // [4 * 256] sampled 4-lane batch histogram (4 KiB)
     unsigned *sb_coinc;    // [num_sb * coinc_transforms] per-SB Rényi-H2 coincidence counts
     unsigned *sb_pairs;    // [num_sb] per-SB byte pairs tested for coincidence
-#ifdef FG_STRUCTURED_ENTROPY
-    unsigned *sppe_flags;  // [2]: [0] = any_sppe, [1] = any_direct_rans (zeroed automatically)
-#endif
+    unsigned *any_direct;
     FastSBInfo *sb_info;
     FastRecordDesc *rec_desc;
     uint16_t *sb_freq;     // [num_sb * 4 * 256]
     uint16_t *sb_start;    // [num_sb * 4 * 256]
     unsigned *sb_recip;    // [num_sb * 4 * 256]
-#ifdef FG_PARALLEL_DIRECT_RANS
     unsigned *group_words;   // [num_sb * par_max_groups]
     unsigned *group_dst_off; // [num_sb * par_max_groups]
     unsigned *group_states;  // [num_sb * par_max_groups * 32]
     unsigned *group_adler_a; // [num_sb * par_max_groups]
     unsigned *group_adler_b; // [num_sb * par_max_groups]
     unsigned *sb_adler;      // [num_sb]
-#endif
-#ifdef FG_STRUCTURED_ENTROPY
     SppeSBInfo *sppe_info;           // [num_sb]
-    uint16_t *sppe_lut;              // [num_sb * 7 * 256]
-    unsigned *sppe_run_bits;         // [num_sb * sppe_max_runs]
-    unsigned *sppe_stream_dst_off;   // [num_sb * 8]
-    unsigned *sppe_adler_a;          // [num_sb * sppe_max_runs]
-    unsigned *sppe_adler_b;          // [num_sb * sppe_max_runs]
-#endif
     size_t zero_bytes;
     size_t bytes;
 };
@@ -142,31 +121,20 @@ static inline FastWorkspace make_workspace(unsigned *base, unsigned tiles, unsig
     ws.batch_hist = static_cast<unsigned *>(alloc(4u * 256u * sizeof(unsigned)));
     ws.sb_coinc = static_cast<unsigned *>(alloc(num_sb * coinc_transforms * sizeof(unsigned)));
     ws.sb_pairs = static_cast<unsigned *>(alloc(num_sb * sizeof(unsigned)));
-#ifdef FG_STRUCTURED_ENTROPY
-    ws.sppe_flags = static_cast<unsigned *>(alloc(2u * sizeof(unsigned)));
-#endif
+    ws.any_direct = static_cast<unsigned *>(alloc(sizeof(unsigned)));
     ws.zero_bytes = used;
     ws.sb_info = static_cast<FastSBInfo *>(alloc(max_sbs * sizeof(FastSBInfo)));
     ws.rec_desc = static_cast<FastRecordDesc *>(alloc(max_tiles_per_batch * sizeof(FastRecordDesc)));
     ws.sb_freq = static_cast<uint16_t *>(alloc(size_t(num_sb) * 4u * 256u * sizeof(uint16_t)));
     ws.sb_start = static_cast<uint16_t *>(alloc(size_t(num_sb) * 4u * 256u * sizeof(uint16_t)));
     ws.sb_recip = static_cast<unsigned *>(alloc(size_t(num_sb) * 4u * 256u * sizeof(unsigned)));
-#ifdef FG_PARALLEL_DIRECT_RANS
     ws.group_words = static_cast<unsigned *>(alloc(size_t(num_sb) * par_max_groups * sizeof(unsigned)));
     ws.group_dst_off = static_cast<unsigned *>(alloc(size_t(num_sb) * par_max_groups * sizeof(unsigned)));
     ws.group_states = static_cast<unsigned *>(alloc(size_t(num_sb) * par_max_groups * 32u * sizeof(unsigned)));
     ws.group_adler_a = static_cast<unsigned *>(alloc(size_t(num_sb) * par_max_groups * sizeof(unsigned)));
     ws.group_adler_b = static_cast<unsigned *>(alloc(size_t(num_sb) * par_max_groups * sizeof(unsigned)));
     ws.sb_adler = static_cast<unsigned *>(alloc(size_t(num_sb) * sizeof(unsigned)));
-#endif
-#ifdef FG_STRUCTURED_ENTROPY
     ws.sppe_info = static_cast<SppeSBInfo *>(alloc(size_t(num_sb) * sizeof(SppeSBInfo)));
-    ws.sppe_lut = static_cast<uint16_t *>(alloc(size_t(num_sb) * sppe_max_models * 256u * sizeof(uint16_t)));
-    ws.sppe_run_bits = static_cast<unsigned *>(alloc(size_t(num_sb) * sppe_max_runs * sizeof(unsigned)));
-    ws.sppe_stream_dst_off = static_cast<unsigned *>(alloc(size_t(num_sb) * sppe_max_streams * sizeof(unsigned)));
-    ws.sppe_adler_a = static_cast<unsigned *>(alloc(size_t(num_sb) * sppe_max_runs * sizeof(unsigned)));
-    ws.sppe_adler_b = static_cast<unsigned *>(alloc(size_t(num_sb) * sppe_max_runs * sizeof(unsigned)));
-#endif
     ws.bytes = used;
     return ws;
 }
@@ -733,8 +701,9 @@ __global__ void decide_batch_route_early(unsigned size, unsigned num_sb,
 }
 
 template<bool device_output>
-__global__ void decide_batch_route_final(const byte *input, unsigned size, BatchProbeStats *stats,
-                                         unsigned *out_route) {
+__global__ void scan_batch_bcj(const byte *input, unsigned size, BatchProbeStats *stats) {
+    // Replicate the cheap gate from immutable probe counts so every CTA can
+    // start independently. Only CTA zero publishes the preliminary route.
     const unsigned tid = threadIdx.x;
     __shared__ unsigned s_dec;
     if (tid == 0u) {
@@ -771,22 +740,14 @@ __global__ void decide_batch_route_final(const byte *input, unsigned size, Batch
                 s_dec = dec;
             }
         }
+        if (blockIdx.x == 0u) stats->route_decision = s_dec;
     }
-    __syncthreads();
+    __syncwarp();
 
-    // Auto-gate x86-64 BCJ ONLY on ranked batches >= 256 KiB via 32K-bit bloom target-collision test.
-    if (s_dec == route_ranked && size >= 262144u) {
-        __shared__ unsigned rel_bits[1024];
-        __shared__ unsigned abs_bits[1024];
-        __shared__ unsigned uw[8];
-        for (unsigned k = tid; k < 1024u; k += 256u) {
-            rel_bits[k] = 0u;
-            abs_bits[k] = 0u;
-        }
-        __syncthreads();
-
-        const unsigned s = unsigned((size_t(tid) * size) >> 8);
-        const unsigned slice_end = unsigned((size_t(tid + 1u) * size) >> 8);
+    if (s_dec == route_ranked && size >= 262144u && tid < bcj_slices_per_block) {
+        const unsigned slice = blockIdx.x * bcj_slices_per_block + tid;
+        const unsigned s = unsigned((size_t(slice) * size) >> 8);
+        const unsigned slice_end = unsigned((size_t(slice + 1u) * size) >> 8);
         const unsigned lim = min(min(s + 1024u, slice_end), size - 4u);
         unsigned i = s;
         unsigned thits = 0u;
@@ -810,8 +771,8 @@ __global__ void decide_batch_route_final(const byte *input, unsigned size, Batch
                     const unsigned ab = rel + i + 5u;
                     const unsigned hr = (rel * 2654435761u) >> 17;
                     const unsigned ha = (ab * 2654435761u) >> 17;
-                    atomicOr(&rel_bits[hr >> 5], 1u << (hr & 31u));
-                    atomicOr(&abs_bits[ha >> 5], 1u << (ha & 31u));
+                    atomicOr(&stats->rel_bits[hr >> 5], 1u << (hr & 31u));
+                    atomicOr(&stats->abs_bits[ha >> 5], 1u << (ha & 31u));
                     ++thits;
                     i += 5u;
                     continue;
@@ -819,18 +780,29 @@ __global__ void decide_batch_route_final(const byte *input, unsigned size, Batch
             }
             ++i;
         }
-        const unsigned scanned = i - s;
-        const unsigned tot_hits = block_sum_u(thits, uw);
-        const unsigned tot_scanned = block_sum_u(scanned, uw);
-        __syncthreads();
+        atomicAdd(&stats->bcj_hits, thits);
+        atomicAdd(&stats->bcj_scanned, i - s);
+    }
+}
+
+// Same-stream kernel boundary completes the global Bloom union before popcount.
+__global__ void decide_batch_route_final(unsigned size, BatchProbeStats *stats, unsigned *out_route) {
+    const unsigned tid = threadIdx.x;
+    __shared__ unsigned s_dec;
+    __shared__ unsigned uw[8];
+    if (tid == 0u) s_dec = stats->route_decision;
+    __syncthreads();
+    if (s_dec == route_ranked && size >= 262144u) {
         unsigned pr = 0u, pa = 0u;
         for (unsigned k = tid; k < 1024u; k += 256u) {
-            pr += unsigned(__popc(rel_bits[k]));
-            pa += unsigned(__popc(abs_bits[k]));
+            pr += unsigned(__popc(stats->rel_bits[k]));
+            pa += unsigned(__popc(stats->abs_bits[k]));
         }
         const unsigned ur = block_sum_u(pr, uw);
         const unsigned ua = block_sum_u(pa, uw);
         if (tid == 0u) {
+            const unsigned tot_hits = stats->bcj_hits;
+            const unsigned tot_scanned = stats->bcj_scanned;
             if (tot_hits >= 512u && tot_hits * 512u >= tot_scanned && ua * 100u < ur * 68u) {
                 s_dec |= route_bcj_flag;
             }
@@ -1032,438 +1004,8 @@ __device__ void normalize_model_12bit(const unsigned *hist, uint16_t *out_freq,
 }
 
 } // namespace ae
-#ifdef FG_STRUCTURED_ENTROPY
 #include "structured_entropy.cuh"
-#endif
 namespace ae {
-
-__global__ void direct_rans_prep(const byte *input, unsigned size, unsigned num_tiles,
-                                 const unsigned *tile_m8, const unsigned *tile_hot,
-                                 FastSBInfo *sb_info,
-                                 FastRecordDesc *rec_desc, unsigned *records,
-                                 byte *entropy_out, uint16_t *sb_freq,
-                                 uint16_t *sb_start, unsigned *sb_recip) {
-    const unsigned sb = blockIdx.x;
-    const unsigned sb_start_off = sb * superblock_size;
-    if (sb_start_off >= size) return;
-    const unsigned sb_raw = min(superblock_size, size - sb_start_off);
-    const unsigned t0 = sb * superblock_tiles;
-    const unsigned t1 = min(num_tiles, t0 + superblock_tiles);
-    const unsigned t = threadIdx.x; // 256 threads
-    const byte *const src = input + sb_start_off;
-#ifdef FG_PARALLEL_DIRECT_RANS
-    const unsigned L = select_par_groups(sb_raw);
-#else
-    const unsigned L = (sb_raw >= 32768u) ? 32u : 16u;
-#endif
-
-    // Reuse the 11 KiB sampling scratch as an 8 KiB warp-replicated histogram in Step 3.
-    __shared__ union {
-        struct {
-            unsigned d4[4][256];
-            unsigned x4[4][256];
-            unsigned d2[2][256];
-            unsigned d1[256];
-        } s;
-        unsigned rep[8][256];
-    } sh;
-    __shared__ unsigned exact_hist[4][256];
-    __shared__ unsigned s_freq[256], uw[8], s_best_idx;
-    __shared__ float sw[8];
-    __shared__ unsigned s_mode, s_transform, s_models, s_hot_count, s_hot_m8;
-
-    if (t == 0u) {
-        unsigned hc = 0u, hm8 = 0u;
-        for (unsigned tile = t0; tile < t1; ++tile) {
-            if (tile_hot[tile]) {
-                ++hc;
-                hm8 += tile_m8[tile];
-            }
-        }
-        s_hot_count = hc;
-        s_hot_m8 = hm8;
-    }
-    __syncthreads();
-
-    // Very small superblocks cannot amortize a 12-bit rANS table + lane headers.
-    if (sb_raw < 128u) {
-        if (t == 0u) {
-            sb_info[sb] = {sb_mode_verbatim, 0u, 1u, L, 0u, s_hot_count};
-            rec_desc[t0] = {sb_start_off, sb_raw, sb_raw, 0u};
-            records[t0] = sb_raw + record;
-            for (unsigned tile = t0 + 1u; tile < t1; ++tile) {
-                rec_desc[tile] = {0u, 0u, 0u, 0u};
-                records[tile] = 0u;
-            }
-        }
-        return;
-    }
-
-    // 1. Unified coalesced sampling across all 7 transforms (raw, s2, s4, d2, d4, x4, d1).
-    for (unsigned k = 0u; k < 4u; ++k) {
-        exact_hist[k][t] = 0u;
-        sh.s.d4[k][t] = 0u;
-        sh.s.x4[k][t] = 0u;
-    }
-    sh.s.d2[0][t] = 0u; sh.s.d2[1][t] = 0u; sh.s.d1[t] = 0u;
-    __syncthreads();
-
-    const unsigned stride_step = (sb_raw >= 32768u) ? 32u : (sb_raw >= 16384u) ? 16u : 4u;
-    const bool sampled = stride_step > 4u;
-    const auto *const src32 = reinterpret_cast<const unsigned *>(src);
-    for (unsigned pos = 4u + t * stride_step; pos + 4u <= sb_raw; pos += 256u * stride_step) {
-        const unsigned widx = pos >> 2;
-        const unsigned prev = src32[widx - 1u];
-        const unsigned cur = src32[widx];
-        const byte p0 = byte(prev), p1 = byte(prev >> 8), p2 = byte(prev >> 16), p3 = byte(prev >> 24);
-        const byte c0 = byte(cur), c1 = byte(cur >> 8), c2 = byte(cur >> 16), c3 = byte(cur >> 24);
-        atomicAdd(&exact_hist[0][c0], 1u);
-        atomicAdd(&exact_hist[1][c1], 1u);
-        atomicAdd(&exact_hist[2][c2], 1u);
-        atomicAdd(&exact_hist[3][c3], 1u);
-        atomicAdd(&sh.s.d4[0][byte(c0 - p0)], 1u);
-        atomicAdd(&sh.s.d4[1][byte(c1 - p1)], 1u);
-        atomicAdd(&sh.s.d4[2][byte(c2 - p2)], 1u);
-        atomicAdd(&sh.s.d4[3][byte(c3 - p3)], 1u);
-        atomicAdd(&sh.s.x4[0][c0 ^ p0], 1u);
-        atomicAdd(&sh.s.x4[1][c1 ^ p1], 1u);
-        atomicAdd(&sh.s.x4[2][c2 ^ p2], 1u);
-        atomicAdd(&sh.s.x4[3][c3 ^ p3], 1u);
-        atomicAdd(&sh.s.d2[0][byte(c0 - p2)], 1u);
-        atomicAdd(&sh.s.d2[1][byte(c1 - p3)], 1u);
-        atomicAdd(&sh.s.d2[0][byte(c2 - c0)], 1u);
-        atomicAdd(&sh.s.d2[1][byte(c3 - c1)], 1u);
-        atomicAdd(&sh.s.d1[byte(c0 - p3)], 1u);
-        atomicAdd(&sh.s.d1[byte(c1 - c0)], 1u);
-        atomicAdd(&sh.s.d1[byte(c2 - c1)], 1u);
-        atomicAdd(&sh.s.d1[byte(c3 - c2)], 1u);
-    }
-    __syncthreads();
-
-#ifdef FG_PARALLEL_DIRECT_RANS
-    const float lane_ovh = float(1u + L * 98u);
-#else
-    const float lane_ovh = float(1u + L * 6u);
-#endif
-    const unsigned sample_tuples = (sb_raw >= 8u) ? ((sb_raw - 8u) / stride_step + 1u) : 1u;
-    const float scale_1 = float(sb_raw) / float(max(1u, sample_tuples * 4u));
-    const float scale_2 = float(sb_raw / 2u) / float(max(1u, sample_tuples * 2u));
-    const float scale_4 = float(sb_raw / 4u) / float(max(1u, sample_tuples));
-
-    const unsigned r0 = exact_hist[0][t], r1 = exact_hist[1][t];
-    const unsigned r2 = exact_hist[2][t], r3 = exact_hist[3][t];
-    const float est0 = estimate_model_bytes(r0 + r1 + r2 + r3, sw, uw, sampled, scale_1) + lane_ovh;
-    const float est1 = estimate_model_bytes(r0 + r2, sw, uw, sampled, scale_2) +
-                       estimate_model_bytes(r1 + r3, sw, uw, sampled, scale_2) + lane_ovh;
-    const float est2 = estimate_model_bytes(r0, sw, uw, sampled, scale_4) +
-                       estimate_model_bytes(r1, sw, uw, sampled, scale_4) +
-                       estimate_model_bytes(r2, sw, uw, sampled, scale_4) +
-                       estimate_model_bytes(r3, sw, uw, sampled, scale_4) + lane_ovh;
-    const float est3 = estimate_model_bytes(sh.s.d2[0][t], sw, uw, sampled, scale_2) +
-                       estimate_model_bytes(sh.s.d2[1][t], sw, uw, sampled, scale_2) + lane_ovh;
-    const float est4 = estimate_model_bytes(sh.s.d4[0][t], sw, uw, sampled, scale_4) +
-                       estimate_model_bytes(sh.s.d4[1][t], sw, uw, sampled, scale_4) +
-                       estimate_model_bytes(sh.s.d4[2][t], sw, uw, sampled, scale_4) +
-                       estimate_model_bytes(sh.s.d4[3][t], sw, uw, sampled, scale_4) + lane_ovh;
-    const float est5 = estimate_model_bytes(sh.s.x4[0][t], sw, uw, sampled, scale_4) +
-                       estimate_model_bytes(sh.s.x4[1][t], sw, uw, sampled, scale_4) +
-                       estimate_model_bytes(sh.s.x4[2][t], sw, uw, sampled, scale_4) +
-                       estimate_model_bytes(sh.s.x4[3][t], sw, uw, sampled, scale_4) + lane_ovh;
-    const float est6 = estimate_model_bytes(sh.s.d1[t], sw, uw, sampled, scale_1) + lane_ovh;
-
-    if (t == 0u) {
-        const float ests[7] = {est0, est1, est2, est3, est4, est5, est6};
-        unsigned best_t = 0u;
-        float best_est = est0;
-        for (unsigned k = 1u; k < 7u; ++k) {
-            if (ests[k] + 8.0f < best_est) {
-                best_est = ests[k];
-                best_t = k;
-            }
-        }
-        const float raw_f = float(sb_raw);
-        const float savings = raw_f - best_est;
-        const bool direct_beats_raw = best_est + 16.0f < raw_f;
-        // v7 local LZ splits the superblock into per-tile records. Admit it only
-        // when the estimated saving clears the split overhead, a 2% superblock
-        // floor, and any competing direct rANS route by a margin; otherwise
-        // mostly-raw batches fragment and lose the GPU host pure-RAW bypass.
-        const float local_est = float(s_hot_m8) * 2.0f;
-        const float split_ovh = float(t1 - t0 - 1u) * float(record);
-        const float local_floor = fmaxf(512.0f, 0.0200f * raw_f);
-        const float local_margin = fmaxf(256.0f, 0.0025f * raw_f);
-        const bool local_ok = s_hot_count > 0u &&
-                              local_est > split_ovh + local_floor &&
-                              (!direct_beats_raw || local_est > savings + split_ovh + local_margin);
-        if (local_ok) {
-            s_mode = sb_mode_local_lz;
-        } else if (!direct_beats_raw) {
-            s_mode = sb_mode_verbatim;
-        } else {
-            s_mode = sb_mode_direct_rans;
-        }
-        s_transform = best_t;
-        s_models = (best_t == 0u || best_t == 6u) ? 1u : (best_t == 1u || best_t == 3u) ? 2u : 4u;
-    }
-    __syncthreads();
-
-    if (s_mode == sb_mode_verbatim) {
-        if (t == 0u) {
-            sb_info[sb] = {sb_mode_verbatim, 0u, 1u, L, 0u, s_hot_count};
-            rec_desc[t0] = {sb_start_off, sb_raw, sb_raw, 0u};
-            records[t0] = sb_raw + record;
-            for (unsigned tile = t0 + 1u; tile < t1; ++tile) {
-                rec_desc[tile] = {0u, 0u, 0u, 0u};
-                records[tile] = 0u;
-            }
-        }
-        return;
-    }
-    if (s_mode == sb_mode_local_lz) {
-        if (t == 0u) {
-            sb_info[sb] = {sb_mode_local_lz, 0u, 1u, L, 0u, s_hot_count};
-            for (unsigned tile = t0; tile < t1; ++tile) {
-                const unsigned tstart = tile * max_tile;
-                const unsigned traw = min(max_tile, size - tstart);
-                const bool hot = tile_hot[tile] != 0u;
-                rec_desc[tile] = {tstart, traw, traw, hot ? 2u : 0u};
-                records[tile] = traw + record;
-            }
-        }
-        return;
-    }
-
-    // 2. Build exact histogram ONLY for accepted direct_rans superblocks via coalesced
-    //    32-bit loads and packed 16-bit warp-private/paired shared copies (zero __match_any_sync).
-    //    Each warp processes <=32 KiB (<=16,384 symbols/model for models>=2 -> zero 16-bit overflow).
-    const unsigned tr = s_transform;
-    const unsigned models = s_models;
-    const unsigned warp = t >> 5;
-    const unsigned lane = t & 31u;
-    for (unsigned k = 0u; k < 8u; ++k) sh.rep[k][t] = 0u;
-    __syncthreads();
-
-    const unsigned words = sb_raw >> 2;
-    const unsigned padded_words = (words + 255u) & ~255u;
-    if (models == 1u) {
-        unsigned *const h0 = sh.rep[warp];
-        for (unsigned w = t; w < padded_words; w += 256u) {
-            const bool valid = w < words;
-            const unsigned mask = __ballot_sync(0xffffffffu, valid);
-            if (valid) {
-                unsigned out4 = src32[w];
-                if (tr == 6u) {
-                    const unsigned prev = w ? src32[w - 1u] : 0u;
-                    out4 = sub4_u8(out4, __funnelshift_r(prev, out4, 24u));
-                }
-                const unsigned leader = unsigned(__ffs(mask) - 1);
-                const unsigned ref = __shfl_sync(mask, out4, leader);
-                if (__all_sync(mask, out4 == ref)) {
-                    if (lane == leader) {
-                        const unsigned cnt = unsigned(__popc(mask));
-                        atomicAdd(&h0[out4 & 255u], cnt);
-                        atomicAdd(&h0[(out4 >> 8) & 255u], cnt);
-                        atomicAdd(&h0[(out4 >> 16) & 255u], cnt);
-                        atomicAdd(&h0[out4 >> 24], cnt);
-                    }
-                } else {
-                    atomicAdd(&h0[out4 & 255u], 1u);
-                    atomicAdd(&h0[(out4 >> 8) & 255u], 1u);
-                    atomicAdd(&h0[(out4 >> 16) & 255u], 1u);
-                    atomicAdd(&h0[out4 >> 24], 1u);
-                }
-            }
-        }
-    } else if (models == 2u) {
-        // 8 warp-private packed copies: low 16 bits = model 0, high 16 bits = model 1.
-        unsigned *const hp = sh.rep[warp];
-        for (unsigned w = t; w < padded_words; w += 256u) {
-            const bool valid = w < words;
-            const unsigned mask = __ballot_sync(0xffffffffu, valid);
-            if (valid) {
-                unsigned out4 = src32[w];
-                if (tr == 3u) {
-                    const unsigned prev = w ? src32[w - 1u] : 0u;
-                    out4 = sub4_u8(out4, __funnelshift_r(prev, out4, 16u));
-                }
-                const unsigned leader = unsigned(__ffs(mask) - 1);
-                const unsigned ref = __shfl_sync(mask, out4, leader);
-                if (__all_sync(mask, out4 == ref)) {
-                    if (lane == leader) {
-                        const unsigned cnt = unsigned(__popc(mask));
-                        atomicAdd(&hp[out4 & 255u], cnt);
-                        atomicAdd(&hp[(out4 >> 8) & 255u], cnt << 16);
-                        atomicAdd(&hp[(out4 >> 16) & 255u], cnt);
-                        atomicAdd(&hp[out4 >> 24], cnt << 16);
-                    }
-                } else {
-                    atomicAdd(&hp[out4 & 255u], 1u);
-                    atomicAdd(&hp[(out4 >> 8) & 255u], 1u << 16);
-                    atomicAdd(&hp[(out4 >> 16) & 255u], 1u);
-                    atomicAdd(&hp[out4 >> 24], 1u << 16);
-                }
-            }
-        }
-    } else {
-        // 4 warp-paired packed copies: rep[pair*2] = (m0 | m1<<16), rep[pair*2+1] = (m2 | m3<<16).
-        unsigned *const hp01 = sh.rep[(warp >> 1) * 2u];
-        unsigned *const hp23 = sh.rep[(warp >> 1) * 2u + 1u];
-        for (unsigned w = t; w < padded_words; w += 256u) {
-            const bool valid = w < words;
-            const unsigned mask = __ballot_sync(0xffffffffu, valid);
-            if (valid) {
-                unsigned out4 = src32[w];
-                if (tr >= 4u) {
-                    const unsigned prev = w ? src32[w - 1u] : 0u;
-                    out4 = (tr == 4u) ? sub4_u8(out4, prev) : (out4 ^ prev);
-                }
-                const unsigned leader = unsigned(__ffs(mask) - 1);
-                const unsigned ref = __shfl_sync(mask, out4, leader);
-                if (__all_sync(mask, out4 == ref)) {
-                    if (lane == leader) {
-                        const unsigned cnt = unsigned(__popc(mask));
-                        atomicAdd(&hp01[out4 & 255u], cnt);
-                        atomicAdd(&hp01[(out4 >> 8) & 255u], cnt << 16);
-                        atomicAdd(&hp23[(out4 >> 16) & 255u], cnt);
-                        atomicAdd(&hp23[out4 >> 24], cnt << 16);
-                    }
-                } else {
-                    atomicAdd(&hp01[out4 & 255u], 1u);
-                    atomicAdd(&hp01[(out4 >> 8) & 255u], 1u << 16);
-                    atomicAdd(&hp23[(out4 >> 16) & 255u], 1u);
-                    atomicAdd(&hp23[out4 >> 24], 1u << 16);
-                }
-            }
-        }
-    }
-    __syncthreads();
-
-    if (models == 1u) {
-        exact_hist[0][t] = sh.rep[0][t] + sh.rep[1][t] + sh.rep[2][t] + sh.rep[3][t] +
-                           sh.rep[4][t] + sh.rep[5][t] + sh.rep[6][t] + sh.rep[7][t];
-    } else if (models == 2u) {
-        unsigned s0 = 0u, s1 = 0u;
-        for (unsigned w = 0u; w < 8u; ++w) {
-            const unsigned p = sh.rep[w][t];
-            s0 += p & 0xffffu;
-            s1 += p >> 16;
-        }
-        exact_hist[0][t] = s0;
-        exact_hist[1][t] = s1;
-    } else {
-        unsigned s0 = 0u, s1 = 0u, s2 = 0u, s3 = 0u;
-        for (unsigned p = 0u; p < 4u; ++p) {
-            const unsigned p01 = sh.rep[p * 2u][t];
-            const unsigned p23 = sh.rep[p * 2u + 1u][t];
-            s0 += p01 & 0xffffu;
-            s1 += p01 >> 16;
-            s2 += p23 & 0xffffu;
-            s3 += p23 >> 16;
-        }
-        exact_hist[0][t] = s0;
-        exact_hist[1][t] = s1;
-        exact_hist[2][t] = s2;
-        exact_hist[3][t] = s3;
-    }
-    __syncthreads();
-
-    if (t == 0u) {
-        for (unsigned pos = words << 2; pos < sb_raw; ++pos) {
-            byte sym = src[pos];
-            if (tr == 6u) { if (pos >= 1u) sym = byte(sym - src[pos - 1u]); }
-            else if (tr == 3u) { if (pos >= 2u) sym = byte(sym - src[pos - 2u]); }
-            else if (tr == 4u) { if (pos >= 4u) sym = byte(sym - src[pos - 4u]); }
-            else if (tr == 5u) { if (pos >= 4u) sym ^= src[pos - 4u]; }
-            const unsigned m = (models == 1u) ? 0u : (models == 2u) ? (pos & 1u) : (pos & 3u);
-            ++exact_hist[m][sym];
-        }
-    }
-    __syncthreads();
-
-    // 4. Normalize all active models to 12-bit scale (4096).
-    for (unsigned m = 0u; m < models; ++m) {
-        const unsigned base_off = (sb * 4u + m) * 256u;
-        normalize_model_12bit(exact_hist[m], sb_freq + base_off, sb_start + base_off,
-                              sb_recip + base_off, uw, s_freq, &s_best_idx);
-    }
-
-    // 5. Serialize compact mode + frequency tables into entropy_out + sb_start_off.
-    if (t == 0u) {
-        unsigned header_len = 1u;
-        unsigned model_tag[4]{};
-        unsigned model_dom[4]{};
-        for (unsigned m = 0u; m < models; ++m) {
-            const uint16_t *fq = sb_freq + (sb * 4u + m) * 256u;
-            unsigned diff = 0u, dom = 0u, dense = 0u, sparse = 32u;
-            for (unsigned i = 0u; i < 256u; ++i) {
-                const unsigned f = fq[i];
-                const unsigned vs = varsize(f);
-                dense += vs;
-                if (f) {
-                    ++diff;
-                    dom = i;
-                    sparse += vs;
-                }
-            }
-            if (diff == 1u) {
-                model_tag[m] = 0u;
-                model_dom[m] = dom;
-                header_len += 2u;
-            } else if (sparse < dense) {
-                model_tag[m] = 2u;
-                header_len += 1u + sparse;
-            } else {
-                model_tag[m] = 1u;
-                header_len += 1u + dense;
-            }
-        }
-#ifdef FG_PARALLEL_DIRECT_RANS
-        const unsigned min_streams_bytes = L * 130u;
-#else
-        const unsigned min_streams_bytes = L * 6u;
-#endif
-        if (header_len + min_streams_bytes >= sb_raw) {
-            sb_info[sb] = {sb_mode_verbatim, 0u, 1u, L, 0u, s_hot_count};
-            rec_desc[t0] = {sb_start_off, sb_raw, sb_raw, 0u};
-            records[t0] = sb_raw + record;
-            for (unsigned tile = t0 + 1u; tile < t1; ++tile) {
-                rec_desc[tile] = {0u, 0u, 0u, 0u};
-                records[tile] = 0u;
-            }
-        } else {
-            byte *dst = entropy_out + sb_start_off;
-            byte *p = dst;
-#ifdef FG_PARALLEL_DIRECT_RANS
-            const unsigned group_log = (L == 1u) ? 0u : (L == 2u) ? 1u : (L == 4u) ? 2u : 3u;
-            *p++ = byte(tr | (group_log << 3) | direct_rans_interleaved_flag);
-#else
-            *p++ = byte(tr | ((L == 32u ? 1u : 0u) << 3));
-#endif
-            for (unsigned m = 0u; m < models; ++m) {
-                const uint16_t *fq = sb_freq + (sb * 4u + m) * 256u;
-                *p++ = byte(model_tag[m]);
-                if (model_tag[m] == 0u) {
-                    *p++ = byte(model_dom[m]);
-                } else if (model_tag[m] == 1u) {
-                    for (unsigned i = 0u; i < 256u; ++i) putvar(p, fq[i]);
-                } else {
-                    byte *bitmap = p;
-                    for (unsigned b = 0u; b < 32u; ++b) *p++ = 0u;
-                    for (unsigned i = 0u; i < 256u; ++i) {
-                        const unsigned f = fq[i];
-                        if (f) {
-                            bitmap[i >> 3] |= byte(1u << (i & 7u));
-                            putvar(p, f);
-                        }
-                    }
-                }
-            }
-            sb_info[sb] = {sb_mode_direct_rans, tr, models, L, unsigned(p - dst), s_hot_count};
-        }
-    }
-}
-
-#ifdef FG_PARALLEL_DIRECT_RANS
 
 __device__ __forceinline__ void copy_bytes_fast(byte *dst, const byte *src, unsigned n,
                                                 unsigned tid, unsigned stride) {
@@ -1783,25 +1325,15 @@ void direct_rans_encode_parallel(const byte *input, unsigned size,
                                  const uint16_t *sb_start, const unsigned *sb_recip,
                                  byte *stage_base, unsigned *group_words,
                                  unsigned *group_states, unsigned *group_adler_a,
-                                 unsigned *group_adler_b
-#ifdef FG_STRUCTURED_ENTROPY
-                                 , const unsigned *sppe_flags
-#endif
-                                 ) {
-#ifdef FG_STRUCTURED_ENTROPY
-    if (!sppe_flags[1]) return;
-#endif
+                                 unsigned *group_adler_b, const unsigned *any_direct) {
+    if (!*any_direct) return;
     const unsigned sb = blockIdx.x / par_ctas_per_sb;
     const unsigned cta_in_sb = blockIdx.x % par_ctas_per_sb;
     const unsigned sb_start_off = sb * superblock_size;
     if (sb_start_off >= size) return;
 
     const FastSBInfo info = sb_info[sb];
-#ifdef FG_STRUCTURED_ENTROPY
     if (info.mode != sb_mode_direct_rans) return;
-#else
-    if (info.mode == sb_mode_local_lz) return;
-#endif
 
     const unsigned sb_raw = min(superblock_size, size - sb_start_off);
     const unsigned G = info.lanes_count;
@@ -1901,23 +1433,13 @@ __global__ void direct_rans_finalize(unsigned size, unsigned num_tiles,
                                      const unsigned *group_adler_b,
                                      unsigned *group_dst_off, unsigned *sb_adler,
                                      byte *entropy_out, FastRecordDesc *rec_desc,
-                                     unsigned *records
-#ifdef FG_STRUCTURED_ENTROPY
-                                     , const unsigned *sppe_flags
-#endif
-                                     ) {
-#ifdef FG_STRUCTURED_ENTROPY
-    if (!sppe_flags[1]) return;
-#endif
+                                     unsigned *records, const unsigned *any_direct) {
+    if (!*any_direct) return;
     const unsigned sb = blockIdx.x;
     const unsigned sb_start_off = sb * superblock_size;
     if (sb_start_off >= size) return;
     const FastSBInfo info = sb_info[sb];
-#ifdef FG_STRUCTURED_ENTROPY
     if (info.mode != sb_mode_direct_rans) return;
-#else
-    if (info.mode == sb_mode_local_lz) return;
-#endif
 
     const unsigned sb_raw = min(superblock_size, size - sb_start_off);
     const unsigned t0 = sb * superblock_tiles;
@@ -1968,146 +1490,6 @@ __global__ void direct_rans_finalize(unsigned size, unsigned num_tiles,
     }
 }
 
-#else
-
-__global__ void direct_rans_encode(const byte *input, unsigned size, unsigned num_tiles,
-                                   const FastSBInfo *sb_info, const uint16_t *sb_freq,
-                                   const uint16_t *sb_start, const unsigned *sb_recip,
-                                   byte *stage_base, byte *entropy_out,
-                                   FastRecordDesc *rec_desc, unsigned *records) {
-    const unsigned sb = blockIdx.x;
-    const unsigned lane = threadIdx.x; // 32 threads (1 warp)
-    const FastSBInfo info = sb_info[sb];
-    if (info.mode != sb_mode_direct_rans) return;
-
-    const unsigned sb_start_off = sb * superblock_size;
-    const unsigned sb_raw = min(superblock_size, size - sb_start_off);
-    const unsigned t0 = sb * superblock_tiles;
-    const unsigned t1 = min(num_tiles, t0 + superblock_tiles);
-    const unsigned models = info.num_models;
-    const unsigned L = info.lanes_count;
-    const unsigned tr = info.transform;
-
-    __shared__ uint16_t freq[4][256];
-    __shared__ uint16_t start[4][256];
-    __shared__ unsigned recip[4][256];
-    __shared__ byte flush_buf[32][64];
-    __shared__ unsigned lane_len[32], lane_off[32];
-
-    for (unsigned m = 0u; m < models; ++m) {
-        const unsigned base_off = (sb * 4u + m) * 256u;
-        for (unsigned i = lane; i < 256u; i += 32u) {
-            freq[m][i] = sb_freq[base_off + i];
-            start[m][i] = sb_start[base_off + i];
-            recip[m][i] = sb_recip[base_off + i];
-        }
-    }
-    __syncwarp();
-
-    const byte *const src = input + sb_start_off;
-    const unsigned elems = sb_raw / models;
-    byte *stage_end = nullptr;
-    unsigned my_len = 0u;
-
-    if (lane < L) {
-        const unsigned first = (lane * elems / L) * models;
-        const unsigned last = (lane + 1u == L) ? sb_raw : ((lane + 1u) * elems / L) * models;
-        const size_t end_off =
-            (size_t(2u) * sb_start_off + size_t(sb) * 4096u + size_t(2u) * last + size_t(64u) * (lane + 1u)) &
-            ~size_t(3u);
-        stage_end = stage_base + end_off;
-        byte *g_out = stage_end;
-        byte *const lbuf = flush_buf[lane];
-        unsigned lpos = 64u;
-        unsigned state = ans12_lower;
-
-        auto emit_byte = [&](byte v) {
-            lbuf[--lpos] = v;
-            if (lpos == 0u) {
-                g_out -= 64u;
-                for (unsigned k = 0u; k < 64u; k += 4u)
-                    *reinterpret_cast<unsigned *>(g_out + k) =
-                        *reinterpret_cast<const unsigned *>(lbuf + k);
-                lpos = 64u;
-            }
-        };
-
-        for (unsigned j = last; j > first;) {
-            --j;
-            byte sym = src[j];
-            if (tr == 6u) { if (j >= 1u) sym = byte(sym - src[j - 1u]); }
-            else if (tr == 3u) { if (j >= 2u) sym = byte(sym - src[j - 2u]); }
-            else if (tr == 4u) { if (j >= 4u) sym = byte(sym - src[j - 4u]); }
-            else if (tr == 5u) { if (j >= 4u) sym ^= src[j - 4u]; }
-
-            const unsigned m = (models == 1u) ? 0u : (models == 2u) ? (j & 1u) : (j & 3u);
-            const unsigned f = freq[m][sym];
-            if (f != ans12_scale) {
-                const unsigned limit = (ans12_lower >> (ans12_bits - 8u)) * f;
-                while (state >= limit) {
-                    emit_byte(byte(state));
-                    state >>= 8;
-                }
-                unsigned q = (f == 1u) ? state : __umulhi(state, recip[m][sym]);
-                unsigned rem = state - q * f;
-                if (rem >= f) { ++q; rem -= f; }
-                state = (q << ans12_bits) + rem + start[m][sym];
-            }
-        }
-        const unsigned rem_buf = 64u - lpos;
-        if (rem_buf) {
-            g_out -= rem_buf;
-            for (unsigned k = 0u; k < rem_buf; ++k) g_out[k] = lbuf[lpos + k];
-        }
-        g_out -= 4u;
-        put32(g_out, state);
-        my_len = unsigned(stage_end - g_out);
-    }
-
-    lane_len[lane] = my_len;
-    unsigned total_streams = 0u;
-    const unsigned off = warp_exclusive_sum(my_len, total_streams);
-    lane_off[lane] = off;
-    const bool ok_u16 = __all_sync(0xffffffffu, my_len <= 65535u);
-    const unsigned payload_base = info.header_bytes + L * 2u;
-    const unsigned total_packed = payload_base + total_streams;
-    const bool accept = ok_u16 && (total_packed < sb_raw);
-
-    if (accept) {
-        byte *const dst = entropy_out + sb_start_off;
-        if (lane < L) put16(dst + info.header_bytes + lane * 2u, my_len);
-        __syncwarp();
-        // Copy each lane stream cooperatively across all 32 warp threads.
-        for (unsigned s = 0u; s < L; ++s) {
-            const unsigned slen = lane_len[s];
-            const unsigned s_last = (s + 1u == L) ? sb_raw : ((s + 1u) * elems / L) * models;
-            const size_t s_end_off =
-                (size_t(2u) * sb_start_off + size_t(sb) * 4096u + size_t(2u) * s_last + size_t(64u) * (s + 1u)) &
-                ~size_t(3u);
-            const byte *const s_src = stage_base + s_end_off - slen;
-            byte *const s_dst = dst + payload_base + lane_off[s];
-            for (unsigned i = lane; i < slen; i += 32u) s_dst[i] = s_src[i];
-        }
-        __syncwarp();
-        if (lane == 0u) {
-            rec_desc[t0] = {sb_start_off, sb_raw, total_packed | direct_rans_flag, 1u};
-            records[t0] = total_packed + record;
-            for (unsigned tile = t0 + 1u; tile < t1; ++tile) {
-                rec_desc[tile] = {0u, 0u, 0u, 0u};
-                records[tile] = 0u;
-            }
-        }
-    } else if (lane == 0u) {
-        rec_desc[t0] = {sb_start_off, sb_raw, sb_raw, 0u};
-        records[t0] = sb_raw + record;
-        for (unsigned tile = t0 + 1u; tile < t1; ++tile) {
-            rec_desc[tile] = {0u, 0u, 0u, 0u};
-            records[tile] = 0u;
-        }
-    }
-}
-
-#endif // FG_PARALLEL_DIRECT_RANS
 
 template<bool sharded>
 __device__ void emit_local_warp(const byte *src, unsigned raw, byte *dst,
@@ -2493,59 +1875,6 @@ __global__ void entropy_hot_local(const byte *scratch, unsigned *records,
     }
 }
 
-#ifdef FG_PARALLEL_DIRECT_RANS
-
-#ifdef FG_STRUCTURED_ENTROPY
-__device__ __forceinline__ byte sppe_shifted_byte(const byte *src, unsigned size,
-                                                 unsigned index, unsigned shift) {
-    const unsigned prev = unsigned(src[index - 1u]);
-    const unsigned next = index < size ? unsigned(src[index]) : 0u;
-    return byte((prev >> (8u - shift)) | (next << shift));
-}
-
-__device__ __forceinline__ void pack_sppe_runs(byte *dst, const byte *first,
-                                               const byte *second, unsigned first_bits,
-                                               unsigned second_bits, unsigned begin, unsigned end,
-                                               unsigned tid, unsigned stride) {
-    const unsigned first_bytes = first_bits >> 3;
-    const unsigned first_end = min(end, first_bytes);
-    if (begin < first_end)
-        copy_bytes_fast(dst + begin, first + begin, first_end - begin, tid, stride);
-
-    if (end <= first_bytes) return;
-    dst += first_bytes;
-    begin = max(begin, first_bytes) - first_bytes;
-    end -= first_bytes;
-    const unsigned shift = first_bits & 7u;
-    if (shift == 0u) {
-        copy_bytes_fast(dst + begin, second + begin, end - begin, tid, stride);
-        return;
-    }
-
-    const unsigned second_bytes = (second_bits + 7u) >> 3;
-    if (begin == 0u && tid == 0u)
-        dst[0] = byte((first[first_bytes] & ((1u << shift) - 1u)) | (unsigned(second[0]) << shift));
-
-    begin = max(begin, 1u);
-    const unsigned dst_mis = unsigned(reinterpret_cast<uintptr_t>(dst + begin) & 3u);
-    const unsigned word_begin = min(end, begin + ((4u - dst_mis) & 3u));
-    // Each word reads two aligned words from the second run. Keep both inside
-    // its written bytes, and handle the shared byte and edges with byte loads.
-    const unsigned word_limit = min(end, max(3u, second_bytes) - 3u);
-    const unsigned word_end = word_begin + ((max(word_begin, word_limit) - word_begin) & ~3u);
-    for (unsigned i = begin + tid; i < word_begin; i += stride)
-        dst[i] = sppe_shifted_byte(second, second_bytes, i, shift);
-    const auto *const src32 = reinterpret_cast<const unsigned *>(second);
-    const unsigned bit_shift = 8u - shift + ((word_begin - 1u) & 3u) * 8u;
-    for (unsigned i = word_begin + tid * 4u; i < word_end; i += stride * 4u) {
-        const unsigned wi = (i - 1u) >> 2;
-        *reinterpret_cast<unsigned *>(dst + i) = __funnelshift_r(src32[wi], src32[wi + 1u], bit_shift);
-    }
-    for (unsigned i = word_end + tid; i < end; i += stride)
-        dst[i] = sppe_shifted_byte(second, second_bytes, i, shift);
-}
-#endif
-
 template<bool device_output>
 __global__ void pack_fast_parallel(const byte *input, unsigned size, unsigned num_tiles,
                                    const byte *scratch, const byte *entropy,
@@ -2554,13 +1883,8 @@ __global__ void pack_fast_parallel(const byte *input, unsigned size, unsigned nu
                                    const unsigned *group_states, const unsigned *sb_adler,
                                    const unsigned *records, const unsigned *offsets,
                                    const FastRecordDesc *rec_desc, byte *packed,
-                                   const size_t *archive_cursor
-#ifdef FG_STRUCTURED_ENTROPY
-                                   , const byte *sppe_stage, const SppeSBInfo *sppe_info,
-                                   const unsigned *sppe_run_bits,
-                                   const unsigned *sppe_stream_dst_off
-#endif
-                                   ) {
+                                   const size_t *archive_cursor,
+                                   const byte *sppe_stage, const SppeSBInfo *sppe_info) {
     if constexpr (device_output) {
         if (archive_cursor) packed += *archive_cursor;
     }
@@ -2633,7 +1957,6 @@ __global__ void pack_fast_parallel(const byte *input, unsigned size, unsigned nu
         return;
     }
 
-#ifdef FG_STRUCTURED_ENTROPY
     if (sb_desc.payload_kind == 3u) {
         const SppeSBInfo si = sppe_info[sb];
         const unsigned G = 1u << si.stream_log;
@@ -2693,7 +2016,6 @@ __global__ void pack_fast_parallel(const byte *input, unsigned size, unsigned nu
         }
         return;
     }
-#endif
 
     // Accepted direct_rans superblock: write header and copy groups directly from stage_base.
     const unsigned G = info.lanes_count;
@@ -2742,57 +2064,5 @@ __global__ void pack_fast_parallel(const byte *input, unsigned size, unsigned nu
     }
 }
 
-#else
-
-template<bool device_output>
-__global__ void pack_fast(const byte *input, const byte *scratch, const byte *entropy,
-                          const unsigned *records, const unsigned *offsets,
-                          const FastRecordDesc *rec_desc, byte *packed,
-                          const size_t *archive_cursor) {
-    if constexpr (device_output) {
-        if (archive_cursor) packed += *archive_cursor;
-    }
-    const unsigned idx = blockIdx.x;
-    const FastRecordDesc desc = rec_desc[idx];
-    if (desc.raw_len == 0u) return;
-
-    const unsigned raw = desc.raw_len;
-    const unsigned payload = records[idx] - record;
-    const byte *src = input + desc.src_offset;
-    const byte *body = (desc.payload_kind == 1u) ? (entropy + desc.src_offset)
-                     : (desc.payload_kind == 2u) ? (scratch + desc.src_offset) : src;
-    byte *dst = packed + offsets[idx];
-
-    unsigned a = 0u;
-    unsigned long long b = 0ull;
-    for (unsigned i = threadIdx.x; i < raw; i += blockDim.x) {
-        const unsigned value = src[i];
-        a += value;
-        b += static_cast<unsigned long long>(value) * static_cast<unsigned long long>(raw - i);
-    }
-    a = warp_sum(a);
-    const unsigned long long wide = warp_sum(b);
-    __shared__ unsigned sums[4], weights[4];
-    if ((threadIdx.x & 31u) == 0u) {
-        sums[threadIdx.x >> 5] = a;
-        weights[threadIdx.x >> 5] = unsigned(wide % 65521ull);
-    }
-    for (unsigned i = threadIdx.x; i < payload; i += blockDim.x)
-        dst[record + i] = body[i];
-    __syncthreads();
-    if (threadIdx.x == 0u) {
-        unsigned sa = 1u;
-        unsigned long long sb_sum = raw;
-        for (unsigned i = 0u; i < 4u; ++i) {
-            sa += sums[i];
-            sb_sum += weights[i];
-        }
-        put32(dst, raw);
-        put32(dst + 4u, desc.packed_flags);
-        put32(dst + 8u, (unsigned(sb_sum % 65521ull) << 16) | (sa % 65521u));
-    }
-}
-
-#endif // FG_PARALLEL_DIRECT_RANS
 
 } // namespace ae

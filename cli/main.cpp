@@ -30,6 +30,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -345,7 +346,7 @@ std::optional<uintmax_t> regular_input_size(const std::string &name) {
 
 fg_backend compression_backend(const Options &opt) {
 #ifdef FG_CUDA
-    if (opt.backend == FG_BACKEND_AUTO && !opt.archive && opt.preset != FG_MAX_RATIO) {
+    if (opt.backend == FG_BACKEND_AUTO && !opt.archive && opt.preset < FG_MAX_RATIO) {
         // Cold CUDA startup takes more input to amortize at Fast on wide CPUs.
         const bool wide = fg::available_threads() >= 16;
         uintmax_t remaining = (wide ? 256u : 32u) << 20;
@@ -733,10 +734,11 @@ const char help[] =
     "      --include GLOB       Include only matching paths (repeatable)\n"
     "      --exclude GLOB       Exclude matching paths (repeatable)\n"
     "\nCompression and backends\n"
-    "  -l, --level PRESET       fast, balanced, high (default), or max-ratio\n"
+    "  -l, --level PRESET       fast, balanced, high (default), max-ratio, or extreme\n"
+    "      --preset PRESET      Alias for --level\n"
 #ifdef FG_CUDA
 #ifndef FG_BWT
-    "                           max-ratio requires the CPU in this build\n"
+    "                           max-ratio and extreme require the CPU in this build\n"
 #endif
     "      --backend NAME       auto (default), cpu, or cuda\n"
     "      --device INDEX       Require CUDA on the selected device\n"
@@ -1204,12 +1206,13 @@ fg_status initialize_encoder(const Options &opt, Encoder &encoder, bool small_ar
 #ifdef FG_CUDA
     if (opt.backend == FG_BACKEND_AUTO && !opt.quiet && !opt.json) {
         const bool cpu = fg_encoder_backend(raw) == FG_BACKEND_CPU;
-        if (opt.verbose || (cpu && interactive_stderr())) {
+        const bool fallback = backend != FG_BACKEND_CPU && cpu;
+        if (opt.verbose || (fallback && interactive_stderr())) {
             const char *reason = "CUDA available";
             if (small_archive) reason = "small directory archive";
             else if (backend == FG_BACKEND_CPU) reason = "within the regular-file size threshold";
 #ifndef FG_BWT
-            else if (opt.preset == FG_MAX_RATIO) reason = "max-ratio requires the CPU in this build";
+            else if (opt.preset >= FG_MAX_RATIO) reason = "max-ratio and extreme require the CPU in this build";
 #endif
             else if (cpu) reason = "CUDA unavailable, using the software encoder";
             std::fprintf(stderr, "fulgur: auto backend: %s (%s)\n", cpu ? "cpu" : "cuda", reason);
@@ -1227,7 +1230,7 @@ fg_status initialize_encoder(const Options &opt, Encoder &encoder, bool small_ar
 size_t archive_software_probe_limit(const Options &opt, const std::vector<fs::path> &inputs) {
     constexpr size_t limit = 8u << 20;
     if (opt.backend != FG_BACKEND_AUTO || (!opt.archive && opt.inputs.size() != 1) ||
-        opt.preset == FG_MAX_RATIO) return 0;
+        opt.preset >= FG_MAX_RATIO) return 0;
 
     // Named regular inputs can exceed the limit before any TAR headers are added.
     uintmax_t remaining = limit;
@@ -1314,8 +1317,88 @@ bool check_target(const Options &opt, const fs::path &source, const std::string 
     return true;
 }
 
+void report_success(const Options &opt, const std::string &name, const fs::path &target,
+                    const char *backend, uint64_t input_bytes, size_t output_bytes,
+                    double seconds, std::string &json_out, bool to_stdout = false,
+                    bool is_archive = false, [[maybe_unused]] uint64_t members = 0,
+                    [[maybe_unused]] uint64_t skipped = 0) {
+    const auto raw_bytes = opt.decode ? output_bytes : input_bytes;
+    const double mbps = seconds > 0 ? double(raw_bytes) / seconds / 1e6 : 0.0;
+    const double ratio = input_bytes ? 100.0 * double(output_bytes) / double(input_bytes) : 0.0;
+    if (opt.json) {
+        char sec_buf[32], mbps_buf[32], ratio_buf[32];
+        std::snprintf(sec_buf, sizeof(sec_buf), "%.6f", seconds);
+        std::snprintf(mbps_buf, sizeof(mbps_buf), "%.2f", mbps);
+        std::snprintf(ratio_buf, sizeof(ratio_buf), "%.2f", ratio);
+        const char *act = opt.decode ? "decompress" : (is_archive ? "archive" : "compress");
+        const auto dst_str = to_stdout ? std::string("-")
+            : std::string(reinterpret_cast<const char *>(target.u8string().c_str()));
+        json_out = "{\"action\":\"" + std::string(act) + "\",\"source\":\"" + fg_cli::json_escape(name) +
+            "\",\"destination\":\"" + fg_cli::json_escape(dst_str) + "\",\"backend\":\"" + backend +
+            "\",\"input_bytes\":" + std::to_string(static_cast<unsigned long long>(input_bytes)) +
+            ",\"output_bytes\":" + std::to_string(output_bytes) +
+            ",\"stored_pct\":" + stored_percent(opt.decode ? input_bytes : output_bytes, raw_bytes) +
+            ",\"ratio_pct\":" + ratio_buf + ",\"mb_per_s\":" + mbps_buf +
+            ",\"seconds\":" + sec_buf;
+#ifdef FG_ARCHIVE
+        if (is_archive) {
+            json_out += ",\"members\":" + std::to_string(static_cast<unsigned long long>(members)) +
+                ",\"skipped\":" + std::to_string(static_cast<unsigned long long>(skipped));
+        }
+#endif
+        if (opt.remove_source) {
+            json_out += ",\"source_removed\":true";
+        }
+        json_out += "}";
+    } else if (opt.verbose && !opt.quiet && opt.decode) {
+        std::fprintf(stderr, "%s [%s]: %llu -> %zu bytes restored in %.3f s (%.2f MB/s)\n",
+                     name.c_str(), backend, static_cast<unsigned long long>(input_bytes),
+                     output_bytes, seconds, mbps);
+    } else if (opt.verbose && !opt.quiet) {
+        std::fprintf(stderr, "%s [%s]: %llu%s -> %zu bytes in %.3f s (%.2f MB/s, %.2f%% of input)\n",
+                     name.c_str(), backend, static_cast<unsigned long long>(input_bytes),
+                     is_archive ? " tar bytes" : " bytes", output_bytes, seconds,
+                     mbps, ratio);
+    }
+}
+
+// Each slot owns its buffers and handles. The caller participates so thread
+// creation failure simply reduces concurrency.
+template<class Task>
+void chunk_io(size_t count, Task task) {
+    const unsigned workers = count < 8 ? 1 : std::min(8u, std::thread::hardware_concurrency());
+    std::atomic<size_t> next{0};
+    std::array<std::thread, 7> threads;
+    std::array<std::exception_ptr, 8> failures{};
+    auto run = [&](unsigned worker) {
+        while (!interrupted) {
+            const size_t i = next.fetch_add(1, std::memory_order_relaxed);
+            if (i >= count) break;
+            try {
+                task(i);
+            } catch (...) {
+                failures[worker] = std::current_exception();
+                break;
+            }
+        }
+    };
+    for (unsigned i = 1; i < workers; ++i) {
+        try {
+            threads[i - 1] = std::thread(run, i);
+        } catch (const std::system_error &) {
+            break;
+        } catch (const std::bad_alloc &) {
+            break;
+        }
+    }
+    run(0);
+    for (auto &thread : threads) if (thread.joinable()) thread.join();
+    for (const auto &failure : failures) if (failure) std::rethrow_exception(failure);
+}
+
 struct PreparedFile {
     OpenFile input;
+    fs::path source, target;
     fg_cli::SourceFileInfo initial;
     size_t written = 0;
     const unsigned char *data = nullptr;
@@ -1341,7 +1424,7 @@ struct SmallBatch {
         raw.clear();
         size_t total = 0;
         const bool checked = opt.stream_checksum.value_or(true);
-        size_t sizes[limit], capacities[limit], written[limit];
+        size_t offsets[limit], sizes[limit], capacities[limit], written[limit];
         const void *srcs[limit];
         void *dsts[limit];
         fg_status statuses[limit];
@@ -1365,13 +1448,27 @@ struct SmallBatch {
             if (file.initial.query(input_handle(input.get())) || !file.initial.regular() ||
                 file.initial.size() > (2u << 20)) break;
             const size_t size = static_cast<size_t>(file.initial.size());
-            const size_t offset = raw.size();
-            if (offset + size > (32u << 20)) break;
-            raw.resize(offset + size + 1);
-            // Read one extra byte to detect growth and virtual files reporting zero.
-            if (std::fread(raw.data() + offset, 1, size + 1, input.get()) != size ||
-                std::ferror(input.get())) break;
-            raw.resize(offset + size);
+            if (total + size > (32u << 20)) break;
+            offsets[count] = total + count; // private growth probe byte per slot
+            total += size;
+            sizes[count] = size;
+            file.input = std::move(input);
+            file.source = source;
+            file.target = std::move(target);
+            file.data = nullptr;
+        }
+        if (!count || interrupted) return;
+        raw.resize(total + count);
+        bool ready[limit]{};
+        chunk_io(count, [&](size_t i) {
+            auto *input = files[i].input.get();
+            ready[i] = std::fread(raw.data() + offsets[i], 1, sizes[i] + 1, input) == sizes[i] &&
+                       !std::ferror(input);
+        });
+        const size_t opened = count;
+        total = 0;
+        for (count = 0; count < opened && ready[count]; ++count) {
+            const size_t size = sizes[count], offset = offsets[count];
             size_t capacity;
             if (opt.decode) {
                 fg_frame_info info{};
@@ -1387,19 +1484,15 @@ struct SmallBatch {
             const auto span = std::max<size_t>(1, capacity);
             if (span > (64u << 20) - total) break;
             total += span;
-            sizes[count] = size;
             capacities[count] = capacity;
-            file.input = std::move(input);
-            file.data = nullptr;
         }
+        for (size_t i = count; i < opened; ++i) files[i].input.reset();
         if (!count || interrupted) return;
         output.resize(total);
-        raw.push_back(0); // Keep a valid pointer for trailing zero-byte files.
-        size_t in = 0, out = 0;
+        size_t out = 0;
         for (size_t i = 0; i < count; ++i) {
-            srcs[i] = raw.data() + in;
+            srcs[i] = raw.data() + offsets[i];
             dsts[i] = output.data() + out;
-            in += sizes[i];
             out += std::max<size_t>(1, capacities[i]);
         }
         if (opt.decode) {
@@ -1418,6 +1511,143 @@ struct SmallBatch {
         }
     }
 };
+
+struct ChunkOutput {
+    Staging staging{false};
+    const char *message = nullptr;
+    std::error_code error;
+    bool source_error = false;
+    bool published = false, removed = false;
+
+    void fail(const char *what, std::error_code ec = {}, bool source = false) {
+        message = what;
+        error = ec;
+        source_error = source;
+    }
+};
+
+// Return false only before publication starts. Mixed codec failures and aliased
+// inputs need the ordinary ordered retry and backend selection path.
+bool publish_chunk(SmallBatch &batch, const Options &opt,
+                   const std::set<FileIdentity> &batch_inputs,
+                   std::set<FileIdentity> &flat_outputs, bool flat,
+                   std::vector<std::string> &json_records, bool &success) {
+    if (batch.count < 8) return false;
+    std::set<FileIdentity> seen;
+    for (size_t i = 0; i < batch.count; ++i) {
+        auto &file = batch.files[i];
+        if (!file.data || !input_matches_file(file.input.get(), file.source)) return false;
+        const auto id = file_identity(file.source);
+        if (!id || !seen.insert(*id).second) return false;
+    }
+    const auto start = std::chrono::steady_clock::now();
+    std::vector<ChunkOutput> results(batch.count);
+    chunk_io(batch.count, [&](size_t i) {
+        auto &file = batch.files[i];
+        auto &r = results[i];
+        try {
+            OpenFile out(create_staged_output(file.target, r.staging.path));
+            if (!out) return r.fail("cannot open destination", stdio_error());
+            r.staging.owned = true;
+            if (interrupted) return r.fail("interrupted", {}, true);
+            if (std::fwrite(file.data, 1, file.written, out.get()) != file.written)
+                return r.fail("cannot write output", stdio_error());
+            fg_cli::SourceFileInfo current;
+            if (auto ec = current.query(input_handle(file.input.get())))
+                return r.fail("cannot recheck input", ec, true);
+            if (!current.matches(file.initial) || !input_matches_file(file.input.get(), file.source))
+                return r.fail(opt.decode ? "input changed during decompression" :
+                                           "input changed during compression", {}, true);
+            if (opt.remove_source && !interrupted) {
+                if (auto ec = sync_staged_output(out.get()))
+                    return r.fail("cannot sync output (source kept)", ec);
+            }
+            if (std::fclose(out.release())) r.fail("cannot flush output", stdio_error());
+        } catch (const std::bad_alloc &) {
+            r.fail("cannot stage output", std::make_error_code(std::errc::not_enough_memory));
+        }
+    });
+    // Under descriptor pressure retry through the single-output path.
+    for (const auto &r : results)
+        if (r.error == std::errc::too_many_files_open ||
+            r.error == std::errc::too_many_files_open_in_system) return false;
+    auto publish = [&](size_t i) {
+        auto &file = batch.files[i];
+        auto &r = results[i];
+        if (r.message || interrupted) return;
+        if (auto ec = publish_file(r.staging, file.target, opt.force, opt.remove_source))
+            return r.fail("cannot publish destination", ec);
+        r.published = true;
+    };
+    // Forced flat names can alias on case-insensitive filesystems. Commit
+    // those renames in order so each identity is visible to the next check.
+    const bool ordered = flat && opt.force;
+    for (size_t i = 0; i < batch.count && !interrupted; ++i) {
+        auto &file = batch.files[i];
+        auto &r = results[i];
+        if (r.message) continue;
+        if (opt.force) {
+            const auto id = file_identity(file.target);
+            if (input_matches_file(file.input.get(), file.target))
+                r.fail("destination is the input");
+            else if (id && batch_inputs.count(*id))
+                r.fail("destination is another input in this batch");
+            else if (id && flat_outputs.count(*id))
+                r.fail("destination is another output in this batch");
+        }
+        if (ordered) {
+            publish(i);
+            if (r.published) {
+                if (auto id = file_identity(file.target)) flat_outputs.insert(*id);
+            }
+        }
+    }
+    chunk_io(batch.count, [&](size_t i) {
+        auto &file = batch.files[i];
+        auto &r = results[i];
+        if (!ordered) publish(i);
+        if (!r.published || !opt.remove_source) return;
+#ifndef _WIN32
+        if (auto ec = sync_output_directory(file.target))
+            return r.fail("cannot sync destination directory (source kept)", ec);
+#endif
+        if (interrupted) return r.fail("interrupted (source kept)", {}, true);
+        fg_cli::SourceFileInfo current;
+        if (auto ec = current.query(input_handle(file.input.get())))
+            return r.fail("cannot recheck input (source kept)", ec, true);
+        if (!current.matches(file.initial) || !input_matches_file(file.input.get(), file.source))
+            return r.fail("input changed (source kept)", {}, true);
+        file.input.reset();
+        if (interrupted) return r.fail("interrupted (source kept)", {}, true);
+        std::error_code ec;
+        fs::remove(file.source, ec);
+        if (ec) r.fail("cannot remove source file", ec, true);
+        else r.removed = true;
+    });
+    const auto elapsed = batch.per_file +
+        (std::chrono::steady_clock::now() - start) / static_cast<int>(batch.count);
+    const auto backend = !opt.decode && batch.backend == FG_BACKEND_CUDA ? "cuda" : "cpu";
+    for (size_t i = 0; i < batch.count; ++i) {
+        auto &file = batch.files[i];
+        file.input.reset();
+        const auto &name = opt.inputs[batch.first + i];
+        auto &r = results[i];
+        std::string json;
+        if (!r.message && !r.published) r.fail("interrupted", {}, true);
+        if (!r.message && opt.remove_source && !r.removed)
+            r.fail("interrupted (source kept)", {}, true);
+        if (r.message) {
+            path_error(r.source_error ? file.source : file.target, r.message, r.error);
+            success = false;
+            if (opt.json) json = "{\"path\":\"" + fg_cli::json_escape(name) + "\",\"ok\":false}";
+        } else {
+            report_success(opt, name, file.target, backend, file.initial.size(), file.written,
+                           std::chrono::duration<double>(elapsed).count(), json);
+        }
+        if (opt.json) json_records.push_back(std::move(json));
+    }
+    return true;
+}
 
 bool process(const Options &opt, const std::string &name, Encoder &encoder,
 #ifdef FG_CUDA_DEVICE_API
@@ -1596,7 +1826,7 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
     auto compress_stream = [&](fg_encoder *input_encoder, fg_read_fn reader,
                                fg_write_fn writer, void *user) {
         bool read_ahead = pipelined || (regular_input && io.total_input_bytes >= (16ULL << 20) &&
-            opt.preset != FG_MAX_RATIO);
+            opt.preset < FG_MAX_RATIO);
 #ifdef FG_CUDA
         // A one-shot file needs two full batches to use the extra slot.
         constexpr uint64_t min_shared_input = 16ULL << 20;
@@ -1620,7 +1850,7 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
         backend_failed = status != FG_OK;
     }
     uint64_t archive_input_bytes = 0;
-    bool archive_codec_failed = false;
+    [[maybe_unused]] bool archive_codec_failed = false;
 #ifdef FG_ARCHIVE
     fg_archive::Stats archive_stats{};
 #endif
@@ -1743,6 +1973,10 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
 #ifndef FG_CUDA
         else if (status == FG_UNSUPPORTED && !opt.decode && opt.backend == FG_BACKEND_CUDA)
             path_error(source, "this build has no CUDA encoder (use --backend cpu without --device, or install the CUDA build)");
+#elif !defined(FG_BWT)
+        else if (status == FG_UNSUPPORTED && !opt.decode && opt.preset >= FG_MAX_RATIO &&
+                 opt.backend == FG_BACKEND_CUDA)
+            path_error(source, "CUDA max-ratio and extreme are unavailable in this build (use --backend cpu, or rebuild with -DFULGUR_BWT=ON)");
 #endif
         else std::fprintf(stderr, "fulgur: %s: %s%s%s\n", name.c_str(), fg_status_string(status),
                           detail.empty() ? "" : ": ", detail.c_str());
@@ -1790,44 +2024,12 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
     const char *backend = opt.decode
         ? (decoder.used_backend == FG_BACKEND_CUDA ? "cuda" : "cpu")
         : (fg_encoder_backend(encoder.get()) == FG_BACKEND_CUDA ? "cuda" : "cpu");
-    const auto raw_bytes = opt.decode ? io.output_bytes : input_bytes;
-    const double mbps = seconds > 0 ? double(raw_bytes) / seconds / 1e6 : 0.0;
-    const double ratio = input_bytes ? 100.0 * double(io.output_bytes) / double(input_bytes) : 0.0;
-    if (opt.json) {
-        char sec_buf[32], mbps_buf[32], ratio_buf[32];
-        std::snprintf(sec_buf, sizeof(sec_buf), "%.6f", seconds);
-        std::snprintf(mbps_buf, sizeof(mbps_buf), "%.2f", mbps);
-        std::snprintf(ratio_buf, sizeof(ratio_buf), "%.2f", ratio);
-        const char *act = opt.decode ? "decompress" : (is_archive ? "archive" : "compress");
-        const auto dst_str = to_stdout ? std::string("-")
-            : std::string(reinterpret_cast<const char *>(target.u8string().c_str()));
-        json_out = "{\"action\":\"" + std::string(act) + "\",\"source\":\"" + fg_cli::json_escape(name) +
-            "\",\"destination\":\"" + fg_cli::json_escape(dst_str) + "\",\"backend\":\"" + backend +
-            "\",\"input_bytes\":" + std::to_string(static_cast<unsigned long long>(input_bytes)) +
-            ",\"output_bytes\":" + std::to_string(io.output_bytes) +
-            ",\"stored_pct\":" + stored_percent(opt.decode ? input_bytes : io.output_bytes, raw_bytes) +
-            ",\"ratio_pct\":" + ratio_buf + ",\"mb_per_s\":" + mbps_buf +
-            ",\"seconds\":" + sec_buf;
+    report_success(opt, name, target, backend, input_bytes, io.output_bytes, seconds,
+                   json_out, to_stdout, is_archive
 #ifdef FG_ARCHIVE
-        if (is_archive) {
-            json_out += ",\"members\":" + std::to_string(static_cast<unsigned long long>(archive_stats.members)) +
-                ",\"skipped\":" + std::to_string(static_cast<unsigned long long>(archive_stats.skipped));
-        }
+                   , archive_stats.members, archive_stats.skipped
 #endif
-        if (remove_source) {
-            json_out += ",\"source_removed\":true";
-        }
-        json_out += "}";
-    } else if (opt.verbose && !opt.quiet && opt.decode) {
-        std::fprintf(stderr, "%s [%s]: %llu -> %zu bytes restored in %.3f s (%.2f MB/s)\n",
-                     name.c_str(), backend, static_cast<unsigned long long>(input_bytes),
-                     io.output_bytes, seconds, mbps);
-    } else if (opt.verbose && !opt.quiet) {
-        std::fprintf(stderr, "%s [%s]: %llu%s -> %zu bytes in %.3f s (%.2f MB/s, %.2f%% of input)\n",
-                     name.c_str(), backend, static_cast<unsigned long long>(input_bytes),
-                     is_archive ? " tar bytes" : " bytes", io.output_bytes, seconds,
-                     mbps, ratio);
-    }
+    );
     return true;
 }
 
@@ -1995,7 +2197,7 @@ int run(const std::vector<std::string> &args) {
         std::string_view value;
         if (a[1] != '-') {
             if (a.find_first_not_of("0123456789", 1) == std::string_view::npos)
-                return usage_error("numeric levels are not supported. Use -l or --level with fast, balanced, high, or max-ratio");
+                return usage_error("numeric levels are not supported. Use -l or --level with fast, balanced, high, max-ratio, or extreme");
             bool show_help = false, show_version = false;
             size_t j = 1;
             for (; j < a.size(); ++j) {
@@ -2064,19 +2266,24 @@ int run(const std::vector<std::string> &args) {
         } else if (option == "--output-dir-flat") {
             if (!read_value()) return usage_error("missing output directory");
             opt.output_dir_flat = value;
-        } else if (option == "--level") {
+        } else if (option == "--level" || option == "--preset") {
             if (!read_value()) return usage_error("missing preset");
             if (value == "fast") opt.preset = FG_FAST;
             else if (value == "balanced") opt.preset = FG_BALANCED;
             else if (value == "high") opt.preset = FG_HIGH;
             else if (value == "max-ratio") opt.preset = FG_MAX_RATIO;
-            else return usage_error("preset must be fast, balanced, high, or max-ratio");
+            else if (value == "extreme") opt.preset = FG_EXTREME;
+            else return usage_error("preset must be fast, balanced, high, max-ratio, or extreme");
         } else if (option == "--backend") {
             if (!read_value()) return usage_error("missing backend");
             if (value == "auto") opt.backend = FG_BACKEND_AUTO;
             else if (value == "cpu") opt.backend = FG_BACKEND_CPU;
             else if (value == "cuda") opt.backend = FG_BACKEND_CUDA;
+#ifdef FG_CUDA
             else return usage_error("backend must be auto, cpu, or cuda");
+#else
+            else return usage_error("backend must be auto or cpu");
+#endif
         } else if (option == "--device") {
             if (!read_value()) return usage_error("missing device index");
             const char *last = value.data() + value.size();
@@ -2251,6 +2458,11 @@ int run(const std::vector<std::string> &args) {
                     batch.prepare(opt, i, encoder, batch_inputs, flat_targets, flat_outputs);
                 } catch (const std::bad_alloc &) {
                     batch = SmallBatch{};
+                }
+                if (!interrupted && publish_chunk(batch, opt, batch_inputs, flat_outputs,
+                                                   !flat_targets.empty(), json_records, success)) {
+                    i += batch.count - 1;
+                    continue;
                 }
             }
             if (interrupted) break;

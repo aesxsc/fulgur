@@ -21,7 +21,7 @@ function __fulgur_needs_archive
     and __fish_seen_argument -s d -l decompress -s t -l test -l info -s x -l extract -l list
 end
 
-set -l __fulgur_presets 'fast balanced high max-ratio'
+set -l __fulgur_presets 'fast balanced high max-ratio extreme'
 set -l __fulgur_backends 'auto cpu cuda'
 set -l __fulgur_devices '0 1 2 3'
 
@@ -48,7 +48,7 @@ complete -c fulgur -n __fulgur_not_bench -l rm -d 'Sync and publish output befor
 complete -c fulgur -n __fulgur_not_bench -s r -l recursive -d 'Process regular files inside directories individually'
 complete -c fulgur -n __fulgur_not_bench -l include -x -d 'Include only matching paths'
 complete -c fulgur -n __fulgur_not_bench -l exclude -x -d 'Exclude only matching paths'
-complete -c fulgur -n __fulgur_not_bench -s l -l level -x -a "$__fulgur_presets" -d 'Compression preset'
+complete -c fulgur -n __fulgur_not_bench -s l -l level -l preset -x -a "$__fulgur_presets" -d 'Compression preset'
 complete -c fulgur -n __fulgur_not_bench -l backend -x -a "$__fulgur_backends" -d 'Select encoder backend'
 complete -c fulgur -n __fulgur_not_bench -l device -x -a "$__fulgur_devices" -d 'Require CUDA on selected device'
 complete -c fulgur -n __fulgur_not_bench -l stream-checksum -d 'Verify record order with whole-stream checksum'
@@ -64,11 +64,11 @@ complete -c fulgur -n __fulgur_not_bench -s b -l benchmark -d 'Run built-in benc
 complete -c fulgur -n __fulgur_needs_archive -a '(__fulgur_archive_files)'
 
 # Bench subcommand options
-complete -c fulgur -n __fulgur_is_bench -s l -l level -x -a "$__fulgur_presets" -d 'Compression preset'
+complete -c fulgur -n __fulgur_is_bench -s l -l level -l preset -x -a "$__fulgur_presets" -d 'Compression preset'
 complete -c fulgur -n __fulgur_is_bench -l backend -x -a "$__fulgur_backends" -d 'Select encoder backend'
 complete -c fulgur -n __fulgur_is_bench -l device -x -a "$__fulgur_devices" -d 'Select CUDA device index'
 complete -c fulgur -n __fulgur_is_bench -l duration -x -a '5 10 22 60 90 180' -d 'Target benchmark duration in seconds'
-complete -c fulgur -n __fulgur_is_bench -l extended -d 'Run larger workload including max-ratio'
+complete -c fulgur -n __fulgur_is_bench -l extended -d 'Run larger workload including max-ratio and extreme'
 complete -c fulgur -n __fulgur_is_bench -s v -l verbose -d 'Show per-workload sizes and rates'
 complete -c fulgur -n __fulgur_is_bench -l json -d 'Write versioned JSON to stdout'
 complete -c fulgur -n __fulgur_is_bench -s h -l help -d 'Show benchmark help'

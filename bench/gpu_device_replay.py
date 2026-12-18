@@ -13,8 +13,10 @@ DEVELOPMENT_SUITES = ('real-extended', 'real-specialized', 'real-general-v1-dev'
                       'real-general-v2-dev')
 
 
-def run(binary, path, preset, offset, size, *, whole, reverse, queues, page_locked=False):
+def run(binary, path, preset, offset, size, *, whole, reverse, queues, page_locked=False, decode=False):
     command = [str(binary), preset, str(path), str(offset), f'--queues={queues}']
+    if decode:
+        command.append('--decode')
     if whole:
         command.append('--whole')
     if reverse:
@@ -27,11 +29,15 @@ def run(binary, path, preset, offset, size, *, whole, reverse, queues, page_lock
         raise RuntimeError(f'Expected five exact trials for {path.name} at {offset}')
     trials = []
     for iteration, row in enumerate(rows):
-        mode, start, index, raw, packed, host, device = row
+        if len(row) != (8 if decode else 7):
+            raise RuntimeError(f'Unexpected trial {row!r}')
+        mode, start, index, raw, packed, host, device = row[:7]
         if (mode, int(start), int(index), int(raw)) != (preset, offset, iteration, size):
             raise RuntimeError(f'Unexpected trial {row!r}')
         trials.append({'iteration': iteration, 'archive_bytes': int(packed),
                        'host_ms': float(host), 'device_ms': float(device)})
+        if decode:
+            trials[-1]['device_decode_ms'] = float(row[7])
     if len({trial['archive_bytes'] for trial in trials}) != 1:
         raise RuntimeError(f'Archive length varies for {path.name} at {offset}')
     return trials

@@ -47,7 +47,7 @@ detects damage but cannot authenticate a compromised download site.
 Run the check in the download directory, substituting the exact filename.
 
 ```bash
-file=fulgur_0.1.0-beta.4-1_amd64.deb
+file=fulgur_0.1.0-beta.6-1_amd64.deb
 sha256sum -- "$file" | cmp - "$file.sha256" && sudo apt install "./$file"
 ```
 
@@ -71,7 +71,7 @@ and matching `.sha256` file to the same directory. Use `cuda` in the filename
 for the CUDA package.
 
 ```sh
-archive=Fulgur-0.1.0-beta.4-linux-x86_64-cpu.tar.gz
+archive=Fulgur-0.1.0-beta.6-linux-x86_64-cpu.tar.gz
 if read -r expected _ < "$archive.sha256" &&
     checksum=$(sha256sum < "$archive") &&
     [ "${checksum%% *}" = "$expected" ]; then
@@ -149,7 +149,7 @@ Download the SDK archive and its matching `.sha256` file. Use `cuda` in
 the filename for the CUDA SDK.
 
 ```sh
-archive=Fulgur-0.1.0-beta.4-linux-x86_64-cpu-sdk.tar.gz
+archive=Fulgur-0.1.0-beta.6-linux-x86_64-cpu-sdk.tar.gz
 if read -r expected _ < "$archive.sha256" &&
     checksum=$(sha256sum < "$archive") &&
     [ "${checksum%% *}" = "$expected" ]; then

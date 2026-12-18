@@ -8,10 +8,10 @@ usage() {
     exit 2
 }
 (( $# == 2 || $# == 6 )) || usage
-release=0.1.0-beta.3
-cpu=0e0149e21d1e20c6bad3121b96484e46efc683e942a21f54f4dfb62a747c4896
-cuda=03ec2611809397d3ec33322014d03cdf21f0c2725ccf769f2eab0b4edf24877a
-sdk=f1eff85dcd4e094f363bfa31ca9507d2ddbb6f8165b106aa9c68bcac1ce306bd
+release=0.1.0-beta.6
+cpu=ca9ddec9de59d02ecae46e47aa64a83cf57c8a9dcb715d603c3a7c47268ea952
+cuda=7bcdc90e1b9b01fc2d9d38b03dfb960425c5ae91bd20f9f67b0f8734dd601214
+sdk=c1afc35c9740fd5ea93db2ac741637621f4f1cdbc158cf910993af44dad9f774
 if (( $# == 6 )); then
     [[ $3 =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(dev|alpha|beta|rc)\.[0-9]+)?$ ]] || usage
     for digest in "$4" "$5" "$6"; do

@@ -2,11 +2,11 @@
 
 _fulgur_bench() {
     _arguments -s -S \
-        '(-l --level)'{-l+,--level=}'[Compression preset]:preset:(fast balanced high max-ratio)' \
+        '(-l --level --preset)'{-l+,--level=,--preset=}'[Compression preset]:preset:(fast balanced high max-ratio extreme)' \
         '--backend=[Select encoder backend]:backend:(auto cpu cuda)' \
         '--device=[Select CUDA device index]:device:(0 1 2 3)' \
         '--duration=[Target benchmark duration in seconds]:seconds:(5 10 22 60 90 180)' \
-        '--extended[Run larger workload including max-ratio]' \
+        '--extended[Run larger workload including max-ratio and extreme]' \
         '(-v --verbose)'{-v,--verbose}'[Show per-workload sizes and rates]' \
         '--json[Emit versioned JSON to stdout]' \
         '(-h --help)'{-h,--help}'[Show benchmark help]'
@@ -14,7 +14,7 @@ _fulgur_bench() {
 
 _fulgur() {
     local curcontext="$curcontext" state line
-    local -a presets=(fast balanced high max-ratio)
+    local -a presets=(fast balanced high max-ratio extreme)
     local -a backends=(auto cpu cuda)
 
     if (( CURRENT >= 2 )) && [[ ${words[2]} == (bench|-b|--benchmark) ]]; then
@@ -53,7 +53,7 @@ _fulgur() {
         '(-r --recursive)'{-r,--recursive}'[Process regular files inside directories individually]' \
         '*--include=[Include only matching paths]:glob:' \
         '*--exclude=[Exclude matching paths]:glob:' \
-        '(-l --level)'{-l+,--level=}"[Compression preset]:preset:(${presets[*]})" \
+        '(-l --level --preset)'{-l+,--level=,--preset=}"[Compression preset]:preset:(${presets[*]})" \
         "--backend=[Select encoder backend]:backend:(${backends[*]})" \
         '--device=[Require CUDA on selected device]:device:(0 1 2 3)' \
         '--stream-checksum[Verify record order with whole-stream checksum]' \

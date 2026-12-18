@@ -1,4 +1,7 @@
 #include "internal.h"
+#ifdef FG_CUDA_DEVICE_API
+#include "fulgur_cuda.h"
+#endif
 #include <cuda_runtime.h>
 
 #include <algorithm>
@@ -7,6 +10,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <memory>
+#include <stdexcept>
 #include <string_view>
 #include <thread>
 #include <vector>
@@ -16,9 +20,7 @@ using Clock = std::chrono::steady_clock;
 using Bytes = std::vector<fg::byte>;
 
 void require(bool ok, const char *message) {
-    if (ok) return;
-    std::fprintf(stderr, "%s\n", message);
-    std::exit(1);
+    if (!ok) throw std::runtime_error(message);
 }
 
 void check(cudaError_t error) {
@@ -32,7 +34,7 @@ void check(fg_status result) {
 template<class T>
 auto device_buffer(size_t bytes) {
     T *pointer = nullptr;
-    check(cudaMalloc(&pointer, bytes));
+    if (bytes) check(cudaMalloc(&pointer, bytes));
     return std::unique_ptr<T, decltype(&cudaFree)>(pointer, cudaFree);
 }
 
@@ -69,12 +71,15 @@ HostInput read_input(const char *path, uint64_t start, bool whole, bool page_loc
 }
 }
 
-int main(int argc, char **argv) {
-    require(argc >= 4 && argc <= 9,
+int main(int argc, char **argv) try {
+    require(argc >= 4 && argc <= 10,
             "Usage: fg_device_bench fast|balanced|high INPUT OFFSET [--whole] [--reverse] "
-            "[--queues=1..8] [--check-caller-stream] [--page-locked-input]");
+            "[--queues=1..8] [--check-caller-stream] [--page-locked-input] [--decode]");
     bool whole = false, reverse = false, check_caller_stream = false;
     bool page_locked = false;
+#ifdef FG_CUDA_DEVICE_API
+    bool decode = false;
+#endif
     unsigned queue_count = 0;
     for (int i = 4; i < argc; ++i) {
         const std::string_view option = argv[i];
@@ -82,6 +87,11 @@ int main(int argc, char **argv) {
         else if (option == "--reverse" && !reverse) reverse = true;
         else if (option == "--check-caller-stream" && !check_caller_stream) check_caller_stream = true;
         else if (option == "--page-locked-input" && !page_locked) page_locked = true;
+#ifdef FG_CUDA_DEVICE_API
+        else if (option == "--decode" && !decode) decode = true;
+#else
+        else if (option == "--decode") require(false, "--decode requires FULGUR_CUDA_DEVICE_API=ON");
+#endif
         else if (!queue_count && option.size() == 10 && option.substr(0, 9) == "--queues=" &&
                  option.back() >= '1' && option.back() <= '8')
             queue_count = unsigned(option.back() - '0');
@@ -120,6 +130,14 @@ int main(int argc, char **argv) {
     require(submit(bound - 1) == FG_NO_SPACE, "Device encoder accepted a short destination");
 
     Bytes chunk(std::min<size_t>(bound, 1u << 20)), expected(bound), restored(size);
+#ifdef FG_CUDA_DEVICE_API
+    fg_cuda_decoder *handle = nullptr;
+    if (decode) check(fg_cuda_decoder_create(&handle));
+    std::unique_ptr<fg_cuda_decoder, decltype(&fg_cuda_decoder_destroy)>
+        decoder(handle, fg_cuda_decoder_destroy);
+    auto device_restored = device_buffer<fg::byte>(decode ? std::max<size_t>(size, 1) : 0);
+    auto device_result = device_buffer<fg_cuda_decode_result>(decode ? sizeof(fg_cuda_decode_result) : 0);
+#endif
     size_t expected_size = 0;
     for (int iteration = 0; iteration <= 4; ++iteration) {
         const auto encode_host = [&] {
@@ -144,6 +162,21 @@ int main(int argc, char **argv) {
         size_t actual_size = 0;
         check(cudaMemcpy(&actual_size, device_written.get(), sizeof(actual_size), cudaMemcpyDeviceToHost));
         require(actual_size <= bound, "Device archive exceeds destination capacity");
+#ifdef FG_CUDA_DEVICE_API
+        Clock::duration decode_time{};
+        if (decode) {
+            const auto start = Clock::now();
+            check(fg_cuda_decompress(decoder.get(), device_archive.get(), actual_size,
+                                     size ? device_restored.get() : nullptr, size, device_result.get(), nullptr));
+            decode_time = Clock::now() - start;
+            fg_cuda_decode_result result{};
+            check(cudaMemcpy(&result, device_result.get(), sizeof(result), cudaMemcpyDeviceToHost));
+            require(result.status == FG_OK && result.written == size, "Invalid device decode result");
+            if (size) check(cudaMemcpy(restored.data(), device_restored.get(), size, cudaMemcpyDeviceToHost));
+            require(!size || std::equal(restored.begin(), restored.end(), source),
+                    "Device archive failed GPU reconstruction");
+        }
+#endif
         require(actual_size == expected_size, "Host and device archive sizes differ");
         for (size_t start = 0; start < actual_size; start += chunk.size()) {
             const size_t bytes = std::min(chunk.size(), actual_size - start);
@@ -156,8 +189,12 @@ int main(int argc, char **argv) {
         require(decoded == size && (!size || std::equal(restored.begin(), restored.end(), source)),
                 "Device archive failed CPU reconstruction");
         using Milliseconds = std::chrono::duration<double, std::milli>;
-        std::printf("%s,%llu,%d,%zu,%zu,%.6f,%.6f\n", argv[1], offset, iteration, size, actual_size,
+        std::printf("%s,%llu,%d,%zu,%zu,%.6f,%.6f", argv[1], offset, iteration, size, actual_size,
                     Milliseconds(host_time).count(), Milliseconds(device_time).count());
+#ifdef FG_CUDA_DEVICE_API
+        if (decode) std::printf(",%.6f", Milliseconds(decode_time).count());
+#endif
+        std::putchar('\n');
     }
     if (check_caller_stream) {
         cudaStream_t stream = nullptr;
@@ -191,4 +228,7 @@ int main(int argc, char **argv) {
         check(cudaFreeHost(actual_size));
         check(cudaStreamDestroy(stream));
     }
+} catch (const std::exception &error) {
+    std::fprintf(stderr, "%s\n", error.what());
+    return 1;
 }

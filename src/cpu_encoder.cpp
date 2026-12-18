@@ -5,6 +5,7 @@
 
 #define BWT_TILE_LOG 18
 #include "fbw_format.h"
+#include "extreme.h"
 
 #include <algorithm>
 #include <array>
@@ -381,6 +382,7 @@ struct Workspace {
             if (pos) transformed[at++] = input[pos - 1];
     }
 
+    template<bool Extreme>
     void bwt_tiles(const byte *input, unsigned size) {
         transform(input, size);
         // Once ranks are unique, each suffix class is its row number. The
@@ -403,13 +405,13 @@ struct Workspace {
                 byte initial[256];
                 ranks.resize(raw);
                 const unsigned symbols = bwt::reverse_runs(data, raw, ranks.data(), initial);
-                bwt::TileModel model;
+                bwt::Model<Extreme> model;
                 model.init();
-                const unsigned rank_size = bwt::encode_field<true, false>(data, raw, payload + 4, raw - 4,
+                const unsigned rank_size = bwt::encode_field<true, false, Extreme>(data, raw, payload + 4, raw - 4,
                                                                           ranks.data(), model, initial, symbols);
                 const unsigned available = raw - 4 - rank_size;
                 if (available > 5) {
-                    const unsigned run_size = bwt::encode_field<false, false>(
+                    const unsigned run_size = bwt::encode_field<false, false, Extreme>(
                         data, raw, payload + 4 + rank_size, available, ranks.data(), model, initial, symbols);
                     if (run_size < available) {
                         packed = 4 + rank_size + run_size;
@@ -437,6 +439,7 @@ struct Workspace {
         return 0;
     }
 
+    template<bool Extreme>
     fg_status fbw_member(const byte *input, unsigned size, byte *output, size_t capacity,
                          unsigned &written) {
         constexpr unsigned info_size = 12;
@@ -467,7 +470,7 @@ struct Workspace {
         // Below 22 bytes a BWT member with even one entropy-coded tile
         // cannot beat the alternatives.
         if (size >= 16 && info_size + smaller > 22) {
-            bwt_tiles(input, size);
+            bwt_tiles<Extreme>(input, size);
             if (bw_frame.size() < info_size + smaller) {
                 if (bw_frame.size() > capacity) return FG_NO_SPACE;
                 std::memcpy(output, bw_frame.data(), bw_frame.size());
@@ -507,17 +510,13 @@ void cpu_destroy(CpuEncoder *encoder) {
 }
 
 fg_status cpu_compress(CpuEncoder *encoder, const byte *src, unsigned size, byte *dst,
-                       size_t capacity, unsigned *written, bool use_v10, bool reset_history) {
-#ifdef FG_CPU_V10
-    if (use_v10) return cpu_compress_v10(src, size, dst, capacity, written, reset_history);
-#else
-    (void)use_v10;
-    (void)reset_history;
-#endif
+                       size_t capacity, unsigned *written, bool reset_history) {
+    if (encoder->preset == FG_HIGH)
+        return cpu_compress_v10(src, size, dst, capacity, written, reset_history);
     *written = 0;
     if (!size) return FG_OK;
     const auto preset = encoder->preset;
-    if (size > (preset == FG_MAX_RATIO ? fbw_block_size : batch)) return FG_INVALID_ARGUMENT;
+    if (size > (is_fbw(preset) ? fbw_block_size : batch)) return FG_INVALID_ARGUMENT;
     if (!capacity) return FG_NO_SPACE;
     // Balanced benefits from more parallel parsers. Preserve the wider
     // dictionary for Fast and the original FBW member boundaries.
@@ -533,12 +532,12 @@ fg_status cpu_compress(CpuEncoder *encoder, const byte *src, unsigned size, byte
         chunk.start = i * block;
         chunk.raw = std::min(block, size - chunk.start);
         constexpr unsigned tile = max_tile;
-        chunk.room = chunk.raw + (preset == FG_MAX_RATIO ? 12 : record * (1 + (chunk.raw - 1) / tile));
+        chunk.room = chunk.raw + (preset == FG_EXTREME ? extreme::overhead : preset == FG_MAX_RATIO ? 12 : record * (1 + (chunk.raw - 1) / tile));
         chunk.offset = needed;
         needed += chunk.room;
     }
     const unsigned concurrent = std::max(1u, fg::available_threads());
-    const unsigned workers = std::min({count, concurrent, preset == FG_MAX_RATIO ? 4u : max_workers});
+    const unsigned workers = std::min({count, concurrent, is_fbw(preset) ? 4u : max_workers});
     std::vector<byte> staging;
     auto *out = dst;
     try {
@@ -557,8 +556,13 @@ fg_status cpu_compress(CpuEncoder *encoder, const byte *src, unsigned size, byte
             for (unsigned i = worker; i < count; i += workers) {
                 auto &chunk = chunks[i];
                 const auto room = count > 1 ? chunk.room : std::min<size_t>(capacity, chunk.room);
-                const auto status = preset == FG_MAX_RATIO
-                    ? slot->fbw_member(src + chunk.start, chunk.raw, out + chunk.offset, room, chunk.packed)
+                const auto status = preset == FG_EXTREME
+                    ? extreme::member(src + chunk.start, chunk.raw, out + chunk.offset, room, chunk.packed,
+                        [&](const byte *p, unsigned n, byte *target, size_t space, unsigned &used) {
+                            return slot->fbw_member<true>(p, n, target, space, used);
+                        })
+                    : preset == FG_MAX_RATIO
+                    ? slot->fbw_member<false>(src + chunk.start, chunk.raw, out + chunk.offset, room, chunk.packed)
                     : slot->fulg(src + chunk.start, chunk.raw, out + chunk.offset, room, chunk.packed, preset);
                 if (status != FG_OK) {
                     results[worker] = status;

@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from types import TracebackType
 from typing import Final, Iterable, Literal, Optional, Protocol
 
-_Level = Literal["fast", "balanced", "high", "max-ratio"]
+_Level = Literal["fast", "balanced", "high", "max-ratio", "extreme"]
 _Backend = Literal["auto", "cpu", "cuda"]
 
 class _CudaArray(Protocol):
@@ -31,6 +31,7 @@ FG_HIGH: Final[int]
 FG_INVALID_ARGUMENT: Final[int]
 FG_IO_ERROR: Final[int]
 FG_MAX_RATIO: Final[int]
+FG_EXTREME: Final[int]
 FG_NO_MEMORY: Final[int]
 FG_NO_SPACE: Final[int]
 FG_OK: Final[int]

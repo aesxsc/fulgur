@@ -33,12 +33,12 @@ constexpr unsigned max_direct_recs = 256u;
 constexpr unsigned max_struct_recs = 256u;
 constexpr unsigned max_verify_recs = 2048u;
 constexpr unsigned table_models = v16::v18_num_models; // 12 (v16/v17 use 0..6, v18 uses 0..11)
-// Older formats use one word per slot. The v18 byte symbols and per-symbol
+// Legacy rANS uses one word per slot. The v16+ byte symbols and per-symbol
 // frequency/start pairs fit in that same group allocation across decoder reuse.
 constexpr unsigned table_words = fg::shared_rans_models * 4096u;
-constexpr unsigned v18_symbol_words = 4096u / sizeof(unsigned);
-constexpr unsigned v18_model_words = v18_symbol_words + 256u;
-static_assert(table_models * v18_model_words <= table_words);
+constexpr unsigned compact_symbol_words = 4096u / sizeof(unsigned);
+constexpr unsigned compact_model_words = compact_symbol_words + 256u;
+static_assert(table_models * compact_model_words <= table_words);
 constexpr unsigned warps_per_batch = batch_bytes / 32u;
 constexpr unsigned jump_rounds = 8u;
 static_assert(batch_bytes <= (1u << (3u * jump_rounds)));
@@ -174,26 +174,58 @@ __global__ void install_tables_kernel(const byte *data, Group *groups, unsigned 
     __syncthreads();
     if (!valid) return;
     unsigned *dst = tables + (size_t(y) * max_groups + k) * table_words;
-    const bool compact = counts[y].is_v18 != 0u;
+    const bool compact = counts[y].is_v16 != 0u;
     for (unsigned m = 0u; m < table_models; ++m) {
         if (!(present & (1u << m))) continue;
         const uint16_t *mcdf = cdf[m];
         const uint16_t *ends = mcdf + 1;
-        unsigned *mdst = dst + (compact ? v18_model_words : 4096u) * m;
-        // In v18 each superblock stages these two planes in shared memory.
+        unsigned *mdst = dst + (compact ? compact_model_words : 4096u) * m;
+        // In v16+ each superblock stages these two planes in shared memory.
         // Emit frequency and start once per symbol, then one byte per slot.
         if (compact) {
-            mdst[v18_symbol_words + lane] = (ends[lane] - mcdf[lane]) | (unsigned(mcdf[lane]) << 16);
+            mdst[compact_symbol_words + lane] = (ends[lane] - mcdf[lane]) | (unsigned(mcdf[lane]) << 16);
+            for (unsigned w = lane; w < 1024u; w += 256u) {
+                const unsigned base_slot = w << 2;
+                unsigned s0 = 0u;
+                #pragma unroll
+                for (unsigned d = 128u; d; d >>= 1)
+                    if (ends[s0 + d - 1u] <= base_slot) s0 += d;
+                unsigned packed;
+                if (base_slot + 3u < ends[s0]) {
+                    packed = s0 * 0x01010101u;
+                } else {
+                    unsigned s1 = s0;
+                    if (ends[s1] <= base_slot + 1u) {
+                        s1 = 0u;
+                        #pragma unroll
+                        for (unsigned d = 128u; d; d >>= 1)
+                            if (ends[s1 + d - 1u] <= base_slot + 1u) s1 += d;
+                    }
+                    unsigned s2 = s1;
+                    if (ends[s2] <= base_slot + 2u) {
+                        s2 = 0u;
+                        #pragma unroll
+                        for (unsigned d = 128u; d; d >>= 1)
+                            if (ends[s2 + d - 1u] <= base_slot + 2u) s2 += d;
+                    }
+                    unsigned s3 = s2;
+                    if (ends[s3] <= base_slot + 3u) {
+                        s3 = 0u;
+                        #pragma unroll
+                        for (unsigned d = 128u; d; d >>= 1)
+                            if (ends[s3 + d - 1u] <= base_slot + 3u) s3 += d;
+                    }
+                    packed = s0 | (s1 << 8) | (s2 << 16) | (s3 << 24);
+                }
+                mdst[w] = packed;
+            }
+            continue;
         }
         for (unsigned slot = lane; slot < 4096u; slot += 256u) {
             unsigned sym = 0u;
             #pragma unroll
             for (unsigned d = 128u; d; d >>= 1)
                 if (ends[sym + d - 1u] <= slot) sym += d;
-            if (compact) {
-                reinterpret_cast<byte *>(mdst)[slot] = byte(sym);
-                continue;
-            }
             const unsigned base = mcdf[sym];
             const unsigned freq = unsigned(ends[sym]) - base;
             mdst[slot] = sym | ((freq - 1u) << 8) | ((slot - base) << 20);
@@ -484,28 +516,29 @@ __global__ void v16_parse_sb_headers_kernel(const Stripe *stripes, const BatchCo
 
 template<unsigned Models, unsigned Alphabet>
 struct ModelTables {
+    static constexpr unsigned models = Models;
     alignas(16) uint8_t sym[Models][4096];
     uint32_t fs[Models][Alphabet];
 };
 using LiteralTables = ModelTables<4, 256>;
-using ControlTables = ModelTables<8, 176>;
+using HighControls = ModelTables<8, 176>;
+using BalancedControls = ModelTables<3, 256>;
 
 template<unsigned Alphabet>
-__device__ __forceinline__ void stage_v18_model(uint8_t (&sym)[4096], uint32_t (&fs)[Alphabet],
-                                                const unsigned *model) {
+__device__ __forceinline__ void stage_model(uint8_t (&sym)[4096], uint32_t (&fs)[Alphabet],
+                                            const unsigned *model) {
     #pragma unroll
     for (unsigned i = threadIdx.x; i < 256u; i += 128u) {
         const uint4 v = reinterpret_cast<const uint4 *>(model)[i];
         memcpy(sym + i * sizeof(v), &v, sizeof(v));
     }
     for (unsigned i = threadIdx.x; i < Alphabet; i += 128u)
-        fs[i] = model[v18_symbol_words + i];
+        fs[i] = model[compact_symbol_words + i];
 }
 
-template<bool V18>
 __device__ __forceinline__ void v16_decode_lits(unsigned sb, LiteralTables &scratch,
                                        const V16SBInfo *sb_infos, const BatchCounts *counts,
-                                       const Group *groups, const unsigned *tables,
+                                       const Group *groups,
                                        const byte *data, byte *output_scratch, unsigned *error) {
     const unsigned y = blockIdx.y;
     if (!counts[y].is_v16 || sb >= counts[y].stripes) return;
@@ -526,22 +559,6 @@ __device__ __forceinline__ void v16_decode_lits(unsigned sb, LiteralTables &scra
     // 20 KiB static SMEM: 4 literal models * (4096B sym + 1024B freq/start).
     auto &s_sym = scratch.sym;
     auto &s_fs = scratch.fs;
-    if constexpr (!V18) {
-        const unsigned *const tab = tables + (size_t(y) * max_groups + info.group_idx) * table_words;
-        for (unsigned m = 0u; m < 4u; ++m) {
-            if (!(present & (1u << m))) continue;
-            const unsigned *const mt = tab + m * 4096u;
-            for (unsigned i = tid; i < 4096u; i += 128u) {
-                const unsigned e = mt[i];
-                const unsigned sym = e & 255u;
-                s_sym[m][i] = uint8_t(sym);
-                if ((e >> 20) == 0u) {
-                    s_fs[m][sym] = (((e >> 8) & 4095u) + 1u) | (i << 16);
-                }
-            }
-        }
-        __syncthreads();
-    }
 
     const unsigned g = tid >> 5;
     const unsigned lane = tid & 31u;
@@ -608,38 +625,18 @@ __device__ __forceinline__ void v16_decode_lits(unsigned sb, LiteralTables &scra
     }
 }
 
-__global__ void v16_decode_ctrls_kernel(const V16SBInfo *sb_infos, const BatchCounts *counts,
-                                        const unsigned *tables, const byte *data,
-                                        uint32_t *seqs_out, unsigned *error) {
+__device__ __forceinline__ void v16_decode_ctrls(unsigned sb, BalancedControls &scratch,
+                                                const V16SBInfo *sb_infos, const byte *src_base,
+                                                uint32_t *seqs_out, unsigned *error) {
     const unsigned y = blockIdx.y;
-    const unsigned sb = blockIdx.x;
-    if (!counts[y].is_v16 || sb >= counts[y].stripes) return;
     const auto &info = sb_infos[y * max_v16_sbs + sb];
-    if (!info.valid || info.ctrl_groups == 0u) return;
-
-    // 15 KiB static SMEM: 3 control models (LL, ML, Dist).
-    __shared__ uint8_t s_sym[3][4096];
-    __shared__ uint32_t s_fs[3][256];
-    const unsigned tid = threadIdx.x;
-    const unsigned *const tab = tables + (size_t(y) * max_groups + info.group_idx) * table_words;
-    for (unsigned m = 0u; m < 3u; ++m) {
-        const unsigned *const mt = tab + (v16::model_ll + m) * 4096u;
-        for (unsigned i = tid; i < 4096u; i += 128u) {
-            const unsigned e = mt[i];
-            const unsigned sym = e & 255u;
-            s_sym[m][i] = uint8_t(sym);
-            if ((e >> 20) == 0u) {
-                s_fs[m][sym] = (((e >> 8) & 4095u) + 1u) | (i << 16);
-            }
-        }
-    }
-    __syncthreads();
-
+    const auto &s_sym = scratch.sym;
+    const auto &s_fs = scratch.fs;
+    const unsigned tid = threadIdx.x & 127u;
     const unsigned g = tid >> 5;
     const unsigned lane = tid & 31u;
     if (g >= info.ctrl_groups) return;
 
-    const byte *const src_base = batch_data(data, counts, y);
     const byte *const g_ptr = src_base + info.ctrl_g_off[g];
     const byte *q = g_ptr + 128u;
     const byte *const g_end = q + size_t(info.ctrl_g_words[g]) * 2u;
@@ -701,7 +698,7 @@ __global__ void v16_decode_ctrls_kernel(const V16SBInfo *sb_infos, const BatchCo
     }
 }
 
-__device__ __forceinline__ void v18_decode_ctrls(unsigned sb, ControlTables &scratch,
+__device__ __forceinline__ void v18_decode_ctrls(unsigned sb, HighControls &scratch,
                                        const V16SBInfo *sb_infos, const BatchCounts *counts,
                                         const Group *groups,
                                         const byte *data, uint32_t *seqs_out, unsigned *error) {
@@ -809,6 +806,7 @@ __device__ __forceinline__ void v18_decode_ctrls(unsigned sb, ControlTables &scr
 }
 
 // Schedule independent literal and control streams together.
+template<class ControlTables>
 __global__ void decode_models_kernel(const V16SBInfo *sb_infos, const BatchCounts *counts,
                                      const Group *groups, const unsigned *tables, const byte *data,
                                      byte *lits, uint32_t *seqs, unsigned *error) {
@@ -844,15 +842,15 @@ __global__ void decode_models_kernel(const V16SBInfo *sb_infos, const BatchCount
             if (literals) {
                 for (unsigned m = 0u; m < 4u; ++m) {
                     if (present & (1u << m))
-                        stage_v18_model(scratch.literal.sym[m], scratch.literal.fs[m], tab + m * v18_model_words);
+                        stage_model(scratch.literal.sym[m], scratch.literal.fs[m], tab + m * compact_model_words);
                 }
             } else {
                 const unsigned flags = first.sb_flags | (pair ? infos[sb + 1u].sb_flags : 0u);
-                const unsigned nctrl = flags & v16::sb_flag_v18_seq ? 8u : 3u;
+                const unsigned nctrl = (flags & v16::sb_flag_v18_seq) ? ControlTables::models : 3u;
                 for (unsigned m = 0u; m < nctrl; ++m) {
                     const unsigned model = v16::model_ll + m;
                     if (present & (1u << model))
-                        stage_v18_model(scratch.control.sym[m], scratch.control.fs[m], tab + model * v18_model_words);
+                        stage_model(scratch.control.sym[m], scratch.control.fs[m], tab + model * compact_model_words);
                 }
             }
         }
@@ -861,17 +859,15 @@ __global__ void decode_models_kernel(const V16SBInfo *sb_infos, const BatchCount
     const unsigned stream_sb = sb + (threadIdx.x >> 7);
     if (stream_sb != sb && !pair) return;
     if (literals)
-        v16_decode_lits<true>(stream_sb, scratch.literal, sb_infos, counts, groups, tables, data, lits, error);
-    else
+        v16_decode_lits(stream_sb, scratch.literal, sb_infos, counts, groups, data, lits, error);
+    else if constexpr (ControlTables::models == 8u)
         v18_decode_ctrls(stream_sb, scratch.control, sb_infos, counts, groups, data, seqs, error);
+    else
+        v16_decode_ctrls(stream_sb, scratch.control, sb_infos, batch_data(data, counts, y), seqs, error);
 }
 
-__global__ void v16_decode_lits_kernel(const V16SBInfo *sb_infos, const BatchCounts *counts,
-                                       const Group *groups, const unsigned *tables,
-                                       const byte *data, byte *lits, unsigned *error) {
-    __shared__ LiteralTables scratch;
-    v16_decode_lits<false>(blockIdx.x, scratch, sb_infos, counts, groups, tables, data, lits, error);
-}
+constexpr unsigned expand_warps = 4u;
+static_assert(v16::sb_tiles % expand_warps == 0u);
 
 __global__ void v16_expand_tiles_kernel(const V16SBInfo *sb_infos, const BatchCounts *counts,
                                         const byte *data, const byte *lits_scratch,
@@ -879,10 +875,12 @@ __global__ void v16_expand_tiles_kernel(const V16SBInfo *sb_infos, const BatchCo
                                         unsigned *error) {
     const unsigned y = blockIdx.y;
     if (!counts[y].is_v16) return;
-    const unsigned sb = blockIdx.x >> 4;
-    const unsigned t = blockIdx.x & 15u;
+    const unsigned warp = threadIdx.x >> 5;
+    const unsigned tile = blockIdx.x * expand_warps + warp;
+    const unsigned sb = tile / v16::sb_tiles;
+    const unsigned t = tile % v16::sb_tiles;
     if (sb >= counts[y].stripes) return;
-    const unsigned lane = threadIdx.x;
+    const unsigned lane = threadIdx.x & 31u;
     const unsigned failed = !lane ? EdgeAtomic(*error).load(cuda::memory_order_relaxed) : 0u;
     if (__shfl_sync(0xffffffffu, failed, 0)) return;
     const auto &info = sb_infos[y * max_v16_sbs + sb];
@@ -900,8 +898,9 @@ __global__ void v16_expand_tiles_kernel(const V16SBInfo *sb_infos, const BatchCo
     const bool has_v18_seq = (info.sb_flags & v16::sb_flag_v18_seq) != 0u;
     unsigned *const edges = edges_all + size_t(y) * batch_bytes;
 
-    __shared__ unsigned s_code[32];
-    __shared__ unsigned s_dist[32];
+    // Each warp owns one tile. Lane 0 replaces each code with its distance.
+    __shared__ unsigned scratch[expand_warps][32];
+    unsigned *const distances = scratch[warp];
 
     fg::recent_distances recent;
     unsigned pos = 0u, lit_used = 0u, cur_bit = 0u;
@@ -930,7 +929,7 @@ __global__ void v16_expand_tiles_kernel(const V16SBInfo *sb_infos, const BatchCo
             if (!lane) atomicExch(error, 1u);
             return;
         }
-        const unsigned my_bits = active ? (ll_nb + ml_nb + ds_nb) : 0u;
+        const unsigned my_bits = ll_nb + ml_nb + ds_nb; // inactive lanes initialized to zero
         const unsigned inc_bits = warp_scan_inc(my_bits, lane);
         const unsigned total_chunk_bits = __shfl_sync(0xffffffffu, inc_bits, 31);
         if (total_chunk_bits > max_bits - cur_bit) {
@@ -980,25 +979,25 @@ __global__ void v16_expand_tiles_kernel(const V16SBInfo *sb_infos, const BatchCo
         const unsigned my_match_pos = my_pos + ll;
 
         // Resolve MTF recent distances across chunk in lane 0 (<= 32 steps).
-        s_code[lane] = code;
+        distances[lane] = code;
         __syncwarp();
         if (!lane) {
             for (unsigned i = 0u; i < chunk_cnt; ++i) {
-                const unsigned d = recent.resolve(s_code[i]);
-                s_dist[i] = d;
+                const unsigned d = recent.resolve(distances[i]);
+                distances[i] = d;
                 recent.use(d);
             }
         }
         __syncwarp();
-        const unsigned dist = active ? s_dist[lane] : 1u;
+        const unsigned dist = active ? distances[lane] : 1u;
         if (__any_sync(0xffffffffu, active && (!dist || dist > my_match_pos - info.sb_restart))) {
             if (!lane) atomicExch(error, 1u);
             return;
         }
 
         // Write literals directly to edges (short direct, long cooperative).
-        unsigned long_lits = __ballot_sync(0xffffffffu, active && ll >= 16u);
-        if (active && ll > 0u && ll < 16u) {
+        unsigned long_lits = __ballot_sync(0xffffffffu, ll >= 16u);
+        if (ll > 0u && ll < 16u) {
             for (unsigned j = 0u; j < ll; ++j) edges[my_pos + j] = literal_bit | tlits[my_lit + j];
         }
         while (long_lits) {
@@ -1012,18 +1011,21 @@ __global__ void v16_expand_tiles_kernel(const V16SBInfo *sb_infos, const BatchCo
         }
 
         // Write match edges directly (short direct, long cooperative).
-        unsigned long_matches = __ballot_sync(0xffffffffu, active && ml >= 16u);
+        unsigned long_matches = __ballot_sync(0xffffffffu, ml >= 16u);
         const bool short_lane = active && ml < 16u;
-        const bool all_nonoverlap = __all_sync(0xffffffffu, !short_lane || ml <= dist);
-        if (all_nonoverlap) {
+        if (__all_sync(0xffffffffu, !short_lane || ml <= dist)) {
             if (short_lane) {
                 const unsigned msrc = my_match_pos - dist;
                 for (unsigned j = 0u; j < ml; ++j) edges[my_match_pos + j] = msrc + j;
             }
         } else if (short_lane) {
             const unsigned msrc = my_match_pos - dist;
-            for (unsigned j = 0u; j < ml; ++j)
-                edges[my_match_pos + j] = msrc + (j < dist ? j : (j % dist));
+            // Cycle within the original source span even for overlapping copies.
+            unsigned ref = msrc;
+            for (unsigned j = 0u; j < ml; ++j) {
+                edges[my_match_pos + j] = ref;
+                ref = ref + 1u == my_match_pos ? msrc : ref + 1u;
+            }
         }
         while (long_matches) {
             const unsigned owner = unsigned(__ffs(long_matches) - 1);
@@ -1032,7 +1034,20 @@ __global__ void v16_expand_tiles_kernel(const V16SBInfo *sb_infos, const BatchCo
             const unsigned o_ml = __shfl_sync(0xffffffffu, ml, int(owner));
             const unsigned o_d = __shfl_sync(0xffffffffu, dist, int(owner));
             const unsigned o_src = o_mp - o_d;
-            if (o_ml <= o_d) {
+            if (o_ml >= 128u && (o_ml <= o_d || o_d == 1u)) {
+                // Peel at most three edges on each side of the aligned body.
+                // Distance one repeats a single source, otherwise refs advance.
+                const unsigned head = (0u - o_mp) & 3u;
+                const unsigned end = o_ml - ((o_ml - head) & 3u);
+                const unsigned stride = unsigned(o_d != 1u);
+                if (lane < head) edges[o_mp + lane] = o_src + stride * lane;
+                for (unsigned j = head + 4u * lane; j < end; j += 128u) {
+                    const unsigned ref = o_src + stride * j;
+                    *reinterpret_cast<uint4 *>(edges + o_mp + j) =
+                        make_uint4(ref, ref + stride, ref + 2u * stride, ref + 3u * stride);
+                }
+                if (end + lane < o_ml) edges[o_mp + end + lane] = o_src + stride * (end + lane);
+            } else if (o_ml <= o_d) {
                 for (unsigned j = lane; j < o_ml; j += 32u) edges[o_mp + j] = o_src + j;
             } else if (o_d == 1u) {
                 for (unsigned j = lane; j < o_ml; j += 32u) edges[o_mp + j] = o_src;
@@ -2169,13 +2184,15 @@ __global__ void jump_dense_pass1_kernel(unsigned *edges_all, const BatchCounts *
     byte *out = output_all + size_t(y) * batch_bytes;
     // Adjacent lanes read contiguous edges. Interleaving four independent
     // chains per lane hides part of the latency of each dependent load.
-    unsigned initial[dense_jump_stripes], values[dense_jump_stripes], positions[dense_jump_stripes];
+    unsigned values[dense_jump_stripes], positions[dense_jump_stripes];
+    unsigned references = 0u;
     bool invalid = false;
     #pragma unroll
     for (unsigned j = 0; j < dense_jump_stripes; ++j) {
         const unsigned i = t + j * dense_jump_threads;
         positions[j] = i;
-        initial[j] = values[j] = i < n ? EdgeAtomic(src[i]).load(cuda::memory_order_relaxed) : literal_bit;
+        values[j] = i < n ? EdgeAtomic(src[i]).load(cuda::memory_order_relaxed) : literal_bit;
+        if (!(values[j] & literal_bit)) references |= 1u << j;
     }
     static_assert(dense_jump_stripes == 4u);
     for (unsigned depth = 0; depth < 12u; ++depth) {
@@ -2198,6 +2215,7 @@ __global__ void jump_dense_pass1_kernel(unsigned *edges_all, const BatchCounts *
         if (!lane) atomicExch(error, 1u);
         return;
     }
+    unsigned pending = 0u;
     #pragma unroll
     for (unsigned j = 0; j < dense_jump_stripes; ++j) {
         const unsigned i = t + j * dense_jump_threads;
@@ -2205,13 +2223,20 @@ __global__ void jump_dense_pass1_kernel(unsigned *edges_all, const BatchCounts *
         const unsigned v = values[j];
         const bool terminal = __all_sync(0xffffffffu, (v & literal_bit) != 0u);
         if (i < n) {
-            if (initial[j] != v) EdgeAtomic(src[i]).store(v, cuda::memory_order_relaxed);
+            // Every valid reference took at least one strictly descending hop.
+            if (references & (1u << j)) EdgeAtomic(src[i]).store(v, cuda::memory_order_relaxed);
             if (terminal) out[i] = byte(v);
         }
-        if (!lane && !terminal) {
-            const unsigned idx = atomicAdd(active_count_out, 1u);
-            active_out[idx] = (y << 20) | (i >> 5);
-        }
+        if (!terminal) pending |= 1u << j;
+    }
+    // Reserve all surviving stripes of this warp with one counter update.
+    if (!lane && pending) {
+        unsigned idx = atomicAdd(active_count_out, __popc(pending));
+        do {
+            const unsigned j = unsigned(__ffs(pending) - 1);
+            active_out[idx++] = (y << 20) | ((t + j * dense_jump_threads) >> 5);
+            pending &= pending - 1u;
+        } while (pending);
     }
 }
 
@@ -2803,42 +2828,73 @@ struct DeviceScanPlan {
     unsigned raw_bytes[16];
 };
 
+// Records are byte packed and even the supplied device pointer may be unaligned.
+// Use two adjacent aligned loads only when both lie inside the source allocation.
+__device__ __forceinline__ uint3 record_header(const byte *src, size_t pos, size_t size) {
+    const byte *p = src + pos;
+    const unsigned offset = reinterpret_cast<uintptr_t>(p) & 7u;
+    if (offset <= 4u && pos >= offset && size - pos >= 16u - offset) {
+        const auto *q = reinterpret_cast<const uint2 *>(p - offset);
+        const uint2 a = __ldg(q), b = __ldg(q + 1);
+        const unsigned shift = offset * 8u;
+        return make_uint3(__funnelshift_rc(a.x, a.y, shift), __funnelshift_rc(a.y, b.x, shift),
+                          __funnelshift_rc(b.x, b.y, shift));
+    }
+    // At offsets 5..7 the header spans three 64-bit words.
+    const unsigned skip = reinterpret_cast<uintptr_t>(p) & 15u;
+    if (pos >= skip && size - pos >= 32u - skip) {
+        const auto *q = reinterpret_cast<const uint4 *>(p - skip);
+        const uint4 a = __ldg(q), b = __ldg(q + 1);
+        const uint4 w = skip < 8u ? make_uint4(a.y, a.z, a.w, b.x) : make_uint4(a.w, b.x, b.y, b.z);
+        const unsigned shift = (skip & 3u) * 8u;
+        return make_uint3(__funnelshift_r(w.x, w.y, shift), __funnelshift_r(w.y, w.z, shift),
+                          __funnelshift_r(w.z, w.w, shift));
+    }
+    return make_uint3(rd32(p), rd32(p + 4u), rd32(p + 8u));
+}
+
+template<class T>
+__device__ __forceinline__ void flush_records(T *dst, const T *buffer, unsigned count) {
+    static_assert(sizeof(T) % sizeof(unsigned) == 0);
+    for (unsigned i = threadIdx.x * 4u; i < count * sizeof(T); i += 32u * 4u)
+        memcpy(reinterpret_cast<byte *>(dst) + i, reinterpret_cast<const byte *>(buffer) + i, 4u);
+}
+
 __global__ void scan_device_batches_kernel(
     const byte *src, size_t size, size_t capacity,
     size_t start_src_pos, size_t start_raw_pos, unsigned version_in, unsigned max_width,
     Stripe *d_stripes, Group *d_groups, Stripe *d_v7, Stripe *d_raw,
     Stripe *d_direct, Stripe *d_struct, VerifySpan *d_verify, BatchCounts *d_counts,
     DeviceScanPlan *plan) {
-    if (threadIdx.x != 0u || blockIdx.x != 0u) return;
-    plan->height = 0u;
-    plan->finished = 0u;
-    plan->scan_status = FG_OK;
-    plan->max_ns = plan->max_ng = plan->max_nv7 = plan->max_nraw = 0u;
-    plan->max_ndir = plan->max_nstr = plan->max_nver = plan->max_raw_bytes = 0u;
-    plan->any_indep = plan->any_dep = plan->any_v16 = plan->any_v18 = plan->any_v7_entropy = 0u;
-
+    const unsigned lane = threadIdx.x;
+    // Lane zero owns the plan, including all early error and empty scans.
+    static_assert(FG_OK == 0);
+    if (!lane) memset(plan, 0, sizeof(*plan));
     size_t pos = start_src_pos;
     size_t total_raw = start_raw_pos;
     unsigned version = version_in;
 
     if (pos == 0u) {
         if (size < sizeof(fg::magic) + fg::record) {
-            plan->scan_status = FG_BAD_DATA;
+            if (!lane) plan->scan_status = FG_BAD_DATA;
             return;
         }
         if (src[0] != 'F' || src[1] != 'U' || src[2] != 'L' || src[3] != 'G') {
-            plan->scan_status = (src[0] == 'F' && src[1] == 'G' && src[2] == 'I' && src[3] == 'C')
+            if (!lane) plan->scan_status = (src[0] == 'F' && src[1] == 'G' && src[2] == 'I' && src[3] == 'C')
                                     ? FG_UNSUPPORTED : FG_BAD_DATA;
             return;
         }
         version = rd32(src + 4u);
         if (version != 7u && version != fg::run_version && !v16::is_v16_like(version)) {
-            plan->scan_status = FG_UNSUPPORTED;
+            if (!lane) plan->scan_status = FG_UNSUPPORTED;
             return;
         }
         pos = sizeof(fg::magic);
     }
-    plan->version = version;
+    if (!lane) plan->version = version;
+    // Start expansion after one v7 batch. Subsequent full waves scan on
+    // alternating nonblocking slot streams while the preceding wave decodes.
+    if (!start_src_pos && version == 7u) max_width = 1u;
 
     const bool is_v16 = v16::is_v16_like(version);
     const bool is_v17 = v16::is_v17(version);
@@ -2877,157 +2933,211 @@ __global__ void scan_device_batches_kernel(
         open_batch = false;
     };
 
-    while (pos <= size - fg::record) {
-        const size_t rec_pos = pos;
-        const unsigned raw = rd32(src + pos);
-        const unsigned field = rd32(src + pos + 4u);
-        const unsigned checksum = rd32(src + pos + 8u);
-        pos += fg::record;
-
-        const bool entropy = (field & fg::entropy_flag) != 0u;
-        const bool linked = (field & fg::linked_flag) != 0u;
-        const bool split = (field & fg::split_flag) != 0u;
-        const bool slots = (field & fg::slot_flag) != 0u;
-        const bool repeats = (field & fg::repeat_flag) != 0u;
-        const bool direct_rans = striped_ver && ((field & fg::direct_rans_flag) != 0u);
-        const bool struct_ent = striped_ver && ((field & fg::structured_entropy_flag) != 0u);
-        const bool shared_rans = striped_ver && ((field & fg::shared_rans_flag) != 0u);
-        const bool shared_install = striped_ver && ((field & fg::shared_rans_install_flag) != 0u);
-        unsigned packed = field;
-        if (entropy) packed &= ~fg::entropy_flag;
-        if (linked) packed &= ~fg::linked_flag;
-        if (split) packed &= ~fg::split_flag;
-        if (slots) packed &= ~fg::slot_flag;
-        if (repeats) packed &= ~fg::repeat_flag;
-        if (direct_rans) packed &= ~fg::direct_rans_flag;
-        if (struct_ent) packed &= ~fg::structured_entropy_flag;
-        if (shared_rans) packed &= ~fg::shared_rans_flag;
-        if (shared_install) packed &= ~fg::shared_rans_install_flag;
-        if (packed & 0xfff00000u) { plan->scan_status = FG_BAD_DATA; return; }
-
-        if (raw == 0u) {
-            if (field != 0u || checksum != 0u || group_remaining != 0u || pos != size) {
-                plan->scan_status = FG_BAD_DATA;
-                return;
+    constexpr unsigned flush_capacity = 256u;
+    static_assert(flush_capacity * (2 * sizeof(Stripe) + sizeof(VerifySpan)) <= 48u * 1024u);
+    __shared__ Stripe stripes[flush_capacity], raw_stripes[flush_capacity];
+    __shared__ VerifySpan spans[flush_capacity];
+    unsigned pending = 0u, pending_raw = 0u;
+    // Lane zero owns the cursor. Yield before any change of batch so the
+    // warp can derive all three destination ranges from the current counts.
+    auto scan = [&]() {
+        while (pos <= size - fg::record) {
+            const size_t rec_pos = pos;
+            const uint3 header = record_header(src, pos, size);
+            const unsigned raw = header.x, field = header.y, checksum = header.z;
+            const size_t payload = pos + fg::record;
+            // Admit only proven in-batch records. On any exception, leave pos
+            // untouched for the full parser, including its error precedence.
+            // All other flag bits exceed max_tile and fail the length test.
+            const unsigned plain = field & ~fg::repeat_flag;
+            const bool stored = plain == raw;
+            if (version == 7u && open_batch && !group_remaining &&
+                raw <= fg::max_tile && plain && plain <= raw &&
+                plain <= size - payload && raw <= capacity - total_raw &&
+                raw <= batch_bytes - b_raw && payload + plain - batch_base <= data_stride &&
+                vc < max_verify_recs && (stored ? rc < max_raw_recs : v7c < max_v7_recs)) {
+                const unsigned rel = unsigned(payload - batch_base);
+                const Stripe stripe{b_raw, raw, field, rel, rel + plain, b_raw};
+                if (stored) {
+                    raw_stripes[pending_raw++] = stripe;
+                    ++rc;
+                } else {
+                    stripes[pending - pending_raw] = stripe;
+                    ++v7c;
+                }
+                spans[pending] = {b_raw, raw, checksum};
+                restart = b_raw;
+                history = raw;
+                b_raw += raw;
+                total_raw += raw;
+                pos = payload + plain;
+                ++vc;
+                if (++pending == flush_capacity) return;
+                continue;
             }
-            close_batch();
-            plan->height = y;
-            plan->finished = 1u;
-            plan->next_src_pos = pos;
-            plan->next_raw_pos = total_raw;
-            return;
-        }
+            if (pending) return;
+            pos = payload;
 
-        bool ok = false;
-        if (shared_rans || shared_install) {
-            if (is_v16) {
-                ok = shared_rans && raw <= v16::sb_bytes && packed >= v16::sb_header_bytes &&
-                     (shared_install
-                         ? packed <= raw + (is_v18 ? v16::v18_max_table_bytes : v16::max_table_bytes)
-                         : (is_v17 ? packed <= raw + v16::sb_header_bytes + v16::sb_tiles * v16::tile_dir_bytes
-                                   : packed < raw)) &&
-                     !entropy && !split && !slots && !repeats && !direct_rans && !struct_ent &&
-                     (!linked || (history != 0u && raw <= fg::group_size - history));
-            } else {
-                ok = shared_rans && raw <= fg::max_tile && raw > 4u && packed >= 4u &&
-                     (shared_install ? packed <= raw + fg::shared_rans_max_tables : packed < raw) &&
-                     !entropy && !split && !slots && !repeats && !direct_rans && !struct_ent &&
-                     (!linked || (history != 0u && raw <= fg::group_size - history));
-            }
-        } else if (direct_rans || struct_ent) {
-            ok = (direct_rans != struct_ent) && raw <= fg::largest_record && packed != 0u &&
-                 packed < raw && !entropy && !linked && !split && !slots && !repeats;
-        } else if (striped_ver && raw > fg::max_tile) {
-            ok = raw <= fg::largest_record && packed == raw &&
-                 (is_v16 ? (!(field & flags_v7_nonlink) &&
-                            (!linked || (history != 0u && raw <= fg::group_size - history)))
-                         : !(field & flags_v7));
-        } else {
-            ok = raw <= fg::max_tile && packed != 0u && packed <= raw &&
-                 (!entropy || packed < raw) && (!split || entropy) && (!slots || split) &&
-                 (!linked || (history != 0u && raw <= fg::group_size - history));
-        }
-        if (!ok || packed > size - pos) { plan->scan_status = FG_BAD_DATA; return; }
+            const bool entropy = (field & fg::entropy_flag) != 0u;
+            const bool linked = (field & fg::linked_flag) != 0u;
+            const bool split = (field & fg::split_flag) != 0u;
+            const bool slots = (field & fg::slot_flag) != 0u;
+            const bool repeats = (field & fg::repeat_flag) != 0u;
+            const bool direct_rans = striped_ver && ((field & fg::direct_rans_flag) != 0u);
+            const bool struct_ent = striped_ver && ((field & fg::structured_entropy_flag) != 0u);
+            const bool shared_rans = striped_ver && ((field & fg::shared_rans_flag) != 0u);
+            const bool shared_install = striped_ver && ((field & fg::shared_rans_install_flag) != 0u);
+            unsigned packed = field;
+            if (entropy) packed &= ~fg::entropy_flag;
+            if (linked) packed &= ~fg::linked_flag;
+            if (split) packed &= ~fg::split_flag;
+            if (slots) packed &= ~fg::slot_flag;
+            if (repeats) packed &= ~fg::repeat_flag;
+            if (direct_rans) packed &= ~fg::direct_rans_flag;
+            if (struct_ent) packed &= ~fg::structured_entropy_flag;
+            if (shared_rans) packed &= ~fg::shared_rans_flag;
+            if (shared_install) packed &= ~fg::shared_rans_install_flag;
+            if (packed & 0xfff00000u) { plan->scan_status = FG_BAD_DATA; return; }
 
-        if (group_remaining != 0u) {
-            if (!linked || shared_install) { plan->scan_status = FG_BAD_DATA; return; }
-            --group_remaining;
-        } else if (shared_rans) {
-            if (!shared_install || packed < 3u) { plan->scan_status = FG_BAD_DATA; return; }
-            const unsigned span = src[pos];
-            if (!span || span > fg::shared_rans_group_records) { plan->scan_status = FG_BAD_DATA; return; }
-            group_remaining = span - 1u;
-        }
-        if (raw > capacity - total_raw) { plan->scan_status = FG_NO_SPACE; return; }
-
-        const bool need_new =
-            !open_batch ||
-            (!linked && (b_raw + raw > batch_bytes ||
-                         (pos + packed - batch_base) > data_stride ||
-                         vc >= max_verify_recs));
-        if (need_new) {
-            if (linked) { plan->scan_status = FG_UNSUPPORTED; return; }
-            if (open_batch) {
-                close_batch();
-                if (y == max_width) {
-                    // Pause cleanly before this unlinked record for next GPU window!
-                    plan->height = y;
-                    plan->finished = 0u;
-                    plan->next_src_pos = rec_pos;
-                    plan->next_raw_pos = total_raw;
+            if (raw == 0u) {
+                if (field != 0u || checksum != 0u || group_remaining != 0u || pos != size) {
+                    plan->scan_status = FG_BAD_DATA;
                     return;
                 }
+                close_batch();
+                plan->height = y;
+                plan->finished = 1u;
+                plan->next_src_pos = pos;
+                plan->next_raw_pos = total_raw;
+                return;
             }
-            open_batch = true;
-            batch_base = pos;
-            plan->out_off[y] = total_raw;
-            b_raw = 0u; b_indep = true;
-            sc = gc = v7c = rc = dc = stc = vc = 0u;
-            restart = 0u;
-        }
 
-        const unsigned local = b_raw;
-        if (!linked) { history = 0u; restart = local; }
-        if (raw > batch_bytes - local) { plan->scan_status = FG_UNSUPPORTED; return; }
-        const size_t rel_off = pos - batch_base;
-        if (rel_off + packed > data_stride) { plan->scan_status = FG_UNSUPPORTED; return; }
-        if (vc >= max_verify_recs) { plan->scan_status = FG_UNSUPPORTED; return; }
-        d_verify[y * max_verify_recs + vc++] = {local, raw, checksum};
+            bool ok = false;
+            if (shared_rans || shared_install) {
+                if (is_v16) {
+                    ok = shared_rans && raw <= v16::sb_bytes && packed >= v16::sb_header_bytes &&
+                         (shared_install
+                             ? packed <= raw + (is_v18 ? v16::v18_max_table_bytes : v16::max_table_bytes)
+                             : (is_v17 ? packed <= raw + v16::sb_header_bytes + v16::sb_tiles * v16::tile_dir_bytes
+                                       : packed < raw)) &&
+                         !entropy && !split && !slots && !repeats && !direct_rans && !struct_ent &&
+                         (!linked || (history != 0u && raw <= fg::group_size - history));
+                } else {
+                    ok = shared_rans && raw <= fg::max_tile && raw > 4u && packed >= 4u &&
+                         (shared_install ? packed <= raw + fg::shared_rans_max_tables : packed < raw) &&
+                         !entropy && !split && !slots && !repeats && !direct_rans && !struct_ent &&
+                         (!linked || (history != 0u && raw <= fg::group_size - history));
+                }
+            } else if (direct_rans || struct_ent) {
+                ok = (direct_rans != struct_ent) && raw <= fg::largest_record && packed != 0u &&
+                     packed < raw && !entropy && !linked && !split && !slots && !repeats;
+            } else if (striped_ver && raw > fg::max_tile) {
+                ok = raw <= fg::largest_record && packed == raw &&
+                     (is_v16 ? (!(field & flags_v7_nonlink) &&
+                                (!linked || (history != 0u && raw <= fg::group_size - history)))
+                             : !(field & flags_v7));
+            } else {
+                ok = raw <= fg::max_tile && packed != 0u && packed <= raw &&
+                     (!entropy || packed < raw) && (!split || entropy) && (!slots || split) &&
+                     (!linked || (history != 0u && raw <= fg::group_size - history));
+            }
+            if (!ok || packed > size - pos) { plan->scan_status = FG_BAD_DATA; return; }
 
-        if (shared_rans) {
-            b_indep = false;
-            if (shared_install) {
-                if (gc >= max_groups) { plan->scan_status = FG_UNSUPPORTED; return; }
-                d_groups[y * max_groups + gc++] = {unsigned(rel_off), unsigned(rel_off + packed), 0u, 0u};
+            if (group_remaining != 0u) {
+                if (!linked || shared_install) { plan->scan_status = FG_BAD_DATA; return; }
+                --group_remaining;
+            } else if (shared_rans) {
+                if (!shared_install || packed < 3u) { plan->scan_status = FG_BAD_DATA; return; }
+                const unsigned span = src[pos];
+                if (!span || span > fg::shared_rans_group_records) { plan->scan_status = FG_BAD_DATA; return; }
+                group_remaining = span - 1u;
             }
-            const unsigned cap = is_v16 ? max_v16_sbs : max_stripes;
-            if (!gc || sc >= cap) { plan->scan_status = FG_UNSUPPORTED; return; }
-            d_stripes[y * max_stripes + sc++] = {local, raw, gc - 1u,
-                                                 unsigned(rel_off), unsigned(rel_off + packed), restart};
-        } else if (direct_rans) {
-            if (!packed || (!(src[pos] & fg::direct_rans_interleaved_flag) &&
-                            !(is_v17 && (src[pos] & v16::wppe_flag))) || dc >= max_direct_recs) {
-                plan->scan_status = FG_UNSUPPORTED; return;
+            if (raw > capacity - total_raw) { plan->scan_status = FG_NO_SPACE; return; }
+
+            const bool need_new =
+                !open_batch ||
+                (!linked && (b_raw + raw > batch_bytes ||
+                             (pos + packed - batch_base) > data_stride ||
+                             vc >= max_verify_recs));
+            if (need_new) {
+                if (linked) { plan->scan_status = FG_UNSUPPORTED; return; }
+                if (open_batch) {
+                    close_batch();
+                    if (y == max_width) {
+                        // Pause cleanly before this unlinked record for next GPU window!
+                        plan->height = y;
+                        plan->finished = 0u;
+                        plan->next_src_pos = rec_pos;
+                        plan->next_raw_pos = total_raw;
+                        return;
+                    }
+                }
+                open_batch = true;
+                batch_base = pos;
+                plan->out_off[y] = total_raw;
+                b_raw = 0u; b_indep = true;
+                sc = gc = v7c = rc = dc = stc = vc = 0u;
+                restart = 0u;
             }
-            d_direct[y * max_direct_recs + dc++] = {local, raw, field, unsigned(rel_off), unsigned(rel_off + packed), restart};
-        } else if (struct_ent) {
-            if (stc >= max_struct_recs) { plan->scan_status = FG_UNSUPPORTED; return; }
-            d_struct[y * max_struct_recs + stc++] = {local, raw, field, unsigned(rel_off), unsigned(rel_off + packed), restart};
-        } else if (packed == raw && !entropy) {
-            if (rc >= max_raw_recs) { plan->scan_status = FG_UNSUPPORTED; return; }
-            d_raw[y * max_raw_recs + rc++] = {local, raw, field, unsigned(rel_off), unsigned(rel_off + packed), restart};
-        } else {
-            if ((split && !slots) || v7c >= max_v7_recs) { plan->scan_status = FG_UNSUPPORTED; return; }
-            if (linked) b_indep = false;
-            if (entropy) plan->any_v7_entropy = 1u;
-            d_v7[y * max_v7_recs + v7c++] = {local, raw, field, unsigned(rel_off), unsigned(rel_off + packed), restart};
+
+            const unsigned local = b_raw;
+            if (!linked) { history = 0u; restart = local; }
+            if (raw > batch_bytes - local) { plan->scan_status = FG_UNSUPPORTED; return; }
+            const size_t rel_off = pos - batch_base;
+            if (rel_off + packed > data_stride) { plan->scan_status = FG_UNSUPPORTED; return; }
+            if (vc >= max_verify_recs) { plan->scan_status = FG_UNSUPPORTED; return; }
+            d_verify[y * max_verify_recs + vc++] = {local, raw, checksum};
+
+            if (shared_rans) {
+                b_indep = false;
+                if (shared_install) {
+                    if (gc >= max_groups) { plan->scan_status = FG_UNSUPPORTED; return; }
+                    d_groups[y * max_groups + gc++] = {unsigned(rel_off), unsigned(rel_off + packed), 0u, 0u};
+                }
+                const unsigned cap = is_v16 ? max_v16_sbs : max_stripes;
+                if (!gc || sc >= cap) { plan->scan_status = FG_UNSUPPORTED; return; }
+                d_stripes[y * max_stripes + sc++] = {local, raw, gc - 1u,
+                                                     unsigned(rel_off), unsigned(rel_off + packed), restart};
+            } else if (direct_rans) {
+                if (!packed || (!(src[pos] & fg::direct_rans_interleaved_flag) &&
+                                !(is_v17 && (src[pos] & v16::wppe_flag))) || dc >= max_direct_recs) {
+                    plan->scan_status = FG_UNSUPPORTED; return;
+                }
+                d_direct[y * max_direct_recs + dc++] = {local, raw, field, unsigned(rel_off), unsigned(rel_off + packed), restart};
+            } else if (struct_ent) {
+                if (stc >= max_struct_recs) { plan->scan_status = FG_UNSUPPORTED; return; }
+                d_struct[y * max_struct_recs + stc++] = {local, raw, field, unsigned(rel_off), unsigned(rel_off + packed), restart};
+            } else if (packed == raw && !entropy) {
+                if (rc >= max_raw_recs) { plan->scan_status = FG_UNSUPPORTED; return; }
+                d_raw[y * max_raw_recs + rc++] = {local, raw, field, unsigned(rel_off), unsigned(rel_off + packed), restart};
+            } else {
+                if ((split && !slots) || v7c >= max_v7_recs) { plan->scan_status = FG_UNSUPPORTED; return; }
+                if (linked) b_indep = false;
+                if (entropy) plan->any_v7_entropy = 1u;
+                d_v7[y * max_v7_recs + v7c++] = {local, raw, field, unsigned(rel_off), unsigned(rel_off + packed), restart};
+            }
+            b_raw += raw;
+            history += raw;
+            total_raw += raw;
+            pos += packed;
         }
-        b_raw += raw;
-        history += raw;
-        total_raw += raw;
-        pos += packed;
+        plan->scan_status = FG_BAD_DATA;
+    };
+    for (;;) {
+        pending = pending_raw = 0u;
+        if (!lane) scan();
+        const unsigned n = __shfl_sync(0xffffffffu, pending, 0);
+        if (!n) return;
+        const unsigned stored = __shfl_sync(0xffffffffu, pending_raw, 0);
+        const unsigned first = __shfl_sync(0xffffffffu, y * max_v7_recs + v7c - (n - stored), 0);
+        const unsigned raw_first = __shfl_sync(0xffffffffu, y * max_raw_recs + rc - stored, 0);
+        const unsigned verify = __shfl_sync(0xffffffffu, y * max_verify_recs + vc - n, 0);
+        __syncwarp();
+        if (n > stored) flush_records(d_v7 + first, stripes, n - stored);
+        if (stored) flush_records(d_raw + raw_first, raw_stripes, stored);
+        flush_records(d_verify + verify, spans, n);
+        __syncwarp();
     }
-    plan->scan_status = FG_BAD_DATA;
 }
 
 __global__ void copy_if_ok_kernel(const byte *src, byte *dst, unsigned n,
@@ -3618,17 +3728,15 @@ public:
                         d_stripes, d_counts, d_groups, data, d_v16_sbs, d_error);
                     if ((e = cudaGetLastError()) != cudaSuccess) return e;
                     if (any_v18) {
-                        decode_models_kernel<<<dim3(2u * max_ns, height), 256, 0, stream>>>(
+                        decode_models_kernel<HighControls><<<dim3(2u * max_ns, height), 256, 0, stream>>>(
                             d_v16_sbs, d_counts, d_groups, d_tables, data, out_buf, d_seqs, d_error);
                     } else {
-                        v16_decode_lits_kernel<<<dim3(max_ns, height), 128, 0, stream>>>(
-                            d_v16_sbs, d_counts, d_groups, d_tables, data, out_buf, d_error);
-                        if ((e = cudaGetLastError()) != cudaSuccess) return e;
-                        v16_decode_ctrls_kernel<<<dim3(max_ns, height), 128, 0, stream>>>(
-                            d_v16_sbs, d_counts, d_tables, data, d_seqs, d_error);
+                        decode_models_kernel<BalancedControls><<<dim3(2u * max_ns, height), 256, 0, stream>>>(
+                            d_v16_sbs, d_counts, d_groups, d_tables, data, out_buf, d_seqs, d_error);
                     }
                     if ((e = cudaGetLastError()) != cudaSuccess) return e;
-                    v16_expand_tiles_kernel<<<dim3(max_ns * v16::sb_tiles, height), 32, 0, stream>>>(
+                    v16_expand_tiles_kernel<<<dim3(max_ns * (v16::sb_tiles / expand_warps), height),
+                                              32u * expand_warps, 0, stream>>>(
                         d_v16_sbs, d_counts, data, out_buf, d_seqs, d_edges, d_error);
                     if ((e = cudaGetLastError()) != cudaSuccess) return e;
                 } else if (!any_v12) {
@@ -3917,6 +4025,15 @@ public:
                 return from_cuda(e);
             }
         }
+        if (!initialized) {
+            const auto prefer_smem = [](const void *kernel) {
+                if (cudaFuncSetAttribute(kernel, cudaFuncAttributePreferredSharedMemoryCarveout,
+                                         cudaSharedmemCarveoutMaxShared) != cudaSuccess)
+                    cudaGetLastError();
+            };
+            prefer_smem(reinterpret_cast<const void *>(decode_models_kernel<HighControls>));
+            prefer_smem(reinterpret_cast<const void *>(decode_models_kernel<BalancedControls>));
+        }
         initialized = true;
         return FG_OK;
     }
@@ -4116,13 +4233,13 @@ public:
         auto st = ensure_init(slot_width);
         if (st != FG_OK) return st;
         cudaError_t e;
-        if (caller_stream) {
-            if ((e = cudaEventRecord(slots[0].ev_sync, caller_stream)) != cudaSuccess)
+        // Internal slot streams are cudaStreamNonBlocking, so order against
+        // caller_stream even when it is the default stream (NULL).
+        if ((e = cudaEventRecord(slots[0].ev_sync, caller_stream)) != cudaSuccess)
+            return from_cuda(e);
+        for (unsigned s = 0u; s < num_slots; ++s) {
+            if ((e = cudaStreamWaitEvent(slots[s].stream, slots[0].ev_sync, 0)) != cudaSuccess)
                 return from_cuda(e);
-            for (unsigned s = 0u; s < num_slots; ++s) {
-                if ((e = cudaStreamWaitEvent(slots[s].stream, slots[0].ev_sync, 0)) != cudaSuccess)
-                    return from_cuda(e);
-            }
         }
         for (unsigned s = 0u; s < num_slots; ++s) {
             if ((e = cudaMemsetAsync(slots[s].d_sticky_error, 0, sizeof(unsigned),
@@ -4134,11 +4251,11 @@ public:
         unsigned version = 0;
         int32_t override_status = FG_OK;
         fg_status err_status = FG_OK;
+        bool has_prev_copy = false;
+        unsigned prev_copy_slot = 0u;
         for (unsigned wave = 0u;; ++wave) {
             auto &slot = slots[wave % num_slots];
-            if ((e = cudaMemsetAsync(slot.d_plan, 0, sizeof(DeviceScanPlan), slot.stream)) != cudaSuccess)
-                { err_status = from_cuda(e); break; }
-            scan_device_batches_kernel<<<1, 1, 0, slot.stream>>>(
+            scan_device_batches_kernel<<<1, 32, 0, slot.stream>>>(
                 d_src, size, capacity, src_pos, raw_pos, version, slot_width,
                 slot.d_stripes, slot.d_groups, slot.d_v7, slot.d_raw,
                 slot.d_direct, slot.d_struct, slot.d_verify, slot.d_counts, slot.d_plan);
@@ -4174,22 +4291,30 @@ public:
                                              false, plan.any_v16 != 0u,
                                              plan.any_v7_entropy != 0u, plan.any_v18 != 0u)) != cudaSuccess)
                     { err_status = from_cuda(e); break; }
+                if (has_prev_copy && prev_copy_slot != (wave % num_slots)) {
+                    if ((e = cudaStreamWaitEvent(slot.stream, slots[prev_copy_slot].ev_sync, 0)) != cudaSuccess)
+                        { err_status = from_cuda(e); break; }
+                }
                 if (contiguous_out && total_out && total_out <= 0xffffffffu) {
                     copy_if_ok_kernel<<<256, 256, 0, slot.stream>>>(
                         slot.d_output, d_dst + base_out, unsigned(total_out),
-                        slot.d_error, slot.d_sticky_error);
+                        slot.d_error, slots[0].d_sticky_error);
                     if ((e = cudaGetLastError()) != cudaSuccess) { err_status = from_cuda(e); break; }
                 } else {
                     for (unsigned y = 0u; y < plan.height; ++y) {
                         if (plan.raw_bytes[y]) {
                             copy_if_ok_kernel<<<256, 256, 0, slot.stream>>>(
                                 slot.d_output + size_t(y) * batch_bytes, d_dst + plan.out_off[y],
-                                plan.raw_bytes[y], slot.d_error, slot.d_sticky_error);
+                                plan.raw_bytes[y], slot.d_error, slots[0].d_sticky_error);
                             if ((e = cudaGetLastError()) != cudaSuccess) { err_status = from_cuda(e); break; }
                         }
                     }
                     if (err_status != FG_OK) break;
                 }
+                if ((e = cudaEventRecord(slot.ev_sync, slot.stream)) != cudaSuccess)
+                    { err_status = from_cuda(e); break; }
+                has_prev_copy = true;
+                prev_copy_slot = wave % num_slots;
             }
             src_pos = plan.next_src_pos;
             raw_pos = plan.next_raw_pos;

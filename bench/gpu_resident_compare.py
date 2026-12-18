@@ -72,7 +72,8 @@ def main():
     parser.add_argument("--order-offset", type=int, default=0)
     args = parser.parse_args()
     fulgur, nvcomp = (path.resolve(strict=True) for path in (args.fulgur, args.nvcomp))
-    probes = {"fulgur-high": fulgur, **{codec: nvcomp for codec in args.codec or REFERENCES}}
+    probes = {f"fulgur-{preset}": fulgur for preset in ("high", "balanced", "fast")}
+    probes.update({codec: nvcomp for codec in args.codec or REFERENCES})
     names = list(dict.fromkeys(args.file or CASES))
     reverse = bool(args.order_offset % 2)
     if reverse:
@@ -82,7 +83,7 @@ def main():
                   input_prefix_limit=PREFIX_BYTES, fulgur_queues=2,
                   binary_sha256={str(path): sha256(path) for path in dict.fromkeys(probes.values())},
                   encode_boundary="ready device input to synchronized complete device archive",
-                  decode_boundary="ready complete device archive to synchronized device output (nvCOMP)",
+                  decode_boundary="ready complete device archive to synchronized device output",
                   cases=[])
     with tempfile.TemporaryDirectory(prefix="fulgur-resident-", dir=args.scratch_root) as scratch:
         for index, name in enumerate(names):
@@ -110,9 +111,9 @@ def main():
             if reverse:
                 order.reverse()
             for codec in order:
-                if codec == "fulgur-high":
-                    trials = run_fulgur(fulgur, staged, "high", 0, size, whole=True,
-                                        reverse=reverse, queues=2)
+                if codec.startswith("fulgur-"):
+                    trials = run_fulgur(fulgur, staged, codec[7:], 0, size, whole=True,
+                                        reverse=reverse, queues=2, decode=True)
                 else:
                     trials = run_nvcomp(nvcomp, staged, codec, size)
                 if any(trial["archive_bytes"] <= 0 or

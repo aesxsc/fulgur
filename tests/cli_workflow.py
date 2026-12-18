@@ -245,7 +245,7 @@ with tempfile.TemporaryDirectory() as temporary:
         invalid = run(flag, expected=2)
         assert not invalid.stdout and f"unknown option: {flag}".encode() in invalid.stderr
 
-    for flag in ("-ql", "-qo", "--output=", "--level=", "--backend=", "--device=",
+    for flag in ("-ql", "-qo", "--output=", "--level=", "--preset=", "--backend=", "--device=",
                  "--output-dir-flat=", "--include=", "--exclude=", "--strip-components=",
                  "--json=true", "--verbose=1", "--quiet=", "--force=no", "--info=yes",
                  "--help=yes", "--version=1", "--stream-checksum=0", "--no-stream-checksum=1"):
@@ -295,8 +295,9 @@ with tempfile.TemporaryDirectory() as temporary:
     assert run("-qdc", "-", input_data=encoded).stdout == payload
     assert run("-tc", input_data=encoded, expected=2).stdout == b""
 
-    for level in ("fast", "balanced", "high", "max-ratio"):
+    for level in ("fast", "balanced", "high", "max-ratio", "extreme"):
         reference = run("--backend=cpu", "--level=" + level, "--output=-", "-", input_data=payload).stdout
+        assert run("--backend=cpu", "--preset", level, "-c", "-", input_data=payload).stdout == reference
         if level == "high":
             assert encoded == reference
         assert run("--backend", "cpu", "-l" + level, "-o-", "-", input_data=payload).stdout == reference
@@ -903,6 +904,16 @@ with tempfile.TemporaryDirectory() as temporary:
                              *reversed(archives)).stdout)
     assert [Path(record["destination"]) for record in records] == [
         restored_many / path.name for path in reversed(originals)]
+    for path in originals:
+        assert (restored_many / path.name).read_bytes() == path.read_bytes()
+
+    # Parallel publication must keep diagnostics in argument order and sync
+    # restored files before removing the corresponding archives.
+    order = archives[::2] + archives[1::2]
+    verbose = run("-dfv", "--rm", "--output-dir-flat", restored_many, *order)
+    assert [line.split(" [cpu]:", 1)[0] for line in verbose.stderr.decode().splitlines()] == [
+        str(path) for path in order]
+    assert all(not path.exists() for path in archives)
     for path in originals:
         assert (restored_many / path.name).read_bytes() == path.read_bytes()
 

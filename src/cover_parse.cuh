@@ -1,4 +1,4 @@
-// Included by wavefront_parse.cuh when FG_CONTENT_ANCHORS is enabled.
+// Included by wavefront_parse.cuh.
 // Combines short warp-local matches with the ranked sparse cover.
 
 __device__ __forceinline__ void load_warp32_words(const byte *src, unsigned base, unsigned raw,
@@ -18,8 +18,8 @@ __device__ __forceinline__ void load_warp32_words(const byte *src, unsigned base
     const unsigned rw0 = __shfl_sync(0xffffffffu, w, int(w_idx));
     const unsigned rw1 = __shfl_sync(0xffffffffu, w, int(w_idx + 1u));
     const unsigned rw2 = __shfl_sync(0xffffffffu, w, int(w_idx + 2u));
-    word0 = bit_shift ? __funnelshift_r(rw0, rw1, bit_shift) : rw0;
-    word1 = bit_shift ? __funnelshift_r(rw1, rw2, bit_shift) : rw1;
+    word0 = __funnelshift_r(rw0, rw1, bit_shift);
+    word1 = __funnelshift_r(rw1, rw2, bit_shift);
 }
 
 template<bool Dense>
@@ -66,10 +66,10 @@ static_assert(exact_triple_tags() && max_tile <= (1u << 14));
 // Warp-local matches (Balanced) plus a tile-local three-byte dictionary
 // (High). The ranked cover supplies cross-tile matches.
 template<bool Dense>
-__global__ void prep_tiles_cover(const byte *input, unsigned size, unsigned *records,
+__global__ void prep_tiles_cover(const byte *input, unsigned size,
                                  const uint2 *prepared, const byte *offsets, unsigned *literal_prices,
                                  unsigned *tile_seg_mask, unsigned *tile_greedy,
-                                 SplitInfo *split_info, uint16_t *local_near) {
+                                 uint16_t *local_near) {
     const unsigned tile = blockIdx.x;
     const unsigned start = tile * max_tile;
     const unsigned raw = min(max_tile, size - start);
@@ -87,8 +87,6 @@ __global__ void prep_tiles_cover(const byte *input, unsigned size, unsigned *rec
         for (unsigned s = t; s < 4096u; s += 256u) table3[s] = 0u;
     }
     if (t == 0u) {
-        records[tile] = raw + record;
-        split_info[tile] = {};
         tile_seg_mask[tile] = 0u;
         unsigned greedy = 0u;
         if (raw >= quick_limit) {
@@ -104,9 +102,10 @@ __global__ void prep_tiles_cover(const byte *input, unsigned size, unsigned *rec
     if constexpr (Dense) {
         const unsigned stop = min(cover_count_dense(size), (start + raw + 1u) / 2u);
         for (unsigned i = start / 2u + t; i < stop; i += 256u) {
-            const unsigned anchor = i * 2u + unsigned(offsets[i]);
+            // Even tile boundaries contain both starts of each pair.
+            // cover_count_dense excludes incomplete anchors at the input tail.
             const unsigned d = prepared[i].x & (group_size - 1u);
-            if (d && anchor >= start && anchor < start + raw)
+            if (d)
                 atomicAdd(classes + (31u - unsigned(__clz(d))), 1u);
         }
     }
@@ -118,30 +117,26 @@ __global__ void prep_tiles_cover(const byte *input, unsigned size, unsigned *rec
         load_warp32_words(src, base, raw, lane, word0, word1);
         const bool valid4 = pos + 4u <= raw;
         const bool valid3 = Dense && (pos + 3u <= raw);
-        const unsigned valid_mask = __ballot_sync(0xffffffffu, valid4);
-        const unsigned valid3_mask = Dense ? __ballot_sync(0xffffffffu, valid3) : 0u;
-        unsigned earlier = 0u;
-        unsigned peers3 = 0u, earlier3 = 0u, hash3 = 0u;
+        // Invalid starts form a suffix, so they cannot be earlier peers.
+        // Give invalid triples a distinct high bit to exclude them as writers.
+        const unsigned lower = (1u << lane) - 1u;
+        const unsigned earlier = __match_any_sync(0xffffffffu, word0) & lower;
         const unsigned w3 = word0 & 0xffffffu;
-        if (valid4) {
-            const unsigned peers = __match_any_sync(valid_mask, word0);
-            earlier = peers & ((1u << lane) - 1u);
-        }
+        unsigned peers3 = 0u, earlier3 = 0u, hash3 = 0u;
         if constexpr (Dense) {
-            if (valid3) {
-                peers3 = __match_any_sync(valid3_mask, w3);
-                earlier3 = peers3 & ((1u << lane) - 1u);
-                hash3 = (w3 * triple_multiplier) >> triple_shift;
-            }
+            peers3 = __match_any_sync(0xffffffffu, valid3 ? w3 : 0x1000000u);
+            earlier3 = peers3 & lower;
+            hash3 = (w3 * triple_multiplier) >> triple_shift;
         }
-        const unsigned peer = earlier ? 31u - unsigned(__clz(earlier)) : lane;
+        // Lane zero is a safe shuffle source when there is no match.
+        const unsigned peer = 31u - unsigned(__clz(earlier | 1u));
         const unsigned prev1 = __shfl_sync(0xffffffffu, word1, int(peer));
         if (pos < raw) {
             uint16_t packed = 0u;
             unsigned best_extra = 0u, best_dist = 0u;
             bool found = false;
             const unsigned max_extra = valid4 ? min(Dense ? 2u : 3u, raw - pos - 4u) : 0u;
-            if (earlier) {
+            if (valid4 && earlier) {
                 const unsigned diff = word1 ^ prev1;
                 best_extra = diff ? min(max_extra, unsigned(__ffs(diff) - 1) >> 3) : max_extra;
                 best_dist = lane - peer;
@@ -181,8 +176,8 @@ __global__ void prep_tiles_cover(const byte *input, unsigned size, unsigned *rec
         if constexpr (Dense) {
             __syncthreads();
             if (valid3) {
-                const unsigned first3 = 31u - unsigned(__clz(peers3));
-                if (lane == first3)
+                const unsigned last3 = 31u - unsigned(__clz(peers3));
+                if (lane == last3)
                     atomicMax(&table3[hash3], ((pos + 1u) << 16) | uint16_t(w3));
             }
             __syncthreads();
@@ -195,7 +190,11 @@ __global__ void prep_tiles_cover(const byte *input, unsigned size, unsigned *rec
     if constexpr (Dense) {
         if (t < 32u) {
             unsigned n = classes[t];
+#if __CUDA_ARCH__ >= 800
+            n = __reduce_add_sync(0xffffffffu, n);
+#else
             for (int i = 16; i; i >>= 1) n += __shfl_xor_sync(0xffffffffu, n, i);
+#endif
             overhead = 4u + __float2uint_rn(__log2f(float(n + 32u) / float(classes[t] + 1u)));
         }
     }
@@ -203,32 +202,27 @@ __global__ void prep_tiles_cover(const byte *input, unsigned size, unsigned *rec
         __float2uint_rn(price_unit * __log2f(literal_total / float(count + 1u)));
 }
 
-// Ordered post-shift candidate packing for fast same-distance merge via max():
-//   bits  0..22 : distance   (23 bits)
-//   bit  23     : needs_ext  ( 1 bit)
-//   bits 24..29 : actual_len ( 6 bits, 4 .. 38)
-//   bits 30..31 : 0
-__device__ __forceinline__ int cand_rank_cover_ord(unsigned c) {
+// Compare rank first, then prefer smaller distances. At equal distance
+// the length increment (6) dominates the extension bonus (4), so this
+// also selects the larger packed word for equal distances. Adding 31
+// to the old rank keeps zero as the empty key.
+__device__ __forceinline__ unsigned cand_rank_cover_ord(unsigned c) {
+    static_assert((quick_limit + cover_max_back) * 6u + 4u + 31u < (1u << (32 - distance_bits)));
     const unsigned d = c & (group_size - 1u);
     const unsigned l = c >> 24;
     const unsigned bonus = (c >> 21) & 4u;
-    return int(l * 6u + bonus) - int(31u - unsigned(__clz(d)));
+    return ((l * 6u + bonus + unsigned(__clz(d))) << distance_bits) | (group_size - 1u - d);
 }
 
 // Retain the economically best candidate for the single-slot warp DP.
 __device__ __forceinline__ void consider_single_cover(unsigned packed, unsigned k,
-                                                      unsigned &c0, int &r0) {
+                                                      unsigned &c0, unsigned &r0) {
     if (!packed || ((packed >> 28) & 7u) < k) return;
     const unsigned len = ((packed >> distance_bits) & 15u) + 3u + k;
     const unsigned dist = packed & (group_size - 1u);
     const unsigned cand = (len << 24) | ((packed >> 8) & 0x800000u) | dist;
-    const int rank = cand_rank_cover_ord(cand);
-    const unsigned d0 = c0 & (group_size - 1u);
-    if (c0 && d0 == dist) {
-        if (cand > c0) { c0 = cand; r0 = rank; }
-        return;
-    }
-    if (!c0 || rank > r0 || (rank == r0 && dist < d0)) {
+    const unsigned rank = cand_rank_cover_ord(cand);
+    if (rank > r0) {
         c0 = cand;
         r0 = rank;
     }
@@ -315,15 +309,17 @@ __device__ __forceinline__ unsigned match_warp_ext_cover(const byte *src, unsign
 __device__ __forceinline__ void extend_slot_capped_cover(const byte *input, unsigned start,
                                                          unsigned seg_stop, unsigned at,
                                                          unsigned lane, bool active, bool capped,
-                                                         const unsigned *carry_len,
-                                                         const unsigned *carry_dist,
+                                                         unsigned carry,
                                                          unsigned &l, unsigned d) {
     const bool need_ext = active && capped && (seg_stop - at > l);
     if (!__any_sync(0xffffffffu, need_ext)) return;
+    // Only lane zero's previous window result is needed by lane 31.
+    const unsigned next = __shfl_sync(0xffffffffu, carry, 0);
     bool from_carry = false;
     if (need_ext && lane == 31u) {
-        if (carry_dist[0] == d && carry_len[0] >= l - 1u) {
-            l = carry_len[0] + 1u;
+        const unsigned len = next >> distance_bits;
+        if ((next & (group_size - 1u)) == d && len >= l - 1u) {
+            l = len + 1u;
             from_carry = true;
         }
     }
@@ -365,7 +361,12 @@ __device__ __forceinline__ void extend_slot_capped_cover(const byte *input, unsi
 }
 
 template<bool Dense>
-__global__ void __launch_bounds__(128, 10)
+__global__ void
+#if __CUDA_ARCH__ >= 800
+__launch_bounds__(128, 10)
+#else
+__launch_bounds__(128, 8)
+#endif
 price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, const byte *offsets,
                      const uint16_t *local_near, unsigned *wf_base,
                      unsigned *choices) {
@@ -381,21 +382,21 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
     if (raw < 4u || wf.tile_greedy[tile]) return;
     // Literal prices are in [0, 224], so uint16_t is exact and keeps full
     // smem_price[4][step] (required by finalize_segment_trace for w == 0) +
-    // smem_masks[4][16] + smem_carry within 9,184 B (10 blocks/SM on SM 8.9).
+    // smem_masks[4][16] within 9,184 B (10 blocks/SM on SM 8.9).
     __shared__ uint16_t literal[256];
-    __shared__ unsigned overhead[Dense ? 32 : 1];
-    if constexpr (Dense) {
-        if (threadIdx.x < 32u) {
-            const unsigned learned = wf.literal_prices[tile * 256u + threadIdx.x] >> 16;
-            overhead[threadIdx.x] = learned ? learned : 5u;
-        }
-    }
+    __shared__ unsigned distance_price[Dense ? 32 : 1];
     __shared__ unsigned smem_price[4][step];
     __shared__ unsigned smem_masks[4][16];
-    __shared__ unsigned smem_carry_len[4];
-    __shared__ unsigned smem_carry_dist[4];
-    for (unsigned i = threadIdx.x; i < 256u; i += 128u)
-        literal[i] = uint16_t(wf.literal_prices[tile * 256u + i]);
+    for (unsigned i = threadIdx.x; i < 256u; i += 128u) {
+        const unsigned price = wf.literal_prices[tile * 256u + i];
+        literal[i] = uint16_t(price);
+        if constexpr (Dense) {
+            if (i < 32u) {
+                const unsigned learned = price >> 16;
+                distance_price[i] = price_unit * ((learned ? learned : 5u) + i);
+            }
+        }
+    }
     __syncthreads();
 
     const unsigned warp_id = threadIdx.x >> 5;
@@ -408,15 +409,10 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
     const byte *const src = input + start;
     unsigned *const decision = choices + start;
     unsigned *const seg_price = smem_price[warp_id];
-    unsigned *const carry_len = &smem_carry_len[warp_id];
-    unsigned *const carry_dist = &smem_carry_dist[warp_id];
+    // Only windows with a predecessor consume carry, so length <= step - 32.
+    unsigned carry = 0u;
     const unsigned seg_len = seg_stop - seg_begin;
     const unsigned num_windows = (seg_len + 31u) >> 5;
-    if (lane == 0u) {
-        carry_len[0] = 0u;
-        carry_dist[0] = 0u;
-    }
-    __syncwarp();
     bool seg_has_decision = false;
     unsigned seg_rep0 = 0u, seg_rep1 = 0u, seg_rep2 = 0u;
     unsigned seg_rep_hits = 0u;
@@ -438,7 +434,7 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
             const unsigned idx = g_base / 2u + lane;
             const bool have = lane < 19u && idx < cover_count_dense(size);
             anch = have ? prepared[idx] : make_uint2(0u, 0u);
-            rel = int(pos / 2u - g_base / 2u);
+            rel = int(lane >> 1);
         } else {
             const unsigned idx = g_base / 3u + lane;
             const bool have = lane < 14u && idx < cover_count(size);
@@ -464,7 +460,7 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
         }
 
         unsigned c0 = 0u;
-        int best_rank = -1000;
+        unsigned best_rank = 0u;
         if (near16) {
             const unsigned nd = near16 & 0x3fffu;
             const unsigned nl = min_ml + (near16 >> 14);
@@ -538,9 +534,9 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
                 const unsigned pbyte = ok_r ? unsigned(input[pos - r]) : (raw_byte ^ 1u);
                 const unsigned eq_mask = __ballot_sync(0xffffffffu, ok_r && pbyte == raw_byte);
                 if (!eq_mask) continue;
-                const unsigned valid_eq = eq_mask & ((w_cnt == 32u) ? 0xffffffffu : ((1u << w_cnt) - 1u));
-                const unsigned inv_above = (~valid_eq) >> lane;
-                const unsigned rlen = active ? (inv_above ? unsigned(__ffs(inv_above) - 1) : (w_cnt - lane)) : 0u;
+                // ok_r already clears every inactive lane in the ballot.
+                const unsigned inv_above = (~eq_mask) >> lane;
+                const unsigned rlen = inv_above ? unsigned(__ffs(inv_above) - 1) : 32u - lane;
                 const bool hits_edge = active && rlen > 0u && (lane + rlen == w_cnt) && (w_base + w_cnt < seg_stop);
                 if (can_match && (rlen >= 3u || hits_edge)) {
                     const unsigned log_r = 31u - unsigned(__clz(r));
@@ -572,10 +568,7 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
                 wf.choice_masks[(start + w_base) / 32u] = 0u;
                 smem_masks[warp_id][w] = 0u;
             }
-            if (lane == 0u) {
-                carry_len[0] = 0u;
-                carry_dist[0] = 0u;
-            }
+            carry = 0u;
             __syncwarp();
             continue;
         }
@@ -586,12 +579,11 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
         unsigned l0 = active ? min(raw_l, seg_stop - at) : 0u;
         const bool capped = (c0 & 0x800000u) != 0u;
         extend_slot_capped_cover(input, start, seg_stop, at, lane, active, capped,
-                                 carry_len, carry_dist, l0, d0);
+                                 carry, l0, d0);
         if constexpr (Dense) {
-            if (__any_sync(0xffffffffu, rep_hits_edge)) {
-                extend_slot_capped_cover(input, start, seg_stop, at, lane, active, rep_hits_edge,
-                                         carry_len, carry_dist, l_rep, d_rep);
-            }
+            // The helper already votes on whether any lane needs extension.
+            extend_slot_capped_cover(input, start, seg_stop, at, lane, active, rep_hits_edge,
+                                     carry, l_rep, d_rep);
             if (l_rep >= min_ml && d_rep != d0) {
                 if (l0 < min_ml) {
                     l0 = l_rep; d0 = d_rep;
@@ -605,25 +597,20 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
                 }
             }
         }
-        __syncwarp();
-        if (lane == 0u) {
-            carry_len[0] = l0;
-            carry_dist[0] = d0;
-        }
+        carry = (l0 << distance_bits) | d0;
 
         // Exact Reduced-Cost Sparse Min-Plus Warp DP in Q8 = (P + Q_BIAS - S) << 3 space.
         constexpr unsigned Q_BIAS = 16384u;
         const unsigned right_q8 = (right_price + Q_BIAS) << 3;
         unsigned best_key = 0xffffffffu;
         int w0 = 0;
-        unsigned ql_tok_key = 0xffffffffu;
-        bool has_intra_ql = false;
+        unsigned ql_tok = 0u;
 
         if (l0 >= min_ml) {
             const unsigned log_d = 31u - unsigned(__clz(d0));
             unsigned dist_tok;
             if constexpr (Dense) {
-                dist_tok = price_unit * (overhead[log_d] + log_d);
+                dist_tok = distance_price[log_d];
             } else {
                 dist_tok = (d0 <= 16u)
                     ? (7u * price_unit + 6u * log_d)
@@ -662,14 +649,13 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
                     const unsigned key = ((tok_ql + next_p + Q_BIAS - S) << 3) | 2u;
                     best_key = min(best_key, key);
                 } else {
-                    ql_tok_key = (tok_ql << 3) | 2u;
-                    has_intra_ql = true;
+                    ql_tok = tok_ql;
                 }
             }
         }
 
         const bool any_w0 = __any_sync(0xffffffffu, w0 > 0);
-        const bool any_ql = __any_sync(0xffffffffu, has_intra_ql);
+        const bool any_ql = __any_sync(0xffffffffu, ql_tok != 0u);
 
         unsigned min_tgt = 32u;
         int ql_w_tb = 0;
@@ -689,8 +675,8 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
             }
             if (any_ql) {
                 const unsigned S_ql = __shfl_down_sync(0xffffffffu, S, quick_limit);
-                if (has_intra_ql) {
-                    const int rw = int(ql_tok_key >> 3) - int(S - S_ql);
+                if (ql_tok != 0u) {
+                    const int rw = int(ql_tok) - int(S - S_ql);
                     if (rw < 0) {
                         ql_w_tb = rw * 8 + 2;
                         min_tgt = min(min_tgt, lane + quick_limit);

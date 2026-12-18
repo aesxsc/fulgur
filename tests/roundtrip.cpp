@@ -619,6 +619,11 @@ static void decoder() {
     fg_encoder *unavailable = nullptr;
     CHECK(fg_encoder_create(&unavailable, FG_MAX_RATIO, -1) == FG_UNSUPPORTED);
     CHECK(unavailable == nullptr);
+    CHECK(fg_encoder_create(&unavailable, FG_EXTREME, -1) == FG_UNSUPPORTED);
+    CHECK(unavailable == nullptr);
+    CHECK(fg_encoder_create_with_backend(&unavailable, FG_EXTREME, FG_BACKEND_AUTO, -1) == FG_OK);
+    CHECK(fg_encoder_backend(unavailable) == FG_BACKEND_CPU);
+    fg_encoder_destroy(unavailable);
 #endif
     Bytes empty_frame{'F', 'U', 'L', 'G', 12, 0, 0, 0};
     empty_frame.resize(20);
@@ -906,6 +911,106 @@ static void fbw_sampled(unsigned size) {
     }
 }
 
+static void extreme(fg_backend backend) {
+    fg_encoder *encoder = nullptr;
+    CHECK(fg_encoder_create_with_backend(&encoder, FG_EXTREME, backend, -1) == FG_OK);
+    CHECK(fg_encoder_backend(encoder) == backend);
+    const auto roundtrip = [&](const Bytes &input, bool checked) {
+        const auto compress = checked ? fg_compress_checked : fg_compress;
+        Bytes frame(checked ? fg_compress_checked_bound(input.size()) : fg_compress_bound(input.size()));
+        size_t stored = 0;
+        CHECK(compress(encoder, input.data(), input.size(), frame.data(), frame.size(), &stored) == FG_OK);
+        CHECK(stored >= 10 && stored <= frame.size());
+        frame.resize(stored);
+        fg_frame_info info{};
+        info.struct_size = sizeof(info);
+        CHECK(fg_inspect(frame.data(), stored, &info) == FG_OK);
+        CHECK(info.format == FG_FORMAT_FBW && info.version == 54);
+        CHECK(bool(info.flags & FG_FRAME_CHECKED) == checked);
+        Bytes tight(stored);
+        size_t count = 0;
+        CHECK(compress(encoder, input.data(), input.size(), tight.data(), stored, &count) == FG_OK);
+        CHECK(count == stored && tight == frame);
+        tight.back() = 0x5a;
+        CHECK(compress(encoder, input.data(), input.size(), tight.data(), stored - 1, &count) == FG_NO_SPACE);
+        CHECK(count == 0 && tight.back() == 0x5a);
+        Bytes decoded(input.size());
+        CHECK(fg_decompress(frame.data(), stored, decoded.data(), decoded.size(), &count) == FG_OK);
+        CHECK(count == input.size() && decoded == input);
+        if (!input.empty()) {
+            CHECK(fg_decompress(frame.data(), stored, decoded.data(), decoded.size() - 1, &count) == FG_NO_SPACE);
+            CHECK(count == 0);
+        }
+        IO stream{input, {}};
+        CHECK((checked ? fg_compress_stream_checked(encoder, read_some, write_some, &stream, 1)
+                       : fg_compress_stream(encoder, read_some, write_some, &stream)) == FG_OK);
+        CHECK(stream.output == frame);
+        IO restore{std::move(stream.output), {}};
+        CHECK(fg_decompress_stream(read_some, write_some, &restore) == FG_OK);
+        CHECK(restore.output == input);
+        return frame;
+    };
+
+    std::mt19937 random(55201);
+    for (unsigned length : {0u, 1u, 15u, 16u, 8193u}) {
+        Bytes input(length);
+        for (auto &b : input) b = uint8_t(random());
+        auto frame = roundtrip(input, false);
+        roundtrip(input, true);
+        if (length != 16) continue;
+        Bytes output(length);
+        size_t n = 0;
+        for (size_t cut = 0; cut < frame.size(); ++cut) {
+            CHECK(fg_decompress(frame.data(), cut, output.data(), length, &n) != FG_OK);
+            CHECK(n == 0);
+        }
+        const auto reject = [&](const Bytes &bad) {
+            CHECK(fg_decompress(bad.data(), bad.size(), output.data(), length, &n) != FG_OK);
+            CHECK(n == 0);
+            IO io{bad, {}};
+            CHECK(fg_decompress_stream(read_some, write_some, &io) != FG_OK);
+        };
+        // Oversized member, bad Adler, unknown filter, oversized transform and corrupt payload.
+        for (size_t offset : {size_t(9), size_t(10), size_t(17), size_t(21), frame.size() - 5}) {
+            frame[offset] ^= 0x80;
+            reject(frame);
+            frame[offset] ^= 0x80;
+        }
+        frame.push_back(0);
+        reject(frame);
+    }
+
+    Bytes text((1u << 18) + 17), records(65536), code(32768);
+    constexpr std::string_view line = "sensor reading at time ";
+    for (size_t i = 0; i < text.size(); ++i)
+        text[i] = i % 32 < line.size() ? uint8_t(line[i % 32]) : uint8_t('0' + random() % 10);
+    for (size_t i = 0; i < records.size(); i += sizeof(float)) {
+        const float value = float(i) / 17.0f;
+        std::memcpy(records.data() + i, &value, sizeof(value));
+    }
+    // x86 CALL rel32 to a shared target followed by a short instruction sequence.
+    for (size_t i = 0; i < code.size(); i += 8) {
+        const uint32_t displacement = uint32_t(code.size() - i - 5);
+        code[i] = 0xe8;
+        for (unsigned j = 0; j < 4; ++j) code[i + 1 + j] = uint8_t(displacement >> (8 * j));
+        code[i + 5] = 0x31;
+        code[i + 6] = 0xc0;
+        code[i + 7] = 0xc3;
+    }
+    CHECK(roundtrip(text, false).size() < text.size());
+    roundtrip(records, true);
+    roundtrip(code, false);
+
+    // Cross the maximum member size with cheap periodic data and a distinct short tail.
+    IO large{Bytes((64u << 20) + 17, 'x'), {}};
+    large.input.back() = 'y';
+    CHECK(fg_compress_stream_pipelined(encoder, read_some, write_some, &large) == FG_OK);
+    IO restore{std::move(large.output), {}};
+    CHECK(fg_decompress_stream_pipelined(read_some, write_some, &restore) == FG_OK);
+    CHECK(restore.output == large.input);
+    fg_encoder_destroy(encoder);
+}
+
 static void gpu() {
     std::mt19937 random(778);
     for (auto preset : {FG_FAST, FG_BALANCED, FG_HIGH}) {
@@ -1010,23 +1115,11 @@ static void gpu() {
             Bytes packed(fg_compress_bound(input.size())), decoded(input.size());
             size_t bytes, restored;
             CHECK(fg_compress(encoder, input.data(), input.size(), packed.data(), packed.size(), &bytes) == FG_OK);
-#ifdef FG_TEST_CUDA_V12
             CHECK(packed[4] == 17 && (packed[14] & 224) != 0);
             CHECK(fg_decompress(packed.data(), bytes, decoded.data(), decoded.size(), &restored) == FG_OK);
             CHECK(input == decoded && restored == input.size());
             packed[4] = 7;
             CHECK(fg_decompress(packed.data(), bytes, decoded.data(), decoded.size(), &restored) == FG_BAD_DATA);
-#else
-            CHECK(packed[4] == 7 && (packed[15] & 128) != 0);
-            CHECK(fg_decompress(packed.data(), bytes, decoded.data(), decoded.size(), &restored) == FG_OK);
-            CHECK(input == decoded && restored == input.size());
-            packed[4] = 2;
-            CHECK(fg_decompress(packed.data(), bytes, decoded.data(), decoded.size(), &restored) == FG_OK);
-            CHECK(input == decoded && restored == input.size());
-            packed[22] = 0x80;
-            packed[23] = 0;
-            CHECK(fg_decompress(packed.data(), bytes, decoded.data(), decoded.size(), &restored) == FG_BAD_DATA);
-#endif
         }
         {
             constexpr size_t stream_batch = 8u << 20;
@@ -1034,7 +1127,6 @@ static void gpu() {
             for (size_t i = 0; i < pipelined.input.size(); ++i)
                 pipelined.input[i] = i / stream_batch == 2 ? uint8_t(random())
                                                          : uint8_t(i % 29 + i / stream_batch);
-#ifdef FG_TEST_CUDA_V12
             // Reuse the encoder with a partial fourth batch and compare ordered output.
             Bytes queued(fg_compress_bound(pipelined.input.size()));
             size_t queued_bytes = 0;
@@ -1045,7 +1137,6 @@ static void gpu() {
             CHECK(fg_compress(encoder, pipelined.input.data(), pipelined.input.size(),
                               repeated.data(), repeated.size(), &repeated_bytes) == FG_OK);
             CHECK(queued_bytes == repeated_bytes && std::equal(repeated.begin(), repeated.end(), queued.begin()));
-#endif
             pipelined.fail_on_read = 3 * stream_batch;
             CHECK(fg_compress_stream_pipelined(encoder, read_some, write_some, &pipelined) == FG_IO_ERROR);
             pipelined.fail_on_read = pipelined.offset = pipelined.writes = 0;
@@ -1100,7 +1191,6 @@ static void gpu() {
             CHECK(fg_compress(encoder, low_alphabet.data(), tile, encoded.data(), encoded.size(), &count) == FG_OK);
             CHECK(fg_decompress(encoded.data(), count, decoded.data(), tile, &written) == FG_OK);
             CHECK(written == tile && decoded == low_alphabet);
-#ifdef FG_TEST_CUDA_V12
             CHECK(encoded[4] == 18 && (encoded[14] & 224) != 0);
             CHECK(count < tile / 2);
             encoded[4] = 7;
@@ -1132,15 +1222,6 @@ static void gpu() {
                 CHECK(fg_decompress(bad.data(), bad.size(), shared_decoded.data(), shared_len,
                                     &shared_written) == FG_BAD_DATA);
             }
-#else
-            CHECK(encoded[4] == 7 && (encoded[15] & 24) == 24);
-            encoded[27] ^= 128;
-            CHECK(fg_decompress(encoded.data(), count, decoded.data(), tile, &written) == FG_BAD_DATA);
-            encoded[27] ^= 128;
-            encoded[22] = 0xff;
-            encoded[23] = 0xff;
-            CHECK(fg_decompress(encoded.data(), count, decoded.data(), tile, &written) == FG_BAD_DATA);
-#endif
 
             Bytes input(4 * tile);
             for (auto &b : input) b = uint8_t(random());
@@ -1292,11 +1373,7 @@ static void gpu() {
                     Bytes p_arc(fg_compress_bound(n)), p_dec(n);
                     size_t p_sz = 0, p_out = 0;
                     CHECK(fg_compress(encoder, per.data(), n, p_arc.data(), p_arc.size(), &p_sz) == FG_OK);
-#ifdef FG_TEST_CUDA_V12
                     CHECK(p_arc[4] == 18 && p_sz < n);
-#else
-                    CHECK(p_arc[4] == 17 && p_sz < n);
-#endif
                     CHECK(fg_decompress(p_arc.data(), p_sz, p_dec.data(), n, &p_out) == FG_OK);
                     CHECK(p_out == n && p_dec == per);
                     IO ps{Bytes(p_arc.begin(), p_arc.begin() + p_sz), {}};
@@ -1344,11 +1421,7 @@ static void gpu() {
                     Bytes c_arc(fg_compress_bound(n)), c_dec(n);
                     size_t c_sz = 0, c_out = 0;
                     CHECK(fg_compress(encoder, code.data(), n, c_arc.data(), c_arc.size(), &c_sz) == FG_OK);
-#ifdef FG_TEST_CUDA_V12
                     CHECK(c_arc[4] == 18 && c_sz < n / 2);
-#else
-                    CHECK(c_arc[4] == 17 && c_sz < n / 2);
-#endif
                     CHECK(fg_decompress(c_arc.data(), c_sz, c_dec.data(), n, &c_out) == FG_OK);
                     CHECK(c_out == n && c_dec == code);
                     IO cs{Bytes(c_arc.begin(), c_arc.begin() + c_sz), {}};
@@ -1389,7 +1462,6 @@ static void gpu() {
 #endif
 }
 
-#ifdef FG_TEST_CPU_V10
 static void v10_cpu_boundary() {
     constexpr size_t batch = 8u << 20;
     fg_encoder *encoder = nullptr;
@@ -1490,9 +1562,26 @@ static void v10_cpu_columns() {
     IO decoded{archive, {}};
     CHECK(fg_decompress_stream(read_some, write_some, &decoded) == FG_OK);
     CHECK(decoded.output == input);
+
+    // Periodic inputs >= 1 MiB whose period shares a factor with 4 must not
+    // mis-select order-0 column coding over LZ+rANS.
+    for (unsigned period : {18u, 32u, 64u, 100u, 256u, 1000u}) {
+        Bytes periodic(1u << 20);
+        for (size_t i = 0; i < periodic.size(); ++i)
+            periodic[i] = uint8_t('a' + (i % period) % 26u);
+        Bytes packed(fg_compress_bound(periodic.size()));
+        size_t packed_size = 0;
+        CHECK(fg_compress(encoder, periodic.data(), periodic.size(), packed.data(), packed.size(),
+                          &packed_size) == FG_OK);
+        CHECK(packed_size < periodic.size() / 50u);
+        Bytes check(periodic.size());
+        size_t restored_size = 0;
+        CHECK(fg_decompress(packed.data(), packed_size, check.data(), check.size(),
+                            &restored_size) == FG_OK);
+        CHECK(restored_size == periodic.size() && check == periodic);
+    }
     fg_encoder_destroy(encoder);
 }
-#endif
 
 static void plain_lz_runs() {
     // Alternate short fields with legal exceptions. A malformed distance
@@ -1605,9 +1694,7 @@ static void cpu() {
             CHECK(fg_compress(encoder, input.data(), input.size(), compressed.data(), compressed.size(), &size) == FG_OK);
             compressed.resize(size);
             unsigned version = 7;
-#ifdef FG_TEST_CPU_V10
             if (preset == FG_HIGH) version = 10;
-#endif
             CHECK(preset == FG_MAX_RATIO ? compressed[3] == 53 : compressed[4] == version);
             if (length == 262147) CHECK(size < input.size());
             Bytes restored(length);
@@ -1690,7 +1777,6 @@ static void concurrent_encoders(fg_backend backend) {
         size_t written = 0;
         CHECK(fg_compress(encoder, input.data(), input.size(), archive.data(), archive.size(), &written) == FG_OK);
         archive.resize(written);
-#ifdef FG_TEST_CUDA_V12
         if (backend == FG_BACKEND_CUDA) {
             CHECK(stream.output.at(4) == 18 && archive == stream.output);
             IO legacy{std::move(stream.output), {}};
@@ -1700,7 +1786,6 @@ static void concurrent_encoders(fg_backend backend) {
             CHECK(fg_decompress(archive.data(), archive.size(), restored.data(), restored.size(), &written) == FG_OK);
             CHECK(written == input.size() && restored == input);
         } else
-#endif
         {
             CHECK(archive == stream.output);
         }
@@ -1735,11 +1820,10 @@ int main(int argc, char **argv) {
     }
     else if (std::string_view(argv[1]) == "--cpu") {
         cpu();
+        extreme(FG_BACKEND_CPU);
         concurrent_encoders(FG_BACKEND_CPU);
-#ifdef FG_TEST_CPU_V10
         v10_cpu_boundary();
         v10_cpu_columns();
-#endif
     }
     else if (std::string_view(argv[1]) == "--cuda") {
         fg_encoder *probe = nullptr;
@@ -1747,6 +1831,9 @@ int main(int argc, char **argv) {
         CHECK(fg_encoder_backend(probe) == FG_BACKEND_CUDA);
         fg_encoder_destroy(probe);
         gpu();
+#ifdef FG_TEST_BWT
+        extreme(FG_BACKEND_CUDA);
+#endif
         concurrent_encoders(FG_BACKEND_CUDA);
     } else return 2;
 }

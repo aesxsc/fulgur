@@ -12,10 +12,16 @@ build. The CUDA build also requires a compatible CUDA toolkit and host compiler.
 # Portable CPU build
 python -m pip install ./bindings/python
 
-# CUDA host and device APIs
+# CUDA host and device APIs (Fast, Balanced, High on GPU; max-ratio and extreme on CPU)
 python -m pip install ./bindings/python -Ccmake.define.FULGUR_CUDA=ON
 
-# Installed SDK (also works with the standalone bindings source)
+# Optional: add CUDA max-ratio (FBW v53) and extreme (FBW v54) from a local libcubwt checkout
+python -m pip install ./bindings/python \
+    -Ccmake.define.FULGUR_CUDA=ON \
+    -Ccmake.define.FULGUR_BWT=ON \
+    -Ccmake.define.FULGUR_LIBCUBWT_SOURCE_DIR=/path/to/libcubwt
+
+# Installed SDK (also works with the standalone bindings source; a release CUDA SDK includes CUDA max-ratio and extreme)
 python -m pip install ./bindings/python -Ccmake.define.Fulgur_DIR=/opt/fulgur/lib/cmake/Fulgur
 ```
 
@@ -43,10 +49,17 @@ outer checksum. Only trust payloads after successful decompression. If
 within the limit. Codec errors raise `fg.FulgurError` with an integer
 `status`, for example `fg.FG_NO_SPACE`. Discard destination contents after failure.
 
-Use `fast`, `balanced`, `high` (default), or `max-ratio`. The default `auto`
-encoder tries CUDA and falls back to CPU at creation. Select `backend="cpu"`
-for software encoding or `backend="cuda", device=0` for a specific GPU.
-A reusable encoder keeps its backend and workspaces between calls.
+Use `fast`, `balanced`, `high` (default), `max-ratio`, or `extreme`. One-shot `compress`
+and `compress_into` calls with `backend="auto"` use CPU directly for buffers
+under 256 KiB and try CUDA above that threshold. A reusable `Encoder` with
+`backend="auto"` selects CUDA at creation (falling back to CPU) and keeps its
+backend and workspaces between calls. Select `backend="cpu"` for software
+encoding or `backend="cuda", device=0` for a specific GPU. Use `Decoder` (or
+module-level `decompress` / `decompress_into` / `decompress_batch`) for portable
+host decoding. CUDA `max-ratio` and `extreme` require `features().cuda_max_ratio` (built with
+`FULGUR_BWT=ON` and `libcubwt`, or linked against a release CUDA SDK); otherwise
+`backend="auto"` keeps the requested preset on CPU and `backend="cuda"` raises
+`FulgurError` (`FG_UNSUPPORTED`).
 
 ```python
 import numpy as np
@@ -64,6 +77,18 @@ The binding borrows C-contiguous buffers directly. Destinations must be writable
 and disjoint from inputs. Preserve shape and dtype separately. Codec calls release
 the GIL. Keep buffers exclusive until return and use one context per concurrent
 operation. Contexts support explicit `close()` and `with`.
+
+### Batching many small buffers
+
+Compress or restore many independent buffers in one call with `compress_batch`
+(`Encoder.compress_batch`) and `decompress_batch`. CPU encoders parallelize
+across threads; CUDA encoders coalesce Fast tiles into single-wave GPU batches
+and run concurrent queues for Balanced and High.
+
+```python
+frames = fg.compress_batch([buf1, buf2, buf3], checked=True)
+restored = fg.decompress_batch(frames, max_output_size=1 << 20)
+```
 
 ## CUDA arrays
 
@@ -108,8 +133,9 @@ in array metadata. Use an explicit non-default CuPy stream as shown above.
 Device encoding supports Fast, Balanced and High. Direct device decoding accepts
 complete FULG versions 7, 16, 17, 18 and 64. For other frames or host data,
 use `CudaDecoder.decompress_host` or `decompress_host_into`. Check
-`last_backend` for `"cuda"`, `"cpu"` or `"none"`. Recreate the decoder
-after `FG_GPU_ERROR` or `FG_NO_MEMORY`.
+`last_backend` for `"cuda"`, `"cpu"` or `"none"`. Call `enc.trim()` or
+`dec.trim()` on idle contexts to release retained high-water device workspaces.
+Recreate the decoder after `FG_GPU_ERROR` or `FG_NO_MEMORY`.
 
 After installation run `python -m pytest bindings/python/tests` from the
 repository root. GPU tests use the shared CUDA runtime through ctypes.

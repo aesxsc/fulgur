@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 
-/* Experimental device-buffer SDK, available with FULGUR_CUDA_DEVICE_API. */
+/* Device-buffer SDK, available with FULGUR_CUDA_DEVICE_API. */
 struct CUstream_st;
 typedef struct fg_cuda_decoder fg_cuda_decoder;
 

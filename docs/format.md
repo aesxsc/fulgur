@@ -20,9 +20,12 @@ FGIC. The decoded contents are a standard tar/PAX archive. The archive-capable
 CLI validates both layers. The library stream decoder begins at byte eight.
 A tar reader can consume the decoded bytes directly.
 
-The writer emits regular files and directories with relative UTF-8 paths by
-default, and can optionally store safe relative intra-archive symbolic links
-(`--symlinks`) or dereference links (`-L`/`--dereference`) on archive creation.
+The writer emits regular files and directories with portable relative UTF-8
+paths by default (forbidding control characters, `\ : * ? " < > |`, trailing
+spaces or dots, and reserved Windows device names so archives extract cleanly
+on both POSIX and Windows), and can optionally store safe relative intra-archive
+symbolic links (`--symlinks`) or dereference links (`-L`/`--dereference`) on
+archive creation.
 Extraction stages entries in a new sibling directory and publishes that
 directory after both streams verify. It rejects absolute or traversing paths,
 unsafe or root-escaping symbolic links, hard-link and special-file entries,

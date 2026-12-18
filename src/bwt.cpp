@@ -2,6 +2,7 @@
 #include "bwt_range.h"
 #include "bwt_inverse.h"
 #include "internal.h"
+#include "extreme.h"
 
 #include <algorithm>
 #include <array>
@@ -25,7 +26,7 @@ static_assert(bwt::tile_log == 18 && sizeof(fbw_magic) == 6);
 
 bool read_fbw_header(const byte *header) {
     return std::memcmp(header, fbw_magic, 3) == 0 &&
-           (header[3] == 51 || header[3] == fbw_magic[3]) &&
+           (header[3] == 51 || header[3] == 54 || header[3] == fbw_magic[3]) &&
            header[4] == fbw_magic[4] && header[5] == fbw_magic[5];
 }
 
@@ -44,21 +45,6 @@ bool read_word(const byte *&input, const byte *end, unsigned &value) {
 
 void append_word(Buffer &buffer, unsigned value) {
     for (unsigned i = 0; i < 32; i += 8) buffer.push_back(byte(value >> i));
-}
-
-unsigned adler32(const byte *src, unsigned size) {
-    unsigned a = 1, b = 0;
-    while (size) {
-        const unsigned count = std::min(size, 4096u);
-        size -= count;
-        for (unsigned i = 0; i < count; ++i) {
-            a += *src++;
-            b += a;
-        }
-        a %= 65521;
-        b %= 65521;
-    }
-    return b << 16 | a;
 }
 
 unsigned member_stride(unsigned raw) {
@@ -83,14 +69,14 @@ struct Tile {
 };
 
 struct Workspace {
-    Buffer transformed;
+    Buffer transformed, filtered;
     std::unique_ptr<unsigned[]> links;
     unsigned link_capacity = 0;
     std::array<Tile, tile_count> parts;
 };
 
 fg_status decode_record(const byte *&input, const byte *end, unsigned raw, unsigned primary,
-                        byte *output, Workspace &work, bool learned, bool serial = false) {
+                        byte *output, Workspace &work, unsigned version, bool serial) {
     if (primary == verbatim_member) {
         unsigned integrity;
         if (!read_word(input, end, integrity) || raw > size_t(end - input)) return FG_BAD_DATA;
@@ -162,7 +148,9 @@ fg_status decode_record(const byte *&input, const byte *end, unsigned raw, unsig
                 const auto &part = work.parts[tile];
                 if (part.packed == part.raw) std::memcpy(dst, part.data, part.raw);
                 else {
-                    const bool valid = learned ? bwt::decode_tile<true>(part.data, part.packed, dst, part.raw)
+                    const bool valid = version == 54
+                        ? bwt::decode_tile<false, true>(part.data, part.packed, dst, part.raw)
+                        : version == 51 ? bwt::decode_tile<true>(part.data, part.packed, dst, part.raw)
                                                : bwt::decode_tile<false>(part.data, part.packed, dst, part.raw);
                     if (!valid) return false;
                 }
@@ -185,6 +173,37 @@ fg_status decode_record(const byte *&input, const byte *end, unsigned raw, unsig
     }
     return FG_OK;
 }
+
+struct Member {
+    unsigned raw = 0, primary = 0, integrity = 0, filter = 0, size = 0, version = 0;
+
+    template<class Word>
+    fg_status read(unsigned format, Word word) {
+        version = format;
+        if (raw > block_size) return FG_BAD_DATA;
+        size = raw;
+        if (version == 54) {
+            for (auto *field : {&integrity, &filter, &size}) {
+                const auto status = word(*field);
+                if (status != FG_OK) return status;
+            }
+            if (!extreme::valid(raw, filter, size)) return FG_BAD_DATA;
+        }
+        return word(primary);
+    }
+
+    fg_status decode(const byte *&input, const byte *end, byte *output, Workspace &work,
+                     bool serial = false) const {
+        if (filter) work.filtered.resize(size);
+        auto status = decode_record(input, end, size, primary, filter ? work.filtered.data() : output,
+                                    work, version, serial);
+        if (status != FG_OK) return status;
+        if (filter && !extreme::restore(work.filtered.data(), size, output, raw, filter))
+            return FG_BAD_DATA;
+        if (version == 54 && adler32(output, raw) != integrity) return FG_BAD_DATA;
+        return FG_OK;
+    }
+};
 
 struct StreamInput {
     fg_read_fn reader;
@@ -304,18 +323,16 @@ fg_status read_record(StreamInput &input, Buffer *buffer, unsigned raw, unsigned
 }
 // Only batch independent software-sized BWT members. Larger members
 // already have internal parallelism and must not multiply scratch usage.
-struct StreamMember {
+struct StreamMember : Member {
     Workspace work;
     Buffer record, restored;
-    unsigned raw, primary;
     fg_status status;
 
-    fg_status restore(bool learned, bool serial) {
+    fg_status restore(bool serial) {
         try {
             restored.resize(raw);
             const byte *cursor = record.data(), *end = cursor + record.size();
-            const auto result = decode_record(cursor, end, raw, primary, restored.data(),
-                                              work, learned, serial);
+            const auto result = decode(cursor, end, restored.data(), work, serial);
             return result == FG_OK && cursor != end ? FG_BAD_DATA : result;
         } catch (const std::bad_alloc &) {
             return FG_NO_MEMORY;
@@ -328,13 +345,12 @@ fg_status fbw_inspect(const byte *header, fg_read_fn reader, void *user) {
     if (!read_fbw_header(header)) return FG_UNSUPPORTED;
     StreamInput input{reader, user};
     for (;;) {
-        unsigned raw, primary;
-        auto status = input.word(raw);
-        if (status != FG_OK || !raw) return status;
-        if (raw > block_size) return FG_BAD_DATA;
-        status = input.word(primary);
+        Member member;
+        auto status = input.word(member.raw);
+        if (status != FG_OK || !member.raw) return status;
+        status = member.read(header[3], [&](unsigned &v) { return input.word(v); });
         if (status != FG_OK) return status;
-        status = read_record(input, nullptr, raw, primary);
+        status = read_record(input, nullptr, member.size, member.primary);
         if (status != FG_OK) return status;
     }
 }
@@ -353,16 +369,19 @@ fg_status fbw_decompress(const void *src, size_t size, void *dst, size_t capacit
         size_t offset = 0;
         Workspace work;
         for (;;) {
-            unsigned raw, primary;
+            Member member;
+            auto &raw = member.raw;
             if (!read_word(input, end, raw)) return FG_BAD_DATA;
             if (!raw) {
                 if (input != end) return FG_BAD_DATA;
                 *written = offset;
                 return FG_OK;
             }
-            if (raw > block_size || !read_word(input, end, primary)) return FG_BAD_DATA;
+            if (member.read(begin[3], [&](unsigned &v) {
+                    return read_word(input, end, v) ? FG_OK : FG_BAD_DATA;
+                }) != FG_OK) return FG_BAD_DATA;
             if (raw > capacity - offset) return FG_NO_SPACE;
-            const auto status = decode_record(input, end, raw, primary, output + offset, work, begin[3] == 51);
+            const auto status = member.decode(input, end, output + offset, work);
             if (status != FG_OK) return status;
             offset += raw;
         }
@@ -384,7 +403,7 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
             if (!count) return FG_OK;
             bwt::parallel_ranges(count, count, [&](unsigned first, unsigned end) {
                 for (unsigned i = first; i < end; ++i)
-                    batch[i].status = batch[i].restore(header[3] == 51, count > 1);
+                    batch[i].status = batch[i].restore(count > 1);
                 return true;
             });
             // Report failures in archive order, including errors before a
@@ -399,10 +418,12 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
             return FG_OK;
         };
         for (;;) {
-            unsigned raw = 0, primary = 0;
+            Member member;
+            auto &raw = member.raw;
+            auto &primary = member.primary;
             auto status = input.word(raw);
             if (status == FG_OK && raw)
-                status = raw > block_size ? FG_BAD_DATA : input.word(primary);
+                status = member.read(header[3], [&](unsigned &v) { return input.word(v); });
             const bool eligible = pipeline && !first_member && status == FG_OK &&
                                   raw >= bwt::tile_size &&
                                   raw <= (1u << 20) && primary && primary <= raw;
@@ -420,14 +441,13 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
                 return got == 0 ? FG_OK : FG_BAD_DATA;
             }
             auto &entry = batch[count];
-            entry.raw = raw;
-            entry.primary = primary;
-            status = read_record(input, &entry.record, raw, primary);
+            static_cast<Member &>(entry) = member;
+            status = read_record(input, &entry.record, member.size, primary);
             if (status != FG_OK) {
                 const auto pending = flush();
                 return pending == FG_OK ? status : pending;
             }
-            if (primary == verbatim_member) {
+            if (primary == verbatim_member && member.version != 54) {
                 const byte *output = entry.record.data() + 4;
                 if (adler32(output, raw) != get32(entry.record.data())) return FG_BAD_DATA;
                 status = writer(user, output, raw);

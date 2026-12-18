@@ -5,7 +5,7 @@ import pytest
 import fulgur as fg
 
 
-@pytest.mark.parametrize("level", ["fast", "balanced", "high", "max-ratio"])
+@pytest.mark.parametrize("level", ["fast", "balanced", "high", "max-ratio", "extreme"])
 @pytest.mark.parametrize("checked", [False, True])
 def test_roundtrip(level, checked):
     raw = b"repeat" * 8192
@@ -15,7 +15,8 @@ def test_roundtrip(level, checked):
             frame = enc.compress(data, checked=checked)
             info = fg.inspect(frame)
             assert info.checked == checked
-            if level == "max-ratio":
+            if level in ("max-ratio", "extreme"):
+                assert info.version == (54 if level == "extreme" else 53)
                 assert info.format == fg.FG_FORMAT_FBW and not info.size_known
             else:
                 assert info.format == fg.FG_FORMAT_FULG and info.size_known
@@ -80,3 +81,34 @@ def test_batch(checked):
     assert err.value.status == fg.FG_NO_SPACE
     with pytest.raises(fg.FulgurError):
         fg.decompress_batch([frames[0], b"BAD!"])
+
+
+def test_decoder_and_docstrings():
+    raw = b"decoder context test " * 256
+    frame = fg.compress(raw, backend="cpu", checked=True)
+    with fg.Decoder() as dec:
+        assert not dec.closed
+        assert dec.decompress(frame, max_output_size=len(raw)) == raw
+        out = bytearray(len(raw))
+        assert dec.decompress_into(frame, out) == len(raw)
+        assert out == raw
+        assert dec.decompress_batch([frame, frame], max_output_size=len(raw)) == [raw, raw]
+    assert dec.closed
+    with pytest.raises(RuntimeError):
+        dec.decompress(frame)
+    with pytest.raises(RuntimeError):
+        dec.__enter__()
+    for obj in (fg.compress, fg.decompress, fg.compress_batch, fg.decompress_batch,
+                fg.Encoder, fg.Decoder, fg.CudaEncoder, fg.CudaDecoder):
+        assert obj.__doc__
+
+
+def test_cpu_high_periodic_and_small_auto():
+    periodic = (b"abcdefgh0123456789" * ((1 << 20) // 18 + 1))[: 1 << 20]
+    packed = fg.compress(periodic, level="high", backend="cpu")
+    assert len(packed) < len(periodic) // 50
+    assert fg.decompress(packed) == periodic
+    zeros = b"\x00" * 65536
+    small = fg.compress(zeros, level="balanced", backend="auto")
+    assert len(small) < 256
+    assert fg.decompress(small) == zeros

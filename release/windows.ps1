@@ -35,14 +35,12 @@ if ($cache -notcontains 'CMAKE_BUILD_TYPE:STRING=Release' -or
 Assert-CacheBool BUILD_SHARED_LIBS $shared
 Assert-CacheBool FULGUR_BUILD_CLI ON
 Assert-CacheBool FULGUR_ARCHIVE ON
-Assert-CacheBool FULGUR_CPU_V10 ON
 if (-not ($cache | Where-Object { $_ -match '^FULGUR_LIBARCHIVE_LIBRARY:FILEPATH=.+\.lib$' })) {
     throw 'Use a matching static libarchive for release packages.'
 }
 $flavor = 'cpu'
 if ((Get-CacheBool FULGUR_CUDA) -eq 'ON') {
     if ($Sdk) { throw 'Build the Windows software SDK with FULGUR_CUDA=OFF.' }
-    Assert-CacheBool FULGUR_CUDA_V12 ON
     Assert-CacheBool FULGUR_CUDA_DEVICE_API ON
     Assert-CacheBool FULGUR_BWT ON
     if (-not ($cache -cmatch '^FULGUR_LIBCUBWT_SOURCE_DIR:PATH=.+')) {

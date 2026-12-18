@@ -39,14 +39,14 @@ for name in ("bench", "-b", "--benchmark"):
 for arg in ("--duration 0", "--duration 3s", "--level other", "--backend bad",
             "--backend cpu --device 0", "--device -1", "extra", "--json -o file"):
     assert not run("bench", *arg.split(), status=2).stdout
-for flag in ("--duration=", "--device=", "--backend=", "--level=", "--json=1",
+for flag in ("--duration=", "--device=", "--backend=", "--level=", "--preset=", "--json=1",
              "--extended=yes", "--verbose=", "--help=true", "-l"):
     assert not run("bench", "--help", flag, status=2).stdout
 for flag in ("-1", "-19"):
     error = run("bench", flag, status=2)
     assert b"numeric levels" in error.stderr and b"--level" in error.stderr and b"fast" in error.stderr
-for level in ("fast", "balanced", "high", "max-ratio"):
-    for option in ("-l" + level, "--level=" + level):
+for level in ("fast", "balanced", "high", "max-ratio", "extreme"):
+    for option in ("-l" + level, "--level=" + level, "--preset=" + level):
         assert b"Usage:" in run("bench", "--backend=auto", "--device=0", "--duration=1", option, "-h").stdout
 for unavailable in (["--backend", "cuda"], ["--device", "0"]):
     p = run("-b", *unavailable, "--json", status=1)

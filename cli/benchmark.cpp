@@ -33,7 +33,7 @@ using Clock = std::chrono::steady_clock;
 using Time = Clock::time_point;
 double since(Time t) { return std::chrono::duration<double>(Clock::now() - t).count(); }
 constexpr size_t MiB = 1u << 20;
-constexpr const char *levels[] = {"", "fast", "balanced", "high", "max-ratio"};
+constexpr const char *levels[] = {"", "fast", "balanced", "high", "max-ratio", "extreme"};
 enum Path { Buffer, Checked, Device };
 constexpr const char *paths[] = {"buffer", "checked", "device"};
 struct Options {
@@ -50,12 +50,13 @@ const char usage[] =
 #else
     "  --backend auto|cpu        Run the CPU encoder\n"
 #endif
-    "  -l, --level PRESET        fast, balanced, high or max-ratio\n"
+    "  -l, --level PRESET        fast, balanced, high, max-ratio, or extreme\n"
+    "      --preset PRESET       Alias for --level\n"
 #if defined(FG_CUDA) && !defined(FG_BWT)
-    "                            max-ratio requires the CPU in this build\n"
+    "                            max-ratio and extreme require the CPU in this build\n"
 #endif
-    "  --duration SECONDS        Total target, 1..600 (22 s, max-ratio alone 90 s)\n"
-    "  --extended                Larger workload including Max Ratio (180 s)\n"
+    "  --duration SECONDS        Total target, 1..600 (22 s, max-ratio or extreme 90 s)\n"
+    "  --extended                Larger workload including Max Ratio and Extreme (180 s)\n"
     "  -v, --verbose             Per-workload sizes and rates for every row\n"
     "  --json                    Write only versioned JSON to stdout\n"
     "Use -lfast or -l fast. Long options also accept --name=value.\n"
@@ -66,7 +67,7 @@ Options parse(const std::vector<std::string> &args) {
     for (size_t i = 2; i < args.size(); ++i) {
         const auto &arg = args[i];
         if (arg.size() > 1 && arg[0] == '-' && arg.find_first_not_of("0123456789", 1) == std::string::npos)
-            throw std::invalid_argument("numeric levels are not supported. Use -l or --level with fast, balanced, high, or max-ratio");
+            throw std::invalid_argument("numeric levels are not supported. Use -l or --level with fast, balanced, high, max-ratio, or extreme");
         const bool short_level = arg.compare(0, 2, "-l") == 0;
         const auto eq = arg.find('=');
         const auto option = arg.substr(0, eq);
@@ -98,10 +99,10 @@ Options parse(const std::vector<std::string> &args) {
             else if (name == "cuda") opt.backend = FG_BACKEND_CUDA;
             else if (name == "auto") opt.backend = FG_BACKEND_AUTO;
             else throw std::invalid_argument("backend must be auto, cpu or cuda");
-        } else if (short_level || option == "--level") {
+        } else if (short_level || option == "--level" || option == "--preset") {
             const auto name = value();
-            for (opt.level = 1; opt.level <= 4 && name != levels[opt.level]; ++opt.level) {}
-            if (opt.level > 4) throw std::invalid_argument("unknown preset: " + name);
+            for (opt.level = 1; opt.level <= FG_EXTREME && name != levels[opt.level]; ++opt.level) {}
+            if (opt.level > FG_EXTREME) throw std::invalid_argument("unknown preset: " + name);
         } else if (arg == "--extended") opt.extended = true;
         else if (arg == "--json") opt.json = true;
         else if (arg == "--verbose" || arg == "-v") opt.verbose = true;
@@ -109,7 +110,7 @@ Options parse(const std::vector<std::string> &args) {
     }
     if (opt.device >= 0 && opt.backend == FG_BACKEND_CPU)
         throw std::invalid_argument("--device cannot be used with --backend cpu");
-    if (!opt.duration) opt.duration = opt.extended ? 180 : opt.level == FG_MAX_RATIO ? 90 : 22;
+    if (!opt.duration) opt.duration = opt.extended ? 180 : opt.level >= FG_MAX_RATIO ? 90 : 22;
     return opt;
 }
 
@@ -309,7 +310,7 @@ struct Runner {
         nullptr, fg_cuda_decoder_destroy};
 
     double open_decoder(Job job) {
-        if (job.backend != FG_BACKEND_CUDA || job.level == FG_MAX_RATIO) return 0;
+        if (job.backend != FG_BACKEND_CUDA || job.level >= FG_MAX_RATIO) return 0;
         fg_cuda_decoder *ptr = nullptr;
         auto t = Clock::now();
         check(fg_cuda_decoder_create(&ptr));
@@ -437,16 +438,18 @@ void execute(Report &r, const std::atomic<int> &stop, Time start) {
         } else cuda = true;
     }
     std::vector<Job> jobs;
-    for (int l = 1; l <= 4; ++l) {
+    for (int l = 1; l <= FG_EXTREME; ++l) {
         auto level = static_cast<fg_preset>(l);
-        if (o.level ? l != o.level : (!o.extended && l == 4)) continue;
+        if (o.level ? l != o.level : (!o.extended && l >= FG_MAX_RATIO)) continue;
         for (auto backend : {FG_BACKEND_CPU, FG_BACKEND_CUDA}) {
             if (backend == FG_BACKEND_CPU && o.backend == FG_BACKEND_CUDA) continue;
             if (backend == FG_BACKEND_CUDA) {
                 if (!cuda) continue;
 #ifndef FG_BWT
-                if (level == FG_MAX_RATIO) {
-                    r.skipped.emplace_back("CUDA max-ratio: not built");
+                if (level >= FG_MAX_RATIO) {
+                    if (o.backend == FG_BACKEND_CUDA && o.level)
+                        throw std::runtime_error("use --backend cpu or rebuild with -DFULGUR_BWT=ON");
+                    r.skipped.emplace_back(std::string("CUDA ") + levels[l] + ": not built");
                     continue;
                 }
 #endif
@@ -454,7 +457,7 @@ void execute(Report &r, const std::atomic<int> &stop, Time start) {
             jobs.push_back({backend, level, Buffer});
             jobs.push_back({backend, level, Checked});
 #ifdef FG_CUDA_DEVICE_API
-            if (backend == FG_BACKEND_CUDA && level != FG_MAX_RATIO)
+            if (backend == FG_BACKEND_CUDA && level < FG_MAX_RATIO)
                 jobs.push_back({backend, level, Device});
 #endif
         }
@@ -471,9 +474,9 @@ void execute(Report &r, const std::atomic<int> &stop, Time start) {
     r.generation = since(gen);
     Bytes archive(fg_compress_bound(size) + 64), restored(size);
     const double target = o.duration * 0.965;
-    // Reserve most of the extended budget for the slower block-sort preset.
+    // Reserve most of the extended budget for the slower block-sort presets.
     const bool mixed = o.extended && !o.level;
-    double buffer_cost[2][5]{};
+    double buffer_cost[2][FG_EXTREME + 1]{};
     for (size_t i = 0; i < jobs.size(); ++i) {
         auto job = jobs[i];
         poll(stop);
@@ -504,9 +507,9 @@ void execute(Report &r, const std::atomic<int> &stop, Time start) {
             double estimate = since(start) - begin;
             if (job.path == Buffer) cost = estimate;
             const auto remaining = jobs.size() - i;
-            const bool slow = job.level == FG_MAX_RATIO;
+            const bool slow = job.level >= FG_MAX_RATIO;
             const auto ordinary = std::count_if(jobs.begin() + i, jobs.end(),
-                [](Job j) { return j.level != FG_MAX_RATIO; });
+                [](Job j) { return j.level < FG_MAX_RATIO; });
             const double end = mixed && !slow
                 ? begin + (target * 0.25 - begin) / ordinary
                 : begin + (target - begin) / remaining;
@@ -660,12 +663,8 @@ void json(const Report &r) {
 #else
         << ",\"cuda_max_ratio\":false"
 #endif
-#ifdef FG_CPU_V10
         << ",\"cpu_v10\":true"
-#else
-        << ",\"cpu_v10\":false"
-#endif
-#ifdef FG_CUDA_V12
+#ifdef FG_CUDA
         << ",\"cuda_v12\":true"
 #else
         << ",\"cuda_v12\":false"

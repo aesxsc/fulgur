@@ -637,6 +637,33 @@ def main(root):
         call("-x", "--symlinks", "-o", root / "trav-out", trav_arc, exe=DECODER, ok=False)
         assert not (root / "trav-out").exists()
 
+        # Chained symlink escape (forward order, reverse order, case-folded, and cycles)
+        # must be rejected on creation (-a --symlinks), --test, --list, and extraction (-x --symlinks).
+        for label, entries in (
+            ("fwd", [("project/deep/up", ".."), ("project/deep/esc", "up/../../../secret.txt")]),
+            ("rev", [("project/deep/esc", "up/../../../secret.txt"), ("project/deep/up", "..")]),
+            ("case", [("project/deep/UP", ".."), ("project/deep/esc", "up/../../../secret.txt")]),
+            ("loop", [("project/a", "b"), ("project/b", "a")]),
+        ):
+            chain_tar = io.BytesIO()
+            with tarfile.open(fileobj=chain_tar, mode="w", format=tarfile.PAX_FORMAT) as tf:
+                for path, target in entries:
+                    ti = tarfile.TarInfo(path)
+                    ti.type, ti.linkname = tarfile.SYMTYPE, target
+                    tf.addfile(ti)
+            chain_arc = wrap_tar_bytes(root, chain_tar.getvalue())
+            call("--test", chain_arc, exe=DECODER, ok=False)
+            call("--list", chain_arc, exe=DECODER, ok=False)
+            call("-x", "--symlinks", "-o", root / f"chain-out-{label}", chain_arc, exe=DECODER, ok=False)
+            assert not (root / f"chain-out-{label}").exists()
+
+        chain_src = root / "chain_src"
+        (chain_src / "deep").mkdir(parents=True)
+        (chain_src / "deep" / "up").symlink_to("..")
+        (chain_src / "deep" / "esc").symlink_to("up/../../secret.txt")
+        call("-a", "--symlinks", "-o", root / "chain_create.tar.fg", chain_src, ok=False)
+        assert not (root / "chain_create.tar.fg").exists()
+
         # -L / --dereference follows symlinks and rejects directory cycles
         deref_arc = root / "deref.tar.fg"
         call("-a", "-L", "-o", deref_arc, sym_tree)
@@ -650,6 +677,30 @@ def main(root):
         (cyc_dir / "sub" / "loop").symlink_to(cyc_dir)
         call("-a", "-L", "-o", root / "cyc.tar.fg", cyc_dir, ok=False)
         assert not (root / "cyc.tar.fg").exists()
+
+        # Special file (FIFO) rejection omits symlink hint; non-portable POSIX
+        # names explain the cross-platform restriction.
+        if hasattr(os, "mkfifo"):
+            fifo_dir = root / "fifo_dir"
+            fifo_dir.mkdir()
+            os.mkfifo(fifo_dir / "pipe")
+            fifo_res = subprocess.run(
+                [EXE, *ENCODER_ARGS, "-a", "-o", str(root / "fifo.tar.fg"), str(fifo_dir)],
+                capture_output=True,
+            )
+            assert fifo_res.returncode != 0
+            assert b"special file" in fifo_res.stderr and b"--symlinks" not in fifo_res.stderr
+        if os.name != "nt":
+            quote_dir = root / "quote_dir"
+            quote_dir.mkdir()
+            (quote_dir / 'bad"name.txt').write_bytes(b"q")
+            quote_res = subprocess.run(
+                [EXE, *ENCODER_ARGS, "-a", "-o", str(root / "quote.tar.fg"), str(quote_dir)],
+                capture_output=True,
+            )
+            assert quote_res.returncode != 0
+            assert b"unsafe archive pathname" in quote_res.stderr
+            assert b"portable archives forbid" in quote_res.stderr
 
 
 if ENCODER_ARGS[:1] == ["--interrupt-only"]:

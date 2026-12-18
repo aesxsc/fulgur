@@ -1,19 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="364" viewBox="0 0 1120 364" role="img" aria-labelledby="title desc">
-<title id="title">Compression in GPU device memory vs nvCOMP 6.1</title>
-<desc id="desc">Fulgur High leads device compression ratio while nearly matching nvCOMP LZ4 encode speed across 7 real samples.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="384" viewBox="0 0 1120 384" role="img" aria-labelledby="title desc">
+<title id="title">GPU Device Memory vs nvCOMP 6.1</title>
+<desc id="desc">Fulgur High, Balanced, and Fast compared against nvCOMP LZ4, GDeflate 1, and Zstandard in GPU device memory with full GPU restore timing.</desc>
 <style>
 text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif; font-variant-numeric: tabular-nums; fill: #0f172a }
-.title { font-size: 24px; font-weight: 700; letter-spacing: -0.01em }
-.section { font-size: 18px; font-weight: 700 }
-.sub { font-size: 14px; fill: #475569 }
-.head { font-size: 14px; font-weight: 700; fill: #334155 }
+.title { font-size: 23px; font-weight: 700; letter-spacing: -0.01em }
+.section { font-size: 16px; font-weight: 700 }
+.sub { font-size: 13px; fill: #475569 }
+.head { font-size: 13px; font-weight: 700; fill: #334155 }
 .head-sub { font-size: 12px; font-weight: 500; fill: #64748b }
-.row { font-size: 15px; font-weight: 500 }
-.row-hi { font-size: 15px; font-weight: 700 }
-.val { font-size: 14px; font-weight: 600 }
-.val-hi { font-size: 14px; font-weight: 700 }
+.row { font-size: 14px; font-weight: 500 }
+.row-hi { font-size: 14px; font-weight: 700 }
+.val { font-size: 13px; font-weight: 600 }
+.val-hi { font-size: 13px; font-weight: 700 }
 .tag { font-size: 12px; font-weight: 600; fill: #64748b }
-.foot { font-size: 13px; fill: #475569 }
+.foot { font-size: 12px; fill: #64748b }
 .enc { fill: #2563eb }
 .dec { fill: #0d9488 }
 .sto { fill: #d97706 }
@@ -42,56 +42,83 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, syste
   .axis { fill: #64748b }
 }
 </style>
-<rect x="0.5" y="0.5" width="1119.0" height="363.0" rx="14" class="bg"/>
-<text x="32.0" y="46.0" class="title" text-anchor="start">Compression in GPU device memory</text>
-<text x="32.0" y="70.0" class="sub" text-anchor="start">7 real samples · 734 MB (up to 128 MiB/file) · Input and output resident on RTX 4070 Ti SUPER · nvCOMP 6.1</text>
-<text x="42.0" y="102.0" class="head" text-anchor="start">Encoder</text>
-<text x="250.0" y="102.0" class="head" text-anchor="start">Encode ↑</text>
-<text x="250.0" y="118.0" class="head-sub" text-anchor="start">GB/s (0–6)</text>
-<text x="555.0" y="102.0" class="head" text-anchor="start">GPU restore ↑</text>
-<text x="555.0" y="118.0" class="head-sub" text-anchor="start">GB/s (0–40)</text>
-<text x="865.0" y="102.0" class="head" text-anchor="start">Stored ↓</text>
-<text x="865.0" y="118.0" class="head-sub" text-anchor="start">% of input</text>
-<rect x="32.0" y="128.0" width="1056.0" height="1.0" class="grid"/>
-<rect x="32.0" y="136.0" width="1056.0" height="38.0" rx="6" class="row-tint"/>
-<text x="42.0" y="159.0" class="row-hi" text-anchor="start">Fulgur High</text>
-<rect x="250.0" y="149.0" width="185.0" height="12.0" rx="3" class="track"/>
-<rect x="250.0" y="149.0" width="151.5" height="12.0" rx="3" class="enc"/>
-<text x="445.0" y="159.0" class="val-hi" text-anchor="start">4.91</text>
-<text x="555.0" y="159.0" class="tag" text-anchor="start">—</text>
-<rect x="865.0" y="149.0" width="145.0" height="12.0" rx="3" class="track"/>
-<rect x="865.0" y="149.0" width="78.2" height="12.0" rx="3" class="sto"/>
-<text x="1020.0" y="159.0" class="val-hi" text-anchor="start">53.9%</text>
-<text x="42.0" y="203.0" class="row" text-anchor="start">nvCOMP LZ4</text>
-<rect x="250.0" y="193.0" width="185.0" height="12.0" rx="3" class="track"/>
-<rect x="250.0" y="193.0" width="157.1" height="12.0" rx="3" class="enc"/>
-<text x="445.0" y="203.0" class="val" text-anchor="start">5.09</text>
-<rect x="555.0" y="193.0" width="185.0" height="12.0" rx="3" class="track"/>
-<rect x="555.0" y="193.0" width="182.1" height="12.0" rx="3" class="dec"/>
-<text x="750.0" y="203.0" class="val" text-anchor="start">39.38</text>
-<rect x="865.0" y="193.0" width="145.0" height="12.0" rx="3" class="track"/>
-<rect x="865.0" y="193.0" width="112.3" height="12.0" rx="3" class="sto"/>
-<text x="1020.0" y="203.0" class="val" text-anchor="start">77.4%</text>
-<text x="42.0" y="247.0" class="row" text-anchor="start">nvCOMP GDeflate 1</text>
-<rect x="250.0" y="237.0" width="185.0" height="12.0" rx="3" class="track"/>
-<rect x="250.0" y="237.0" width="128.0" height="12.0" rx="3" class="enc"/>
-<text x="445.0" y="247.0" class="val" text-anchor="start">4.15</text>
-<rect x="555.0" y="237.0" width="185.0" height="12.0" rx="3" class="track"/>
-<rect x="555.0" y="237.0" width="141.4" height="12.0" rx="3" class="dec"/>
-<text x="750.0" y="247.0" class="val" text-anchor="start">30.56</text>
-<rect x="865.0" y="237.0" width="145.0" height="12.0" rx="3" class="track"/>
-<rect x="865.0" y="237.0" width="100.3" height="12.0" rx="3" class="sto"/>
-<text x="1020.0" y="247.0" class="val" text-anchor="start">69.2%</text>
-<text x="42.0" y="291.0" class="row" text-anchor="start">nvCOMP Zstd-256k</text>
-<rect x="250.0" y="281.0" width="185.0" height="12.0" rx="3" class="track"/>
-<rect x="250.0" y="281.0" width="82.4" height="12.0" rx="3" class="enc"/>
-<text x="445.0" y="291.0" class="val" text-anchor="start">2.67</text>
-<rect x="555.0" y="281.0" width="185.0" height="12.0" rx="3" class="track"/>
-<rect x="555.0" y="281.0" width="67.8" height="12.0" rx="3" class="dec"/>
-<text x="750.0" y="291.0" class="val" text-anchor="start">14.67</text>
-<rect x="865.0" y="281.0" width="145.0" height="12.0" rx="3" class="track"/>
-<rect x="865.0" y="281.0" width="89.2" height="12.0" rx="3" class="sto"/>
-<text x="1020.0" y="291.0" class="val" text-anchor="start">61.5%</text>
-<rect x="32.0" y="320.0" width="1056.0" height="1.0" class="grid"/>
-<text x="32.0" y="344.0" class="foot" text-anchor="start">Higher throughput is better; lower stored % is smaller. Fulgur High encodes 1.84x faster and 12.4% smaller than nvCOMP Zstd-256k. — Device restore not timed in this script.</text>
+<rect x="0.5" y="0.5" width="1119.0" height="383.0" rx="14" class="bg"/>
+<text x="32.0" y="44.0" class="title" text-anchor="start">GPU Device Memory vs nvCOMP 6.1</text>
+<text x="32.0" y="66.0" class="sub" text-anchor="start">7 real samples · 734 MB · zero host copies · RTX 4070 Ti SUPER</text>
+<rect x="560.0" y="32.0" width="11.0" height="11.0" rx="3" class="enc"/>
+<text x="577.0" y="42.0" class="head-sub" text-anchor="start">Encode (faster ↑)</text>
+<rect x="735.0" y="32.0" width="11.0" height="11.0" rx="3" class="dec"/>
+<text x="752.0" y="42.0" class="head-sub" text-anchor="start">Restore (faster ↑)</text>
+<rect x="920.0" y="32.0" width="11.0" height="11.0" rx="3" class="sto"/>
+<text x="937.0" y="42.0" class="head-sub" text-anchor="start">Size % (smaller ↓)</text>
+<text x="42.0" y="92.0" class="head" text-anchor="start">Codec</text>
+<text x="240.0" y="92.0" class="head" text-anchor="start">Encode</text>
+<text x="555.0" y="92.0" class="head" text-anchor="start">GPU restore</text>
+<text x="870.0" y="92.0" class="head" text-anchor="start">Stored</text>
+<rect x="32.0" y="102.0" width="1056.0" height="1.0" class="grid"/>
+<rect x="32.0" y="110.0" width="1056.0" height="33.0" rx="6" class="row-tint"/>
+<text x="42.0" y="131.0" class="row-hi" text-anchor="start">Fulgur High</text>
+<rect x="240.0" y="121.0" width="195.0" height="11.0" rx="3" class="track"/>
+<rect x="240.0" y="121.0" width="72.6" height="11.0" rx="3" class="enc"/>
+<text x="445.0" y="131.0" class="val-hi" text-anchor="start">5.21 GB/s</text>
+<rect x="555.0" y="121.0" width="195.0" height="11.0" rx="3" class="track"/>
+<rect x="555.0" y="121.0" width="91.3" height="11.0" rx="3" class="dec"/>
+<text x="760.0" y="131.0" class="val-hi" text-anchor="start">18.73 GB/s</text>
+<rect x="870.0" y="121.0" width="140.0" height="11.0" rx="3" class="track"/>
+<rect x="870.0" y="121.0" width="75.5" height="11.0" rx="3" class="sto"/>
+<text x="1020.0" y="131.0" class="val-hi" text-anchor="start">53.9%</text>
+<rect x="32.0" y="148.0" width="1056.0" height="33.0" rx="6" class="row-tint"/>
+<text x="42.0" y="169.0" class="row-hi" text-anchor="start">Fulgur Balanced</text>
+<rect x="240.0" y="159.0" width="195.0" height="11.0" rx="3" class="track"/>
+<rect x="240.0" y="159.0" width="110.3" height="11.0" rx="3" class="enc"/>
+<text x="445.0" y="169.0" class="val-hi" text-anchor="start">7.92 GB/s</text>
+<rect x="555.0" y="159.0" width="195.0" height="11.0" rx="3" class="track"/>
+<rect x="555.0" y="159.0" width="86.5" height="11.0" rx="3" class="dec"/>
+<text x="760.0" y="169.0" class="val-hi" text-anchor="start">17.74 GB/s</text>
+<rect x="870.0" y="159.0" width="140.0" height="11.0" rx="3" class="track"/>
+<rect x="870.0" y="159.0" width="79.2" height="11.0" rx="3" class="sto"/>
+<text x="1020.0" y="169.0" class="val-hi" text-anchor="start">56.6%</text>
+<rect x="32.0" y="186.0" width="1056.0" height="33.0" rx="6" class="row-tint"/>
+<text x="42.0" y="207.0" class="row-hi" text-anchor="start">Fulgur Fast</text>
+<rect x="240.0" y="197.0" width="195.0" height="11.0" rx="3" class="track"/>
+<rect x="240.0" y="197.0" width="179.5" height="11.0" rx="3" class="enc"/>
+<text x="445.0" y="207.0" class="val-hi" text-anchor="start">12.89 GB/s</text>
+<rect x="555.0" y="197.0" width="195.0" height="11.0" rx="3" class="track"/>
+<rect x="555.0" y="197.0" width="108.7" height="11.0" rx="3" class="dec"/>
+<text x="760.0" y="207.0" class="val-hi" text-anchor="start">22.31 GB/s</text>
+<rect x="870.0" y="197.0" width="140.0" height="11.0" rx="3" class="track"/>
+<rect x="870.0" y="197.0" width="110.4" height="11.0" rx="3" class="sto"/>
+<text x="1020.0" y="207.0" class="val-hi" text-anchor="start">78.9%</text>
+<text x="42.0" y="245.0" class="row" text-anchor="start">nvCOMP Zstd-256k</text>
+<rect x="240.0" y="235.0" width="195.0" height="11.0" rx="3" class="track"/>
+<rect x="240.0" y="235.0" width="36.3" height="11.0" rx="3" class="enc"/>
+<text x="445.0" y="245.0" class="val" text-anchor="start">2.61 GB/s</text>
+<rect x="555.0" y="235.0" width="195.0" height="11.0" rx="3" class="track"/>
+<rect x="555.0" y="235.0" width="71.0" height="11.0" rx="3" class="dec"/>
+<text x="760.0" y="245.0" class="val" text-anchor="start">14.55 GB/s</text>
+<rect x="870.0" y="235.0" width="140.0" height="11.0" rx="3" class="track"/>
+<rect x="870.0" y="235.0" width="86.1" height="11.0" rx="3" class="sto"/>
+<text x="1020.0" y="245.0" class="val" text-anchor="start">61.5%</text>
+<text x="42.0" y="283.0" class="row" text-anchor="start">nvCOMP GDeflate 1</text>
+<rect x="240.0" y="273.0" width="195.0" height="11.0" rx="3" class="track"/>
+<rect x="240.0" y="273.0" width="56.3" height="11.0" rx="3" class="enc"/>
+<text x="445.0" y="283.0" class="val" text-anchor="start">4.05 GB/s</text>
+<rect x="555.0" y="273.0" width="195.0" height="11.0" rx="3" class="track"/>
+<rect x="555.0" y="273.0" width="147.6" height="11.0" rx="3" class="dec"/>
+<text x="760.0" y="283.0" class="val" text-anchor="start">30.27 GB/s</text>
+<rect x="870.0" y="273.0" width="140.0" height="11.0" rx="3" class="track"/>
+<rect x="870.0" y="273.0" width="96.8" height="11.0" rx="3" class="sto"/>
+<text x="1020.0" y="283.0" class="val" text-anchor="start">69.2%</text>
+<text x="42.0" y="321.0" class="row" text-anchor="start">nvCOMP LZ4</text>
+<rect x="240.0" y="311.0" width="195.0" height="11.0" rx="3" class="track"/>
+<rect x="240.0" y="311.0" width="69.5" height="11.0" rx="3" class="enc"/>
+<text x="445.0" y="321.0" class="val" text-anchor="start">4.99 GB/s</text>
+<rect x="555.0" y="311.0" width="195.0" height="11.0" rx="3" class="track"/>
+<rect x="555.0" y="311.0" width="193.5" height="11.0" rx="3" class="dec"/>
+<text x="760.0" y="321.0" class="val" text-anchor="start">39.70 GB/s</text>
+<rect x="870.0" y="311.0" width="140.0" height="11.0" rx="3" class="track"/>
+<rect x="870.0" y="311.0" width="108.4" height="11.0" rx="3" class="sto"/>
+<text x="1020.0" y="321.0" class="val" text-anchor="start">77.4%</text>
+<rect x="32.0" y="346.0" width="1056.0" height="1.0" class="grid"/>
+<text x="32.0" y="368.0" class="foot" text-anchor="start">Fulgur High beats nvCOMP Zstd-256k on encode (1.88x), GPU restore (1.35x), and size (−12.4%). Fulgur Fast encodes at 13.30 GB/s.</text>
 </svg>

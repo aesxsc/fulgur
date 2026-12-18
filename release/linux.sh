@@ -38,7 +38,6 @@ grep -Fxq 'CMAKE_BUILD_TYPE:STRING=Release' "$cache" ||
 require_bool BUILD_SHARED_LIBS OFF
 require_bool FULGUR_BUILD_CLI ON
 require_bool FULGUR_ARCHIVE ON
-require_bool FULGUR_CPU_V10 ON
 grep -Eq '^FULGUR_LIBARCHIVE_LIBRARY:FILEPATH=.+\.a$' "$cache" ||
     fail 'Use a matching static libarchive for release packages.'
 if [[ ${3:-} == --sdk ]]; then
@@ -50,7 +49,6 @@ fi
 flavor=cpu
 cuda=$(cache_bool FULGUR_CUDA)
 if [[ $cuda == ON ]]; then
-    require_bool FULGUR_CUDA_V12 ON
     require_bool FULGUR_CUDA_DEVICE_API ON
     require_bool FULGUR_BWT ON
     grep -Eq '^FULGUR_CUDA_NOTICE:FILEPATH=.+' "$cache" ||

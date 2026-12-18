@@ -307,9 +307,79 @@ BWT_BOTH inline unsigned reverse_runs(const Byte *input, unsigned size, Byte *ra
     return live;
 }
 
-template<bool Ranks, bool Learned = true>
+// v54 keeps the two CUDA lanes independent. Run prediction can see the
+// current rank (already available to the decoder), never the converse.
+struct ExtremeField {
+    std::uint16_t state[32][tile_log + 1], calibration[8][17], prefix[16][16];
+    unsigned recent;
+
+    BWT_BOTH void init() {
+        recent = 0;
+        for (auto &row : state)
+            for (auto &p : row) p = 2048;
+        for (auto &row : calibration)
+            for (unsigned i = 0; i <= 16; ++i) row[i] = i * 256;
+        for (auto &row : prefix)
+            for (auto &p : row) p = 2048;
+    }
+
+    template<typename Coder>
+    BWT_BOTH unsigned code(Coder &coder, unsigned value, unsigned limit, unsigned rank,
+                           std::uint16_t *local, std::uint16_t *prior, Byte &history) {
+        auto *context = state[recent + (rank > 1 ? 16 : 0)];
+        unsigned exp = 0;
+        while ((2u << exp) <= limit) {
+            auto &a = local[exp], &b = prior[exp], &c = context[exp];
+            const unsigned p = (2 * a + b + c) >> 2;
+            // Piecewise linear secondary probability estimation. All
+            // arithmetic is integer so host and device use identical splits.
+            auto *map = calibration[(exp < 3 ? exp : 3) + (history ? 4 : 0)];
+            const unsigned i = p >> 8, f = p & 255;
+            const unsigned estimate = (map[i] * (256 - f) + map[i + 1] * f) >> 8;
+            const unsigned mixed = (p + 3 * estimate) >> 2;
+            const unsigned digit = transfer(coder, (2u << exp) <= value,
+                                             mixed < 32 ? 32 : mixed > 4064 ? 4064 : mixed);
+            train(map[i + (f >= 128)], digit, 6);
+            train(a, digit, 4);
+            train(b, digit, 6);
+            train(c, digit, 4);
+            if (!digit) break;
+            ++exp;
+        }
+        history = Byte(exp < 3 ? exp : 3);
+        recent = ((recent << 2) | history) & 15;
+        unsigned result = 1u << exp, path = 1;
+        auto *tail = prefix[exp < 15 ? exp : 15];
+        while (exp) {
+            const unsigned bit = 1u << --exp;
+            unsigned digit = 0;
+            if ((result | bit) <= limit) {
+                auto &p = tail[path < 16 ? path : 0];
+                digit = transfer(coder, (value & bit) != 0, p);
+                train(p, digit, 6);
+                if (digit) result |= bit;
+            }
+            path = 2 * path + digit;
+        }
+        return result;
+    }
+};
+
+struct ExtremeModel : TileModel {
+    ExtremeField rank_field, run_field;
+    BWT_BOTH void init() {
+        TileModel::init();
+        rank_field.init();
+        run_field.init();
+    }
+};
+
+template<bool Extreme>
+using Model = std::conditional_t<Extreme, ExtremeModel, TileModel>;
+
+template<bool Ranks, bool Learned = true, bool Extreme = false>
 BWT_BOTH unsigned encode_field(const Byte *input, unsigned size, Byte *output, unsigned capacity,
-                               const Byte *ranks, TileModel &model,
+                               const Byte *ranks, Model<Extreme> &model,
                                const Byte *initial, unsigned live) {
     RangeWriter writer{output, capacity};
     if constexpr (Ranks) {
@@ -325,14 +395,20 @@ BWT_BOTH unsigned encode_field(const Byte *input, unsigned size, Byte *output, u
             writer.bit(rank == 0, model.retire);
             train(model.retire, rank == 0, 6);
             auto &history = model.rank_history[byte];
-            if (rank)
+            if constexpr (Extreme) {
+                if (rank) model.rank_field.code(writer, rank, live - 1, 0, model.ranks[byte],
+                                                model.rank_prior[history], history);
+            } else if (rank)
                 integer<Learned>(writer, rank, live - 1, model.ranks[byte], model.rank_prior[history],
                         model.rank_trend[model.rank_trend_state], model.rank_tail[group], history,
                         model.rank_trend_state, model.rank_mix[group], model.rank_chain[byte]);
         } else {
             const unsigned limit = size - at - live + unsigned(!rank);
             auto &history = model.run_history[byte];
-            integer<Learned>(writer, end - at, limit, model.runs[byte], model.run_prior[history],
+            if constexpr (Extreme)
+                model.run_field.code(writer, end - at, limit, rank, model.runs[byte],
+                                     model.run_prior[history], history);
+            else integer<Learned>(writer, end - at, limit, model.runs[byte], model.run_prior[history],
                     model.run_trend[model.run_trend_state], model.run_tail[group], history,
                     model.run_trend_state, model.run_mix[group], model.run_chain[byte]);
         }
@@ -343,7 +419,7 @@ BWT_BOTH unsigned encode_field(const Byte *input, unsigned size, Byte *output, u
     return used < capacity ? used : capacity;
 }
 
-template <bool Learned = true>
+template <bool Learned = true, bool Extreme = false>
 inline bool decode_tile(const Byte *input, unsigned size, Byte *output, unsigned raw) {
     if (size < 14) return false;
     const unsigned rank_size = unsigned(input[0]) | unsigned(input[1]) << 8 |
@@ -352,7 +428,7 @@ inline bool decode_tile(const Byte *input, unsigned size, Byte *output, unsigned
     RangeReader reader{input + 4, rank_size};
     RangeReader runs{input + 4 + rank_size, size - 4 - rank_size};
     if (!reader.begin() || !runs.begin()) return false;
-    TileModel model;
+    Model<Extreme> model;
     model.init();
     unsigned live = fixed(reader, 0, 8) + 1;
     if (live > raw) return false;
@@ -369,17 +445,26 @@ inline bool decode_tile(const Byte *input, unsigned size, Byte *output, unsigned
         const bool retire = reader.bit(model.retire) != 0;
         train(model.retire, retire, 6);
         auto &rank_history = model.rank_history[byte];
-        const unsigned rank = retire ? 0
-            : integer<Learned>(reader, 0, live - 1, model.ranks[byte], model.rank_prior[rank_history],
+        unsigned rank = 0;
+        if (!retire) {
+            if constexpr (Extreme)
+                rank = model.rank_field.code(reader, 0, live - 1, 0, model.ranks[byte],
+                                             model.rank_prior[rank_history], rank_history);
+            else rank = integer<Learned>(reader, 0, live - 1, model.ranks[byte], model.rank_prior[rank_history],
                       model.rank_trend[model.rank_trend_state], model.rank_tail[group],
                       rank_history, model.rank_trend_state, model.rank_mix[group], model.rank_chain[byte]);
+        }
         // The other active bytes must still occur. A non-retired byte must
         // also occur again in some later run.
         const unsigned future = live - unsigned(retire);
         if (raw - at <= future) return false;
         const unsigned limit = raw - at - future;
         auto &run_history = model.run_history[byte];
-        const unsigned count = integer<Learned>(runs, 0, limit, model.runs[byte],
+        unsigned count;
+        if constexpr (Extreme)
+            count = model.run_field.code(runs, 0, limit, rank, model.runs[byte],
+                                         model.run_prior[run_history], run_history);
+        else count = integer<Learned>(runs, 0, limit, model.runs[byte],
                                        model.run_prior[run_history],
                                        model.run_trend[model.run_trend_state],
                                        model.run_tail[group], run_history,

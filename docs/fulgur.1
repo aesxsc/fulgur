@@ -19,7 +19,7 @@ fulgur \- lossless compression for files, directories and streams
 using generated inputs. Use \-\-backend cpu or cuda, \-\-device N,
 \-l PRESET, \-\-duration SECONDS (1 to 600), \-\-extended, \-v or \-\-json.
 The Decode column measures CPU restoration. Device rows also time GPU restoration.
-The standard run targets 22 seconds total. Extended adds Max Ratio.
+The standard run targets 22 seconds total. Extended adds Max Ratio and Extreme.
 Use fulgur \-\- bench for a file named bench.
 .SH DESCRIPTION
 Fulgur compresses each input file to a separate
@@ -194,9 +194,12 @@ Use
 .B \-
 as the destination to write binary data to standard output.
 .TP
-.BR \-l ", " \-\-level " " \fIpreset\fR
+.BR \-l ", " \-\-level ", " \-\-preset " " \fIpreset\fR
 Choose
-.BR fast ", " balanced ", " high " (the default), or " max\-ratio .
+.BR fast ", " balanced ", " high " (the default), " max\-ratio ", or " extreme .
+Max Ratio writes FBW version 53 and Extreme writes FBW version 54.
+Both support CPU compression and restoration.
+CUDA compression for these presets requires a build with FULGUR_BWT enabled.
 .TP
 .BI \-\-backend " backend"
 Choose

@@ -7,8 +7,9 @@ import pytest
 import fulgur as fg
 
 
-def test_integrity():
-    frame = fg.compress(b"payload" * 100, checked=True, backend="cpu")
+@pytest.mark.parametrize("level", ["high", "extreme"])
+def test_integrity(level):
+    frame = fg.compress(b"payload" * 100, level=level, checked=True, backend="cpu")
     for bad in (b"invalid!", frame[:-1], frame[:10] + bytes([frame[10] ^ 1]) + frame[11:]):
         for fn in (fg.inspect, fg.decompress):
             with pytest.raises(fg.FulgurError) as error:
@@ -58,6 +59,17 @@ def test_closed():
         enc.compress(b"")
     with pytest.raises(RuntimeError):
         enc.__enter__()
+
+
+@pytest.mark.parametrize("level", ["max-ratio", "extreme"])
+def test_cuda_fbw_error_hint(level):
+    if fg.features().cuda and not fg.features().cuda_max_ratio:
+        with pytest.raises(fg.FulgurError, match="FULGUR_BWT=ON") as err:
+            fg.compress(b"x" * 1024, level=level, backend="cuda")
+        assert err.value.status == fg.FG_UNSUPPORTED
+        with pytest.raises(fg.FulgurError, match="FULGUR_BWT=ON") as err2:
+            fg.Encoder(level, backend="cuda")
+        assert err2.value.status == fg.FG_UNSUPPORTED
 
 
 @pytest.mark.skipif(sys.version_info < (3, 12), reason="needs Python buffer exporters")

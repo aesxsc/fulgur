@@ -273,9 +273,10 @@ void cuda_check(cudaError_t status) {
     if (status != cudaSuccess) throw CudaException{status};
 }
 
+template<bool Extreme>
 __global__ void encode_tiles(const Byte *input, unsigned size, Byte *output, Byte *run_output,
                              const Byte *ranks, const InitialOrder *initial, uint2 *metadata) {
-    __shared__ bwt::TileModel model;
+    __shared__ bwt::Model<Extreme> model;
     __shared__ unsigned lengths[2], packed, integrity;
     const unsigned at = blockIdx.x * tile_size;
     const unsigned raw = min(tile_size, size - at);
@@ -299,10 +300,10 @@ __global__ void encode_tiles(const Byte *input, unsigned size, Byte *output, Byt
     if (raw > 4) {
         const auto &order = initial[blockIdx.x];
         if (t == 0)
-            lengths[0] = bwt::encode_field<true, false>(input + at, raw, output + at + 4, raw - 4,
+            lengths[0] = bwt::encode_field<true, false, Extreme>(input + at, raw, output + at + 4, raw - 4,
                                                 ranks + at, model, order.bytes, order.count);
         if (t == 32)
-            lengths[1] = bwt::encode_field<false, false>(input + at, raw, run_output + at, raw,
+            lengths[1] = bwt::encode_field<false, false, Extreme>(input + at, raw, run_output + at, raw,
                                                  ranks + at, model, order.bytes, order.count);
     }
     __syncthreads();
@@ -323,6 +324,7 @@ __global__ void encode_tiles(const Byte *input, unsigned size, Byte *output, Byt
 } // namespace
 
 struct Encoder {
+    bool extreme = false;
     int device = 0;
     void *bwt_storage = nullptr;
     lz::LzEncoder *lz = nullptr;
@@ -550,7 +552,9 @@ struct Encoder {
             reverse_ranks<<<(raw + 255) / 256, 256, 0, stream>>>(
                 device_input, raw, device_masks, device_last, device_ranks);
             cuda_check(cudaGetLastError());
-            encode_tiles<<<tiles, 64, 0, stream>>>(device_input, raw, device_output, device_runs,
+            if (extreme) encode_tiles<true><<<tiles, 64, 0, stream>>>(device_input, raw, device_output, device_runs,
+                                                   device_ranks, device_order, device_metadata);
+            else encode_tiles<false><<<tiles, 64, 0, stream>>>(device_input, raw, device_output, device_runs,
                                                    device_ranks, device_order, device_metadata);
             cuda_check(cudaGetLastError());
             cuda_check(cudaMemcpyAsync(encoded.data(), device_output, raw, cudaMemcpyDeviceToHost, stream));

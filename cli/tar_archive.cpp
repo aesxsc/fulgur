@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <deque>
 #include <exception>
 #include <memory>
 #include <mutex>
@@ -29,6 +30,7 @@
 #include <string_view>
 #include <thread>
 #include <tuple>
+#include <unordered_map>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -373,6 +375,86 @@ bool safe_symlink_target(const fs::path &relative_link, std::string_view target,
     return true;
 }
 
+std::string ascii_lower(std::string_view s) {
+    std::string out(s);
+    for (char &c : out)
+        if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+    return out;
+}
+
+void verify_symlink_chains(const std::unordered_map<std::string, std::string> &links,
+                           const std::unordered_map<std::string, size_t> *min_depths = nullptr) {
+    if (links.empty()) return;
+    constexpr unsigned max_hops = 40u;
+    const auto split = [](std::string_view s) {
+        std::vector<std::string> out;
+        while (!s.empty()) {
+            const size_t slash = s.find('/');
+            const auto part = s.substr(0, slash);
+            if (!part.empty()) out.emplace_back(part);
+            if (slash == std::string_view::npos) break;
+            s.remove_prefix(slash + 1u);
+        }
+        return out;
+    };
+    const auto join = [](const std::vector<std::string> &parts) {
+        std::string out;
+        for (size_t i = 0; i < parts.size(); ++i) {
+            if (i) out.push_back('/');
+            out += parts[i];
+        }
+        return out;
+    };
+
+    std::unordered_map<std::string, std::string> folded_links;
+    folded_links.reserve(links.size());
+    for (const auto &[path, target] : links) {
+        const std::string key = ascii_lower(path);
+        folded_links.try_emplace(key, target);
+    }
+
+    const auto check_table = [&](const std::unordered_map<std::string, std::string> &table,
+                                 bool fold) {
+        for (const auto &[link_path, target] : links) {
+            const size_t min_depth = min_depths ? min_depths->at(link_path) : 0u;
+            std::vector<std::string> cur = split(link_path);
+            if (!cur.empty()) cur.pop_back();
+            if (cur.size() < min_depth)
+                throw std::runtime_error("unsafe symbolic link target in archive: " + link_path);
+            std::deque<std::string> pending;
+            for (auto &p : split(target)) pending.push_back(std::move(p));
+            unsigned hops = 0u;
+            while (!pending.empty()) {
+                std::string comp = std::move(pending.front());
+                pending.pop_front();
+                if (comp == ".") continue;
+                if (comp == "..") {
+                    if (cur.size() <= min_depth)
+                        throw std::runtime_error(
+                            "unsafe symbolic link chain escapes archive root: " + link_path);
+                    cur.pop_back();
+                    continue;
+                }
+                cur.push_back(std::move(comp));
+                const std::string key = fold ? ascii_lower(join(cur)) : join(cur);
+                const auto it = table.find(key);
+                if (it != table.end()) {
+                    if (++hops > max_hops)
+                        throw std::runtime_error(
+                            "symbolic link cycle or excessive chain depth in archive: " + link_path);
+                    cur.pop_back();
+                    auto replacement = split(it->second);
+                    for (auto rit = replacement.rbegin(); rit != replacement.rend(); ++rit)
+                        pending.push_front(std::move(*rit));
+                }
+            }
+        }
+    };
+
+    check_table(links, false);
+    check_table(folded_links, true);
+}
+
 bool strip_path(const fs::path &relative, unsigned strip, fs::path &out) {
     if (strip == 0) {
         out = relative;
@@ -458,7 +540,12 @@ fs::path pathname(std::string_view name, bool directory) {
     for (;;) {
         const size_t slash = name.find('/');
         const auto part = name.substr(0, slash);
-        if (!portable_component(part)) throw std::runtime_error("unsafe archive pathname");
+        if (part.empty() || part == "." || part == "..")
+            throw std::runtime_error("unsafe archive pathname");
+        if (!portable_component(part))
+            throw std::runtime_error(
+                "unsafe archive pathname (portable archives forbid control characters, "
+                "\\:*?\"<>|, trailing spaces/dots, and reserved Windows device names)");
 #ifdef _WIN32
         const auto component = fs::u8path(part.begin(), part.end());
 #else
@@ -545,8 +632,13 @@ public:
     }
 };
 
+struct CreatedSymlinks {
+    std::unordered_map<std::string, std::string> targets;
+    std::unordered_map<std::string, size_t> min_depths;
+};
+
 void emit_symlink_entry(archive *tar, const fs::path &source, const fs::path &relative,
-                        Stats &stats) {
+                        CreatedSymlinks &symlinks, Stats &stats) {
     const auto name = archive_name(relative);
     pathname(name, false);
     std::error_code ec;
@@ -556,6 +648,8 @@ void emit_symlink_entry(archive *tar, const fs::path &source, const fs::path &re
     const size_t min_depth = relative.has_parent_path() ? 1u : 0u;
     if (!safe_symlink_target(relative, target, min_depth))
         throw std::runtime_error("unsafe symbolic link target (must stay within archive root): " + name + " -> " + target);
+    symlinks.targets[name] = target;
+    symlinks.min_depths[name] = min_depth;
     const std::unique_ptr<archive_entry, decltype(&archive_entry_free)> item(archive_entry_new(), archive_entry_free);
     if (!item) throw std::bad_alloc();
     archive_entry_set_pathname_utf8(item.get(), name.c_str());
@@ -612,7 +706,7 @@ void emit_ordinary_entry(archive *tar, const fs::path &source, const fs::path &r
 
 void archive_tree(archive *tar, const fs::path &source, const fs::path &relative,
                   const Options &opt, std::array<char, block_size> &buffer,
-                  std::vector<DirKey> &ancestors, Stats &stats) {
+                  std::vector<DirKey> &ancestors, CreatedSymlinks &symlinks, Stats &stats) {
     const auto name = archive_name(relative);
     if (is_excluded(opt, name)) {
         ++stats.skipped;
@@ -626,20 +720,22 @@ void archive_tree(archive *tar, const fs::path &source, const fs::path &relative
                 ++stats.skipped;
                 return;
             }
-            emit_symlink_entry(tar, source, relative, stats);
+            emit_symlink_entry(tar, source, relative, symlinks, stats);
             return;
         }
         if (!opt.dereference) {
-            throw std::runtime_error("archive member is a symbolic link or special file: " + name);
+            throw std::runtime_error(
+                "archive member is a symbolic link: " + name +
+                " (use --symlinks to store relative symlinks or -L to follow them)");
         }
     }
     const auto status = opt.dereference ? fs::status(source) : lstatus;
     const bool directory = fs::is_directory(status);
     const bool regular = fs::is_regular_file(status);
     if (!directory && !regular)
-        throw std::runtime_error("archive member is a symbolic link or special file: " + name);
+        throw std::runtime_error("archive member is a special file (not a regular file or directory): " + name);
     if (!opt.dereference && !ordinary(source, lstatus))
-        throw std::runtime_error("archive member is a symbolic link or special file: " + name);
+        throw std::runtime_error("archive member is a special file (not a regular file or directory): " + name);
 
     if (!directory) {
         if (!is_included(opt, name)) {
@@ -677,7 +773,7 @@ void archive_tree(archive *tar, const fs::path &source, const fs::path &relative
         return a.path().filename() < b.path().filename();
     });
     for (const auto &child : entries) {
-        archive_tree(tar, child.path(), relative / child.path().filename(), opt, buffer, ancestors, stats);
+        archive_tree(tar, child.path(), relative / child.path().filename(), opt, buffer, ancestors, symlinks, stats);
     }
 }
 
@@ -693,13 +789,15 @@ void encode_tar(TarInput &pipe, const std::vector<fs::path> &inputs, const Optio
     std::array<char, block_size> buffer;
     std::set<fs::path> names;
     std::vector<DirKey> ancestors;
+    CreatedSymlinks symlinks;
     for (const auto &input : inputs) {
         const fs::path source = fs::absolute(input).lexically_normal();
         const fs::path filename = source.filename().empty() ? source.parent_path().filename() : source.filename();
         if (!names.insert(filename).second)
             throw std::runtime_error("archive inputs must have distinct base names");
-        archive_tree(tar.get(), source, filename, opt, buffer, ancestors, stats);
+        archive_tree(tar.get(), source, filename, opt, buffer, ancestors, symlinks, stats);
     }
+    verify_symlink_chains(symlinks.targets, &symlinks.min_depths);
     require(tar.get(), archive_write_close(tar.get()));
 }
 
@@ -827,6 +925,8 @@ void decode_tar(Pipe &pipe, Action action, const fs::path &staging,
     constexpr int directory_options = ARCHIVE_EXTRACT_TIME | ARCHIVE_EXTRACT_PERM |
                                       ARCHIVE_EXTRACT_SECURE_NODOTDOT | ARCHIVE_EXTRACT_SECURE_SYMLINKS;
     bool json_first = true;
+    std::unordered_map<std::string, std::string> raw_symlinks;
+    std::unordered_map<std::string, std::string> selected_symlinks;
     for (;;) {
         archive_entry *entry = nullptr;
         const int next = archive_read_next_header(tar.get(), &entry);
@@ -837,6 +937,9 @@ void decode_tar(Pipe &pipe, Action action, const fs::path &staging,
         const bool symlink = type == AE_IFLNK;
         const auto size = archive_entry_size(entry);
         const bool allow_symlink = symlink && (action != Action::extract || opt.symlinks);
+        if (symlink && !allow_symlink)
+            throw std::runtime_error(
+                "unsupported tar member type: symbolic link (pass --symlinks to restore safe relative symlinks)");
         if ((!directory && type != AE_IFREG && !allow_symlink) ||
             (!symlink && archive_entry_symlink(entry)) ||
             archive_entry_hardlink(entry) || archive_entry_sparse_count(entry) ||
@@ -854,6 +957,8 @@ void decode_tar(Pipe &pipe, Action action, const fs::path &staging,
             if (!lt || !safe_symlink_target(raw_relative, lt))
                 throw std::runtime_error("unsafe symbolic link target in archive: " + raw_member);
             link_target = lt;
+            if (!raw_symlinks.emplace(raw_member, link_target).second)
+                throw std::runtime_error("duplicate symbolic link path in archive: " + raw_member);
         }
 
         // Apply --strip-components and --include / --exclude filters.
@@ -876,6 +981,10 @@ void decode_tar(Pipe &pipe, Action action, const fs::path &staging,
         }
 
         const auto member = selected ? archive_name(relative) : raw_member;
+        if (selected && symlink) {
+            if (!selected_symlinks.emplace(member, link_target).second)
+                throw std::runtime_error("duplicate symbolic link path in archive: " + member);
+        }
         RestoredFile output(member);
         if (selected && action == Action::list) {
             std::string line;
@@ -991,6 +1100,10 @@ void decode_tar(Pipe &pipe, Action action, const fs::path &staging,
             ++stats.skipped;
         }
     }
+    if (action == Action::test || opt.strip_components == 0)
+        verify_symlink_chains(raw_symlinks);
+    if (action != Action::test)
+        verify_symlink_chains(selected_symlinks);
     // libarchive accepts absent end markers and may read past them into this buffer.
     const auto marker = archive_read_header_position(tar.get());
     const auto end = archive_filter_bytes(tar.get(), 0);

@@ -63,10 +63,9 @@ typically libstdc++ on Linux. Make that runtime available to the consumer's
 linker. A C-only CMake project can use the SDK directly.
 Static CUDA consumers also need a compatible CUDA Toolkit at link time.
 
-Software High writes v10 by default. It works without CUDA and encodes in
+Software High writes v10. It works without CUDA and encodes in
 batches of up to 8 MiB across the buffer, stream and archive interfaces.
-Fast and Balanced write v7. Set `-DFULGUR_CPU_V10=OFF` when building for
-older consumers that require v7 from the High writer. Both builds read v10.
+Fast and Balanced write v7. Choose either preset for a v7-only reader.
 
 ## Library-only builds
 
@@ -310,28 +309,27 @@ CUDA SDK installs `fulgur-cuda.pc` (override `cuda_root` via
 `--define-variable=cuda_root=/opt/cuda` if your CUDA toolkit is outside
 `/usr/local/cuda`).
 
-## Python bindings
-
-`bindings/python/` builds a zero-dependency CPython extension (`fulgur`) via
-`scikit-build-core` and CMake, either directly from the repository tree or
-against an installed SDK (`-Ccmake.define.Fulgur_DIR=...`). See
-[bindings/python/README.md](../bindings/python/README.md) for host buffer,
-NumPy, and `__cuda_array_interface__` usage.
-
 ```sh
 export PKG_CONFIG_PATH="/path/to/fulgur-sdk/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
-pkg-config --modversion fulgur
+pkg-config --modversion fulgur      # CPU SDK
+pkg-config --modversion fulgur-cuda # CUDA SDK
 ```
 
-For example, this Makefile builds the same `roundtrip.c` against the CPU SDK.
-Use a tab to indent the recipe. Both SDK variants use the same command.
+For example, this Makefile builds `roundtrip.c` against the CPU SDK (use a tab
+to indent the recipe, or replace `fulgur` with `fulgur-cuda` for the CUDA SDK):
 
 ```make
 roundtrip: roundtrip.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(shell pkg-config --cflags fulgur) $< -o $@ $(LDFLAGS) $(shell pkg-config --libs fulgur)
 ```
 
-Use the CMake package for the CUDA SDK.
+## Python bindings
+
+`bindings/python/` builds a zero-dependency CPython extension (`fulgur`) via
+`scikit-build-core` and CMake, either directly from the repository tree or
+against an installed SDK (`-Ccmake.define.Fulgur_DIR=...`). See
+[bindings/python/README.md](../bindings/python/README.md) for host buffer,
+NumPy, batch, and `__cuda_array_interface__` usage.
 
 ## CUDA build
 
@@ -369,10 +367,9 @@ instead bundle the matching redistributable via `FULGUR_CUDA_RUNTIME_DLL`.
 Both runtime packages support software compression and decompression on systems
 without NVIDIA hardware or a CUDA Toolkit.
 
-By default the CUDA encoder writes v7 for Fast, v17 for Balanced and v18 for
+The CUDA encoder writes v7 for Fast, v17 for Balanced and v18 for
 High. CPU and CUDA decoders read all three as well as earlier v12 and v16
-files. Older readers that predate v17/v18 cannot decode those formats; for a
-v7-only reader, build with `-DFULGUR_CUDA_V12=OFF` (historical option name).
+files. Choose Fast for a v7-only reader.
 
 For repeated CUDA High calls to `fg_compress` with host input, a CUDA
 application can allocate reusable page-locked input buffers with
@@ -551,8 +548,7 @@ For the CUDA archive, check out the pinned libbsc revision from
 `-DFULGUR_CUDA_DEVICE_API=ON`,
 `-DFULGUR_LIBCUBWT_SOURCE_DIR="$PWD/tools/libbsc/libbsc/bwt/libcubwt"`,
 and `-DFULGUR_CUDA_NOTICE` pointing to the selected toolkit license.
-Keep the production encoder defaults (`FULGUR_CPU_V10=ON` and, for CUDA,
-`FULGUR_CUDA_V12=ON`) and the default CUDA architecture list for release builds. The script
+Keep the default CUDA architecture list for release builds. The script
 checks the executable's dynamic dependencies and emits a runtime `tar.gz`
 with a SHA-256 checksum. Use `--sdk` for a separate tarball that adds the
 static library, public headers, the CUDA device-buffer header and CMake metadata.
@@ -597,7 +593,7 @@ for builds targeting only your local GPU.
 
 ```sh
 cmake -S . -B build/fuzz -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
-  -DFULGUR_ARCHIVE=OFF -DFULGUR_CPU_V10=ON -DFULGUR_FUZZ=ON
+  -DFULGUR_ARCHIVE=OFF -DFULGUR_FUZZ=ON
 cmake --build build/fuzz --target fulgur fg_decode_fuzz
 python3 tests/fuzz_corpus.py build/fuzz/fulgur corpus
 export UBSAN_OPTIONS=halt_on_error=1
