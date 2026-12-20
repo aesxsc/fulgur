@@ -10,27 +10,41 @@ namespace fg::v16 {
 #endif
 
 // Wire-format constants (frozen for FULG v16; v17 adds WPPE + 4K BCJ;
-// v18 adds ML=3 and conditional sequence entropy models: 2 ML, 4 Dist, 1 Align4).
+// v18 adds ML=3 and conditional sequence entropy models: 2 ML, 4 Dist, 1 Align4;
+// v19 adds optional rep0-predicted literal residuals).
 constexpr unsigned version = 16u;
 constexpr unsigned version_v17 = 17u;
 constexpr unsigned version_v18 = 18u;
+constexpr unsigned version_v19 = 19u;
 constexpr byte magic_v16[] = {'F', 'U', 'L', 'G', version, 0, 0, 0};
 constexpr byte magic_v17[] = {'F', 'U', 'L', 'G', version_v17, 0, 0, 0};
 constexpr byte magic_v18[] = {'F', 'U', 'L', 'G', version_v18, 0, 0, 0};
+constexpr byte magic_v19[] = {'F', 'U', 'L', 'G', version_v19, 0, 0, 0};
 
-FG_HD bool is_v16_like(unsigned v) { return v == version || v == version_v17 || v == version_v18; }
-FG_HD bool is_v17_like(unsigned v) { return v == version_v17 || v == version_v18; }
-FG_HD bool is_v17(unsigned v) { return v == version_v17 || v == version_v18; }
-FG_HD bool is_v18(unsigned v) { return v == version_v18; }
+FG_HD bool is_v19(unsigned v) { return v == version_v19; }
+FG_HD bool is_v18(unsigned v) { return v == version_v18 || is_v19(v); }
+FG_HD bool is_v17_like(unsigned v) { return v == version_v17 || is_v18(v); }
+FG_HD bool is_v17(unsigned v) { return is_v17_like(v); }
+FG_HD bool is_v16_like(unsigned v) { return v == version || is_v17_like(v); }
 
-// FULG v17/v18 extension flags (in SB header reserved byte p[15]):
+// FULG v17/v18/v19 extension flags (in SB header reserved byte p[15]):
 constexpr unsigned sb_flag_bcj_x86 = 1u << 0; // 4 KiB-parallel exact XZ x86 BCJ
 constexpr unsigned sb_flag_ml3     = 1u << 1; // v18: min_match = 3 instead of 4
 constexpr unsigned sb_flag_v18_seq = 1u << 2; // v18: 12-model conditional sequence entropy
+constexpr unsigned sb_flag_sub_rep0 = 1u << 3; // v19: rep0-predicted literal residuals
 constexpr unsigned bcj_chunk_bytes = 4096u;   // 4 KiB independent chunks (64 per 256 KiB SB)
 constexpr unsigned wppe_flag = 1u << 7;       // bit 7 of direct_rans mode byte
 constexpr unsigned wppe_max_period = 64u;
 constexpr unsigned wppe_max_models = 4u;
+
+FG_HD unsigned sub_ctx(unsigned prev) {
+    const unsigned mag = prev < 256u - prev ? prev : 256u - prev;
+    return unsigned(mag != 0u) + unsigned(mag > 8u) + unsigned(mag > 32u);
+}
+
+FG_HD unsigned lit_ctx(unsigned prev, bool sub) {
+    return sub ? sub_ctx(prev) : prev >> 6;
+}
 
 // Exact 7-Zip/XZ prev_mask x86 E8/E9 BCJ bijection (bit-identical on CPU and GPU).
 FG_HD void bcj_x86_chunk(byte *buf, unsigned len, unsigned base_offset, bool encode) {
@@ -258,5 +272,48 @@ FG_HD unsigned select_ctrl_groups(unsigned num_seqs) {
     return 4u;
 }
 
-#undef FG_HD
 } // namespace fg::v16
+
+namespace fg::high_decode {
+
+// Batch-local copy edges: v19 reserves the all-ones reference as a terminal,
+// using the high byte for an additive residual (modulo 256).
+template<bool Affine>
+struct EdgeCodec {
+    static constexpr uint32_t literal_bit = 0x80000000u;
+    static constexpr uint32_t ref_mask = 0x00ffffffu;
+    static constexpr uint32_t terminal_ref = ref_mask;
+    static constexpr uint32_t delta_mask = 0xff000000u;
+
+    FG_HD static uint32_t literal(unsigned v) {
+        if constexpr (Affine) return terminal_ref | (uint32_t(v) << 24);
+        else return literal_bit | v;
+    }
+    FG_HD static uint32_t ref(unsigned src, unsigned delta = 0u) {
+        if constexpr (Affine) return src | (uint32_t(delta) << 24);
+        else return src;
+    }
+    FG_HD static unsigned value(uint32_t e) {
+        if constexpr (Affine) return e >> 24;
+        else return e & 255u;
+    }
+    FG_HD static bool terminal(uint32_t e) {
+        if constexpr (Affine) return (e & ref_mask) == terminal_ref;
+        else return (e & literal_bit) != 0u;
+    }
+    FG_HD static unsigned reference(uint32_t e) {
+        if constexpr (Affine) return e & ref_mask;
+        else return e;
+    }
+    FG_HD static uint32_t compose(uint32_t e, uint32_t next) {
+        if constexpr (Affine) return next + (e & delta_mask);
+        else return next;
+    }
+    FG_HD static bool all4_terminal(uint32_t v0, uint32_t v1, uint32_t v2, uint32_t v3) {
+        return terminal(v0 & v1 & v2 & v3);
+    }
+};
+
+} // namespace fg::high_decode
+
+#undef FG_HD

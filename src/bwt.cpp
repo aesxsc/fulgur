@@ -144,10 +144,13 @@ fg_status decode_record(const byte *&input, const byte *end, unsigned raw, unsig
     // A software member can have four independent entropy tiles in 1 MiB.
     // Keep the previous per-MiB schedule for cheap stored tiles.
     unsigned workers = std::max(coded, 1 + (raw - 1) / (1u << 20));
-    if (version == 54) workers = std::min(workers, available_threads());
-    const bool decoded = bwt::parallel_ranges(tiles, serial ? 1 : workers,
-        [&](unsigned first, unsigned last) {
-            for (unsigned tile = first; tile < last; ++tile) {
+    if (serial) workers = 1;
+    else if (workers > 1) workers = std::min(workers, available_threads());
+    if (raw < (8u << 20)) workers = std::min(workers, 8u);
+    bwt::TileQueue queue;
+    const bool decoded = bwt::parallel_ranges<16>(tiles, workers,
+        [&](unsigned, unsigned) {
+            for (unsigned tile = queue.take(); tile < tiles; tile = queue.take()) {
                 byte *dst = work.transformed.data() + tile * bwt::tile_size;
                 const auto &part = work.parts[tile];
                 if (part.packed == part.raw) std::memcpy(dst, part.data, part.raw);
@@ -325,14 +328,23 @@ fg_status read_record(StreamInput &input, Buffer *buffer, unsigned raw, unsigned
     }
     return FG_OK;
 }
-// Only batch independent software-sized BWT members. Larger members
-// already have internal parallelism and must not multiply scratch usage.
+// Batch small BWT members or independent, unfiltered LZ chains.
+// Large transforms already have internal parallelism.
 struct StreamMember : Member {
     Workspace work;
     Buffer record, restored;
     fg_status status;
 
+    void run() { status = restore(true); }
+
     fg_status restore(bool serial) {
+        // A nested FULG stream can also start range workers. Keep
+        // parallelism at one level, including on the calling thread.
+        struct WorkerScope {
+            bool previous = batch_worker;
+            ~WorkerScope() { batch_worker = previous; }
+        } scope;
+        if (serial) batch_worker = true;
         try {
             restored.resize(raw);
             const byte *cursor = record.data(), *end = cursor + record.size();
@@ -401,9 +413,31 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
         StreamInput input{reader, user};
         std::array<StreamMember, 8> batch;
         // Deliver the first member without waiting for the rest of a batch.
-        bool first_member = true;
-        unsigned count = 0;
+        bool first_member = true, lz_batch = false;
+        const unsigned lz_limit = pipeline ? std::clamp(available_threads(), 1u, 3u) : 1u;
+        unsigned count = 0, head = 0;
+        // Jobs finish before batch storage is released, including on
+        // early return from either callback. Only the caller writes.
+        using Worker = StreamJobWorker<StreamMember, decltype(&StreamMember::run)>;
+        std::array<std::optional<Worker>, 3> jobs;
+        bool can_start = true;
+        const auto publish = [&]() -> fg_status {
+            auto &entry = batch[head];
+            if (jobs[head]) jobs[head]->wait();
+            if (entry.status != FG_OK) return entry.status;
+            --count;
+            head = (head + 1) % lz_limit;
+            return writer(user, entry.restored.data(), entry.raw);
+        };
         const auto flush = [&]() -> fg_status {
+            if (lz_batch) {
+                while (count) {
+                    const auto result = publish();
+                    if (result != FG_OK) return result;
+                }
+                head = 0;
+                return FG_OK;
+            }
             if (!count) return FG_OK;
             bwt::parallel_ranges(count, count, [&](unsigned first, unsigned end) {
                 for (unsigned i = first; i < end; ++i)
@@ -428,13 +462,20 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
             auto status = input.word(raw);
             if (status == FG_OK && raw)
                 status = member.read(header[3], [&](unsigned &v) { return input.word(v); });
-            const bool eligible = pipeline && !first_member && status == FG_OK &&
-                                  raw >= bwt::tile_size &&
-                                  raw <= (1u << 20) && primary && primary <= raw;
+            const bool ready = pipeline && !first_member && status == FG_OK && raw >= bwt::tile_size;
+            const bool lz = ready && primary == lz_member && !member.filter && lz_limit > 1;
+            const bool eligible = lz || (ready && raw <= (1u << 20) && primary && primary <= raw);
             first_member = false;
-            if (!eligible) {
+            if (!eligible || lz != lz_batch) {
                 const auto pending = flush();
                 if (pending != FG_OK) return pending;
+            }
+            if (lz != lz_batch) {
+                // Never retain a full BWT link table alongside multiple
+                // large record buffers. Reuse slot zero for the next member.
+                batch[0].work = Workspace{};
+                for (unsigned i = 1; i < batch.size(); ++i) batch[i] = StreamMember{};
+                lz_batch = lz;
             }
             if (status != FG_OK) return status;
             if (!raw) {
@@ -444,17 +485,33 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
                 if (status != FG_OK) return status;
                 return got == 0 ? FG_OK : FG_BAD_DATA;
             }
-            auto &entry = batch[count];
+            const unsigned slot = lz ? (head + count) % lz_limit : count;
+            auto &entry = batch[slot];
             static_cast<Member &>(entry) = member;
-            status = read_record(input, &entry.record, member.size, primary);
+            try {
+                status = read_record(input, &entry.record, member.size, primary);
+            } catch (const std::bad_alloc &) {
+                // Pending members still precede this failure in archive order.
+                status = FG_NO_MEMORY;
+            }
             if (status != FG_OK) {
                 const auto pending = flush();
                 return pending == FG_OK ? status : pending;
             }
-            if (primary == verbatim_member && member.version != 54) {
+            // With no inverse filter the stored bytes are the output. Both
+            // v54 checksums cover those same bytes. Validate before delivery.
+            if (primary == verbatim_member && !member.filter) {
                 const byte *output = entry.record.data() + 4;
-                if (adler32(output, raw) != get32(entry.record.data())) return FG_BAD_DATA;
+                const auto checksum = get32(entry.record.data());
+                if ((member.version == 54 && checksum != member.integrity) ||
+                    adler32(output, raw) != checksum) return FG_BAD_DATA;
                 status = writer(user, output, raw);
+            } else if (lz) {
+                auto &job = jobs[slot];
+                if (!job && can_start) can_start = start_stream_worker(job, &StreamMember::run);
+                if (job) job->submit(entry);
+                else entry.run();
+                if (++count == lz_limit) status = publish();
             } else {
                 ++count;
                 if (!eligible || count == batch.size()) status = flush();

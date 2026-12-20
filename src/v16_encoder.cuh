@@ -23,7 +23,7 @@ struct alignas(16) SBMeta {
     uint32_t ctrl_stage_off[v16::max_groups_per_stream]; // byte offset inside ctrl_stage for this SB
     uint32_t use_v16;
     uint32_t install_tables;
-    uint32_t group_span;
+    uint32_t use_sub;
     uint32_t payload_bytes; // excludes 12B record header
     uint16_t t_seqs[v16::sb_tiles];
     uint16_t t_lits[v16::sb_tiles];
@@ -37,6 +37,7 @@ struct alignas(16) GroupMeta {
     uint32_t header_bytes;
     uint32_t present_mask;
     uint32_t bitmap_mask;
+    uint32_t use_sub;
 };
 
 struct Workspace {
@@ -51,9 +52,17 @@ struct Workspace {
     byte *sb_extra;        // [batch] in enc.keys[1] + 8 MiB
     byte *lit_stage;       // [batch] in enc.keys[1] + 16 MiB
     byte *ctrl_stage;      // [batch] in enc.keys[1] + 24 MiB
-    TileMeta *tiles;       // in enc.positions[1] (dead after price_segments_cover)
-    SBMeta *sbs;           // in enc.positions[1]
-    GroupMeta *groups;     // in enc.positions[1]
+    TileMeta *tiles;       // metadata after the active pricing trace in enc.keys[0]
+    SBMeta *sbs;
+    GroupMeta *groups;
+
+    static constexpr size_t pricing_bytes(unsigned tile_count) {
+        return size_t(tile_count) * WavefrontScratch::words_per_tile * sizeof(unsigned);
+    }
+
+    static constexpr size_t meta_offset(unsigned tile_count) {
+        return align256(pricing_bytes(tile_count));
+    }
 
     static constexpr size_t meta_bytes(unsigned max_tiles) {
         const unsigned max_sbs = (max_tiles + v16::sb_tiles - 1u) / v16::sb_tiles;
@@ -69,9 +78,9 @@ struct Workspace {
     }
 
     static Workspace from(byte *tile_streams, unsigned *keys0, unsigned *keys1,
-                          unsigned *pos0, unsigned *pos1, unsigned tile_count, bool high) {
+                          unsigned *pos0, unsigned tile_count, bool high) {
         const unsigned max_sbs = (tile_count + v16::sb_tiles - 1u) / v16::sb_tiles;
-        auto *meta = reinterpret_cast<byte *>(pos1);
+        auto *meta = reinterpret_cast<byte *>(keys0) + meta_offset(tile_count);
         auto *tiles_ptr = reinterpret_cast<TileMeta *>(meta);
         auto *sbs_ptr = reinterpret_cast<SBMeta *>(
             (reinterpret_cast<uintptr_t>(tiles_ptr + tile_count) + 15u) & ~uintptr_t(15u));
@@ -113,6 +122,267 @@ __device__ __forceinline__ void emit_pack_bits(uint32_t *words, unsigned bit_pos
     }
 }
 
+__device__ __forceinline__ byte predict_literal(const byte *p, unsigned predictor) {
+    const byte raw = __ldg(p);
+    return predictor ? byte(raw - __ldg(p - predictor)) : raw;
+}
+
+// Fast zero-reparse SUB-rep0 probe: samples up to 2 stratified tiles per 512 KiB
+// group using the already-computed wavefront parse and compares 4-context raw
+// vs rep0-predicted residual literal entropy.
+__global__ void probe_sub_groups_v19(const byte *input, unsigned size,
+                                     const unsigned *choices, unsigned *wf_base,
+                                     Workspace work, unsigned tile_count) {
+    constexpr unsigned segments = 32u;
+    constexpr unsigned step = fg::max_tile / segments;
+    constexpr unsigned group_tiles = v16::sb_tiles * v16::group_sbs;
+    const unsigned grp = blockIdx.x;
+    const unsigned t0 = grp * group_tiles;
+    const unsigned t1 = min(tile_count, t0 + group_tiles);
+    const unsigned tc = t1 - t0;
+    const unsigned tid = threadIdx.x;
+    const unsigned warp_id = tid >> 5;
+    const unsigned lane = tid & 31u;
+
+    __shared__ uint32_t raw_h[4][256];
+    __shared__ uint32_t sub_h[4][256];
+    __shared__ uint32_t s_pred_lits, s_overlap_lits;
+    __shared__ uint16_t s_match_cnt[segments];
+    __shared__ uint16_t s_prev_anchor[segments];
+    __shared__ unsigned s_r1[segments];
+    __shared__ unsigned s_final_anchor, s_greedy, s_seg_mask;
+
+    for (unsigned i = tid; i < 1024u; i += 128u) {
+        raw_h[i >> 8][i & 255u] = 0u;
+        sub_h[i >> 8][i & 255u] = 0u;
+    }
+    if (tid == 0u) {
+        s_pred_lits = 0u;
+        s_overlap_lits = 0u;
+    }
+    __syncthreads();
+
+    unsigned sample_tiles[2];
+    unsigned nsamples = 0u;
+    if (tc <= 2u) {
+        for (unsigned k = 0u; k < tc; ++k) sample_tiles[nsamples++] = t0 + k;
+    } else {
+        sample_tiles[0] = t0 + (tc >> 2);
+        sample_tiles[1] = t0 + ((3u * tc) >> 2);
+        nsamples = 2u;
+    }
+
+    const auto wf = WavefrontScratch::from(wf_base, tile_count);
+    for (unsigned si = 0u; si < nsamples; ++si) {
+        const unsigned tile = sample_tiles[si];
+        const unsigned start = tile * fg::max_tile;
+        const unsigned raw = min(fg::max_tile, size - start);
+        if (tid == 0u) {
+            s_greedy = wf.tile_greedy[tile];
+            s_seg_mask = wf.tile_seg_mask[tile];
+            s_final_anchor = 0u;
+        }
+        __syncthreads();
+        if (raw < 3u || s_greedy || !s_seg_mask) continue;
+
+        if (warp_id == 0u) {
+            const unsigned seg_begin = min(raw, lane * step);
+            const unsigned seg_stop = min(raw, seg_begin + step);
+            const bool seg_has_dec = (s_seg_mask & (1u << lane)) != 0u;
+            const unsigned *const decision = choices + start;
+            const unsigned *const masks = wf.choice_masks + start / 32u;
+            const unsigned trace_limit = min(seg_stop, raw - 2u);
+
+            unsigned entry = seg_begin, exit_pos = seg_stop, match_count = 0u, last_match_end = 0u;
+            recent_distances local_recent{};
+            if (seg_begin < seg_stop && seg_has_dec) {
+                const unsigned idx = tile * 32u + lane;
+                const unsigned el = wf.seg_exit_last[idx];
+                const unsigned r1_cnt = wf.seg_r1[idx];
+                exit_pos = el & 0xffffu;
+                last_match_end = el >> 16;
+                match_count = r1_cnt >> 24;
+                local_recent.first = r1_cnt & 0xffffffu;
+                local_recent.second = wf.seg_r2[idx];
+                local_recent.third = wf.seg_r3[idx];
+            }
+            for (;;) {
+                unsigned inc_max = exit_pos;
+                #pragma unroll
+                for (unsigned delta = 1u; delta < 32u; delta <<= 1) {
+                    const unsigned other = __shfl_up_sync(0xffffffffu, inc_max, delta);
+                    if (lane >= delta) inc_max = max(inc_max, other);
+                }
+                const unsigned prev_max = __shfl_up_sync(0xffffffffu, inc_max, 1);
+                const unsigned needed_entry = max(seg_begin, lane == 0u ? 0u : prev_max);
+                const bool dirty = (needed_entry != entry);
+                if (__all_sync(0xffffffffu, !dirty)) break;
+                entry = needed_entry;
+                if (dirty) {
+                    match_count = 0u;
+                    last_match_end = 0u;
+                    local_recent = {};
+                    if (entry >= seg_stop || !seg_has_dec) {
+                        exit_pos = max(entry, seg_stop);
+                    } else {
+                        uint2 *const tr_out = wf.seg_trace + (tile * 32u + lane) * WavefrontScratch::seg_trace_cap;
+                        unsigned at = entry;
+                        while (at < trace_limit) {
+                            if (!(masks[at >> 5] & (1u << (at & 31u)))) {
+                                at = next_choice(masks, at, trace_limit);
+                                if (at >= trace_limit) break;
+                            }
+                            const unsigned packed = __ldg(decision + at);
+                            unsigned length = (packed >> distance_bits) + 1u;
+                            const unsigned distance = packed & (fg::group_size - 1u);
+                            if ((at + length) % step == 0u && at + length < raw) {
+                                length += match(input, start + at + length,
+                                                start + at + length - distance, start + raw);
+                            }
+                            tr_out[match_count++] = make_uint2((at << 16) | length, distance);
+                            local_recent.use(distance);
+                            at += length;
+                            last_match_end = at;
+                            if (at >= seg_stop) break;
+                        }
+                        exit_pos = max(at, seg_stop);
+                    }
+                }
+            }
+            unsigned inc_anchor = last_match_end;
+            #pragma unroll
+            for (unsigned delta = 1u; delta < 32u; delta <<= 1) {
+                const unsigned other = __shfl_up_sync(0xffffffffu, inc_anchor, delta);
+                if (lane >= delta) inc_anchor = max(inc_anchor, other);
+            }
+            const unsigned prev_anchor_raw = __shfl_up_sync(0xffffffffu, inc_anchor, 1);
+            const unsigned prev_anchor = lane == 0u ? 0u : prev_anchor_raw;
+            const unsigned final_anchor = __shfl_sync(0xffffffffu, inc_anchor, 31);
+            if (final_anchor != 0u) {
+                recent_distances acc = local_recent;
+                #pragma unroll
+                for (unsigned delta = 1u; delta < 32u; delta <<= 1) {
+                    recent_distances other;
+                    other.first = __shfl_up_sync(0xffffffffu, acc.first, delta);
+                    other.second = __shfl_up_sync(0xffffffffu, acc.second, delta);
+                    other.third = __shfl_up_sync(0xffffffffu, acc.third, delta);
+                    if (lane >= delta) acc = compose_recent(other, acc);
+                }
+                const unsigned incoming_r1 = __shfl_up_sync(0xffffffffu, acc.first, 1);
+                s_match_cnt[lane] = uint16_t(match_count);
+                s_prev_anchor[lane] = uint16_t(prev_anchor);
+                s_r1[lane] = lane == 0u ? 0u : incoming_r1;
+                if (lane == 0u) s_final_anchor = final_anchor;
+            }
+        }
+        __syncthreads();
+        const unsigned final_anchor = s_final_anchor;
+        if (!final_anchor) continue;
+
+        const byte *const src = input + start;
+        unsigned local_pred = 0u, local_overlap = 0u;
+        for (unsigned s = warp_id; s < segments; s += 4u) {
+            const unsigned m_cnt = s_match_cnt[s];
+            const bool has_tail = (s == 31u && final_anchor < raw);
+            if (!m_cnt && !has_tail) continue;
+            const uint2 *const tr_base = wf.seg_trace + (tile * 32u + s) * WavefrontScratch::seg_trace_cap;
+            if (m_cnt > 0u) {
+                unsigned chunk_anchor = s_prev_anchor[s];
+                unsigned chunk_predictor = s_r1[s];
+                for (unsigned chunk = 0u; chunk < m_cnt; chunk += 32u) {
+                    const unsigned m = chunk + lane;
+                    const bool active = m < m_cnt;
+                    const uint2 tr = active ? tr_base[m] : make_uint2(0u, 0u);
+                    const unsigned at = tr.x >> 16;
+                    const unsigned len = tr.x & 0xffffu;
+                    const unsigned end = at + len;
+                    const unsigned prev_end = __shfl_up_sync(0xffffffffu, end, 1);
+                    const unsigned anchor = lane == 0u ? chunk_anchor : prev_end;
+                    const unsigned literals = active ? (at - anchor) : 0u;
+                    const unsigned chunk_cnt = min(32u, m_cnt - chunk);
+                    chunk_anchor = __shfl_sync(0xffffffffu, end, int(chunk_cnt - 1u));
+                    const unsigned preceding = __shfl_up_sync(0xffffffffu, tr.y, 1);
+                    const unsigned predictor = lane == 0u ? chunk_predictor : preceding;
+                    chunk_predictor = __shfl_sync(0xffffffffu, tr.y, int(chunk_cnt - 1u));
+                    if (active && literals) {
+                        if (predictor) {
+                            local_pred += literals;
+                            if (literals > predictor) local_overlap += literals - predictor;
+                        }
+                        // Cap per-run sampling to 32 bytes to avoid atomicAdd hotspots on huge literal runs.
+                        const unsigned step_j = literals > 32u ? (literals >> 5) : 1u;
+                        unsigned r_ctx = 2u, s_ctx = 2u;
+                        for (unsigned j = 0u; j < literals; j += step_j) {
+                            const byte rb = __ldg(src + anchor + j);
+                            const byte sb = predictor ? byte(rb - __ldg(src + anchor + j - predictor)) : rb;
+                            atomicAdd(&raw_h[r_ctx][rb], step_j);
+                            atomicAdd(&sub_h[s_ctx][sb], step_j);
+                            r_ctx = rb >> 6;
+                            s_ctx = v16::sub_ctx(sb);
+                        }
+                    }
+                }
+            }
+            if (has_tail) {
+                const unsigned tail_lit = raw - final_anchor;
+                const unsigned pred = m_cnt ? tr_base[m_cnt - 1u].y : s_r1[31];
+                if (lane == 0u) {
+                    if (pred) local_pred += tail_lit;
+                    unsigned r_ctx = 2u, s_ctx = 2u;
+                    for (unsigned j = 0u; j < tail_lit; ++j) {
+                        const byte rb = __ldg(src + final_anchor + j);
+                        const byte sb = pred ? byte(rb - __ldg(src + final_anchor + j - pred)) : rb;
+                        atomicAdd(&raw_h[r_ctx][rb], 1u);
+                        atomicAdd(&sub_h[s_ctx][sb], 1u);
+                        r_ctx = rb >> 6;
+                        s_ctx = v16::sub_ctx(sb);
+                    }
+                }
+            }
+        }
+        if (local_pred) atomicAdd(&s_pred_lits, local_pred);
+        if (local_overlap) atomicAdd(&s_overlap_lits, local_overlap);
+        __syncthreads();
+    }
+
+    __shared__ float s_raw_bits[4], s_sub_bits[4];
+    {
+        // Each of the 4 warps reduces one context's total and Shannon entropy + table cost.
+        unsigned rt = 0u, st = 0u;
+        for (unsigned s = lane; s < 256u; s += 32u) {
+            rt += raw_h[warp_id][s];
+            st += sub_h[warp_id][s];
+        }
+        rt = model_sum(rt);
+        st = model_sum(st);
+        float rb = 0.0f, sb = 0.0f;
+        const float r_log = rt ? __log2f(float(rt)) : 0.0f;
+        const float s_log = st ? __log2f(float(st)) : 0.0f;
+        for (unsigned s = lane; s < 256u; s += 32u) {
+            const unsigned rc = raw_h[warp_id][s];
+            const unsigned sc = sub_h[warp_id][s];
+            if (rc) rb += float(rc) * (r_log - __log2f(float(rc))) + 6.0f;
+            if (sc) sb += float(sc) * (s_log - __log2f(float(sc))) + 6.0f;
+        }
+        for (unsigned d = 16u; d; d >>= 1) {
+            rb += __shfl_down_sync(0xffffffffu, rb, d);
+            sb += __shfl_down_sync(0xffffffffu, sb, d);
+        }
+        if (lane == 0u) {
+            s_raw_bits[warp_id] = rb;
+            s_sub_bits[warp_id] = sb;
+        }
+    }
+    __syncthreads();
+    if (tid == 0u) {
+        const float raw_bits = s_raw_bits[0] + s_raw_bits[1] + s_raw_bits[2] + s_raw_bits[3];
+        const float sub_bits = s_sub_bits[0] + s_sub_bits[1] + s_sub_bits[2] + s_sub_bits[3];
+        const float margin = fmaxf(512.0f, 0.015f * raw_bits);
+        const bool chain_safe = s_overlap_lits * 8u <= s_pred_lits;
+        work.groups[grp].use_sub = (chain_safe && s_pred_lits >= 256u && sub_bits + margin < raw_bits) ? 1u : 0u;
+    }
+}
+
 // Step 1: Emit per-tile compact literals, fixed-cadence (ll, ml, dist[, align4]) slots, and byte-aligned extra bits.
 // Runs directly after price_segments_cover, reading WavefrontScratch + choices!
 template<bool IsV18 = false>
@@ -132,6 +402,7 @@ __global__ void __launch_bounds__(128, 10) emit_tiles_v16(const byte *input, uns
     const unsigned tid = threadIdx.x;
     const unsigned warp_id = tid >> 5;
     const unsigned lane = tid & 31u;
+    const bool use_sub = IsV18 && work.groups[tile / (v16::sb_tiles * v16::group_sbs)].use_sub != 0u;
 
     __shared__ uint16_t s_match_cnt[segments];
     __shared__ uint16_t s_prev_anchor[segments];
@@ -332,9 +603,12 @@ __global__ void __launch_bounds__(128, 10) emit_tiles_v16(const byte *input, uns
                 chunk_anchor = __shfl_sync(0xffffffffu, end, int(chunk_cnt - 1u));
                 const unsigned code = warp_mtf_code(tr.y, active, lane, chunk_recent);
 
-                // Phase 1 has finished all trace repairs. Reuse the distance
-                // field for its MTF code across the CTA barrier before 2B.
-                if (active) tr_base[m].y = code;
+                // High keeps the actual distances in tr_base for SUB-rep0 literal
+                // prediction; store MTF codes temporarily in dst_seqs until phase 2B.
+                if (active) {
+                    if constexpr (IsV18) dst_seqs[s_seq_off[s] + m] = code;
+                    else tr_base[m].y = code;
+                }
                 unsigned eb = 0u;
                 if (active) {
                     unsigned sl, tl, bl, sm, tm, bm, sd, td, bd;
@@ -400,6 +674,7 @@ __global__ void __launch_bounds__(128, 10) emit_tiles_v16(const byte *input, uns
         if (m_cnt > 0u) {
             const uint2 *const tr_base = wf.seg_trace + (tile * 32u + s) * WavefrontScratch::seg_trace_cap;
             unsigned chunk_anchor = s_prev_anchor[s];
+            unsigned chunk_predictor = use_sub ? s_r1[s] : 0u;
             for (unsigned chunk = 0u; chunk < m_cnt; chunk += 32u) {
                 const unsigned m = chunk + lane;
                 const bool active = m < m_cnt;
@@ -412,7 +687,13 @@ __global__ void __launch_bounds__(128, 10) emit_tiles_v16(const byte *input, uns
                 const unsigned literals = active ? (at - anchor) : 0u;
                 const unsigned chunk_cnt = min(32u, m_cnt - chunk);
                 chunk_anchor = __shfl_sync(0xffffffffu, end, int(chunk_cnt - 1u));
-                const unsigned code = tr.y;
+                const unsigned code = IsV18 ? (active ? dst_seqs[seq_cur + lane] : 0u) : tr.y;
+                unsigned predictor = 0u;
+                if (use_sub) {
+                    const unsigned preceding = __shfl_up_sync(0xffffffffu, tr.y, 1);
+                    predictor = lane == 0u ? chunk_predictor : preceding;
+                    chunk_predictor = __shfl_sync(0xffffffffu, tr.y, int(chunk_cnt - 1u));
+                }
 
                 unsigned ll_s = 0u, ll_t = 0u, ll_b = 0u;
                 unsigned ml_s = 0u, ml_t = 0u, ml_b = 0u;
@@ -447,7 +728,9 @@ __global__ void __launch_bounds__(128, 10) emit_tiles_v16(const byte *input, uns
                 unsigned long_mask = __ballot_sync(0xffffffffu, literals >= 16u);
                 if (active && literals > 0u && literals < 16u) {
                     for (unsigned j = 0u; j < literals; ++j)
-                        dst_lits[lit_cur + loff + j] = __ldg(src + anchor + j);
+                        dst_lits[lit_cur + loff + j] = use_sub
+                            ? predict_literal(src + anchor + j, predictor)
+                            : __ldg(src + anchor + j);
                 }
                 while (long_mask) {
                     const unsigned owner = unsigned(__ffs(long_mask) - 1);
@@ -455,8 +738,11 @@ __global__ void __launch_bounds__(128, 10) emit_tiles_v16(const byte *input, uns
                     const unsigned o_anc = __shfl_sync(0xffffffffu, anchor, int(owner));
                     const unsigned o_len = __shfl_sync(0xffffffffu, literals, int(owner));
                     const unsigned o_off = __shfl_sync(0xffffffffu, loff, int(owner));
+                    const unsigned o_pred = use_sub ? __shfl_sync(0xffffffffu, predictor, int(owner)) : 0u;
                     for (unsigned j = lane; j < o_len; j += 32u)
-                        dst_lits[lit_cur + o_off + j] = __ldg(src + o_anc + j);
+                        dst_lits[lit_cur + o_off + j] = use_sub
+                            ? predict_literal(src + o_anc + j, o_pred)
+                            : __ldg(src + o_anc + j);
                 }
                 lit_cur += sums >> 16;
                 seq_cur += chunk_cnt;
@@ -465,8 +751,14 @@ __global__ void __launch_bounds__(128, 10) emit_tiles_v16(const byte *input, uns
         }
         if (has_tail) {
             const unsigned tail_lit = raw - final_anchor;
+            const unsigned pred = use_sub
+                ? (m_cnt ? wf.seg_trace[(tile * 32u + 31u) * WavefrontScratch::seg_trace_cap + m_cnt - 1u].y
+                         : s_r1[31])
+                : 0u;
             for (unsigned j = lane; j < tail_lit; j += 32u)
-                dst_lits[lit_cur + j] = __ldg(src + final_anchor + j);
+                dst_lits[lit_cur + j] = use_sub
+                    ? predict_literal(src + final_anchor + j, pred)
+                    : __ldg(src + final_anchor + j);
         }
     }
 
@@ -637,11 +929,12 @@ __global__ void assemble_and_histogram(const byte *input, unsigned size, unsigne
     }
 
     // Each warp counts contiguous runs within one rANS lane at a time.
+    const bool use_sub = IsV18 && work.groups[sb / v16::group_sbs].use_sub != 0u;
     for (unsigned lid = tid >> 5; lid < total_lanes; lid += blockDim.x / 32u) {
         const unsigned begin = lit_start[lid];
         const unsigned end = lit_start[lid + 1u];
         for (unsigned i = begin + lane; i < end; i += 32u) {
-            const unsigned ctx = i == begin ? 2u : (dst_lits[i - 1u] >> 6);
+            const unsigned ctx = i == begin ? 2u : v16::lit_ctx(dst_lits[i - 1u], use_sub);
             atomicAdd(&hist[ctx * 256u + dst_lits[i]], 1u);
         }
     }
@@ -933,12 +1226,13 @@ __global__ void encode_streams_kernel(Workspace work) {
         unsigned state = fg::ans16_lower;
         // Lane lengths differ by at most one. Peel the partial ballot so
         // every remaining step has a full warp and a known previous byte.
+        const bool use_sub = IsV18 && work.groups[sb / v16::group_sbs].use_sub != 0u;
         bool ok = true;
         unsigned sym = lane_len ? lits[i1 - 1u] : 0u;
         if (gn & 31u) {
             const bool active = lane_len > common;
             const unsigned prev = active && common ? lits[i0 + common - 1u] : 0u;
-            const unsigned ctx = common ? prev >> 6 : 2u;
+            const unsigned ctx = common ? v16::lit_ctx(prev, use_sub) : 2u;
             const uint2 code = active ? s_codes[ctx * 256u + sym] : make_uint2(1u, 0u);
             ok = warp_rans16_step(state, code, active, lane, out_w, floor_w);
             if (active) sym = prev;
@@ -946,7 +1240,7 @@ __global__ void encode_streams_kernel(Workspace work) {
         #pragma unroll 4
         for (unsigned step = common; ok && step > 1u; --step) {
             const unsigned prev = lits[i0 + step - 2u];
-            const uint2 code = s_codes[(prev >> 6) * 256u + sym];
+            const uint2 code = s_codes[v16::lit_ctx(prev, use_sub) * 256u + sym];
             ok = warp_rans16_step(state, code, true, lane, out_w, floor_w);
             sym = prev;
         }
@@ -1110,6 +1404,7 @@ __global__ void select_and_size_kernel(unsigned num_sb, Workspace work, unsigned
 
     auto make_raw_bcj_sb = [&](SBMeta &M) {
         M.use_v16 = 1u;
+        M.use_sub = 0u;
         M.num_lits = M.raw_bytes;
         M.num_seqs = 0u;
         M.extra_bytes = 0u;
@@ -1130,7 +1425,7 @@ __global__ void select_and_size_kernel(unsigned num_sb, Workspace work, unsigned
         auto &M = work.sbs[sb];
         M.use_v16 = 0u;
         M.install_tables = 0u;
-        M.group_span = 0u;
+        M.use_sub = IsV18 ? G.use_sub : 0u;
 
         // The preceding grid has finished every active group. Never inspect
         // inactive slots or use overflow sentinels in size arithmetic.
@@ -1202,13 +1497,11 @@ __global__ void select_and_size_kernel(unsigned num_sb, Workspace work, unsigned
             }
         }
         work.sbs[sb0].install_tables = 1u;
-        work.sbs[sb0].group_span = span;
         work.sbs[sb0].payload_bytes += G.header_bytes;
     } else if (first_sel != 99u && G.header_bytes < saving) {
         const unsigned span = last_sel - first_sel + 1u;
         G.header[0] = byte(span);
         work.sbs[first_sel].install_tables = 1u;
-        work.sbs[first_sel].group_span = span;
         work.sbs[first_sel].payload_bytes += G.header_bytes;
     } else {
         for (unsigned sb = sb0; sb < sb1; ++sb) {
@@ -1268,7 +1561,8 @@ __global__ void pack_v16_kernel(const byte *input, unsigned num_sb, Workspace wo
         cur[13] = byte(M.lit_groups);
         cur[14] = byte(M.ctrl_groups);
         cur[15] = byte((use_bcj ? v16::sb_flag_bcj_x86 : 0u) |
-                       (IsV18 ? (v16::sb_flag_ml3 | v16::sb_flag_v18_seq) : 0u));
+                       (IsV18 ? (v16::sb_flag_ml3 | v16::sb_flag_v18_seq) : 0u) |
+                       (IsV18 && M.use_sub ? v16::sb_flag_sub_rep0 : 0u));
         byte *td = cur + v16::sb_header_bytes;
         for (unsigned t = 0u; t < M.tile_count; ++t) {
             put16(td, M.t_seqs[t]);

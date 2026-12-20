@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import random
 import shutil
 import struct
 import subprocess
@@ -88,6 +89,76 @@ def verify(exe, cli, tmp, row):
     assert not dest.exists()
 
 
+def generated_checks(exe, cli, backend, rounds):
+    """Exercise current writers as well as frozen archives. Replay by case number."""
+    tile = 16384
+    for case in range(rounds):
+        rng = random.Random(0xF0180000 + case)
+        # Rotate independently through alignment, match length and entropy.
+        tail = (case + 4) % 16
+        prefix = (case // 16 % 2) * 4 * tile
+        block = bytes(rng.getrandbits(8) for _ in range(tile))
+        raw = bytearray(block * (prefix // tile) + b"\xff" * tile)
+        anchor = bytes(rng.getrandbits(8) for _ in range(6 + tail))
+        start = prefix + rng.randrange(1, 65)
+        raw[start:start + len(anchor)] = anchor
+        raw.extend(anchor)
+        raw[-len(anchor)] ^= 1
+        if case % 3 == 2:
+            # Include both sides of the tile boundary and low-entropy columns.
+            size = rng.choice((8192, tile, 65536, 262144)) + tail - 8
+            widths = [rng.randrange(1, 9) for _ in range(rng.randrange(1, 10))]
+            raw = bytes(rng.getrandbits(widths[i % len(widths)]) for i in range(size))
+        for level in ("fast", "balanced", "high", "max-ratio", "extreme"):
+            try:
+                packed = run(cli, "--backend", backend, "-l", level, "-c", "-", data=raw)
+                assert packed.startswith(b"FGIC")
+                if level in ("max-ratio", "extreme"):
+                    assert packed[8:12] == (b"FBW5" if level == "max-ratio" else b"FBW6")
+                elif backend == "cuda" and level == "high":
+                    assert packed[8:16] == b"FULG" + struct.pack("<I", 18)
+                assert run(exe, "-", "-", data=packed) == raw
+                assert run(cli, "--backend", "cpu", "-dc", "-", data=packed) == raw
+                if backend == "cuda" and level in ("fast", "balanced", "high"):
+                    assert run(cli, "--backend", "cuda", "-dc", "-", data=packed) == raw
+                damaged = bytearray(packed)
+                damaged[-1 - rng.randrange(16)] ^= 1 << rng.randrange(8)
+                run(exe, "--test", "-", data=damaged, reject=True)
+                result = subprocess.run([cli, "--backend", "cpu", "-dc", "-"],
+                                        input=damaged, capture_output=True, timeout=60)
+                assert result.returncode == 1 and result.stderr, result.stderr[:2048]
+            except Exception as error:
+                raise AssertionError((backend, level, case, len(raw))) from error
+    print(backend, rounds * 5, "generated archives verified", flush=True)
+
+
+def stored_members(exe, cli):
+    """Generate FBW v54 records independently of both Fulgur writers."""
+    rng = random.Random(0xFB54)
+    frame = bytearray(b"FBW6\x12\x1a")
+    expected = bytearray()
+    for stride in (0, 2, 0, 3, 7, 16, 32, 0):
+        size = rng.choice((4095, 16385, 65537))
+        raw = bytes(rng.getrandbits(8) for _ in range(size))
+        payload = b"".join(raw[i::stride] for i in range(stride)) if stride else raw
+        frame.extend(struct.pack("<6I", size, zlib.adler32(raw), stride, size,
+                                 0xfffffffd, zlib.adler32(payload)))
+        frame.extend(payload)
+        expected.extend(raw)
+    frame.extend(bytes(4))
+    assert run(exe, "-", "-", data=frame) == expected
+    assert run(cli, "--backend", "cpu", "-dc", "-", data=frame) == expected
+    # Each first-member checksum, both in agreement but wrong, and payload.
+    for offsets in ((10,), (26,), (10, 26), (30,)):
+        damaged = frame.copy()
+        for offset in offsets:
+            damaged[offset] ^= 1
+        assert not run(exe, "-", "-", data=damaged, reject=True)
+        result = subprocess.run([cli, "--backend", "cpu", "-dc", "-"],
+                                input=damaged, capture_output=True, timeout=60)
+        assert result.returncode == 1 and result.stderr and not result.stdout
+
+
 def extra_checks(exe, tmp):
     # Bare records exercise validation even without an outer checksum.
     for version in (1, 2, 3, 4, 5, 6, 35, 36, 49, 50):
@@ -125,4 +196,11 @@ if __name__ == "__main__":
         for row in rows:
             verify(exe, sys.argv[1], tmp, row)
         extra_checks(exe, tmp)
+        stored_members(exe, sys.argv[1])
+        rounds = int(os.environ.get("FULGUR_RESCUE_ROUNDS", "4"))
+        if rounds < 1:
+            sys.exit("FULGUR_RESCUE_ROUNDS must be positive")
+        generated_checks(exe, sys.argv[1], "cpu", rounds)
+        if "--cuda" in sys.argv:
+            generated_checks(exe, sys.argv[1], "cuda", rounds)
         print(len(rows), "fixtures verified")

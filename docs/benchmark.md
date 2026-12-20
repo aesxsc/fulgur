@@ -13,9 +13,10 @@ Use `fulgur -- bench` to compress a file called `bench`.
 The standard run targets 22 seconds across all available paths. CPU and
 CUDA run sequentially. Auto skips absent CUDA hardware. A requested CUDA
 backend or device must be available. Run `fulgur bench --help` to check
-which encoders were compiled in. CUDA Max Ratio requires `FULGUR_BWT=ON`.
-The extended run targets 180 seconds
-and includes Max Ratio. Selecting Max Ratio alone defaults to 90 seconds.
+which encoders were compiled in. CUDA encoding for Max-ratio and Extreme
+requires `FULGUR_BWT=ON`. Selecting either preset alone defaults to 90
+seconds. The extended run targets 180 seconds and includes all five presets
+unless you select one with `--level`.
 Use `--duration` for a shared target in whole seconds (1–600). Noninterruptible
 codec calls and calibration may overrun a short target. Ctrl-C stops at
 a callback or operation boundary.
@@ -29,8 +30,8 @@ MAD is median absolute deviation of whole-pass times as a percentage of
 the median, reported from three passes onward. Treat low counts as
 preliminary. CUDA speedup divides encoding rates for the same preset and
 host path. The Decode column always measures portable CPU restoration.
-CUDA rows also report a separate SDK decode rate when the CUDA device API
-is built. Max Ratio archives use portable decoding.
+With the CUDA device API enabled, Fast, Balanced and High can also report
+a separate GPU decode rate. Max-ratio and Extreme use the CPU for restoration.
 
 - **buffer** measures synchronous memory calls including CUDA transfers.
 - **checked** uses pipelined checked streams and bounded memory callbacks.
@@ -124,7 +125,7 @@ least one byte. Windows builds support the in-memory benchmark only.
 
 Fulgur runs Fast, Balanced and High with automatic backend selection and
 normal stream checksums. Use `--level` to select one preset or `--extended`
-to add Max Ratio and Extreme. `--backend` and `--device` select the encoder.
+to add Max-ratio and Extreme. `--backend` and `--device` select the encoder.
 Fulgur always restores with `-d -c --backend cpu`. Peer names are
 case-insensitive. The benchmark looks in PATH and prints versions and flags.
 Use a trusted PATH. Zstandard runs at `-3 -T0` and adds `-19 -T0` when

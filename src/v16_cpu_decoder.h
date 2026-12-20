@@ -14,6 +14,12 @@
 #endif
 namespace fg::v16 {
 
+inline void copy_sub_literals(byte *dst, const byte *src, unsigned n, unsigned rep0) {
+    if (!rep0) { std::memcpy(dst, src, n); return; }
+    const byte *pred = dst - rep0;
+    for (unsigned i = 0u; i < n; ++i) dst[i] = byte(src[i] + pred[i]);
+}
+
 class CpuGroup {
     struct Tables {
         uint8_t sym[v18_num_models][fg::ans12_scale];
@@ -151,7 +157,8 @@ public:
 
     fg_status decode(const byte *src, unsigned packed, byte *dst, unsigned raw,
                      unsigned history, unsigned checksum, bool install_tables,
-                     bool is_v17 = false, bool *out_bcj = nullptr, bool is_v18 = false) {
+                     bool is_v17 = false, bool *out_bcj = nullptr, bool is_v18 = false,
+                     bool supports_sub = false) {
         if (out_bcj) *out_bcj = false;
         const byte *p = src;
         const byte *const end = src + packed;
@@ -170,12 +177,13 @@ public:
         const unsigned reserved = p[15];
         p += sb_header_bytes;
 
-        const unsigned allowed_flags = is_v18
+        const unsigned allowed_flags = (is_v18
             ? (sb_flag_bcj_x86 | sb_flag_ml3 | sb_flag_v18_seq)
-            : (is_v17 ? sb_flag_bcj_x86 : 0u);
+            : (is_v17 ? sb_flag_bcj_x86 : 0u)) | (supports_sub ? sb_flag_sub_rep0 : 0u);
         const bool has_bcj = (reserved & sb_flag_bcj_x86) != 0u;
         const bool has_ml3 = (reserved & sb_flag_ml3) != 0u;
         const bool has_v18_seq = (reserved & sb_flag_v18_seq) != 0u;
+        const bool sub = (reserved & sb_flag_sub_rep0) != 0u;
         const unsigned min_ml = has_ml3 ? 3u : 4u;
         if (out_bcj) *out_bcj = has_bcj;
         const unsigned expected_tiles = (raw + fg::max_tile - 1u) / fg::max_tile;
@@ -263,7 +271,7 @@ public:
                             st[l] = unsigned(tables_->freq[m][s]) * (st[l] >> 12) +
                                     (slot - unsigned(tables_->start[m][s]));
                             lout[lane_off[l] + step] = byte(s);
-                            ctx[l] = uint8_t(s >> 6);
+                            ctx[l] = uint8_t(lit_ctx(s, sub));
                         }
                         refill(st, q);
                     } else {
@@ -280,7 +288,7 @@ public:
                                 q += 2;
                             }
                             lout[lane_off[l] + step] = byte(s);
-                            ctx[l] = uint8_t(s >> 6);
+                            ctx[l] = uint8_t(lit_ctx(s, sub));
                         }
                     }
                 }
@@ -299,7 +307,7 @@ public:
                             q += 2;
                         }
                         lout[lane_off[l] + min_len] = byte(s);
-                        ctx[l] = uint8_t(s >> 6);
+                        ctx[l] = uint8_t(lit_ctx(s, sub));
                     }
                 }
                 if (q != g_end) return FG_BAD_DATA;
@@ -644,7 +652,8 @@ public:
                 if (ll > nl - lit_used || ll > tile_raw - pos || ml > tile_raw - pos - ll)
                     return FG_BAD_DATA;
                 if (ll) {
-                    std::memcpy(tout + pos, tlits + lit_used, ll);
+                    if (sub) copy_sub_literals(tout + pos, tlits + lit_used, ll, recent.first);
+                    else std::memcpy(tout + pos, tlits + lit_used, ll);
                     pos += ll;
                     lit_used += ll;
                 }
@@ -673,7 +682,10 @@ public:
             // Tail literals fill remainder of tile.
             const unsigned tail_lits = tile_raw - pos;
             if (tail_lits != nl - lit_used) return FG_BAD_DATA;
-            if (tail_lits) std::memcpy(tout + pos, tlits + lit_used, tail_lits);
+            if (tail_lits) {
+                if (sub) copy_sub_literals(tout + pos, tlits + lit_used, tail_lits, recent.first);
+                else std::memcpy(tout + pos, tlits + lit_used, tail_lits);
+            }
             // Verify exact consumption of tile's extra-bit bytes and zero padding bits.
             if (ep != eend || bits_avail >= 8u || bitbuf != 0ull) return FG_BAD_DATA;
 

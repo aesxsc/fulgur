@@ -5,7 +5,8 @@ Choose the measurement that matches how you run Fulgur.
 - **Command line** — [Wikipedia text](#large-text-compression-benchmark), [archives and model weights](#extreme-on-archives-and-model-weights), [individual files](#one-process-per-file) or [batches](#one-command-for-many-files).
 - **CUDA SDK** — [host buffers including PCIe transfers](#reused-encoders-on-host-buffers) or [data already in GPU memory](#data-already-on-the-gpu).
 
-The Linux host used a Ryzen 9 5900XT (16 cores, 32 logical CPUs) and an
+The measurements use Fulgur 0.1.0-beta.8 on Linux with a Ryzen 9 5900XT
+(16 cores, 32 logical CPUs) and an
 RTX 4070 Ti SUPER with CUDA 13.5. Rates use uncompressed bytes and decimal
 MB/s or GB/s. Stored percentage is archive bytes divided by input bytes.
 Every measurement includes a separate check of the restored data.
@@ -24,16 +25,18 @@ as eight times the stored fraction. Rows are ordered by archive size.
 
 | Encoder | Archive bytes | Stored | Bits/byte | Encode s | Encode MB/s | CPU decode s | CPU decode MB/s | Runs |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Fulgur Extreme (CUDA)** | 190,843,307 | 19.084% | 1.5267 | 15.4325 | 64.80 | 6.9435 | 144.02 | 1 |
-| `xz -6` | 233,403,104 | 23.340% | 1.8672 | 28.7060 | 34.84 | 0.7346 | 1,361.21 | 1 |
-| `zstd -19` | 235,328,939 | 23.533% | 1.8826 | 44.2436 | 22.60 | 0.7088 | 1,410.92 | 1 |
-| **Fulgur Extreme (CPU)** | 237,582,123 | 23.758% | 1.9007 | 66.5295 | 15.03 | 4.5663 | 218.99 | 1 |
-| `bzip2 -9` | 253,977,891 | 25.398% | 2.0318 | 44.7199 | 22.36 | 21.2925 | 46.96 | 1 |
-| **Fulgur High (CUDA)** | 274,830,954 | 27.483% | 2.1986 | 0.4588 | 2,179.41 | 0.4041 | 2,474.53 | 3 |
-| `zstd -3` | 312,109,709 | 31.211% | 2.4969 | 0.5830 | 1,715.21 | 0.7454 | 1,341.48 | 3 |
-| **Fulgur High (CPU)** | 312,506,867 | 31.251% | 2.5001 | 1.1318 | 883.55 | 0.4055 | 2,465.90 | 3 |
-| `gzip -6` | 323,742,882 | 32.374% | 2.5899 | 25.7267 | 38.87 | 2.6570 | 376.37 | 1 |
-| `lz4 -1` | 506,335,921 | 50.634% | 4.0507 | 0.5109 | 1,957.18 | 0.4512 | 2,216.17 | 3 |
+| **Fulgur Extreme (CUDA)** | 190,843,307 | 19.084% | 1.5267 | 8.0293 | 124.54 | 6.9393 | 144.11 | 1 |
+| **Fulgur Max-ratio (CUDA)** | 192,152,561 | 19.215% | 1.5372 | 6.0490 | 165.32 | 5.3209 | 187.94 | 1 |
+| `xz -6` | 233,403,104 | 23.340% | 1.8672 | 29.1976 | 34.25 | 0.7151 | 1,398.36 | 1 |
+| `zstd -19` | 235,328,939 | 23.533% | 1.8826 | 43.7334 | 22.87 | 0.7188 | 1,391.21 | 1 |
+| **Fulgur Extreme (CPU)** | 237,582,123 | 23.758% | 1.9007 | 15.8102 | 63.25 | 4.5987 | 217.45 | 1 |
+| **Fulgur Max-ratio (CPU)** | 238,807,064 | 23.881% | 1.9105 | 59.7435 | 16.74 | 3.9407 | 253.76 | 1 |
+| `bzip2 -9` | 253,977,891 | 25.398% | 2.0318 | 44.5157 | 22.46 | 21.1346 | 47.32 | 1 |
+| **Fulgur High (CUDA)** | 274,830,954 | 27.483% | 2.1986 | 0.4829 | 2,070.73 | 0.4174 | 2,395.52 | 3 |
+| `zstd -3` | 312,109,709 | 31.211% | 2.4969 | 0.5375 | 1,860.57 | 0.7407 | 1,349.99 | 3 |
+| **Fulgur High (CPU)** | 312,506,867 | 31.251% | 2.5001 | 1.1393 | 877.73 | 0.3926 | 2,547.42 | 3 |
+| `gzip -6` | 323,742,882 | 32.374% | 2.5899 | 25.4296 | 39.32 | 2.5735 | 388.58 | 1 |
+| `lz4 -1` | 506,335,921 | 50.634% | 4.0507 | 0.4948 | 2,020.88 | 0.4524 | 2,210.39 | 3 |
 
 ### enwik8
 
@@ -41,16 +44,26 @@ First 100,000,000 bytes of `enwik9` · MD5 `a1fa5ffddb56f4953e226637dabbb36a`
 
 | Encoder | Archive bytes | Stored | Bits/byte | Encode s | Encode MB/s | CPU decode s | CPU decode MB/s | Runs |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Fulgur Extreme (CUDA)** | 22,121,594 | 22.122% | 1.7697 | 1.8655 | 53.60 | 0.7431 | 134.57 | 3 |
-| `xz -6` | 26,665,156 | 26.665% | 2.1332 | 9.9652 | 10.03 | 0.1780 | 561.83 | 1 |
-| `zstd -19` | 26,944,227 | 26.944% | 2.1555 | 15.2442 | 6.56 | 0.0817 | 1,223.58 | 1 |
-| **Fulgur Extreme (CPU)** | 27,116,895 | 27.117% | 2.1694 | 7.2808 | 13.73 | 0.5118 | 195.37 | 1 |
-| `bzip2 -9` | 29,008,758 | 29.009% | 2.3207 | 4.3961 | 22.75 | 2.3311 | 42.90 | 3 |
-| **Fulgur High (CUDA)** | 31,363,526 | 31.364% | 2.5091 | 0.2154 | 464.24 | 0.0651 | 1,537.14 | 3 |
-| `zstd -3` | 35,445,335 | 35.445% | 2.8356 | 0.0890 | 1,124.01 | 0.0850 | 1,176.30 | 3 |
-| **Fulgur High (CPU)** | 35,451,930 | 35.452% | 2.8362 | 0.1328 | 752.95 | 0.0511 | 1,955.87 | 3 |
-| `gzip -6` | 36,518,329 | 36.518% | 2.9215 | 3.0576 | 32.71 | 0.2963 | 337.46 | 3 |
-| `lz4 -1` | 57,004,012 | 57.004% | 4.5603 | 0.0636 | 1,571.27 | 0.0562 | 1,780.52 | 3 |
+| **Fulgur Extreme (CUDA)** | 22,121,594 | 22.122% | 1.7697 | 1.1308 | 88.43 | 0.7084 | 141.17 | 3 |
+| **Fulgur Max-ratio (CUDA)** | 22,268,922 | 22.269% | 1.7815 | 0.9844 | 101.59 | 0.6371 | 156.97 | 3 |
+| `xz -6` | 26,665,156 | 26.665% | 2.1332 | 10.9771 | 9.11 | 0.1983 | 504.36 | 1 |
+| `zstd -19` | 26,944,227 | 26.944% | 2.1555 | 16.6346 | 6.01 | 0.0862 | 1,159.42 | 1 |
+| **Fulgur Extreme (CPU)** | 27,116,895 | 27.117% | 2.1694 | 1.4982 | 66.75 | 0.5024 | 199.04 | 3 |
+| **Fulgur Max-ratio (CPU)** | 27,259,500 | 27.259% | 2.1808 | 7.0923 | 14.10 | 0.4473 | 223.57 | 1 |
+| `bzip2 -9` | 29,008,758 | 29.009% | 2.3207 | 4.6378 | 21.56 | 2.4075 | 41.54 | 3 |
+| **Fulgur High (CUDA)** | 31,363,526 | 31.364% | 2.5091 | 0.2150 | 465.19 | 0.0661 | 1,511.84 | 3 |
+| `zstd -3` | 35,445,335 | 35.445% | 2.8356 | 0.0959 | 1,042.47 | 0.0848 | 1,179.62 | 3 |
+| **Fulgur High (CPU)** | 35,451,930 | 35.452% | 2.8362 | 0.1351 | 740.03 | 0.0530 | 1,886.44 | 3 |
+| `gzip -6` | 36,518,329 | 36.518% | 2.9215 | 3.1378 | 31.87 | 0.3084 | 324.30 | 3 |
+| `lz4 -1` | 57,004,012 | 57.004% | 4.5603 | 0.0643 | 1,556.25 | 0.0556 | 1,800.13 | 3 |
+
+### Choosing a preset for text
+
+On enwik9, CUDA Max-ratio gave up 1.31 MB versus Extreme and saved
+1.62 seconds on each CPU restore. High saved another 4.90 seconds
+per restore at a cost of 82.68 MB versus Max-ratio. File size matters
+for encoding too. At 100 MB, CPU High finished before CUDA High.
+At 1 GB, CUDA High was more than twice as fast.
 
 ### How to read the text results
 
@@ -61,8 +74,8 @@ opened before launch. The input MD5 is checked before timing. After each
 decode, the runner checks the canonical MD5 and compares every byte outside
 the timed interval.
 
-Fulgur uses `-f --backend cuda` or `-f --backend cpu` with `-l high` or
-`-l extreme`. The CPU-only build handles CPU encoding and all Fulgur restores
+Fulgur uses `-f --backend cuda` or `-f --backend cpu` with `-l high`,
+`-l extreme` or `-l max-ratio`. The CPU-only build handles CPU encoding and all Fulgur restores
 (`-d -f -o restored`). Peers use their own decoders. Zstandard 1.6.0 and
 XZ 5.8.5 use `-T0` in both directions. Zstandard selected 16 compression
 workers and reported single-threaded decompression. XZ could use all 32
@@ -73,7 +86,24 @@ The runner tested `enwik8` first and repeated any group flagged for
 background activity. If the first encode and decode each took under five
 seconds, the table uses separate medians of three paired runs. Slower
 pairs ran once.
-[Exact times, commands and verification for each trial](../bench/public/release-ltcb.json)
+[Exact times, commands and verification for each trial](../bench/public/beta8-ltcb.json)
+
+### Replay the text comparison
+
+Use Python 3.11+ with `psutil`, the uncompressed `enwik9` file and at
+least 3 GB free in `/dev/shm`. From the source tree, run on an idle host
+with enough available RAM for the encoder and the temporary files.
+
+```sh
+python3 bench/wikipedia.py enwik9 results.json \
+  --cpu ./fulgur-linux-x86_64-static --cuda ./fulgur-linux-x86_64-cuda \
+  --mode cuda-high --mode cuda-extreme --mode cuda-max-ratio --mode zstd3
+```
+
+Add `--dataset enwik8` to test the first 100 MB. Omit the mode flags to
+run all presets in the comparison and all six external configurations.
+Each run needs a new output name. Check the adjacent conditions file if
+the command exits with status 75 due to background activity.
 
 ## Extreme on archives and model weights
 
@@ -87,11 +117,11 @@ CUDA Extreme archive.
 
 | Input | Bytes | CUDA High | CUDA Extreme | `zstd -19 -T0` | Extreme CPU decode |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `cpython-3.13.0.tar` | 110,161,920 | 23.32% (482.1) | 20.97% (32.9) | 21.09% (11.0) | 85.9 |
-| `go-1.25.1-linux.tar` | 217,456,128 | 22.29% (899.7) | 18.54% (57.0) | 19.06% (20.7) | 89.0 |
-| `whisper-tiny.safetensors` | 151,061,672 | 42.68% (681.5) | 42.69% (32.4) | 49.36% (6.1) | 116.2 |
+| `cpython-3.13.0.tar` | 110,161,920 | 23.32% (510.8) | 20.97% (51.9) | 21.09% (11.7) | 88.9 |
+| `go-1.25.1-linux.tar` | 217,456,128 | 22.29% (888.9) | 18.54% (95.2) | 19.06% (23.7) | 89.2 |
+| `whisper-tiny.safetensors` | 151,061,672 | 42.68% (669.0) | 42.64% (19.4) | 49.36% (6.5) | 134.0 |
 
-[Inputs, MD5s and individual trials](../bench/public/release-examples.json)
+[Inputs, MD5s and individual trials](../bench/public/beta8-examples.json)
 
 ## One process per file
 
@@ -99,7 +129,7 @@ The frozen holdout contains 33 files in 14 categories (4.60 GB).
 Each encode and decode starts a new process. The harness prehashes the
 inputs and writes archives and restored files to tmpfs. It checks every
 restored byte after timing. Fulgur uses the indicated backend and preset
-with stream checksums and the same executable for decoding.
+with stream checksums. A separate CPU-only executable restores every Fulgur archive.
 Zstandard and LZ4 use `-T0` for encoding.
 
 The first three metrics use total bytes and the sum of per-file median
@@ -109,23 +139,23 @@ arithmetic means for stored fractions and geometric means for rates (MB/s).
 
 | Encoder | Stored | Encode | Decode | Category mean stored | Category encode | Category decode |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Fulgur High (auto) | 58.32% | 1,362 | 1,896 | 49.24% | 567 | 905 |
-| Fulgur Balanced (auto) | 61.94% | 1,418 | 1,860 | 58.51% | 603 | 802 |
-| Fulgur Fast (auto) | 73.44% | 1,426 | 1,969 | 66.12% | 676 | 929 |
-| Fulgur High (CPU) | 60.30% | 971 | 1,907 | 49.75% | 523 | 900 |
-| Fulgur High (CUDA) | 57.51% | 949 | 1,737 | 47.54% | 195 | 738 |
-| LZ4 1 | 72.12% | 1,688 | 2,169 | 65.58% | 1,021 | 1,127 |
-| Zstandard 1 | 64.63% | 1,577 | 1,792 | 53.91% | 833 | 1,071 |
-| Zstandard 3 | 61.17% | 1,196 | 1,580 | 51.89% | 566 | 1,014 |
-| Zstandard 6 | 59.67% | 882 | 1,642 | 50.36% | 361 | 1,031 |
+| Fulgur High (auto) | 58.32% | 1,196 | 1,994 | 49.24% | 553 | 924 |
+| Fulgur Balanced (auto) | 61.94% | 1,291 | 1,976 | 58.51% | 594 | 846 |
+| Fulgur Fast (auto) | 73.44% | 1,545 | 2,085 | 66.12% | 708 | 971 |
+| Fulgur High (CPU) | 60.30% | 1,021 | 1,950 | 49.75% | 541 | 926 |
+| Fulgur High (CUDA) | 57.51% | 611 | 1,837 | 47.54% | 117 | 774 |
+| LZ4 1 | 72.12% | 1,830 | 2,225 | 65.58% | 1,073 | 1,187 |
+| Zstandard 1 | 64.63% | 1,721 | 1,803 | 53.91% | 906 | 1,084 |
+| Zstandard 3 | 61.17% | 1,426 | 1,603 | 51.89% | 643 | 1,013 |
+| Zstandard 6 | 59.67% | 962 | 1,656 | 50.36% | 391 | 1,044 |
 
 ![Single-file CLI throughput and archive sizes](../assets/performance-holdout.svg)
 
 ### Archive size by category
 
 High produced smaller archives than `zstd -3 -T0` in 10 of 14 categories,
-saving **131.3 MB** (−4.67%) overall while encoding and decoding faster
-(and beating `zstd -6 -T0` by **62.2 MB** at **1.55×** the encode speed).
+saving **131.3 MB** (−4.67%) overall while decoding faster
+(and beating `zstd -6 -T0` by **62.2 MB** at **1.24×** the encode speed).
 The largest reductions versus `zstd -3 -T0` were in audio (−21.14%),
 databases (−15.43%), binary assets (−12.73%), and numerical data (−12.43%).
 High used more space for logs (+14.59%), plain text (+4.77%), source code
@@ -133,7 +163,7 @@ High used more space for logs (+14.59%), plain text (+4.77%), source code
 
 ![Archive size differences between High and Zstandard 3 by category](../assets/performance-cli.svg)
 
-[All 891 trials](../bench/public/release-holdout-cli.json) ·
+[All 891 trials](../bench/public/beta8-holdout-cli.json) ·
 [Holdout files and hashes](../bench/real-general-v2-holdout-manifest.json)
 
 ## One command for many files
@@ -146,11 +176,11 @@ selection and the CPU-only decoder.
 
 | Encoder | Archive bytes | Stored | Encode s | Encode MB/s | Decode s | Decode MB/s |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Fulgur High | 2,186,070,479 | 61.68% | 1.474 | 2,405 | 1.806 | 1,962 |
-| `zstd -3 -T0` | 2,384,218,897 | 67.27% | 2.399 | 1,477 | 2.088 | 1,697 |
-| `zstd -3 -T32` | 2,384,218,897 | 67.27% | 2.451 | 1,446 | 2.086 | 1,699 |
+| Fulgur High | 2,186,070,479 | 61.68% | 1.456 | 2,435 | 1.675 | 2,116 |
+| `zstd -3 -T0` | 2,384,218,897 | 67.27% | 2.260 | 1,568 | 2.082 | 1,703 |
+| `zstd -3 -T32` | 2,384,218,897 | 67.27% | 2.290 | 1,548 | 2.078 | 1,705 |
 
-[Batch trials and flags](../bench/public/release-batch.json)
+[Batch trials and flags](../bench/public/beta8-batch.json)
 
 ### Small directories
 
@@ -163,11 +193,11 @@ bytes and MD5 in filename order.
 
 | Directory | High encode | High decode | Zstd 3 encode | Zstd 3 decode |
 | --- | ---: | ---: | ---: | ---: |
-| 100 × 512 KiB | 428.2 | 951.9 | 180.6 | 745.0 |
-| 500 × 128 KiB | 507.2 | 1,022.7 | 220.3 | 598.4 |
-| 1,000 × 64 KiB | 322.6 | 802.3 | 215.1 | 513.5 |
+| 100 × 512 KiB | 484.9 | 1,228.4 | 181.1 | 753.6 |
+| 500 × 128 KiB | 512.1 | 920.1 | 226.4 | 596.8 |
+| 1,000 × 64 KiB | 324.0 | 817.1 | 220.8 | 521.5 |
 
-[Directory trials and commands](../bench/public/release-examples.json)
+[Directory trials and commands](../bench/public/beta8-examples.json)
 
 ## Reused encoders on host buffers
 
@@ -178,13 +208,13 @@ is outside the timing interval.
 
 | Encoder | Archive bytes | Stored | Encode MB/s | GPU decode MB/s | Peak host GiB |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Fulgur High | 2,186,070,119 | 61.68% | 4,791 | 9,730 | 3.59 |
-| Fulgur Balanced | 2,271,643,016 | 64.09% | 6,342 | 9,609 | 3.59 |
-| Fulgur Fast | 2,928,181,056 | 82.62% | 6,893 | 8,075 | 3.59 |
-| nvCOMP Zstd-256k | 2,463,636,091 | 69.51% | 1,775 | 5,857 | 3.56 |
-| nvCOMP Zstd | 2,521,147,330 | 71.13% | 1,960 | 6,173 | 3.56 |
-| nvCOMP GDeflate 1 | 2,703,945,724 | 76.29% | 2,561 | 6,433 | 4.65 |
-| nvCOMP LZ4 | 2,869,391,083 | 80.96% | 2,852 | 6,495 | 3.56 |
+| Fulgur High | 2,186,070,119 | 61.68% | 4,802 | 9,666 | 3.59 |
+| Fulgur Balanced | 2,271,643,016 | 64.09% | 6,312 | 9,540 | 3.59 |
+| Fulgur Fast | 2,928,181,056 | 82.62% | 6,854 | 8,073 | 3.59 |
+| nvCOMP Zstd-256k | 2,463,636,091 | 69.51% | 1,773 | 5,839 | 3.56 |
+| nvCOMP Zstd | 2,521,147,330 | 71.13% | 1,958 | 6,165 | 3.56 |
+| nvCOMP GDeflate 1 | 2,703,945,724 | 76.29% | 2,558 | 6,426 | 4.65 |
+| nvCOMP LZ4 | 2,869,391,083 | 80.96% | 2,848 | 6,495 | 3.55 |
 
 High and Balanced produced smaller archives and higher throughput in both
 directions than every nvCOMP setting tested. Fast led encoding throughput
@@ -192,7 +222,7 @@ but stored a larger fraction than nvCOMP LZ4.
 
 ![Warm host-buffer rates including transfers](../assets/performance-host.svg)
 
-[Host trials and category results](../bench/public/release-warm-host.json)
+[Host trials and category results](../bench/public/beta8-warm-host.json)
 
 ## Data already on the GPU
 
@@ -203,25 +233,26 @@ ends with the restored data in VRAM.
 
 | Encoder | Archive bytes | Stored | Encode MB/s | GPU decode MB/s |
 | --- | ---: | ---: | ---: | ---: |
-| Fulgur High | 395,491,465 | 53.90% | 5,422 | 19,294 |
-| Fulgur Balanced | 415,009,068 | 56.56% | 8,128 | 17,935 |
-| Fulgur Fast | 578,813,572 | 78.89% | 13,230 | 22,602 |
-| nvCOMP Zstd-256k | 451,395,269 | 61.52% | 2,674 | 14,690 |
-| nvCOMP GDeflate 1 | 507,400,204 | 69.16% | 4,170 | 30,871 |
-| nvCOMP LZ4 | 568,097,295 | 77.43% | 5,119 | 39,556 |
+| Fulgur High | 395,491,465 | 53.90% | 5,397 | 19,114 |
+| Fulgur Balanced | 415,009,068 | 56.56% | 8,154 | 17,751 |
+| Fulgur Fast | 578,813,572 | 78.89% | 13,188 | 22,671 |
+| nvCOMP Zstd-256k | 451,395,269 | 61.52% | 2,674 | 14,612 |
+| nvCOMP GDeflate 1 | 507,400,204 | 69.16% | 4,162 | 30,704 |
+| nvCOMP LZ4 | 568,097,295 | 77.43% | 5,100 | 39,538 |
 
 High compressed faster than nvCOMP LZ4 and stored fewer bytes. For GPU
 decoding, nvCOMP LZ4 and GDeflate led all three Fulgur presets.
 
 ![Device-to-device throughput and archive sizes](../assets/performance-device.svg)
 
-[Device trials and sample hashes](../bench/public/release-resident.json)
+[Device trials and sample hashes](../bench/public/beta8-resident.json)
 
 ## Verified GPU architectures
 
-The release targets passed native tests, Compute Sanitizer memory checks
-and cross-architecture archive comparisons on the following GPUs. The
-resulting archives also restored on CPU-only builds.
+The architecture qualification runs covered native tests, Compute Sanitizer
+memory checks, cross-architecture comparisons and CPU-only restoration.
+The beta.8 figures above use the RTX 4070 Ti SUPER. The other GPUs were
+tested separately during development.
 
 | Architecture | Compute capability | Hardware |
 | --- | --- | --- |

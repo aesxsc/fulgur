@@ -275,11 +275,29 @@ arguments. A handled interrupt returns 130. A handled SIGTERM on Linux returns
 
 ## Compression choices
 
-The CLI defaults to `high` on both CPU and GPU. Use `-l fast` or `-l balanced`
-for higher speed, `-l max-ratio` for FBW v53 block-sort compression, or
-`-l extreme` (alias `--preset extreme`) for maximum density using FBW v54
-rank-conditioned adaptive tiles and automatic reversible prefilters. Use `-v` to
-see which backend handled a compression job and how many bytes were processed.
+| Preset | When to use it |
+| --- | --- |
+| `high` (default) | Everyday compression and frequent restores |
+| `fast` | Write throughput matters most |
+| `balanced` | Trade some speed for smaller files than `fast` |
+| `extreme` | Spend more time on compression to reduce storage |
+| `max-ratio` | Block sorting with a simpler model and less work on restore |
+
+The two archival presets use CPU restoration. `extreme` adds reversible
+filters and adaptive coding (FBW v54) to the block-sorting approach used by
+`max-ratio` (FBW v53). Either can produce the smaller file. CPU encoding with
+`max-ratio` can take longer than `extreme`. To measure the
+tradeoff on a representative archive, compare sizes and time each restore.
+
+```sh
+fulgur -l max-ratio --verify -o compact.fg sample.tar
+fulgur -l extreme   --verify -o extreme.fg sample.tar
+wc -c sample.tar compact.fg extreme.fg
+time fulgur -dc compact.fg > /dev/null
+time fulgur -dc extreme.fg > /dev/null
+```
+
+Use `-v` to see which backend handled a compression job and how many bytes were processed.
 In CUDA builds, `-v` also explains automatic encoder selection on stderr,
 including when small inputs favor the CPU or CUDA is unavailable. Both `-q` and
 `--json` suppress this explanation.
@@ -311,9 +329,17 @@ Retry requires a seekable regular input. Text listings and extracted bytes
 sent directly to stdout are emitted in a single pass. Use
 `fulgur -d -v --backend cuda file.fg` to request it explicitly. The CUDA
 decoder copies and verifies verbatim ranges on the CPU. The reported
-backend is `cuda` if any range ran on the GPU. Portable pipelined stream restore uses up
-to eight 8 MiB striped ranges concurrently; the ordinary streaming decoder
-remains single-buffered. Set `FULGUR_AUTO_LIMIT_MIB` to override the
+backend is `cuda` if any range ran on the GPU.
+
+Portable pipelined restore processes up to eight 8 MiB striped ranges
+at once. For archival streams it delivers the first member immediately,
+then can decode up to three independent unfiltered LZ members together.
+Each can hold 64 MiB of restored data plus its compressed record.
+The decoder calls the writer in archive order. Applications that need
+to minimize buffering can use `fg_decompress_stream` to process one
+member at a time.
+
+Set `FULGUR_AUTO_LIMIT_MIB` to override the
 regular-file software cutoff in MiB for automation and tuning.
 
 See the [format guide](format.md) for stream and directory archive details.

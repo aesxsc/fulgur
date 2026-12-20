@@ -11,7 +11,7 @@ project=$1
 assets=$(realpath -e "$2")
 root=$(dirname "$(realpath "$0")")
 output=$(realpath -m "$3")
-version=0.1.0-beta.6
+version=0.1.0-beta.9
 if (( $# == 6 )); then
     [[ $4 =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ &&
        $5 =~ ^[a-f0-9]{64}$ && $6 =~ ^[a-f0-9]{64}$ ]] || usage

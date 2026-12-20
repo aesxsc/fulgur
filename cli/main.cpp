@@ -49,6 +49,7 @@
 #include <io.h>
 #else
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <unistd.h>
 #ifdef __linux__
@@ -112,7 +113,23 @@ size_t write_stdout_pipe(const void *data, size_t size, std::error_code &error) 
 #else
 bool stdout_pipe = false;
 
-void on_interrupt(int signum) { interrupted.store(signum, std::memory_order_relaxed); }
+// A signal can arrive on another thread or just before the blocking
+// write enters the kernel. In either case there may never be an EINTR.
+// Binary stdout has no staged file and excludes source removal. Pair
+// these sequentially consistent operations with the writer's entry check.
+std::atomic<int> writing_pipe{0};
+void on_interrupt(int signum) {
+    interrupted.store(signum);
+    if (writing_pipe.load()) {
+        constexpr char message[] = "fulgur: interrupted\n";
+        pollfd err{STDERR_FILENO, POLLOUT, 0};
+        if (poll(&err, 1, 0) > 0 && (err.revents & POLLOUT)) {
+            const auto ignored = write(STDERR_FILENO, message, sizeof(message) - 1);
+            (void)ignored;
+        }
+        _exit(128 + signum);
+    }
+}
 void on_listing_interrupt(int signum) {
     // A listing owns no staged output. Exiting here releases a blocked stdout
     // writer even if the signal arrived in a different thread.
@@ -120,8 +137,7 @@ void on_listing_interrupt(int signum) {
 }
 
 size_t write_stdout_pipe(const void *data, size_t size, std::error_code &error) {
-    // A blocking write can return a partial count when interrupted. Check
-    // cancellation before writing again and leave no pending stdio buffer.
+    writing_pipe.store(1);
     const auto *bytes = static_cast<const unsigned char *>(data);
     size_t written = 0;
     while (written < size && !interrupted) {
@@ -134,6 +150,7 @@ size_t write_stdout_pipe(const void *data, size_t size, std::error_code &error) 
         }
         written += static_cast<size_t>(count);
     }
+    writing_pipe.store(0);
     return written;
 }
 #endif
@@ -385,6 +402,18 @@ std::optional<uintmax_t> regular_input_size(const std::string &name) {
     const auto offset = stdin_position();
     if (offset < 0) return std::nullopt;
     return remaining_file_size(info, offset);
+}
+
+void prefer_short_cuda_queue() {
+    // Use two connections for CLI streaming to reduce cold
+    // driver queue setup unless the user already chose a queue count.
+#ifdef _WIN32
+    if (GetEnvironmentVariableW(L"CUDA_DEVICE_MAX_CONNECTIONS", nullptr, 0) == 0 &&
+        GetLastError() == ERROR_ENVVAR_NOT_FOUND)
+        _putenv_s("CUDA_DEVICE_MAX_CONNECTIONS", "2");
+#else
+    setenv("CUDA_DEVICE_MAX_CONNECTIONS", "2", 0);
+#endif
 }
 #endif
 
@@ -949,6 +978,8 @@ const char help[] =
     "      --exclude GLOB       Exclude matching paths (repeatable)\n"
     "\nCompression and backends\n"
     "  -l, --level PRESET       fast, balanced, high (default), max-ratio, or extreme\n"
+    "                           For archives, try extreme for size or max-ratio\n"
+    "                           for a quicker CPU restore.\n"
     "      --preset PRESET      Alias for --level\n"
 #ifdef FG_CUDA
 #ifndef FG_BWT
@@ -1021,6 +1052,9 @@ struct DecodeContext {
                                 io.total_input_bytes >= FG_CLI_AUTO_DECODE_MIN_BYTES);
         if (want_cuda || auto_cuda) {
             if (!cuda_decoder) {
+#ifdef FG_CUDA
+                prefer_short_cuda_queue();
+#endif
                 if (opt.device >= 0) {
                     if (cudaSetDevice(opt.device) != cudaSuccess) {
                         init_status = FG_GPU_ERROR;
@@ -1456,17 +1490,9 @@ using Encoder = std::unique_ptr<fg_encoder, decltype(&fg_encoder_destroy)>;
 
 fg_status initialize_encoder(const Options &opt, Encoder &encoder, bool small_archive = false) {
     const auto backend = small_archive ? FG_BACKEND_CPU : compression_backend(opt);
-#if defined(FG_CUDA)
-    // Two driver work queues reduce cold High latency. Honor explicit overrides.
-    if (opt.preset == FG_HIGH && backend != FG_BACKEND_CPU && opt.inputs.size() < 4) {
-#ifdef _WIN32
-        if (GetEnvironmentVariableW(L"CUDA_DEVICE_MAX_CONNECTIONS", nullptr, 0) == 0 &&
-            GetLastError() == ERROR_ENVVAR_NOT_FOUND)
-            _putenv_s("CUDA_DEVICE_MAX_CONNECTIONS", "2");
-#else
-        setenv("CUDA_DEVICE_MAX_CONNECTIONS", "2", 0);
-#endif
-    }
+#ifdef FG_CUDA
+    if (backend != FG_BACKEND_CPU && opt.preset < FG_MAX_RATIO && opt.inputs.size() < 4)
+        prefer_short_cuda_queue();
 #endif
     fg_encoder *raw = nullptr;
     const auto status = fg_encoder_create_with_backend(&raw, opt.preset, backend, opt.device);
@@ -2121,7 +2147,7 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
     }
     // Keep automatic extraction limited to regular files and replay the
     // bytes from this open stream to whichever decoder handles the input.
-    if (!prepared && opt.decode && !from_stdin && !to_stdout && fs::is_regular_file(source, error)) {
+    if (!prepared && opt.decode && !from_stdin && fs::is_regular_file(source, error)) {
         input = open_decode_input(source);
         if (!input) {
             path_error(source, "cannot open input", stdio_error());
@@ -2136,6 +2162,10 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
         }
         io.prefix_size = count;
         if (fg_archive::has_magic(io.prefix.data(), count)) {
+            if (to_stdout) {
+                path_error(source, "is a directory archive; use --extract -o DIRECTORY (or --extract -O to write members to stdout)");
+                return false;
+            }
             if (!flat_target.empty()) {
                 path_error(source, "use --extract -o DIRECTORY for directory archives");
                 return false;

@@ -279,7 +279,7 @@ __device__ __forceinline__ void fast_lz_tile(const byte *src, unsigned raw, byte
             unsigned distance = __shfl_sync(mask, pos + 1u - prior, int(first));
             unsigned length = extend(mpos, distance);
             // Compare net bytes saved, including any extra literal header byte.
-            if (length <= 6u && ((pending >> first) & 2u)) {
+            if (length <= 12u && ((pending >> first) & 2u)) {
                 const unsigned alt = __shfl_sync(mask, pos + 1u - prior, int(first + 1u));
                 // At the same distance the second hit ends at the same mismatch.
                 const unsigned longer = alt == distance ? length - 1u : extend(mpos + 1u, alt);
@@ -291,6 +291,16 @@ __device__ __forceinline__ void fast_lz_tile(const byte *src, unsigned raw, byte
                     distance = alt;
                     length = longer;
                 }
+            }
+            // Cheap backward extension into uncommitted literals (up to 4 bytes).
+            if (mpos > anchor && mpos > distance) {
+                unsigned back = 0u;
+                const unsigned max_back = min(4u, min(mpos - anchor, mpos - distance));
+                while (back < max_back &&
+                       __ldg(src + mpos - 1u - back) == __ldg(src + mpos - distance - 1u - back))
+                    ++back;
+                mpos -= back;
+                length += back;
             }
 
             const unsigned literals = mpos - anchor;
@@ -414,6 +424,10 @@ __device__ void put16(byte *p, unsigned x) {
 }
 
 #include "adaptive_entropy.cuh"
+constexpr size_t align256(size_t bytes) {
+    return (bytes + 255u) & ~size_t(255u);
+}
+
 #include "v16_encoder.cuh"
 
 template<bool device_output>
@@ -551,6 +565,16 @@ cudaError_t sort_workspace_size(GpuEncoder &enc, unsigned input) {
     return cudaSuccess;
 }
 
+constexpr unsigned ranked_key_capacity(unsigned tiles, bool dense) {
+    const unsigned capacity = tiles * max_tile;
+    return dense ? cover_count_dense(capacity) : cover_count(capacity);
+}
+
+byte *ranked_anchor_offsets(const GpuEncoder &enc) {
+    return reinterpret_cast<byte *>(enc.positions[1] +
+                                    ranked_key_capacity(enc.tiles, enc.preset == FG_HIGH));
+}
+
 cudaError_t find_sorted_matches(GpuEncoder &enc, const byte *input, unsigned size) {
     const bool dense = enc.preset == FG_HIGH;
     const unsigned num_keys = dense ? cover_count_dense(size) : cover_count(size);
@@ -563,7 +587,7 @@ cudaError_t find_sorted_matches(GpuEncoder &enc, const byte *input, unsigned siz
 #endif
     }
     // Keep the selected offsets beyond both possible radix outputs through pricing.
-    auto *offsets = reinterpret_cast<byte *>(enc.positions[1] + num_keys);
+    auto *offsets = ranked_anchor_offsets(enc);
     constexpr unsigned threads = 256u;
     const unsigned blocks = (num_keys + threads - 1u) / threads;
     if (dense) {
@@ -601,13 +625,28 @@ cudaError_t find_sorted_matches(GpuEncoder &enc, const byte *input, unsigned siz
     return cudaGetLastError();
 }
 
+constexpr bool ranked_layout_fits() {
+    for (unsigned cap = 1; cap <= batch / max_tile; ++cap) {
+        const size_t prices = v16_enc::Workspace::pricing_bytes(cap);
+        const size_t meta_off = v16_enc::Workspace::meta_offset(cap);
+        // Pricing and metadata grow monotonically with the active tile count.
+        // Bound the key span by its tile streams alone for either entropy path,
+        // and use the smaller Balanced directory to bound both offset starts.
+        if (prices > meta_off || v16_enc::Workspace::sequence_bytes<true>(cap) > prices ||
+            prices > size_t(cap) * max_tile * 2u +
+                         size_t(ranked_key_capacity(cap, false)) * sizeof(unsigned))
+            return false;
+    }
+    return true;
+}
+static_assert(ranked_layout_fits());
+
 size_t layout_buffers(GpuEncoder &enc, unsigned count) {
     const unsigned input = count * max_tile;
     const unsigned output = input + count * record;
     size_t bytes = 0;
     const auto take = [&](size_t size) -> byte * {
-        constexpr size_t alignment = 256;
-        const size_t begin = (bytes + alignment - 1) & ~(alignment - 1);
+        const size_t begin = align256(bytes);
         bytes = begin + size;
         return enc.arena ? enc.arena + begin : nullptr;
     };
@@ -619,9 +658,9 @@ size_t layout_buffers(GpuEncoder &enc, unsigned count) {
     } else {
         const size_t full = size_t(input) * sizeof(unsigned);
         const bool dense = enc.preset == FG_HIGH;
-        const size_t keys_count = size_t(dense ? cover_count_dense(input) : cover_count(input));
+        const size_t keys_count = ranked_key_capacity(count, dense);
         const size_t sorted = keys_count * sizeof(unsigned);
-        const size_t prices = size_t(count) * WavefrontScratch::words_per_tile * sizeof(unsigned);
+        const size_t price_span = v16_enc::Workspace::meta_offset(count);
         const size_t route_keys = size_t(std::clamp(input >> 4, 1u << 13, 1u << 19)) * sizeof(unsigned);
         const unsigned num_sb = (count + superblock_tiles - 1u) / superblock_tiles;
         const size_t route_stats = ae::make_workspace(nullptr, count, num_sb).bytes;
@@ -630,21 +669,21 @@ size_t layout_buffers(GpuEncoder &enc, unsigned count) {
         const size_t high_sequences = dense ? v16_enc::Workspace::sequence_bytes<true>(count) : 0u;
         const size_t position_sequences = dense ? high_sequences
             : 2u * v16_enc::Workspace::sequence_bytes<false>(count);
-        // High moves assembled sequences into keys[0] once tile emission
-        // finishes reading pricing scratch. Balanced fits both in positions[0].
-        enc.scratch = take(std::max({sorted, prices, route_keys, tile_streams, high_sequences}));
-        enc.entropy = enc.scratch ? enc.scratch + input : nullptr;
-        enc.keys[0] = reinterpret_cast<unsigned *>(enc.scratch);
-        enc.positions[0] = reinterpret_cast<unsigned *>(
-            take(std::max({sorted, route_stats, local_matches, position_sequences})));
-        // Pricing writes one decision per byte. Positions alternate between
-        // radix output, the route's anchor list, and route-specific staging.
-        enc.keys[1] = reinterpret_cast<unsigned *>(take(full));
+        const size_t key_span = align256(std::max({sorted, route_keys, tile_streams, high_sequences}));
         const size_t anchor_list = size_t(ae::route_anchor_capacity(input)) * sizeof(uint2);
         const size_t positions_and_offsets = sorted + keys_count;
-        enc.positions[1] = reinterpret_cast<unsigned *>(
-            take(std::max({positions_and_offsets, anchor_list, size_t(input),
-                           v16_enc::Workspace::meta_bytes(count)})));
+        const size_t meta_bytes = v16_enc::Workspace::meta_bytes(count);
+        const size_t pos1_span = align256(std::max({positions_and_offsets, anchor_list, size_t(input), meta_bytes}));
+        // Pricing can extend through the dead radix positions up to the anchor
+        // offsets. Tile emission keeps its metadata after the live pricing trace.
+        auto *const combined = take(std::max(key_span + pos1_span, price_span + meta_bytes));
+        enc.scratch = combined;
+        enc.entropy = combined ? combined + input : nullptr;
+        enc.keys[0] = reinterpret_cast<unsigned *>(combined);
+        enc.positions[1] = combined ? reinterpret_cast<unsigned *>(combined + key_span) : nullptr;
+        enc.positions[0] = reinterpret_cast<unsigned *>(
+            take(std::max({sorted, route_stats, local_matches, position_sequences})));
+        enc.keys[1] = reinterpret_cast<unsigned *>(take(full));
         // Ranked batches use this range for radix sort, then predecessors
         // through pricing, then tile streams through histogram assembly.
         // The adaptive route uses it through hot-local entropy coding.
@@ -989,7 +1028,7 @@ fg_status fg::gpu_measure_context(GpuEncoder *enc, gpu_metrics *result) {
 
 namespace {
 constexpr unsigned encoding_version(fg_preset preset) {
-    if (preset == FG_HIGH) return v16::version_v18;
+    if (preset == FG_HIGH) return v16::version_v19;
     if (preset == FG_BALANCED) return v16::version_v17;
     return magic[4];
 }
@@ -1229,8 +1268,7 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
 #endif
         const auto wf = WavefrontScratch::from(enc.keys[0], count);
         auto *const local_near = reinterpret_cast<uint16_t *>(enc.positions[0]);
-        const unsigned key_count = enc.preset == FG_HIGH ? cover_count_dense(size) : cover_count(size);
-        const auto *offsets = reinterpret_cast<const byte *>(enc.positions[1] + key_count);
+        const auto *offsets = ranked_anchor_offsets(enc);
         if (enc.preset == FG_HIGH) {
             prep_tiles_cover<true><<<count, 256, 0, enc.stream>>>(
                 lz_input, size, enc.prepared, offsets,
@@ -1258,8 +1296,13 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
         const bool is_v18 = (enc.preset == FG_HIGH);
         const auto v16_work = v16_enc::Workspace::from(
             reinterpret_cast<byte *>(enc.prepared), enc.keys[0], enc.keys[1],
-            enc.positions[0], enc.positions[1], count, is_v18);
+            enc.positions[0], count, is_v18);
+        const unsigned num_sb = (count + v16::sb_tiles - 1u) / v16::sb_tiles;
+        const unsigned num_groups = (num_sb + v16::group_sbs - 1u) / v16::group_sbs;
         if (is_v18) {
+            v16_enc::probe_sub_groups_v19<<<num_groups, 128, 0, enc.stream>>>(
+                lz_input, size, enc.keys[1], enc.keys[0], v16_work, count);
+            if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
             v16_enc::emit_tiles_v16<true><<<count, 128, 0, enc.stream>>>(
                 lz_input, size, enc.keys[1], enc.keys[0], v16_work);
         } else {
@@ -1270,8 +1313,6 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
 #ifdef FG_BENCHMARK
         if ((err = mark(enc, entropy_begin)) != cudaSuccess) return fail(err);
 #endif
-        const unsigned num_sb = (count + v16::sb_tiles - 1u) / v16::sb_tiles;
-        const unsigned num_groups = (num_sb + v16::group_sbs - 1u) / v16::group_sbs;
         if (is_v18) {
             v16_enc::assemble_and_histogram<true><<<num_sb, 512, 0, enc.stream>>>(
                 lz_input, size, count, v16_work);

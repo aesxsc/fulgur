@@ -59,6 +59,8 @@ const char usage[] =
     "  --backend auto|cpu        Run the CPU encoder\n"
 #endif
     "  -l, --level PRESET        fast, balanced, high, max-ratio, or extreme\n"
+    "                            For archives, try extreme for size or max-ratio\n"
+    "                            for a quicker CPU restore.\n"
     "      --preset PRESET       Alias for --level\n"
 #if defined(FG_CUDA) && !defined(FG_BWT)
     "                            max-ratio and extreme require the CPU in this build\n"

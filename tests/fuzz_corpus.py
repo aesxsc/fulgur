@@ -81,6 +81,24 @@ def main():
     fbw53 = b"FBW" + bytes((53, 18, 26)) + nested_lz + bytes(4)
     verify_seed(writer, args.directory / "fbw-v53.fg", fbw53, source)
 
+    # Exercise implicit predictor boundaries even when the encoded input
+    # is tiny. Five literal bytes establish an overlapping distance-one
+    # prediction. The last dictionary contains only a partial chunk.
+    payload = bytearray()
+    original = bytearray()
+    for symbol in (0, 242, 255, 17, 42):
+        literal = bytes([symbol])
+        original += literal * (1 << 20)
+        payload += (b"\xf2\0\0" if symbol == 242 else literal) * 5
+        payload += struct.pack("<BH", 242, 4096) * 255
+        payload += struct.pack("<BH", 242, 4096 - 5)
+    original += b"z" * 77 + b"\xf2"
+    payload += b"zzzzz" + struct.pack("<BH", 242, 72) + b"\xf2\0\0"
+    header = struct.pack("<6I", len(original), zlib.adler32(original), 1, len(payload),
+                         0xFFFFFFFD, zlib.adler32(payload))
+    fbw54 = b"FBW" + bytes((54, 18, 26)) + header + payload + bytes(4)
+    verify_seed(writer, args.directory / "fbw-v54-predictions.fg", fbw54, original)
+
 
 if __name__ == "__main__":
     main()

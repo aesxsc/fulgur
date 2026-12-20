@@ -4,14 +4,14 @@
   "configurations": {
     "high": {
       "executable": "fulgur",
-      "sha256": "3aaae59d533eeed3be6f6d49f0c464bd5a587431313dd154ee72a61780d81601",
+      "sha256": "0144ddd52cd27f997dd64685d73e52857a69084c8aca57dfd13bc003dd331d80",
       "flags": [
         "-q",
         "-l",
         "high",
         "--stream-checksum"
       ],
-      "decoder_sha256": "f175320485a14c01129acd884b31f56c0f52160e667f80134eb83bf8720ae287"
+      "decoder_sha256": "4651a787a69962a6a24ca502d5e199aa4191e3c769d92b8ce76683883f63c8fe"
     },
     "zstd3-auto": {
       "executable": "zstd",
@@ -55,8 +55,8 @@
         "mawi-f-20080103-1400.pcap": 235790470,
         "dwingeloo-crab-giantpulse.sigmf-data": 7034561
       },
-      "encode_s": 1.469941697025206,
-      "decode_s": 1.903142039955128
+      "encode_s": 1.8533287509926595,
+      "decode_s": 1.6994050930370577
     },
     {
       "codec": "zstd3-auto",
@@ -78,8 +78,8 @@
         "mawi-f-20080103-1400.pcap": 267067188,
         "dwingeloo-crab-giantpulse.sigmf-data": 8706263
       },
-      "encode_s": 2.4266255990369245,
-      "decode_s": 2.1112034620018676
+      "encode_s": 2.243032561033033,
+      "decode_s": 2.097772373992484
     },
     {
       "codec": "zstd3-t32",
@@ -101,8 +101,8 @@
         "mawi-f-20080103-1400.pcap": 267067188,
         "dwingeloo-crab-giantpulse.sigmf-data": 8706263
       },
-      "encode_s": 2.4774240420083515,
-      "decode_s": 2.1026871069916524
+      "encode_s": 2.2987147090025246,
+      "decode_s": 2.0904058489832096
     },
     {
       "codec": "zstd3-auto",
@@ -124,8 +124,8 @@
         "mawi-f-20080103-1400.pcap": 267067188,
         "dwingeloo-crab-giantpulse.sigmf-data": 8706263
       },
-      "encode_s": 2.395168757007923,
-      "decode_s": 2.0881191969965585
+      "encode_s": 2.2355925970477983,
+      "decode_s": 2.0837133159511723
     },
     {
       "codec": "zstd3-t32",
@@ -147,8 +147,8 @@
         "mawi-f-20080103-1400.pcap": 267067188,
         "dwingeloo-crab-giantpulse.sigmf-data": 8706263
       },
-      "encode_s": 2.434903907007538,
-      "decode_s": 2.0817576860426925
+      "encode_s": 2.357227594999131,
+      "decode_s": 2.0795007149572484
     },
     {
       "codec": "high",
@@ -170,8 +170,8 @@
         "mawi-f-20080103-1400.pcap": 235790470,
         "dwingeloo-crab-giantpulse.sigmf-data": 7034561
       },
-      "encode_s": 1.4826682400307618,
-      "decode_s": 1.6967636070330627
+      "encode_s": 1.7744606290361844,
+      "decode_s": 1.6794692819821648
     },
     {
       "codec": "zstd3-t32",
@@ -193,8 +193,8 @@
         "mawi-f-20080103-1400.pcap": 267067188,
         "dwingeloo-crab-giantpulse.sigmf-data": 8706263
       },
-      "encode_s": 2.450799060985446,
-      "decode_s": 2.086372918973211
+      "encode_s": 2.2853019639733247,
+      "decode_s": 2.0875047930167057
     },
     {
       "codec": "high",
@@ -216,8 +216,8 @@
         "mawi-f-20080103-1400.pcap": 235790470,
         "dwingeloo-crab-giantpulse.sigmf-data": 7034561
       },
-      "encode_s": 1.4738269689842127,
-      "decode_s": 1.8063755150069483
+      "encode_s": 1.5096346990321763,
+      "decode_s": 1.6664300730335526
     },
     {
       "codec": "zstd3-auto",
@@ -239,8 +239,8 @@
         "mawi-f-20080103-1400.pcap": 267067188,
         "dwingeloo-crab-giantpulse.sigmf-data": 8706263
       },
-      "encode_s": 2.398924541019369,
-      "decode_s": 2.0882010660134256
+      "encode_s": 2.267774695996195,
+      "decode_s": 2.0978180140373297
     }
   ],
   "encode_boundary": "batch-file-to-file",

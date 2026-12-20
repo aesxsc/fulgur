@@ -97,6 +97,7 @@ exporters (version 2 or newer). Payloads stay on the GPU. Each call waits for
 completion and reads back only the byte count or decode result.
 
 ```python
+import fulgur as fg
 import cupy as cp
 
 with cp.cuda.Device(0), cp.cuda.Stream(non_blocking=True) as stream:
@@ -113,6 +114,7 @@ PyTorch CUDA tensors can be passed directly. Use contiguous detached tensors
 and pass the current stream when the exporter omits it.
 
 ```python
+import fulgur as fg
 import torch
 
 src = torch.arange(65536, device="cuda:0", dtype=torch.int32)

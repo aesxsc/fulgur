@@ -1,4 +1,5 @@
 #include "fulgur.h"
+#include "../src/extreme_sort.h"
 #include <algorithm>
 #include <future>
 #include <cstdio>
@@ -770,6 +771,19 @@ static void decoder() {
     IO fbw_io{fbw, {}};
     CHECK(fg_decompress_stream(read_some, write_some, &fbw_io) == FG_OK);
     CHECK(fbw_io.output == fbw_expected);
+    // Unfiltered v54 stored members have two checksums over the same bytes.
+    const Bytes stored54 = {'F','B','W',54,18,26, 2,0,0,0, 0xc4,0,0x26,1,
+                            0,0,0,0, 2,0,0,0, 0xfd,0xff,0xff,0xff,
+                            0xc4,0,0x26,1, 'a','b', 0,0,0,0};
+    IO plain{stored54, {}};
+    CHECK(fg_decompress_stream(read_some, write_some, &plain) == FG_OK);
+    CHECK(plain.output == Bytes({'a','b'}) && plain.writes == 1);
+    for (unsigned at : {10u, 26u, 30u}) {
+        IO damaged{stored54, {}};
+        damaged.input[at] ^= 1;
+        CHECK(fg_decompress_stream(read_some, write_some, &damaged) == FG_BAD_DATA);
+        CHECK(!damaged.writes);
+    }
     IO failed_verbatim_io{fbw, {}};
     failed_verbatim_io.fail_on_write = 1;
     CHECK(fg_decompress_stream(read_some, write_some, &failed_verbatim_io) == FG_IO_ERROR);
@@ -800,6 +814,128 @@ static void decoder() {
     CHECK(fg_decompress(bad_fbw.data(), bad_fbw.size(), out.data(), out.size(), &size) == FG_UNSUPPORTED);
     IO bad_params{bad_fbw, {}};
     CHECK(fg_decompress_stream(read_some, write_some, &bad_params) == FG_UNSUPPORTED);
+}
+
+// Independent nested chains. Corrupt a member in the middle of a
+// parallel batch and require exactly the same prefix as serial decode.
+static void fbw_nested_chains() {
+    constexpr unsigned tile = 1u << 14, raw = 16 * tile;
+    Bytes frame{'F','B','W',53,18,26}, expected;
+    const auto word = [&](unsigned v) {
+        for (unsigned shift = 0; shift < 32; shift += 8) frame.push_back(uint8_t(v >> shift));
+    };
+    size_t damage[6]{};
+    for (unsigned part = 0; part < 6; ++part) {
+        word(raw);
+        word(0xffffffffu);
+        word(8 + raw + 16 * 12 + 12);
+        frame.insert(frame.end(), {'F','U','L','G',7,0,0,0});
+        const auto value = uint8_t('a' + part);
+        for (unsigned i = 0; i < 16; ++i) {
+            word(tile);
+            word(tile);
+            if (!i) damage[part] = frame.size();
+            const unsigned a = (1 + tile * value) % 65521;
+            const unsigned b = unsigned((tile + 1ull * value * tile * (tile + 1) / 2) % 65521);
+            word(a | (b << 16));
+            frame.insert(frame.end(), tile, value);
+        }
+        frame.insert(frame.end(), 12, 0);
+        expected.insert(expected.end(), raw, value);
+    }
+    word(0);
+    for (auto decode : {fg_decompress_stream, fg_decompress_stream_pipelined}) {
+        IO valid{frame, {}};
+        CHECK(decode(read_some, write_some, &valid) == FG_OK && valid.output == expected);
+        IO broken{frame, {}};
+        broken.input[damage[2]] ^= 1;
+        CHECK(decode(read_some, write_some, &broken) == FG_BAD_DATA);
+        CHECK(broken.output == Bytes(expected.begin(), expected.begin() + 2 * raw));
+        // A read error in the fourth record follows any pending
+        // corruption in the third, even with speculative input.
+        IO interrupted{broken.input, {}};
+        interrupted.fail_on_read = damage[3];
+        CHECK(decode(read_some, write_some, &interrupted) == FG_BAD_DATA);
+        CHECK(interrupted.output == broken.output);
+        IO failed{broken.input, {}};
+        failed.fail_on_write = 2;
+        CHECK(decode(read_some, write_some, &failed) == FG_IO_ERROR);
+        CHECK(failed.output.size() == raw);
+
+        // Exercise reuse of all three slots and the final partial batch.
+        // Every failure must leave only the preceding complete members.
+        for (unsigned part = 3; part < 6; ++part) {
+            const Bytes prefix(expected.begin(), expected.begin() + part * raw);
+            IO corrupt{frame, {}};
+            corrupt.input[damage[part]] ^= 1;
+            CHECK(decode(read_some, write_some, &corrupt) == FG_BAD_DATA);
+            CHECK(corrupt.output == prefix);
+            IO stopped{frame, {}};
+            stopped.fail_on_write = part + 1;
+            CHECK(decode(read_some, write_some, &stopped) == FG_IO_ERROR);
+            CHECK(stopped.output == prefix);
+            IO short_read{frame, {}};
+            short_read.fail_on_read = damage[part];
+            CHECK(decode(read_some, write_some, &short_read) == FG_IO_ERROR);
+            CHECK(short_read.output == prefix);
+        }
+    }
+}
+
+// A stored FBW54 predictor stream, built without the encoder. Each MiB
+// starts a new dictionary. The first match copies from one byte behind.
+static void fbw_predictions() {
+    const auto checksum = [](const Bytes &data) {
+        unsigned a = 1, b = 0;
+        for (auto value : data) {
+            a = (a + value) % 65521;
+            b = (b + a) % 65521;
+        }
+        return a | (b << 16);
+    };
+    Bytes original, encoded;
+    for (uint8_t value = 'a'; value <= 'e'; ++value) {
+        original.insert(original.end(), 1u << 20, value);
+        encoded.insert(encoded.end(), 5, value);
+        for (unsigned i = 0; i < 255; ++i) encoded.insert(encoded.end(), {242, 0, 16});
+        encoded.insert(encoded.end(), {242, 251, 15});
+    }
+    original.push_back(242);
+    encoded.insert(encoded.end(), {242, 0, 0});
+    const unsigned integrity = checksum(original);
+    const auto test = [&](const Bytes &payload, fg_status expected) {
+        Bytes frame{'F', 'B', 'W', 54, 18, 26};
+        const auto word = [&](unsigned v) {
+            for (unsigned shift = 0; shift < 32; shift += 8) frame.push_back(uint8_t(v >> shift));
+        };
+        word(unsigned(original.size()));
+        word(integrity);
+        word(1);
+        word(unsigned(payload.size()));
+        word(0xfffffffdu);
+        word(checksum(payload));
+        frame.insert(frame.end(), payload.begin(), payload.end());
+        word(0);
+        Bytes out(original.size());
+        size_t size = 0;
+        CHECK(fg_decompress(frame.data(), frame.size(), out.data(), out.size(), &size) == expected);
+        if (expected == FG_OK) CHECK(size == original.size() && out == original);
+        IO stream{frame, {}};
+        CHECK(fg_decompress_stream(read_some, write_some, &stream) == expected);
+        if (expected == FG_OK) CHECK(stream.output == original);
+        else CHECK(!stream.writes);
+    };
+    test(encoded, FG_OK);
+    auto bad = encoded;
+    ++bad[5 + 255 * 3 + 1]; // Cross the first dictionary reset by one byte.
+    test(bad, FG_BAD_DATA);
+    bad = encoded;
+    bad.push_back(0);
+    test(bad, FG_BAD_DATA);
+    encoded.pop_back();
+    test(encoded, FG_BAD_DATA);
+    encoded.resize(7); // Truncated escape during boundary discovery.
+    test(encoded, FG_BAD_DATA);
 }
 
 static void fbw_sampled(unsigned size) {
@@ -926,6 +1062,23 @@ static void fbw_sampled(unsigned size) {
     }
 }
 
+// Check suffix order directly. A round trip alone might exercise a stored
+// or nested member instead of the BWT, especially for short inputs.
+static void extreme_suffix_order() {
+    for (unsigned mask = 0; mask < 4096; ++mask) {
+        Bytes text(12);
+        for (unsigned i = 0; i < text.size(); ++i)
+            text[i] = (mask >> i) & 1 ? 255 : 0;
+        const auto rows = fg::extreme::suffixes(text.data(), unsigned(text.size()), 256);
+        CHECK(rows.size() == text.size() + 1 && rows.front() == text.size());
+        for (size_t i = 1; i < rows.size(); ++i) {
+            CHECK(rows[i] < text.size());
+            CHECK(std::lexicographical_compare(text.begin() + rows[i - 1], text.end(),
+                                               text.begin() + rows[i], text.end()));
+        }
+    }
+}
+
 static void extreme(fg_backend backend) {
     fg_encoder *encoder = nullptr;
     CHECK(fg_encoder_create_with_backend(&encoder, FG_EXTREME, backend, -1) == FG_OK);
@@ -933,6 +1086,8 @@ static void extreme(fg_backend backend) {
     const auto roundtrip = [&](const Bytes &input, bool checked) {
         const auto compress = checked ? fg_compress_checked : fg_compress;
         Bytes frame(checked ? fg_compress_checked_bound(input.size()) : fg_compress_bound(input.size()));
+        // Neither the direct trial nor tight-buffer fallback can assume zeroed storage.
+        std::fill(frame.begin(), frame.end(), 0xa5);
         size_t stored = 0;
         CHECK(compress(encoder, input.data(), input.size(), frame.data(), frame.size(), &stored) == FG_OK);
         CHECK(stored >= 10 && stored <= frame.size());
@@ -942,7 +1097,7 @@ static void extreme(fg_backend backend) {
         CHECK(fg_inspect(frame.data(), stored, &info) == FG_OK);
         CHECK(info.format == FG_FORMAT_FBW && info.version == 54);
         CHECK(bool(info.flags & FG_FRAME_CHECKED) == checked);
-        Bytes tight(stored);
+        Bytes tight(stored, 0xff);
         size_t count = 0;
         CHECK(compress(encoder, input.data(), input.size(), tight.data(), stored, &count) == FG_OK);
         CHECK(count == stored && tight == frame);
@@ -1048,6 +1203,26 @@ static void extreme(fg_backend backend) {
     CHECK(roundtrip(text, false).size() < text.size());
     roundtrip(records, true);
     roundtrip(code, false);
+
+    // A strongly columnar page in the middle of a member must not
+    // force a transpose that destroys matches in the surrounding text.
+    Bytes mixed(1u << 18), words(256 * 16);
+    for (auto &b : words) b = uint8_t(random());
+    for (size_t i = 0; i < mixed.size(); i += 16)
+        std::copy_n(words.data() + (random() % 256) * 16, 16, mixed.data() + i);
+    const size_t middle = (mixed.size() - 16384) / 2;
+    for (size_t i = 0; i < 16384; ++i)
+        mixed[middle + i] = uint8_t((i % 32) * 8 + random() % 8);
+    const auto unfiltered = roundtrip(mixed, false);
+    CHECK(unfiltered[14] == 0);
+
+    // Span all five prediction windows. Repeated words are much
+    // easier to predict in source order than after transposing.
+    Bytes wide(1u << 19);
+    for (size_t i = 0; i < wide.size(); i += 16)
+        std::copy_n(words.data() + (random() % 256) * 16, 16, wide.data() + i);
+    std::copy_n(mixed.data() + middle, 16384, wide.data() + (wide.size() - 16384) / 2);
+    CHECK(roundtrip(wide, false)[14] == 0);
 
     // Cross the maximum member size with cheap periodic data and a distinct short tail.
     IO large{Bytes((64u << 20) + 17, 'x'), {}};
@@ -1210,6 +1385,34 @@ static void gpu() {
         }
         if (preset == FG_HIGH) {
             constexpr unsigned tile = 16384;
+            // The sixth byte before the final fghi anchor differs from the
+            // source. With four or five bytes left, staging uses byte loads.
+            for (size_t prefix : {0u, 4u * tile}) {
+                for (unsigned tail : {4u, 5u, 6u, 7u}) {
+                    Bytes input(prefix + tile + 6 + tail, 0xff);
+                    if (prefix) {
+                        // Cross-tile copies of high-entropy data favor ranked High.
+                        std::mt19937 gen(614);
+                        for (unsigned i = 0; i < tile; ++i) input[i] = uint8_t(gen());
+                        for (size_t at = tile; at < prefix; at += tile)
+                            std::copy_n(input.begin(), tile, input.begin() + at);
+                    }
+                    constexpr char source[] = "\x00" "abcdefghijkl";
+                    std::copy_n(source, 6 + tail, input.begin() + prefix + 4);
+                    std::copy_n(source, 6 + tail, input.begin() + prefix + tile);
+                    input[prefix + tile] = 1;
+
+                    Bytes packed(fg_compress_bound(input.size())), restored(input.size());
+                    size_t bytes, written;
+                    CHECK(fg_compress(encoder, input.data(), input.size(), packed.data(),
+                                      packed.size(), &bytes) == FG_OK);
+                    CHECK(packed[4] == 19);
+                    if (prefix) CHECK(bytes < 2 * tile);
+                    CHECK(fg_decompress(packed.data(), bytes, restored.data(), restored.size(),
+                                        &written) == FG_OK);
+                    CHECK(written == input.size() && restored == input);
+                }
+            }
             // Identical 16-byte anchors followed by different words whose
             // nine-bit continuation tags collide. A tag must never prove a match.
             static_assert((233u * 2654435761u >> 23) == 0);
@@ -1239,7 +1442,7 @@ static void gpu() {
             CHECK(fg_compress(encoder, low_alphabet.data(), tile, encoded.data(), encoded.size(), &count) == FG_OK);
             CHECK(fg_decompress(encoded.data(), count, decoded.data(), tile, &written) == FG_OK);
             CHECK(written == tile && decoded == low_alphabet);
-            CHECK(encoded[4] == 18 && (encoded[14] & 224) != 0);
+            CHECK(encoded[4] == 19 && (encoded[14] & 224) != 0);
             CHECK(count < tile / 2);
             encoded[4] = 7;
             CHECK(fg_decompress(encoded.data(), count, decoded.data(), tile, &written) == FG_BAD_DATA);
@@ -1252,7 +1455,7 @@ static void gpu() {
                 size_t shared_count = 0, shared_written = 0;
                 CHECK(fg_compress(encoder, patterned.data(), shared_len, shared_encoded.data(),
                                   shared_encoded.size(), &shared_count) == FG_OK);
-                CHECK(shared_encoded[4] == 18 && (shared_encoded[14] & 0x30) == 0x30);
+                CHECK(shared_encoded[4] == 19 && (shared_encoded[14] & 0x30) == 0x30);
                 CHECK(fg_decompress(shared_encoded.data(), shared_count, shared_decoded.data(),
                                     shared_len, &shared_written) == FG_OK);
                 CHECK(shared_written == shared_len && shared_decoded == patterned);
@@ -1344,7 +1547,7 @@ static void gpu() {
             CHECK(restored.output == frontier);
 
             // v16 malformed tile-directory rejection: corrupt t_extra_off[0] or impossible tile counts.
-            if (len_a > 40 && (packed_a[4] == 16 || packed_a[4] == 17 || packed_a[4] == 18) &&
+            if (len_a > 40 && (packed_a[4] == 16 || packed_a[4] == 17 || packed_a[4] == 18 || packed_a[4] == 19) &&
                 (packed_a[15] & 0x20u) != 0 &&
                 (packed_a[14] & 0xe0u) == 0) {
                 const uint32_t raw_hdr = uint32_t(packed_a[8]) | (uint32_t(packed_a[9]) << 8) |
@@ -1421,7 +1624,7 @@ static void gpu() {
                     Bytes p_arc(fg_compress_bound(n)), p_dec(n);
                     size_t p_sz = 0, p_out = 0;
                     CHECK(fg_compress(encoder, per.data(), n, p_arc.data(), p_arc.size(), &p_sz) == FG_OK);
-                    CHECK(p_arc[4] == 18 && p_sz < n);
+                    CHECK(p_arc[4] == 19 && p_sz < n);
                     CHECK(fg_decompress(p_arc.data(), p_sz, p_dec.data(), n, &p_out) == FG_OK);
                     CHECK(p_out == n && p_dec == per);
                     IO ps{Bytes(p_arc.begin(), p_arc.begin() + p_sz), {}};
@@ -1469,7 +1672,7 @@ static void gpu() {
                     Bytes c_arc(fg_compress_bound(n)), c_dec(n);
                     size_t c_sz = 0, c_out = 0;
                     CHECK(fg_compress(encoder, code.data(), n, c_arc.data(), c_arc.size(), &c_sz) == FG_OK);
-                    CHECK(c_arc[4] == 18 && c_sz < n / 2);
+                    CHECK(c_arc[4] == 19 && c_sz < n / 2);
                     CHECK(fg_decompress(c_arc.data(), c_sz, c_dec.data(), n, &c_out) == FG_OK);
                     CHECK(c_out == n && c_dec == code);
                     IO cs{Bytes(c_arc.begin(), c_arc.begin() + c_sz), {}};
@@ -1875,7 +2078,7 @@ static void concurrent_encoders(fg_backend backend) {
         CHECK(fg_compress(encoder, input.data(), input.size(), archive.data(), archive.size(), &written) == FG_OK);
         archive.resize(written);
         if (backend == FG_BACKEND_CUDA) {
-            CHECK(stream.output.at(4) == 18 && archive == stream.output);
+            CHECK(stream.output.at(4) == 19 && archive == stream.output);
             IO legacy{std::move(stream.output), {}};
             CHECK(fg_decompress_stream(read_some, write_some, &legacy) == FG_OK);
             CHECK(legacy.output == input);
@@ -1911,12 +2114,15 @@ int main(int argc, char **argv) {
         v12_stripe_refill();
         v12_decode_ranges();
         v7_decode_ranges();
+        fbw_predictions();
+        fbw_nested_chains();
         fbw_sampled((1u << 18) + 3);
         fbw_sampled((8u << 18) - 3);
         fbw_sampled((8u << 18) + 3);
     }
     else if (std::string_view(argv[1]) == "--cpu") {
         cpu();
+        extreme_suffix_order();
         extreme(FG_BACKEND_CPU);
         concurrent_encoders(FG_BACKEND_CPU);
         v10_cpu_boundary();

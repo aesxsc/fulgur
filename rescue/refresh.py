@@ -38,7 +38,7 @@ def snapshot():
             text = text.replace('<xxhash.h>', '"xxhash.h"')
         if name == 'codec.cpp':
             text = omit(text, '#ifdef FG_CUDA', 'namespace fg {\nstatic unsigned get32')
-            text = omit(text, 'template<class Buffer, class Task>', '}\n\nusing namespace fg;')
+            text = omit(text, 'template<class Encoder>\nstruct StreamEncodeTask', '}\n\nusing namespace fg;')
             text = omit(text, 'fg_status fg_encoder_create(', 'size_t fg_compress_bound(')
             text = omit(text, 'static constexpr size_t checked_overhead', 'template<bool ReportProgress')
             text = omit(text, 'static constexpr unsigned v7_version', 'namespace {\n// Never read ahead')
@@ -55,8 +55,8 @@ def snapshot():
             text = omit(text, 'template<bool Ranks,', 'template <bool Learned = true, bool Extreme')
             text = '#define BWT_TILE_LOG 18\n' + text
         if name == 'extreme.h':
-            text = omit(text, '// The predictor', 'inline bool restore(')
-            text = text[:text.index('struct Layout')] + '}\n'
+            text = omit(text, '// The predictor', 'inline bool restore_predictions(')
+            text = text[:text.index('// Estimate the entropy reduction')] + '}\n'
         if name == 'bwt.cpp':
             text = omit(text, 'unsigned get32(', 'bool read_word(')
             text = text.replace('#define BWT_TILE_LOG 18\n', '')

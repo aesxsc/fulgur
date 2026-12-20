@@ -1,7 +1,10 @@
 #pragma once
 
+#include "parallelism.h"
+
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <new>
 #include <system_error>
@@ -110,9 +113,16 @@ inline bool inverse_groups(std::uint8_t *original, unsigned size, const unsigned
     return true;
 }
 
-template <typename Function>
+// Entropy work varies widely between neighboring BWT symbol ranges.
+// Give each worker the next unclaimed tile. Each tile has a private output
+// range, and joining the workers publishes the results in archive order.
+struct TileQueue {
+    std::atomic<unsigned> next{0};
+    unsigned take() { return next.fetch_add(1, std::memory_order_relaxed); }
+};
+
+template <unsigned max_workers = 8, typename Function>
 bool parallel_ranges(unsigned groups, unsigned requested, Function work) {
-    constexpr unsigned max_workers = 8;
     // A zero request still takes the serial path; never divide by workers == 0 in walk.
     const unsigned workers = std::max(1u, std::min({max_workers, groups, requested}));
     const auto walk = [&](unsigned worker) {
@@ -142,7 +152,8 @@ bool parallel_ranges(unsigned groups, unsigned requested, Function work) {
 inline void bwt_forward_links(const std::uint8_t *transformed, unsigned size, unsigned primary,
                               unsigned *link, ForwardSymbols &symbols) {
     constexpr unsigned max_chunks = 8;
-    const unsigned chunks = size < (8u << 20) ? 1u : max_chunks;
+    const unsigned chunks = size < (8u << 20) ? 1u :
+                            std::clamp(fg::available_threads(), 1u, max_chunks);
     struct alignas(64) Histogram { unsigned next[256]{}; };
     std::array<Histogram, max_chunks> rows;
     const unsigned chunk_size = size / chunks;
@@ -189,7 +200,9 @@ inline bool inverse_bwt_sampled(const std::uint8_t *transformed, std::uint8_t *o
     ForwardSymbols symbols;
     bwt_forward_links(transformed, size, indexes[0], link, symbols);
     const unsigned groups = (count + inverse_width - 1) / inverse_width;
-    return parallel_ranges(groups, 1 + (size - 1) / (4 << 20), [&](unsigned first, unsigned end) {
+    unsigned workers = 1 + (size - 1) / (4 << 20);
+    if (workers > 1) workers = std::min(workers, fg::available_threads());
+    return parallel_ranges<16>(groups, workers, [&](unsigned first, unsigned end) {
         return inverse_groups(original, size, indexes, stride, link, symbols, count,
                               first * inverse_width, end * inverse_width);
     });

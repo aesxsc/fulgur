@@ -20,7 +20,6 @@
 
 namespace fg::high_decode {
 
-constexpr unsigned literal_bit = 0x80000000u;
 constexpr unsigned batch_bytes = fg::batch; // 8 MiB
 constexpr unsigned data_stride = batch_bytes + (1u << 20); // 9 MiB per batch
 constexpr unsigned max_stripes = 2048u;
@@ -42,6 +41,7 @@ static_assert(table_models * compact_model_words <= table_words);
 constexpr unsigned warps_per_batch = batch_bytes / 32u;
 constexpr unsigned jump_rounds = 8u;
 static_assert(batch_bytes <= (1u << (3u * jump_rounds)));
+static_assert(batch_bytes <= EdgeCodec<true>::terminal_ref);
 
 using EdgeAtomic = cuda::atomic_ref<unsigned, cuda::thread_scope_device>;
 
@@ -61,9 +61,10 @@ struct BatchCounts {
     unsigned stripes, groups, v7, raw_recs, direct, structured, verify_cnt, raw_bytes;
     unsigned independent_only; // 1 iff no LZ edges / no jump needed
     unsigned legacy_v12;       // 1 iff version == 12 shared_rans
-    unsigned is_v16;           // 1 iff version == 16, 17, or 18 warp-parallel slot-rANS
-    unsigned is_v17;           // 1 iff version == 17 or 18 (WPPE + optional BCJ)
-    unsigned is_v18;           // 1 iff version == 18 (ML=3 + 12-model conditional sequence entropy)
+    unsigned is_v16;           // 1 iff version >= 16 (warp-parallel slot-rANS)
+    unsigned is_v17;           // 1 iff version >= 17 (WPPE + optional BCJ)
+    unsigned is_v18;           // 1 iff version >= 18 (ML=3 + 12-model conditional sequence entropy)
+    unsigned is_v19;           // 1 iff version == 19 (affine copy graph + optional SUB4)
     size_t source_offset;      // Batch start relative to the compressed source buffer.
 };
 
@@ -297,17 +298,17 @@ __device__ bool decode_shared_tile(const Stripe s, const unsigned *tables, const
         if constexpr (LegacyV12) {
             if (n && pos != s.start) {
                 unsigned i = pos - 1u;
-                while (!(edges[i] & literal_bit)) {
+                while (!EdgeCodec<false>::terminal(edges[i])) {
                     if (edges[i] >= i) return false;
                     i = edges[i];
                 }
-                model = byte(edges[i]) >> 6;
+                model = EdgeCodec<false>::value(edges[i]) >> 6;
             }
         }
         for (unsigned j = 0u; j < n; ++j) {
             unsigned sym;
             if (!pop(model, sym)) return false;
-            edges[pos++] = literal_bit | sym;
+            edges[pos++] = EdgeCodec<false>::literal(sym);
             model = sym >> 6;
         }
         if (pos == stop) break;
@@ -405,9 +406,10 @@ __global__ void v16_parse_sb_headers_kernel(const Stripe *stripes, const BatchCo
     const unsigned reserved = base[p + 15u];
     p += v16::sb_header_bytes;
 
-    const unsigned allowed_flags = counts[y].is_v18
+    const unsigned allowed_flags = (counts[y].is_v18
         ? (v16::sb_flag_bcj_x86 | v16::sb_flag_ml3 | v16::sb_flag_v18_seq)
-        : (counts[y].is_v17 ? v16::sb_flag_bcj_x86 : 0u);
+        : (counts[y].is_v17 ? v16::sb_flag_bcj_x86 : 0u))
+        | (counts[y].is_v19 ? v16::sb_flag_sub_rep0 : 0u);
     const unsigned min_ml = (reserved & v16::sb_flag_ml3) ? 3u : 4u;
     const bool has_v18_seq = (reserved & v16::sb_flag_v18_seq) != 0u;
     const unsigned expected_tiles = (s.raw + fg::max_tile - 1u) / fg::max_tile;
@@ -536,6 +538,7 @@ __device__ __forceinline__ void stage_model(uint8_t (&sym)[4096], uint32_t (&fs)
         fs[i] = model[compact_symbol_words + i];
 }
 
+template<bool Affine>
 __device__ __forceinline__ void v16_decode_lits(unsigned sb, LiteralTables &scratch,
                                        const V16SBInfo *sb_infos, const BatchCounts *counts,
                                        const Group *groups,
@@ -545,6 +548,7 @@ __device__ __forceinline__ void v16_decode_lits(unsigned sb, LiteralTables &scra
     const auto &info = sb_infos[y * max_v16_sbs + sb];
     if (!info.valid) return;
     const unsigned tid = threadIdx.x & 127u;
+    const bool sub = Affine && (info.sb_flags & v16::sb_flag_sub_rep0) != 0u;
     const byte *const src_base = batch_data(data, counts, y);
     byte *const dst_lits = output_scratch + size_t(y) * batch_bytes + info.sb_start;
 
@@ -596,7 +600,7 @@ __device__ __forceinline__ void v16_decode_lits(unsigned sb, LiteralTables &scra
                 sym = s_sym[ctx][slot];
                 const unsigned fs = s_fs[ctx][sym];
                 state = (fs & 0xffffu) * (state >> 12) + (slot - (fs >> 16));
-                ctx = sym >> 6;
+                ctx = v16::lit_ctx(sym, sub);
             }
         }
         if (__any_sync(0xffffffffu, bad_model)) {
@@ -806,7 +810,7 @@ __device__ __forceinline__ void v18_decode_ctrls(unsigned sb, HighControls &scra
 }
 
 // Schedule independent literal and control streams together.
-template<class ControlTables>
+template<class ControlTables, bool Affine>
 __global__ void decode_models_kernel(const V16SBInfo *sb_infos, const BatchCounts *counts,
                                      const Group *groups, const unsigned *tables, const byte *data,
                                      byte *lits, uint32_t *seqs, unsigned *error) {
@@ -859,7 +863,7 @@ __global__ void decode_models_kernel(const V16SBInfo *sb_infos, const BatchCount
     const unsigned stream_sb = sb + (threadIdx.x >> 7);
     if (stream_sb != sb && !pair) return;
     if (literals)
-        v16_decode_lits(stream_sb, scratch.literal, sb_infos, counts, groups, data, lits, error);
+        v16_decode_lits<Affine>(stream_sb, scratch.literal, sb_infos, counts, groups, data, lits, error);
     else if constexpr (ControlTables::models == 8u)
         v18_decode_ctrls(stream_sb, scratch.control, sb_infos, counts, groups, data, seqs, error);
     else
@@ -869,6 +873,15 @@ __global__ void decode_models_kernel(const V16SBInfo *sb_infos, const BatchCount
 constexpr unsigned expand_warps = 4u;
 static_assert(v16::sb_tiles % expand_warps == 0u);
 
+__device__ __forceinline__ fg::recent_distances compose_recent(fg::recent_distances a,
+                                                              fg::recent_distances b) {
+    if (b.third) a.use(b.third);
+    if (b.second) a.use(b.second);
+    if (b.first) a.use(b.first);
+    return a;
+}
+
+template<bool Affine>
 __global__ void v16_expand_tiles_kernel(const V16SBInfo *sb_infos, const BatchCounts *counts,
                                         const byte *data, const byte *lits_scratch,
                                         const uint32_t *seqs_in, unsigned *edges_all,
@@ -896,7 +909,12 @@ __global__ void v16_expand_tiles_kernel(const V16SBInfo *sb_infos, const BatchCo
     const unsigned ebytes = info.t_extra_off[t + 1u] - info.t_extra_off[t];
     const unsigned min_ml = (info.sb_flags & v16::sb_flag_ml3) ? 3u : 4u;
     const bool has_v18_seq = (info.sb_flags & v16::sb_flag_v18_seq) != 0u;
+    const bool sub = Affine && (info.sb_flags & v16::sb_flag_sub_rep0) != 0u;
     unsigned *const edges = edges_all + size_t(y) * batch_bytes;
+    using Codec = EdgeCodec<Affine>;
+    const auto literal_edge = [&](unsigned p, unsigned predictor, byte sym) {
+        return sub && predictor ? Codec::ref(p - predictor, sym) : Codec::literal(sym);
+    };
 
     // Each warp owns one tile. Lane 0 replaces each code with its distance.
     __shared__ unsigned scratch[expand_warps][32];
@@ -978,27 +996,56 @@ __global__ void v16_expand_tiles_kernel(const V16SBInfo *sb_infos, const BatchCo
         const unsigned my_pos = tile_start + pos + inc_span - (ll + ml);
         const unsigned my_match_pos = my_pos + ll;
 
-        // Resolve MTF recent distances across chunk in lane 0 (<= 32 steps).
-        distances[lane] = code;
-        __syncwarp();
-        if (!lane) {
-            for (unsigned i = 0u; i < chunk_cnt; ++i) {
-                const unsigned d = recent.resolve(distances[i]);
-                distances[i] = d;
-                recent.use(d);
+        const unsigned chunk_incoming_rep0 = recent.first;
+        unsigned dist = 1u;
+        if (__all_sync(0xffffffffu, !active || code >= 3u)) {
+            if (active) dist = code - 2u;
+            fg::recent_distances suffix{active ? dist : 0u, 0u, 0u};
+            #pragma unroll
+            for (unsigned d = 1u; d < 32u; d <<= 1) {
+                const fg::recent_distances left{
+                    __shfl_up_sync(0xffffffffu, suffix.first, d),
+                    __shfl_up_sync(0xffffffffu, suffix.second, d),
+                    __shfl_up_sync(0xffffffffu, suffix.third, d)
+                };
+                if ((lane & (2u * d - 1u)) == 2u * d - 1u)
+                    suffix = compose_recent(left, suffix);
             }
+            const fg::recent_distances chunk{
+                __shfl_sync(0xffffffffu, suffix.first, 31),
+                __shfl_sync(0xffffffffu, suffix.second, 31),
+                __shfl_sync(0xffffffffu, suffix.third, 31)
+            };
+            if (!lane) recent = compose_recent(recent, chunk);
+        } else {
+            distances[lane] = code;
+            __syncwarp();
+            if (!lane) {
+                for (unsigned i = 0u; i < chunk_cnt; ++i) {
+                    const unsigned d = recent.resolve(distances[i]);
+                    distances[i] = d;
+                    recent.use(d);
+                }
+            }
+            __syncwarp();
+            dist = active ? distances[lane] : 1u;
         }
-        __syncwarp();
-        const unsigned dist = active ? distances[lane] : 1u;
         if (__any_sync(0xffffffffu, active && (!dist || dist > my_match_pos - info.sb_restart))) {
             if (!lane) atomicExch(error, 1u);
             return;
         }
 
-        // Write literals directly to edges (short direct, long cooperative).
+        // The preceding match's validated distance stays valid throughout
+        // this literal run, including overlap and sources in earlier tiles.
+        unsigned predictor = 0u;
+        if constexpr (Affine) {
+            const unsigned preceding = __shfl_up_sync(0xffffffffu, dist, 1);
+            predictor = lane == 0u ? chunk_incoming_rep0 : preceding;
+        }
+        // Write literal or residual edges (short direct, long cooperative).
         unsigned long_lits = __ballot_sync(0xffffffffu, ll >= 16u);
         if (ll > 0u && ll < 16u) {
-            for (unsigned j = 0u; j < ll; ++j) edges[my_pos + j] = literal_bit | tlits[my_lit + j];
+            for (unsigned j = 0u; j < ll; ++j) edges[my_pos + j] = literal_edge(my_pos + j, predictor, tlits[my_lit + j]);
         }
         while (long_lits) {
             const unsigned owner = unsigned(__ffs(long_lits) - 1);
@@ -1006,8 +1053,9 @@ __global__ void v16_expand_tiles_kernel(const V16SBInfo *sb_infos, const BatchCo
             const unsigned o_pos = __shfl_sync(0xffffffffu, my_pos, int(owner));
             const unsigned o_lit = __shfl_sync(0xffffffffu, my_lit, int(owner));
             const unsigned o_len = __shfl_sync(0xffffffffu, ll, int(owner));
+            const unsigned o_predictor = Affine ? __shfl_sync(0xffffffffu, predictor, int(owner)) : 0u;
             for (unsigned j = lane; j < o_len; j += 32u)
-                edges[o_pos + j] = literal_bit | tlits[o_lit + j];
+                edges[o_pos + j] = literal_edge(o_pos + j, o_predictor, tlits[o_lit + j]);
         }
 
         // Write match edges directly (short direct, long cooperative).
@@ -1074,14 +1122,15 @@ __global__ void v16_expand_tiles_kernel(const V16SBInfo *sb_infos, const BatchCo
         if (!lane) atomicExch(error, 1u);
         return;
     }
+    const unsigned tail_predictor = Affine ? __shfl_sync(0xffffffffu, recent.first, 0) : 0u;
     for (unsigned j = lane; j < tail_lits; j += 32u)
-        edges[tile_start + pos + j] = literal_bit | tlits[lit_used + j];
+        edges[tile_start + pos + j] = literal_edge(tile_start + pos + j, tail_predictor, tlits[lit_used + j]);
 }
 
 // ============================================================================
 // 3. Verbatim records (direct to output or edges)
 // ============================================================================
-template<bool DirectOutput>
+template<bool DirectOutput, bool Affine = false>
 __global__ void verbatim_kernel(const Stripe *raw_recs, const BatchCounts *counts,
                                 const byte *data, unsigned *edges, byte *output) {
     const unsigned y = blockIdx.y;
@@ -1094,7 +1143,7 @@ __global__ void verbatim_kernel(const Stripe *raw_recs, const BatchCounts *count
         for (unsigned i = threadIdx.x; i < s.raw; i += blockDim.x) dst[i] = src[i];
     } else {
         unsigned *dst = edges + size_t(y) * batch_bytes + s.start;
-        for (unsigned i = threadIdx.x; i < s.raw; i += blockDim.x) dst[i] = literal_bit | src[i];
+        for (unsigned i = threadIdx.x; i < s.raw; i += blockDim.x) dst[i] = EdgeCodec<Affine>::literal(src[i]);
     }
 }
 
@@ -1245,7 +1294,7 @@ __device__ bool parse_direct_header(const byte *src, const byte *end, unsigned r
     return off == total_sz;
 }
 
-template<bool DirectOutput>
+template<bool DirectOutput, bool Affine = false>
 __global__ void direct_rans_kernel(const Stripe *direct_recs, const BatchCounts *counts,
                                    const byte *data, unsigned *edges, byte *output,
                                    unsigned *error) {
@@ -1306,12 +1355,12 @@ __global__ void direct_rans_kernel(const Stripe *direct_recs, const BatchCounts 
         // 1. Copy prefix, tail, and bypass columns in parallel across 128 threads.
         if (prefix && tid < prefix) {
             if constexpr (DirectOutput) out_b[tid] = plain[tid];
-            else out_e[tid] = literal_bit | plain[tid];
+            else out_e[tid] = EdgeCodec<Affine>::literal(plain[tid]);
         }
         if (tail && tid < tail) {
             const byte v = plain[prefix + rows * byp_cols + tid];
             if constexpr (DirectOutput) out_b[prefix + rows * P + tid] = v;
-            else out_e[prefix + rows * P + tid] = literal_bit | v;
+            else out_e[prefix + rows * P + tid] = EdgeCodec<Affine>::literal(v);
         }
         if (byp_cols) {
             const byte *byp_src = plain + prefix;
@@ -1322,7 +1371,7 @@ __global__ void direct_rans_kernel(const Stripe *direct_recs, const BatchCounts 
                 const unsigned pos = prefix + r * P + unsigned(h.byp_col[bi]);
                 const byte v = byp_src[idx];
                 if constexpr (DirectOutput) out_b[pos] = v;
-                else out_e[pos] = literal_bit | v;
+                else out_e[pos] = EdgeCodec<Affine>::literal(v);
             }
         }
 
@@ -1370,7 +1419,7 @@ __global__ void direct_rans_kernel(const Stripe *direct_recs, const BatchCounts 
                     q += used;
                     if (active) {
                         if constexpr (DirectOutput) out_b[prefix + i + lane] = byte(x0);
-                        else out_e[prefix + i + lane] = literal_bit | byte(x0);
+                        else out_e[prefix + i + lane] = EdgeCodec<Affine>::literal(byte(x0));
                     }
                     ci += step_rem;
                     if (ci >= coded_cols) ci -= coded_cols;
@@ -1397,7 +1446,7 @@ __global__ void direct_rans_kernel(const Stripe *direct_recs, const BatchCounts 
                     if (active) {
                         const unsigned out_pos = prefix + row * P + unsigned(h.coded_col[ci]);
                         if constexpr (DirectOutput) out_b[out_pos] = byte(x0);
-                        else out_e[out_pos] = literal_bit | byte(x0);
+                        else out_e[out_pos] = EdgeCodec<Affine>::literal(byte(x0));
                     }
                     row += step_rows;
                     ci += step_rem;
@@ -1430,9 +1479,9 @@ __global__ void direct_rans_kernel(const Stripe *direct_recs, const BatchCounts 
                         acc = (h.tr == 1u) ? ((acc + v) & 255u) : (acc ^ v);
                         out_b[idx] = byte(acc);
                     } else {
-                        const unsigned v = out_e[idx] & 255u;
+                        const unsigned v = EdgeCodec<Affine>::value(out_e[idx]);
                         acc = (h.tr == 1u) ? ((acc + v) & 255u) : (acc ^ v);
-                        out_e[idx] = literal_bit | byte(acc);
+                        out_e[idx] = EdgeCodec<Affine>::literal(byte(acc));
                     }
                 }
                 wppe_chunk_tot[tid] = byte(acc);
@@ -1461,8 +1510,8 @@ __global__ void direct_rans_kernel(const Stripe *direct_recs, const BatchCounts 
                         const unsigned v = out_b[idx];
                         out_b[idx] = byte((h.tr == 1u) ? (v + base) : (v ^ base));
                     } else {
-                        const unsigned v = out_e[idx] & 255u;
-                        out_e[idx] = literal_bit | byte((h.tr == 1u) ? (v + base) : (v ^ base));
+                        const unsigned v = EdgeCodec<Affine>::value(out_e[idx]);
+                        out_e[idx] = EdgeCodec<Affine>::literal(byte((h.tr == 1u) ? (v + base) : (v ^ base)));
                     }
                 }
             }
@@ -1509,7 +1558,7 @@ __global__ void direct_rans_kernel(const Stripe *direct_recs, const BatchCounts 
                 q += used;
                 if (active) {
                     if constexpr (DirectOutput) out_b[i + lane] = byte(x0);
-                    else out_e[i + lane] = literal_bit | byte(x0);
+                    else out_e[i + lane] = EdgeCodec<Affine>::literal(byte(x0));
                 }
             }
         } else {
@@ -1539,7 +1588,7 @@ __global__ void direct_rans_kernel(const Stripe *direct_recs, const BatchCounts 
                 carry = __shfl_sync(0xffffffffu, x, 32u - models + model);
                 if (active) {
                     if constexpr (DirectOutput) out_b[i + lane] = byte(x);
-                    else out_e[i + lane] = literal_bit | byte(x);
+                    else out_e[i + lane] = EdgeCodec<Affine>::literal(byte(x));
                 }
             }
         }
@@ -1575,8 +1624,8 @@ __global__ void direct_rans_kernel(const Stripe *direct_recs, const BatchCounts 
                     const unsigned v = out_b[i];
                     out_b[i] = byte(tr == 5u ? (v ^ inc) : (v + inc));
                 } else {
-                    const unsigned v = out_e[i] & 255u;
-                    out_e[i] = literal_bit | byte(tr == 5u ? (v ^ inc) : (v + inc));
+                    const unsigned v = EdgeCodec<Affine>::value(out_e[i]);
+                    out_e[i] = EdgeCodec<Affine>::literal(byte(tr == 5u ? (v ^ inc) : (v + inc)));
                 }
             }
         }
@@ -1593,9 +1642,9 @@ __global__ void direct_rans_kernel(const Stripe *direct_recs, const BatchCounts 
                 out_b[idx] = byte(out_b[idx] + gv);
                 out_b[idx + 2u] = byte(out_b[idx + 2u] + gv);
             } else {
-                const unsigned gv = out_e[idx + 1u] & 255u;
-                out_e[idx] = literal_bit | byte((out_e[idx] & 255u) + gv);
-                out_e[idx + 2u] = literal_bit | byte((out_e[idx + 2u] & 255u) + gv);
+                const unsigned gv = EdgeCodec<Affine>::value(out_e[idx + 1u]);
+                out_e[idx] = EdgeCodec<Affine>::literal(byte(EdgeCodec<Affine>::value(out_e[idx]) + gv));
+                out_e[idx + 2u] = EdgeCodec<Affine>::literal(byte(EdgeCodec<Affine>::value(out_e[idx + 2u]) + gv));
             }
         }
     }
@@ -1714,7 +1763,7 @@ __device__ bool parse_header(Header &h, const byte *src, const byte *end, unsign
     return at == total;
 }
 
-template<bool DirectOutput, bool Uniform>
+template<bool DirectOutput, bool Uniform, bool Affine>
 __device__ __forceinline__ bool decode_stream(const Header &h, const unsigned short *lut,
                                               const byte *src, byte *out_b, unsigned *out_e,
                                               unsigned g, unsigned *acc) {
@@ -1759,13 +1808,13 @@ __device__ __forceinline__ bool decode_stream(const Header &h, const unsigned sh
             acc[j] = sym;
         }
         if constexpr (DirectOutput) out_b[base_off + i] = byte(sym);
-        else out_e[base_off + i] = literal_bit | byte(sym);
+        else out_e[base_off + i] = EdgeCodec<Affine>::literal(byte(sym));
         if ((!Uniform || h.transform) && ++j == h.period) j = 0u;
     }
     return p == end && left < 8u && !bits;
 }
 
-template<bool DirectOutput>
+template<bool DirectOutput, bool Affine = false>
 __global__ void decode_kernel(const Stripe *struct_recs, const BatchCounts *counts,
                               const byte *data, unsigned *edges, byte *output, unsigned *error) {
     const unsigned y = blockIdx.y, lane = threadIdx.x;
@@ -1798,17 +1847,17 @@ __global__ void decode_kernel(const Stripe *struct_recs, const BatchCounts *coun
         __syncthreads();
         for (unsigned i = lane; i < h.prefix; i += blockDim.x) {
             if constexpr (DirectOutput) out_b[i] = src[h.plain + i];
-            else out_e[i] = literal_bit | src[h.plain + i];
+            else out_e[i] = EdgeCodec<Affine>::literal(src[h.plain + i]);
         }
         for (unsigned i = lane; i < h.tail; i += blockDim.x) {
             const byte v = src[h.plain + h.prefix + h.rows * h.bypass + i];
             if constexpr (DirectOutput) out_b[s.raw - h.tail + i] = v;
-            else out_e[s.raw - h.tail + i] = literal_bit | v;
+            else out_e[s.raw - h.tail + i] = EdgeCodec<Affine>::literal(v);
         }
         if (lane < h.groups) {
             ok = (h.coded == h.period && models == 1u)
-                ? decode_stream<DirectOutput, true>(h, lut, src, out_b, out_e, lane, sums[lane])
-                : decode_stream<DirectOutput, false>(h, lut, src, out_b, out_e, lane, sums[lane]);
+                ? decode_stream<DirectOutput, true, Affine>(h, lut, src, out_b, out_e, lane, sums[lane])
+                : decode_stream<DirectOutput, false, Affine>(h, lut, src, out_b, out_e, lane, sums[lane]);
         }
     }
     if (!__syncthreads_and(ok)) {
@@ -1834,8 +1883,8 @@ __global__ void decode_kernel(const Stripe *struct_recs, const BatchCounts *coun
                 const unsigned x = out_b[i];
                 out_b[i] = byte(h.transform == 1u ? (x + base) : (x ^ base));
             } else {
-                const unsigned x = out_e[i] & 255u;
-                out_e[i] = literal_bit | byte(h.transform == 1u ? (x + base) : (x ^ base));
+                const unsigned x = EdgeCodec<Affine>::value(out_e[i]);
+                out_e[i] = EdgeCodec<Affine>::literal(byte(h.transform == 1u ? (x + base) : (x ^ base)));
             }
         }
     }
@@ -1920,7 +1969,7 @@ __device__ __forceinline__ unsigned rd_varint_plain(const byte *&p, const byte *
 }
 
 // High-occupancy zero-SMEM v7 plain-LZ expander (4 warps/CTA, 1 warp per record).
-template<bool DirectOutput>
+template<bool DirectOutput, bool Affine = false>
 __global__ void expand_v7_plain_kernel(const Stripe *v7_recs, const BatchCounts *counts,
                                        const byte *data, unsigned *edges, byte *output, unsigned *error) {
     const unsigned y = blockIdx.y;
@@ -1948,7 +1997,7 @@ __global__ void expand_v7_plain_kernel(const Stripe *v7_recs, const BatchCounts 
         if constexpr (DirectOutput) {
             for (unsigned j = lane; j < n; j += 32u) bout[pos + j] = __ldg(p + j);
         } else {
-            for (unsigned j = lane; j < n; j += 32u) bedges[pos + j] = literal_bit | __ldg(p + j);
+            for (unsigned j = lane; j < n; j += 32u) bedges[pos + j] = EdgeCodec<Affine>::literal(__ldg(p + j));
         }
         pos += n;
         p += n;
@@ -2000,7 +2049,7 @@ __global__ void expand_v7_plain_kernel(const Stripe *v7_recs, const BatchCounts 
         if (!lane) atomicExch(error, 1u);
 }
 
-template<bool DirectOutput>
+template<bool DirectOutput, bool Affine = false>
 __global__ void expand_v7_kernel(const Stripe *v7_recs, const BatchCounts *counts,
                                  const byte *data, unsigned *edges, byte *output, unsigned *error) {
     const unsigned y = blockIdx.y;
@@ -2093,7 +2142,7 @@ __global__ void expand_v7_kernel(const Stripe *v7_recs, const BatchCounts *count
             if constexpr (DirectOutput) {
                 for (unsigned i = lane; i < s.raw; i += 32u) bout[s.start + i] = tmp[i];
             } else {
-                for (unsigned i = lane; i < s.raw; i += 32u) bedges[s.start + i] = literal_bit | tmp[i];
+                for (unsigned i = lane; i < s.raw; i += 32u) bedges[s.start + i] = EdgeCodec<Affine>::literal(tmp[i]);
             }
             return;
         }
@@ -2112,7 +2161,7 @@ __global__ void expand_v7_kernel(const Stripe *v7_recs, const BatchCounts *count
         if constexpr (DirectOutput) {
             for (unsigned j = lane; j < n; j += 32u) bout[pos + j] = t.p[j];
         } else {
-            for (unsigned j = lane; j < n; j += 32u) bedges[pos + j] = literal_bit | t.p[j];
+            for (unsigned j = lane; j < n; j += 32u) bedges[pos + j] = EdgeCodec<Affine>::literal(t.p[j]);
         }
         pos += n;
         t.p += n;
@@ -2166,10 +2215,12 @@ constexpr unsigned dense_jump_threads = 256u;
 constexpr unsigned dense_jump_stripes = 4u;
 constexpr unsigned dense_jump_span = dense_jump_threads * dense_jump_stripes;
 
+template<bool Affine>
 __global__ void jump_dense_pass1_kernel(unsigned *edges_all, const BatchCounts *counts,
                                         byte *output_all,
                                         unsigned *active_out, unsigned *active_count_out,
                                         unsigned *error) {
+    using Codec = EdgeCodec<Affine>;
     const unsigned y = blockIdx.y;
     if (counts[y].independent_only) return;
     const unsigned n = counts[y].raw_bytes;
@@ -2191,21 +2242,22 @@ __global__ void jump_dense_pass1_kernel(unsigned *edges_all, const BatchCounts *
     for (unsigned j = 0; j < dense_jump_stripes; ++j) {
         const unsigned i = t + j * dense_jump_threads;
         positions[j] = i;
-        values[j] = i < n ? EdgeAtomic(src[i]).load(cuda::memory_order_relaxed) : literal_bit;
-        if (!(values[j] & literal_bit)) references |= 1u << j;
+        values[j] = i < n ? EdgeAtomic(src[i]).load(cuda::memory_order_relaxed) : Codec::literal(0u);
+        if (!Codec::terminal(values[j])) references |= 1u << j;
     }
     static_assert(dense_jump_stripes == 4u);
     for (unsigned depth = 0; depth < 12u; ++depth) {
-        if ((values[0] & values[1] & values[2] & values[3] & literal_bit) != 0u) break;
+        if (Codec::all4_terminal(values[0], values[1], values[2], values[3])) break;
         #pragma unroll
         for (unsigned j = 0; j < dense_jump_stripes; ++j) {
             const unsigned v = values[j];
-            if (!(v & literal_bit)) {
-                if (v >= positions[j]) {
+            if (!Codec::terminal(v)) {
+                const unsigned ref = Codec::reference(v);
+                if (ref >= positions[j]) {
                     invalid = true;
                 } else {
-                    positions[j] = v;
-                    values[j] = EdgeAtomic(src[v]).load(cuda::memory_order_relaxed);
+                    positions[j] = ref;
+                    values[j] = Codec::compose(v, EdgeAtomic(src[ref]).load(cuda::memory_order_relaxed));
                 }
             }
         }
@@ -2221,11 +2273,11 @@ __global__ void jump_dense_pass1_kernel(unsigned *edges_all, const BatchCounts *
         const unsigned i = t + j * dense_jump_threads;
         if (i - lane >= n) break;
         const unsigned v = values[j];
-        const bool terminal = __all_sync(0xffffffffu, (v & literal_bit) != 0u);
+        const bool terminal = __all_sync(0xffffffffu, Codec::terminal(v));
         if (i < n) {
             // Every valid reference took at least one strictly descending hop.
             if (references & (1u << j)) EdgeAtomic(src[i]).store(v, cuda::memory_order_relaxed);
-            if (terminal) out[i] = byte(v);
+            if (terminal) out[i] = byte(Codec::value(v));
         }
         if (!terminal) pending |= 1u << j;
     }
@@ -2240,11 +2292,13 @@ __global__ void jump_dense_pass1_kernel(unsigned *edges_all, const BatchCounts *
     }
 }
 
+template<bool Affine>
 __global__ void jump_sparse_kernel(unsigned *edges_all, const BatchCounts *counts,
                                    byte *output_all,
                                    const unsigned *active_in, const unsigned *active_count_in,
                                    unsigned *active_out, unsigned *active_count_out,
                                    unsigned *error, unsigned pass) {
+    using Codec = EdgeCodec<Affine>;
     const unsigned lane = threadIdx.x & 31u;
     const unsigned global_warp = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
     const unsigned total_warps = (gridDim.x * blockDim.x) >> 5;
@@ -2263,24 +2317,25 @@ __global__ void jump_sparse_kernel(unsigned *edges_all, const BatchCounts *count
         unsigned *src = edges_all + size_t(y) * batch_bytes;
         byte *out = output_all + size_t(y) * batch_bytes;
 
-        unsigned v = (i < n) ? EdgeAtomic(src[i]).load(cuda::memory_order_relaxed) : literal_bit;
+        unsigned v = (i < n) ? EdgeAtomic(src[i]).load(cuda::memory_order_relaxed) : Codec::literal(0u);
         const unsigned initial = v;
         unsigned depth = 0u, pos = i;
-        while (!(v & literal_bit) && depth < 12u) {
-            if (v >= pos) { atomicExch(error, 1u); break; }
-            pos = v;
-            v = EdgeAtomic(src[pos]).load(cuda::memory_order_relaxed);
+        while (!Codec::terminal(v) && depth < 12u) {
+            const unsigned ref = Codec::reference(v);
+            if (ref >= pos) { atomicExch(error, 1u); break; }
+            pos = ref;
+            v = Codec::compose(v, EdgeAtomic(src[pos]).load(cuda::memory_order_relaxed));
             ++depth;
         }
-        const bool terminal = __all_sync(0xffffffffu, (v & literal_bit) != 0u);
+        const bool terminal = __all_sync(0xffffffffu, Codec::terminal(v));
         if (i < n) {
             if (initial != v && pass != jump_rounds)
                 EdgeAtomic(src[i]).store(v, cuda::memory_order_relaxed);
             if (pass == jump_rounds) {
-                if (!(v & literal_bit)) atomicExch(error, 1u);
-                out[i] = byte(v);
+                if (!Codec::terminal(v)) atomicExch(error, 1u);
+                out[i] = byte(Codec::value(v));
             } else if (terminal) {
-                out[i] = byte(v);
+                out[i] = byte(Codec::value(v));
             }
         }
         if (!terminal && pass != jump_rounds && !lane) {
@@ -2461,6 +2516,7 @@ struct IndexedBatch {
     bool is_v16 = false;
     bool is_v17 = false;
     bool is_v18 = false;
+    bool is_v19 = false;
     bool has_v7_entropy = false;
     std::vector<Stripe> stripes, v7_recs, raw_recs, direct_recs, struct_recs;
     std::vector<Group> groups;
@@ -2504,6 +2560,7 @@ inline IndexResult index_archive(const byte *src, size_t size, size_t capacity,
     const bool is_v16 = v16::is_v16_like(version);
     const bool is_v17 = v16::is_v17(version);
     const bool is_v18 = v16::is_v18(version);
+    const bool is_v19 = v16::is_v19(version);
     const bool striped_ver = (version == fg::striped_rans_version || version == fg::run_version || is_v16);
     constexpr unsigned flags_v7 = fg::entropy_flag | fg::linked_flag | fg::repeat_flag |
                                   fg::split_flag | fg::slot_flag | fg::short_repeat_flag |
@@ -2620,6 +2677,7 @@ inline IndexResult index_archive(const byte *src, size_t size, size_t capacity,
             b.is_v16 = is_v16;
             b.is_v17 = is_v17;
             b.is_v18 = is_v18;
+            b.is_v19 = is_v19;
             out.batches.push_back(std::move(b));
             restart = 0u;
         }
@@ -2691,6 +2749,7 @@ inline IndexResult index_stream_range(unsigned version, const byte *src, size_t 
     const bool is_v16 = v16::is_v16_like(version);
     const bool is_v17 = v16::is_v17(version);
     const bool is_v18 = v16::is_v18(version);
+    const bool is_v19 = v16::is_v19(version);
     const bool striped_ver = (version == fg::run_version || is_v16);
     constexpr unsigned flags_v7 = fg::entropy_flag | fg::linked_flag | fg::repeat_flag |
                                   fg::split_flag | fg::slot_flag | fg::short_repeat_flag |
@@ -2702,6 +2761,7 @@ inline IndexResult index_stream_range(unsigned version, const byte *src, size_t 
     b.is_v16 = is_v16;
     b.is_v17 = is_v17;
     b.is_v18 = is_v18;
+    b.is_v19 = is_v19;
     size_t pos = 0;
     unsigned history = 0, group_remaining = 0, restart = 0;
     while (pos < size) {
@@ -2822,7 +2882,7 @@ inline IndexResult index_stream_range(unsigned version, const byte *src, size_t 
 struct DeviceScanPlan {
     unsigned height, finished, scan_status, version;
     unsigned max_ns, max_ng, max_nv7, max_nraw, max_ndir, max_nstr, max_nver, max_raw_bytes;
-    unsigned any_indep, any_dep, any_v16, any_v18, any_v7_entropy;
+    unsigned any_indep, any_dep, any_v16, any_v18, any_v7_entropy, any_v19;
     size_t next_src_pos, next_raw_pos;
     size_t out_off[16];
     unsigned raw_bytes[16];
@@ -2899,6 +2959,7 @@ __global__ void scan_device_batches_kernel(
     const bool is_v16 = v16::is_v16_like(version);
     const bool is_v17 = v16::is_v17(version);
     const bool is_v18 = v16::is_v18(version);
+    const bool is_v19 = v16::is_v19(version);
     const bool striped_ver = (version == fg::run_version || is_v16);
     constexpr unsigned flags_v7 = fg::entropy_flag | fg::linked_flag | fg::repeat_flag |
                                   fg::split_flag | fg::slot_flag | fg::short_repeat_flag |
@@ -2916,11 +2977,13 @@ __global__ void scan_device_batches_kernel(
     auto close_batch = [&]() {
         if (!open_batch) return;
         d_counts[y] = {sc, gc, v7c, rc, dc, stc, vc, b_raw, b_indep ? 1u : 0u, 0u,
-                       is_v16 ? 1u : 0u, is_v17 ? 1u : 0u, is_v18 ? 1u : 0u, batch_base};
+                       is_v16 ? 1u : 0u, is_v17 ? 1u : 0u, is_v18 ? 1u : 0u,
+                       is_v19 ? 1u : 0u, batch_base};
         plan->raw_bytes[y] = b_raw;
         if (b_indep) plan->any_indep = 1u; else plan->any_dep = 1u;
         if (is_v16 && sc) plan->any_v16 = 1u;
         if (is_v18 && sc) plan->any_v18 = 1u;
+        if (is_v19) plan->any_v19 = 1u;
         if (sc > plan->max_ns) plan->max_ns = sc;
         if (gc > plan->max_ng) plan->max_ng = gc;
         if (v7c > plan->max_nv7) plan->max_nv7 = v7c;
@@ -3642,12 +3705,13 @@ public:
         }
 
         // Enqueue GPU kernels for batches with metadata already on the device.
-        cudaError_t launch_kernels(const byte *data, unsigned height, unsigned max_ns, unsigned max_ng,
-                                   unsigned max_nv7, unsigned max_nraw, unsigned max_ndir,
-                                   unsigned max_nstr, unsigned max_nver, unsigned max_raw_bytes,
-                                   bool any_indep, bool any_dep, bool any_v12, bool any_v16,
-                                   bool any_v7_entropy = true, bool any_v18 = false,
-                                   byte *custom_output = nullptr) {
+        template<bool Affine>
+        cudaError_t launch_kernels_impl(const byte *data, unsigned height, unsigned max_ns, unsigned max_ng,
+                                        unsigned max_nv7, unsigned max_nraw, unsigned max_ndir,
+                                        unsigned max_nstr, unsigned max_nver, unsigned max_raw_bytes,
+                                        bool any_indep, bool any_dep, bool any_v12, bool any_v16,
+                                        bool any_v7_entropy, bool any_v18,
+                                        byte *custom_output) {
             cudaError_t e;
             byte *out_buf = custom_output ? custom_output : d_output;
             if ((e = cudaMemsetAsync(d_error, 0, sizeof(unsigned), stream)) != cudaSuccess) return e;
@@ -3667,7 +3731,7 @@ public:
                     if ((e = cudaGetLastError()) != cudaSuccess) return e;
                 }
                 if (any_dep) {
-                    verbatim_kernel<false><<<dim3(max_nraw, height), 128, 0, stream>>>(
+                    verbatim_kernel<false, Affine><<<dim3(max_nraw, height), 128, 0, stream>>>(
                         d_raw, d_counts, data, d_edges, out_buf);
                     if ((e = cudaGetLastError()) != cudaSuccess) return e;
                 }
@@ -3679,7 +3743,7 @@ public:
                     if ((e = cudaGetLastError()) != cudaSuccess) return e;
                 }
                 if (any_dep) {
-                    direct_rans_kernel<false><<<dim3(max_ndir, height), 128, 0, stream>>>(
+                    direct_rans_kernel<false, Affine><<<dim3(max_ndir, height), 128, 0, stream>>>(
                         d_direct, d_counts, data, d_edges, out_buf, d_error);
                     if ((e = cudaGetLastError()) != cudaSuccess) return e;
                 }
@@ -3691,7 +3755,7 @@ public:
                     if ((e = cudaGetLastError()) != cudaSuccess) return e;
                 }
                 if (any_dep) {
-                    sppe_dec::decode_kernel<false><<<dim3(max_nstr, height), 256, 0, stream>>>(
+                    sppe_dec::decode_kernel<false, Affine><<<dim3(max_nstr, height), 256, 0, stream>>>(
                         d_struct, d_counts, data, d_edges, out_buf, d_error);
                     if ((e = cudaGetLastError()) != cudaSuccess) return e;
                 }
@@ -3705,7 +3769,7 @@ public:
                         if ((e = cudaGetLastError()) != cudaSuccess) return e;
                     }
                     if (any_dep) {
-                        expand_v7_plain_kernel<false><<<dim3(v7_blocks, height), 128, 0, stream>>>(
+                        expand_v7_plain_kernel<false, Affine><<<dim3(v7_blocks, height), 128, 0, stream>>>(
                             d_v7, d_counts, data, d_edges, out_buf, d_error);
                         if ((e = cudaGetLastError()) != cudaSuccess) return e;
                     }
@@ -3716,7 +3780,7 @@ public:
                         if ((e = cudaGetLastError()) != cudaSuccess) return e;
                     }
                     if (any_dep) {
-                        expand_v7_kernel<false><<<dim3(max_nv7, height), 32, 0, stream>>>(
+                        expand_v7_kernel<false, Affine><<<dim3(max_nv7, height), 32, 0, stream>>>(
                             d_v7, d_counts, data, d_edges, out_buf, d_error);
                         if ((e = cudaGetLastError()) != cudaSuccess) return e;
                     }
@@ -3727,15 +3791,15 @@ public:
                     v16_parse_sb_headers_kernel<<<dim3(max_ns, height), 32, 0, stream>>>(
                         d_stripes, d_counts, d_groups, data, d_v16_sbs, d_error);
                     if ((e = cudaGetLastError()) != cudaSuccess) return e;
-                    if (any_v18) {
-                        decode_models_kernel<HighControls><<<dim3(2u * max_ns, height), 256, 0, stream>>>(
+                    if (Affine || any_v18) {
+                        decode_models_kernel<HighControls, Affine><<<dim3(2u * max_ns, height), 256, 0, stream>>>(
                             d_v16_sbs, d_counts, d_groups, d_tables, data, out_buf, d_seqs, d_error);
                     } else {
-                        decode_models_kernel<BalancedControls><<<dim3(2u * max_ns, height), 256, 0, stream>>>(
+                        decode_models_kernel<BalancedControls, false><<<dim3(2u * max_ns, height), 256, 0, stream>>>(
                             d_v16_sbs, d_counts, d_groups, d_tables, data, out_buf, d_seqs, d_error);
                     }
                     if ((e = cudaGetLastError()) != cudaSuccess) return e;
-                    v16_expand_tiles_kernel<<<dim3(max_ns * (v16::sb_tiles / expand_warps), height),
+                    v16_expand_tiles_kernel<Affine><<<dim3(max_ns * (v16::sb_tiles / expand_warps), height),
                                               32u * expand_warps, 0, stream>>>(
                         d_v16_sbs, d_counts, data, out_buf, d_seqs, d_edges, d_error);
                     if ((e = cudaGetLastError()) != cudaSuccess) return e;
@@ -3760,7 +3824,7 @@ public:
                     active[1] = d_seqs + size_t(width) * warps_per_batch;
                 }
                 const dim3 jgrid((max_raw_bytes + dense_jump_span - 1u) / dense_jump_span, height);
-                jump_dense_pass1_kernel<<<jgrid, dense_jump_threads, 0, stream>>>(
+                jump_dense_pass1_kernel<Affine><<<jgrid, dense_jump_threads, 0, stream>>>(
                     d_edges, d_counts, out_buf, active[0], d_active_cnt, d_error);
                 if ((e = cudaGetLastError()) != cudaSuccess) return e;
                 for (unsigned pass = 2u; pass <= jump_rounds; ++pass) {
@@ -3770,7 +3834,7 @@ public:
                         if ((e = cudaMemsetAsync(d_active_cnt + out_buf_idx, 0, sizeof(unsigned), stream)) != cudaSuccess)
                             return e;
                     }
-                    jump_sparse_kernel<<<256, 256, 0, stream>>>(
+                    jump_sparse_kernel<Affine><<<256, 256, 0, stream>>>(
                         d_edges, d_counts, out_buf,
                         active[in_buf], d_active_cnt + in_buf,
                         active[out_buf_idx], d_active_cnt + out_buf_idx,
@@ -3796,6 +3860,23 @@ public:
             return cudaSuccess;
         }
 
+        cudaError_t launch_kernels(const byte *data, unsigned height, unsigned max_ns, unsigned max_ng,
+                                   unsigned max_nv7, unsigned max_nraw, unsigned max_ndir,
+                                   unsigned max_nstr, unsigned max_nver, unsigned max_raw_bytes,
+                                   bool any_indep, bool any_dep, bool any_v12, bool any_v16,
+                                   bool any_v7_entropy, bool any_v18, bool any_v19,
+                                   byte *custom_output = nullptr) {
+            // A wave belongs to one archive, so all dependent records use the
+            // same edge representation, including legacy record types.
+            if (any_v19)
+                return launch_kernels_impl<true>(data, height, max_ns, max_ng, max_nv7, max_nraw,
+                    max_ndir, max_nstr, max_nver, max_raw_bytes, any_indep, any_dep, any_v12,
+                    any_v16, any_v7_entropy, any_v18, custom_output);
+            return launch_kernels_impl<false>(data, height, max_ns, max_ng, max_nv7, max_nraw,
+                max_ndir, max_nstr, max_nver, max_raw_bytes, any_indep, any_dep, any_v12,
+                any_v16, any_v7_entropy, any_v18, custom_output);
+        }
+
         fg_status submit_host(const std::vector<IndexedBatch> &batches, const size_t *batch_indices,
                               size_t start_idx, unsigned height, HostCopyPool *pool = nullptr) {
             if (failed || pending) return FG_GPU_ERROR;
@@ -3804,7 +3885,7 @@ public:
             active_height = height;
             unsigned max_ns = 0, max_ng = 0, max_nv7 = 0, max_nraw = 0;
             unsigned max_ndir = 0, max_nstr = 0, max_nver = 0, max_raw_bytes = 0;
-            bool any_indep = false, any_dep = false, any_v12 = false, any_v16 = false, any_v18 = false, any_v7_ent = false;
+            bool any_indep = false, any_dep = false, any_v12 = false, any_v16 = false, any_v18 = false, any_v19 = false, any_v7_ent = false;
 
             // Stage compressed payloads into pinned h_data in parallel across CPU threads.
             HostCopyPool::Job copy_jobs[16];
@@ -3855,11 +3936,12 @@ public:
                 h_counts[y] = {sc, gc, v7c, rc, dc, stc, vc, b.raw_bytes,
                                b.independent_only ? 1u : 0u, b.legacy_v12 ? 1u : 0u,
                                b.is_v16 ? 1u : 0u, b.is_v17 ? 1u : 0u, b.is_v18 ? 1u : 0u,
-                               size_t(y) * data_stride};
+                               b.is_v19 ? 1u : 0u, size_t(y) * data_stride};
                 if (b.independent_only) any_indep = true; else any_dep = true;
                 if (b.legacy_v12 && sc) any_v12 = true;
                 if (b.is_v16 && sc) any_v16 = true;
                 if (b.is_v18 && sc) any_v18 = true;
+                if (b.is_v19) any_v19 = true;
                 if (b.has_v7_entropy) any_v7_ent = true;
 
                 if (sc) {
@@ -3925,7 +4007,7 @@ public:
 
             if ((e = launch_kernels(d_data, height, max_ns, max_ng, max_nv7, max_nraw, max_ndir,
                                     max_nstr, max_nver, max_raw_bytes, any_indep, any_dep, any_v12, any_v16,
-                                    any_v7_ent, any_v18)) != cudaSuccess)
+                                    any_v7_ent, any_v18, any_v19)) != cudaSuccess)
                 return from_cuda(e);
             if ((e = cudaMemcpyAsync(h_error, d_error, sizeof(unsigned), cudaMemcpyDeviceToHost, stream)) != cudaSuccess)
                 return from_cuda(e);
@@ -4031,8 +4113,9 @@ public:
                                          cudaSharedmemCarveoutMaxShared) != cudaSuccess)
                     cudaGetLastError();
             };
-            prefer_smem(reinterpret_cast<const void *>(decode_models_kernel<HighControls>));
-            prefer_smem(reinterpret_cast<const void *>(decode_models_kernel<BalancedControls>));
+            prefer_smem(reinterpret_cast<const void *>(decode_models_kernel<HighControls, false>));
+            prefer_smem(reinterpret_cast<const void *>(decode_models_kernel<HighControls, true>));
+            prefer_smem(reinterpret_cast<const void *>(decode_models_kernel<BalancedControls, false>));
         }
         initialized = true;
         return FG_OK;
@@ -4289,7 +4372,7 @@ public:
                                              plan.max_nver, plan.max_raw_bytes,
                                              plan.any_indep != 0u, plan.any_dep != 0u,
                                              false, plan.any_v16 != 0u,
-                                             plan.any_v7_entropy != 0u, plan.any_v18 != 0u)) != cudaSuccess)
+                                             plan.any_v7_entropy != 0u, plan.any_v18 != 0u, plan.any_v19 != 0u)) != cudaSuccess)
                     { err_status = from_cuda(e); break; }
                 if (has_prev_copy && prev_copy_slot != (wave % num_slots)) {
                     if ((e = cudaStreamWaitEvent(slot.stream, slots[prev_copy_slot].ev_sync, 0)) != cudaSuccess)
@@ -4403,7 +4486,7 @@ public:
             }
             unsigned max_ns = 0, max_ng = 0, max_nv7 = 0, max_nraw = 0;
             unsigned max_ndir = 0, max_nstr = 0, max_nver = 0, max_raw_bytes = 0;
-            bool any_indep = false, any_dep = false, any_v12 = false, any_v16 = false, any_v18 = false, any_v7_ent = false;
+            bool any_indep = false, any_dep = false, any_v12 = false, any_v16 = false, any_v18 = false, any_v19 = false, any_v7_ent = false;
             bool contiguous_out = (height > 1u);
             size_t total_out = 0u;
             const size_t base_out = idx.batches[start].out_offset;
@@ -4423,11 +4506,12 @@ public:
                 slot.h_counts[y] = {sc, gc, v7c, rc, dc, stc, vc, b.raw_bytes,
                                     b.independent_only ? 1u : 0u, b.legacy_v12 ? 1u : 0u,
                                     b.is_v16 ? 1u : 0u, b.is_v17 ? 1u : 0u, b.is_v18 ? 1u : 0u,
-                                    size_t(b.data_base - h_src_base)};
+                                    b.is_v19 ? 1u : 0u, size_t(b.data_base - h_src_base)};
                 if (b.independent_only) any_indep = true; else any_dep = true;
                 if (b.legacy_v12 && sc) any_v12 = true;
                 if (b.is_v16 && sc) any_v16 = true;
                 if (b.is_v18 && sc) any_v18 = true;
+                if (b.is_v19) any_v19 = true;
                 if (b.has_v7_entropy) any_v7_ent = true;
                 if (sc) {
                     std::memcpy(slot.h_stripes + y * max_stripes, b.stripes.data(), sc * sizeof(Stripe));
@@ -4486,7 +4570,7 @@ public:
                 { result = from_cuda(e); break; }
             if ((e = slot.launch_kernels(d_src_base, height, max_ns, max_ng, max_nv7, max_nraw, max_ndir,
                                          max_nstr, max_nver, max_raw_bytes, any_indep, any_dep, any_v12, any_v16,
-                                         any_v7_ent, any_v18)) != cudaSuccess)
+                                         any_v7_ent, any_v18, any_v19)) != cudaSuccess)
                 { result = from_cuda(e); break; }
             if (contiguous_out && total_out) {
                 copy_if_ok_kernel<<<256, 256, 0, slot.stream>>>(

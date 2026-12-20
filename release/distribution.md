@@ -8,8 +8,6 @@ The first beta targets direct Linux downloads. Package feeds and registry submis
 | Debian 12, Ubuntu 22.04 | DEB install, upgrade, removal and signed APT feed | Production signing key and HTTPS host |
 | Fedora 43, Rocky Linux 9 | RPM install, upgrade, removal and signed DNF feed | Production signing key and HTTPS host |
 | Arch Linux | CPU and CUDA packages with pacman, offline AUR builds, installation and removal | Verify public sources and rebuild in clean chroots before AUR submission |
-| [Homebrew on Linux](channels/README.md#homebrew-tap) | CPU SDK tap install, formula test and removal | Test the published asset URL and tap upgrades |
-| [Nix](channels/README.md#nix) | CPU source build and install check in a container | Test sandboxed fetch and NixOS activation |
 | [Windows](windows-channels.md) | WinGet and Scoop manifest fixtures | Native ZIP, installer, SDK, signing and package manager checks |
 
 The Linux container checks exercise CPU fallback in the CUDA package.
@@ -17,9 +15,8 @@ They do not measure GPU performance. Windows validation is independent.
 
 ## Standalone Linux builds
 
-Extract the release's Linux relink kit. For beta.2, run `chmod u+x relink`
-after extraction to enter the directory. To relink the supplied objects,
-follow `relink/README`.
+Extract the release's Linux relink kit and follow `relink/README`
+to relink the supplied objects.
 
 For a full rebuild, use the kit's `relink/standalone.sh`. Its checksums
 identify the exact source and CUDA inputs for that release. Run the script
@@ -45,9 +42,7 @@ bash release/native.sh assets repeat
 cmp packages/SHA256SUMS repeat/SHA256SUMS
 ```
 
-On main, the two-argument form uses the beta.3 pins. The frozen beta.3
-source predates these pins. When building from that tarball or packaging
-another release, pass
+For inputs that differ from the pinned assets, pass
 the version without a leading `v` and the three SHA-256 values from its
 reviewed manifest, in runtime CPU, runtime CUDA and CPU SDK order.
 

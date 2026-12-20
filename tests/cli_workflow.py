@@ -146,6 +146,14 @@ def check_forced_publication(root, shim, payload, compressed):
         env["LD_PRELOAD"] = f"{env.get('LD_PRELOAD', '')} /proc/self/fd/{fd}".strip()
         env["ASAN_OPTIONS"] = env.get("ASAN_OPTIONS", "") + ":verify_asan_link_order=0"
 
+        # Signal in the window between checking cancellation and entering
+        # write(2). The process must stop before emitting a single byte.
+        result = subprocess.run([EXE, "--backend", "cpu", "-c", "-"], input=payload,
+                                capture_output=True, pass_fds=(fd,), timeout=10,
+                                env={**env, "FG_FAULT_PIPE_ENTRY": "1"})
+        assert result.returncode == 143 and not result.stdout, result.stderr
+        assert b"interrupted" in result.stderr
+
         def invoke(*args, moved, hardlink=False, stdin=None):
             fault = {**env, "FG_FAULT_LINK_FROM": str(moved), "FG_FAULT_LINK_TO": str(target)}
             if hardlink:

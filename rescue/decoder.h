@@ -388,6 +388,12 @@ fg_status decompress_observed(const void *src, size_t size, void *dst, size_t ca
 }
 
 // ----- src/parallelism.h -----
+#include <condition_variable>
+#include <functional>
+#include <mutex>
+#include <new>
+#include <optional>
+#include <system_error>
 #include <thread>
 #if defined(__linux__)
 #include <sched.h>
@@ -406,6 +412,66 @@ inline unsigned available_threads() noexcept {
         return static_cast<unsigned>(CPU_COUNT(&mask));
 #endif
     return std::thread::hardware_concurrency();
+}
+
+// Single outstanding job per worker. Wait before reusing the job's
+// storage. Destruction joins even if the caller exits on an I/O error.
+template<class Buffer, class Task>
+class StreamJobWorker {
+    Task task;
+    std::mutex mutex;
+    std::condition_variable changed;
+    Buffer *pending = nullptr;
+    bool closing = false;
+    std::thread worker;
+
+    void run() {
+        std::unique_lock<std::mutex> lock(mutex);
+        for (;;) {
+            changed.wait(lock, [&] { return pending || closing; });
+            auto *job = pending;
+            if (!job) return;
+            lock.unlock();
+            std::invoke(task, *job);
+            lock.lock();
+            pending = nullptr;
+            changed.notify_one();
+        }
+    }
+
+public:
+    explicit StreamJobWorker(Task task) : task(task), worker([this] { run(); }) {}
+    ~StreamJobWorker() {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            closing = true;
+            changed.notify_one();
+        }
+        worker.join();
+    }
+
+    void submit(Buffer &job) {
+        std::lock_guard<std::mutex> lock(mutex);
+        pending = &job;
+        changed.notify_one();
+    }
+
+    void wait() {
+        std::unique_lock<std::mutex> lock(mutex);
+        changed.wait(lock, [&] { return pending == nullptr; });
+    }
+};
+
+template<class Worker, class Task>
+static bool start_stream_worker(std::optional<Worker> &worker, Task task) {
+    try {
+        worker.emplace(task);
+        return true;
+    } catch (const std::system_error &) {
+        return false;
+    } catch (const std::bad_alloc &) {
+        return false;
+    }
 }
 
 } // namespace fg
@@ -1066,27 +1132,41 @@ namespace fg::v16 {
 #endif
 
 // Wire-format constants (frozen for FULG v16; v17 adds WPPE + 4K BCJ;
-// v18 adds ML=3 and conditional sequence entropy models: 2 ML, 4 Dist, 1 Align4).
+// v18 adds ML=3 and conditional sequence entropy models: 2 ML, 4 Dist, 1 Align4;
+// v19 adds optional rep0-predicted literal residuals).
 constexpr unsigned version = 16u;
 constexpr unsigned version_v17 = 17u;
 constexpr unsigned version_v18 = 18u;
+constexpr unsigned version_v19 = 19u;
 constexpr byte magic_v16[] = {'F', 'U', 'L', 'G', version, 0, 0, 0};
 constexpr byte magic_v17[] = {'F', 'U', 'L', 'G', version_v17, 0, 0, 0};
 constexpr byte magic_v18[] = {'F', 'U', 'L', 'G', version_v18, 0, 0, 0};
+constexpr byte magic_v19[] = {'F', 'U', 'L', 'G', version_v19, 0, 0, 0};
 
-FG_HD bool is_v16_like(unsigned v) { return v == version || v == version_v17 || v == version_v18; }
-FG_HD bool is_v17_like(unsigned v) { return v == version_v17 || v == version_v18; }
-FG_HD bool is_v17(unsigned v) { return v == version_v17 || v == version_v18; }
-FG_HD bool is_v18(unsigned v) { return v == version_v18; }
+FG_HD bool is_v19(unsigned v) { return v == version_v19; }
+FG_HD bool is_v18(unsigned v) { return v == version_v18 || is_v19(v); }
+FG_HD bool is_v17_like(unsigned v) { return v == version_v17 || is_v18(v); }
+FG_HD bool is_v17(unsigned v) { return is_v17_like(v); }
+FG_HD bool is_v16_like(unsigned v) { return v == version || is_v17_like(v); }
 
-// FULG v17/v18 extension flags (in SB header reserved byte p[15]):
+// FULG v17/v18/v19 extension flags (in SB header reserved byte p[15]):
 constexpr unsigned sb_flag_bcj_x86 = 1u << 0; // 4 KiB-parallel exact XZ x86 BCJ
 constexpr unsigned sb_flag_ml3     = 1u << 1; // v18: min_match = 3 instead of 4
 constexpr unsigned sb_flag_v18_seq = 1u << 2; // v18: 12-model conditional sequence entropy
+constexpr unsigned sb_flag_sub_rep0 = 1u << 3; // v19: rep0-predicted literal residuals
 constexpr unsigned bcj_chunk_bytes = 4096u;   // 4 KiB independent chunks (64 per 256 KiB SB)
 constexpr unsigned wppe_flag = 1u << 7;       // bit 7 of direct_rans mode byte
 constexpr unsigned wppe_max_period = 64u;
 constexpr unsigned wppe_max_models = 4u;
+
+FG_HD unsigned sub_ctx(unsigned prev) {
+    const unsigned mag = prev < 256u - prev ? prev : 256u - prev;
+    return unsigned(mag != 0u) + unsigned(mag > 8u) + unsigned(mag > 32u);
+}
+
+FG_HD unsigned lit_ctx(unsigned prev, bool sub) {
+    return sub ? sub_ctx(prev) : prev >> 6;
+}
 
 // Exact 7-Zip/XZ prev_mask x86 E8/E9 BCJ bijection (bit-identical on CPU and GPU).
 FG_HD void bcj_x86_chunk(byte *buf, unsigned len, unsigned base_offset, bool encode) {
@@ -1314,8 +1394,51 @@ FG_HD unsigned select_ctrl_groups(unsigned num_seqs) {
     return 4u;
 }
 
-#undef FG_HD
 } // namespace fg::v16
+
+namespace fg::high_decode {
+
+// Batch-local copy edges: v19 reserves the all-ones reference as a terminal,
+// using the high byte for an additive residual (modulo 256).
+template<bool Affine>
+struct EdgeCodec {
+    static constexpr uint32_t literal_bit = 0x80000000u;
+    static constexpr uint32_t ref_mask = 0x00ffffffu;
+    static constexpr uint32_t terminal_ref = ref_mask;
+    static constexpr uint32_t delta_mask = 0xff000000u;
+
+    FG_HD static uint32_t literal(unsigned v) {
+        if constexpr (Affine) return terminal_ref | (uint32_t(v) << 24);
+        else return literal_bit | v;
+    }
+    FG_HD static uint32_t ref(unsigned src, unsigned delta = 0u) {
+        if constexpr (Affine) return src | (uint32_t(delta) << 24);
+        else return src;
+    }
+    FG_HD static unsigned value(uint32_t e) {
+        if constexpr (Affine) return e >> 24;
+        else return e & 255u;
+    }
+    FG_HD static bool terminal(uint32_t e) {
+        if constexpr (Affine) return (e & ref_mask) == terminal_ref;
+        else return (e & literal_bit) != 0u;
+    }
+    FG_HD static unsigned reference(uint32_t e) {
+        if constexpr (Affine) return e & ref_mask;
+        else return e;
+    }
+    FG_HD static uint32_t compose(uint32_t e, uint32_t next) {
+        if constexpr (Affine) return next + (e & delta_mask);
+        else return next;
+    }
+    FG_HD static bool all4_terminal(uint32_t v0, uint32_t v1, uint32_t v2, uint32_t v3) {
+        return terminal(v0 & v1 & v2 & v3);
+    }
+};
+
+} // namespace fg::high_decode
+
+#undef FG_HD
 
 // ----- src/v16_cpu_decoder.h -----
 #include <algorithm>
@@ -1330,6 +1453,12 @@ FG_HD unsigned select_ctrl_groups(unsigned num_seqs) {
 #endif
 #endif
 namespace fg::v16 {
+
+inline void copy_sub_literals(byte *dst, const byte *src, unsigned n, unsigned rep0) {
+    if (!rep0) { std::memcpy(dst, src, n); return; }
+    const byte *pred = dst - rep0;
+    for (unsigned i = 0u; i < n; ++i) dst[i] = byte(src[i] + pred[i]);
+}
 
 class CpuGroup {
     struct Tables {
@@ -1468,7 +1597,8 @@ public:
 
     fg_status decode(const byte *src, unsigned packed, byte *dst, unsigned raw,
                      unsigned history, unsigned checksum, bool install_tables,
-                     bool is_v17 = false, bool *out_bcj = nullptr, bool is_v18 = false) {
+                     bool is_v17 = false, bool *out_bcj = nullptr, bool is_v18 = false,
+                     bool supports_sub = false) {
         if (out_bcj) *out_bcj = false;
         const byte *p = src;
         const byte *const end = src + packed;
@@ -1487,12 +1617,13 @@ public:
         const unsigned reserved = p[15];
         p += sb_header_bytes;
 
-        const unsigned allowed_flags = is_v18
+        const unsigned allowed_flags = (is_v18
             ? (sb_flag_bcj_x86 | sb_flag_ml3 | sb_flag_v18_seq)
-            : (is_v17 ? sb_flag_bcj_x86 : 0u);
+            : (is_v17 ? sb_flag_bcj_x86 : 0u)) | (supports_sub ? sb_flag_sub_rep0 : 0u);
         const bool has_bcj = (reserved & sb_flag_bcj_x86) != 0u;
         const bool has_ml3 = (reserved & sb_flag_ml3) != 0u;
         const bool has_v18_seq = (reserved & sb_flag_v18_seq) != 0u;
+        const bool sub = (reserved & sb_flag_sub_rep0) != 0u;
         const unsigned min_ml = has_ml3 ? 3u : 4u;
         if (out_bcj) *out_bcj = has_bcj;
         const unsigned expected_tiles = (raw + fg::max_tile - 1u) / fg::max_tile;
@@ -1580,7 +1711,7 @@ public:
                             st[l] = unsigned(tables_->freq[m][s]) * (st[l] >> 12) +
                                     (slot - unsigned(tables_->start[m][s]));
                             lout[lane_off[l] + step] = byte(s);
-                            ctx[l] = uint8_t(s >> 6);
+                            ctx[l] = uint8_t(lit_ctx(s, sub));
                         }
                         refill(st, q);
                     } else {
@@ -1597,7 +1728,7 @@ public:
                                 q += 2;
                             }
                             lout[lane_off[l] + step] = byte(s);
-                            ctx[l] = uint8_t(s >> 6);
+                            ctx[l] = uint8_t(lit_ctx(s, sub));
                         }
                     }
                 }
@@ -1616,7 +1747,7 @@ public:
                             q += 2;
                         }
                         lout[lane_off[l] + min_len] = byte(s);
-                        ctx[l] = uint8_t(s >> 6);
+                        ctx[l] = uint8_t(lit_ctx(s, sub));
                     }
                 }
                 if (q != g_end) return FG_BAD_DATA;
@@ -1961,7 +2092,8 @@ public:
                 if (ll > nl - lit_used || ll > tile_raw - pos || ml > tile_raw - pos - ll)
                     return FG_BAD_DATA;
                 if (ll) {
-                    std::memcpy(tout + pos, tlits + lit_used, ll);
+                    if (sub) copy_sub_literals(tout + pos, tlits + lit_used, ll, recent.first);
+                    else std::memcpy(tout + pos, tlits + lit_used, ll);
                     pos += ll;
                     lit_used += ll;
                 }
@@ -1990,7 +2122,10 @@ public:
             // Tail literals fill remainder of tile.
             const unsigned tail_lits = tile_raw - pos;
             if (tail_lits != nl - lit_used) return FG_BAD_DATA;
-            if (tail_lits) std::memcpy(tout + pos, tlits + lit_used, tail_lits);
+            if (tail_lits) {
+                if (sub) copy_sub_literals(tout + pos, tlits + lit_used, tail_lits, recent.first);
+                else std::memcpy(tout + pos, tlits + lit_used, tail_lits);
+            }
             // Verify exact consumption of tile's extra-bit bytes and zero padding bits.
             if (ep != eend || bits_avail >= 8u || bitbuf != 0ull) return FG_BAD_DATA;
 
@@ -2091,7 +2226,7 @@ struct Record {
     unsigned raw, packed, checksum;
     unsigned history_limit, record_limit;
     bool entropy, linked, split, slots, adaptive, short_repeats, rep0_literal, repeats, repeat_list;
-    bool direct_rans, structured_entropy, shared_rans, shared_tables, context_group, independent_literals, large_record, is_v16, is_v17, is_v18;
+    bool direct_rans, structured_entropy, shared_rans, shared_tables, context_group, independent_literals, large_record, is_v16, is_v17, is_v18, is_v19;
     Record(const byte *header, unsigned version)
         : raw(get32(header)), packed(get32(header + 4)), checksum(get32(header + 8)),
           history_limit(history_capacity(version)),
@@ -2117,7 +2252,8 @@ struct Record {
                        raw > max_tile),
           is_v16(v16::is_v16_like(version)),
           is_v17(v16::is_v17(version)),
-          is_v18(v16::is_v18(version)) {
+          is_v18(v16::is_v18(version)),
+          is_v19(v16::is_v19(version)) {
         if (entropy) packed &= ~entropy_flag;
         if (linked) packed &= ~linked_flag;
         if (split) packed &= ~split_flag;
@@ -3782,7 +3918,7 @@ static fg_status decompress_records(const byte *input, size_t size, byte *output
         const auto status = info.shared_rans
             ? (info.is_v16
                    ? shared_v16.decode(input, info.packed, output + offset, info.raw, history,
-                                       info.checksum, info.shared_tables, info.is_v17, &rec_bcj, info.is_v18)
+                                       info.checksum, info.shared_tables, info.is_v17, &rec_bcj, info.is_v18, info.is_v19)
                    : shared.decode(input, output + offset, info, history, observer))
             : decode(input, output + offset, info, history, observer);
         if (status != FG_OK) return status;
@@ -4071,7 +4207,7 @@ static fg_status decompress_stream_serial(fg_read_fn reader, fg_write_fn writer,
         status = info.shared_rans
             ? (info.is_v16
                    ? shared_v16.decode(input.get(), info.packed, output.get() + history, info.raw,
-                                       history, info.checksum, info.shared_tables, info.is_v17, &rec_bcj, info.is_v18)
+                                       history, info.checksum, info.shared_tables, info.is_v17, &rec_bcj, info.is_v18, info.is_v19)
                    : shared.decode(input.get(), output.get() + history, info, history,
                                    ignore_literals{}))
             : decode(input.get(), output.get() + history, info, history);
@@ -4570,6 +4706,7 @@ inline bool decode_tile(const Byte *input, unsigned size, Byte *output, unsigned
 // ----- src/bwt_inverse.h -----
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <new>
 #include <system_error>
@@ -4678,9 +4815,16 @@ inline bool inverse_groups(std::uint8_t *original, unsigned size, const unsigned
     return true;
 }
 
-template <typename Function>
+// Entropy work varies widely between neighboring BWT symbol ranges.
+// Give each worker the next unclaimed tile. Each tile has a private output
+// range, and joining the workers publishes the results in archive order.
+struct TileQueue {
+    std::atomic<unsigned> next{0};
+    unsigned take() { return next.fetch_add(1, std::memory_order_relaxed); }
+};
+
+template <unsigned max_workers = 8, typename Function>
 bool parallel_ranges(unsigned groups, unsigned requested, Function work) {
-    constexpr unsigned max_workers = 8;
     // A zero request still takes the serial path; never divide by workers == 0 in walk.
     const unsigned workers = std::max(1u, std::min({max_workers, groups, requested}));
     const auto walk = [&](unsigned worker) {
@@ -4710,7 +4854,8 @@ bool parallel_ranges(unsigned groups, unsigned requested, Function work) {
 inline void bwt_forward_links(const std::uint8_t *transformed, unsigned size, unsigned primary,
                               unsigned *link, ForwardSymbols &symbols) {
     constexpr unsigned max_chunks = 8;
-    const unsigned chunks = size < (8u << 20) ? 1u : max_chunks;
+    const unsigned chunks = size < (8u << 20) ? 1u :
+                            std::clamp(fg::available_threads(), 1u, max_chunks);
     struct alignas(64) Histogram { unsigned next[256]{}; };
     std::array<Histogram, max_chunks> rows;
     const unsigned chunk_size = size / chunks;
@@ -4757,7 +4902,9 @@ inline bool inverse_bwt_sampled(const std::uint8_t *transformed, std::uint8_t *o
     ForwardSymbols symbols;
     bwt_forward_links(transformed, size, indexes[0], link, symbols);
     const unsigned groups = (count + inverse_width - 1) / inverse_width;
-    return parallel_ranges(groups, 1 + (size - 1) / (4 << 20), [&](unsigned first, unsigned end) {
+    unsigned workers = 1 + (size - 1) / (4 << 20);
+    if (workers > 1) workers = std::min(workers, fg::available_threads());
+    return parallel_ranges<16>(groups, workers, [&](unsigned first, unsigned end) {
         return inverse_groups(original, size, indexes, stride, link, symbols, count,
                               first * inverse_width, end * inverse_width);
     });
@@ -4769,6 +4916,7 @@ inline bool inverse_bwt_sampled(const std::uint8_t *transformed, std::uint8_t *o
 #include <algorithm>
 #include <cstring>
 #include <vector>
+#include <memory>
 
 namespace fg::extreme {
 // FBW54 member: original length, Adler32, filter, transformed length,
@@ -4790,21 +4938,10 @@ inline unsigned bucket(const byte *p) {
     return (c ^ (c >> 15) ^ (c >> 3)) & 32767;
 }
 
-inline bool restore(const byte *src, unsigned size, byte *dst, unsigned n, unsigned filter) {
-    if (filter == bcj) {
-        std::memcpy(dst, src, n);
-        v16::bcj_x86_range(dst, n, 0, false);
-        return true;
-    }
-    if (filter != 1) {
-        for (unsigned lane = 0; lane < filter; ++lane)
-            for (unsigned i = lane; i < n; i += filter) dst[i] = *src++;
-        return true;
-    }
+inline bool restore_predictions(const byte *src, unsigned size, byte *dst, unsigned n, unsigned *table) {
     const byte *end = src + size;
-    std::vector<unsigned> table(32768);
     for (unsigned base = 0; base < n; base += chunk) {
-        std::fill(table.begin(), table.end(), 0);
+        std::fill_n(table, 32768, 0u);
         const unsigned count = std::min(chunk, n - base);
         auto *p = dst + base;
         for (unsigned i = 0; i < count;) {
@@ -4829,6 +4966,64 @@ inline bool restore(const byte *src, unsigned size, byte *dst, unsigned n, unsig
         }
     }
     return src == end;
+}
+
+// Predictor state resets every MiB. Locate those implicit boundaries without
+// reconstructing any bytes. Skip literal runs, including a final all-literal
+// tail, and consume the two length bytes only after a complete escape.
+inline bool restore_chunks(const byte *src, unsigned size, byte *dst, unsigned n) {
+    constexpr unsigned limit = 16;
+    const unsigned chunks = 1 + (n - 1) / chunk;
+    const unsigned workers = n < 4 * chunk ? 1u :
+        std::clamp(available_threads(), 1u, std::min(chunks, limit));
+    // Allocate on the calling thread so allocation failures retain FG_NO_MEMORY.
+    std::unique_ptr<unsigned[]> tables(new unsigned[32768 * workers]);
+    if (workers == 1) return restore_predictions(src, size, dst, n, tables.get());
+    std::array<unsigned, limit + 1> offsets{};
+    unsigned cursor = 0;
+    const auto boundary = [=](unsigned i) { return std::min(n, (i * chunks / workers) * chunk); };
+    for (unsigned c = 0; c + 1 < workers; ++c) {
+        unsigned left = boundary(c + 1) - boundary(c);
+        while (left) {
+            const unsigned span = std::min(size - cursor, left);
+            if (!span) return false;
+            const byte *start = src + cursor;
+            const auto *hit = static_cast<const byte *>(std::memchr(start, escape, span));
+            if (!hit) {
+                cursor += span;
+                left -= span;
+                continue;
+            }
+            left -= unsigned(hit - start);
+            cursor += unsigned(hit - start);
+            if (size - cursor < 3) return false;
+            const unsigned length = hit[1] | unsigned(hit[2]) << 8;
+            if (length > left) return false;
+            left -= length ? length : 1;
+            cursor += 3;
+        }
+        offsets[c + 1] = cursor;
+    }
+    offsets[workers] = size;
+    return bwt::parallel_ranges<limit>(workers, workers, [&](unsigned first, unsigned last) {
+        return restore_predictions(src + offsets[first], offsets[last] - offsets[first],
+                                   dst + boundary(first), boundary(last) - boundary(first),
+                                   tables.get() + 32768 * first);
+    });
+}
+
+inline bool restore(const byte *src, unsigned size, byte *dst, unsigned n, unsigned filter) {
+    if (filter == bcj) {
+        std::memcpy(dst, src, n);
+        v16::bcj_x86_range(dst, n, 0, false);
+        return true;
+    }
+    if (filter != 1) {
+        for (unsigned lane = 0; lane < filter; ++lane)
+            for (unsigned i = lane; i < n; i += filter) dst[i] = *src++;
+        return true;
+    }
+    return restore_chunks(src, size, dst, n);
 }
 
 }
@@ -4969,10 +5164,13 @@ fg_status decode_record(const byte *&input, const byte *end, unsigned raw, unsig
     // A software member can have four independent entropy tiles in 1 MiB.
     // Keep the previous per-MiB schedule for cheap stored tiles.
     unsigned workers = std::max(coded, 1 + (raw - 1) / (1u << 20));
-    if (version == 54) workers = std::min(workers, available_threads());
-    const bool decoded = bwt::parallel_ranges(tiles, serial ? 1 : workers,
-        [&](unsigned first, unsigned last) {
-            for (unsigned tile = first; tile < last; ++tile) {
+    if (serial) workers = 1;
+    else if (workers > 1) workers = std::min(workers, available_threads());
+    if (raw < (8u << 20)) workers = std::min(workers, 8u);
+    bwt::TileQueue queue;
+    const bool decoded = bwt::parallel_ranges<16>(tiles, workers,
+        [&](unsigned, unsigned) {
+            for (unsigned tile = queue.take(); tile < tiles; tile = queue.take()) {
                 byte *dst = work.transformed.data() + tile * bwt::tile_size;
                 const auto &part = work.parts[tile];
                 if (part.packed == part.raw) std::memcpy(dst, part.data, part.raw);
@@ -5150,14 +5348,23 @@ fg_status read_record(StreamInput &input, Buffer *buffer, unsigned raw, unsigned
     }
     return FG_OK;
 }
-// Only batch independent software-sized BWT members. Larger members
-// already have internal parallelism and must not multiply scratch usage.
+// Batch small BWT members or independent, unfiltered LZ chains.
+// Large transforms already have internal parallelism.
 struct StreamMember : Member {
     Workspace work;
     Buffer record, restored;
     fg_status status;
 
+    void run() { status = restore(true); }
+
     fg_status restore(bool serial) {
+        // A nested FULG stream can also start range workers. Keep
+        // parallelism at one level, including on the calling thread.
+        struct WorkerScope {
+            bool previous = batch_worker;
+            ~WorkerScope() { batch_worker = previous; }
+        } scope;
+        if (serial) batch_worker = true;
         try {
             restored.resize(raw);
             const byte *cursor = record.data(), *end = cursor + record.size();
@@ -5226,9 +5433,31 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
         StreamInput input{reader, user};
         std::array<StreamMember, 8> batch;
         // Deliver the first member without waiting for the rest of a batch.
-        bool first_member = true;
-        unsigned count = 0;
+        bool first_member = true, lz_batch = false;
+        const unsigned lz_limit = pipeline ? std::clamp(available_threads(), 1u, 3u) : 1u;
+        unsigned count = 0, head = 0;
+        // Jobs finish before batch storage is released, including on
+        // early return from either callback. Only the caller writes.
+        using Worker = StreamJobWorker<StreamMember, decltype(&StreamMember::run)>;
+        std::array<std::optional<Worker>, 3> jobs;
+        bool can_start = true;
+        const auto publish = [&]() -> fg_status {
+            auto &entry = batch[head];
+            if (jobs[head]) jobs[head]->wait();
+            if (entry.status != FG_OK) return entry.status;
+            --count;
+            head = (head + 1) % lz_limit;
+            return writer(user, entry.restored.data(), entry.raw);
+        };
         const auto flush = [&]() -> fg_status {
+            if (lz_batch) {
+                while (count) {
+                    const auto result = publish();
+                    if (result != FG_OK) return result;
+                }
+                head = 0;
+                return FG_OK;
+            }
             if (!count) return FG_OK;
             bwt::parallel_ranges(count, count, [&](unsigned first, unsigned end) {
                 for (unsigned i = first; i < end; ++i)
@@ -5253,13 +5482,20 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
             auto status = input.word(raw);
             if (status == FG_OK && raw)
                 status = member.read(header[3], [&](unsigned &v) { return input.word(v); });
-            const bool eligible = pipeline && !first_member && status == FG_OK &&
-                                  raw >= bwt::tile_size &&
-                                  raw <= (1u << 20) && primary && primary <= raw;
+            const bool ready = pipeline && !first_member && status == FG_OK && raw >= bwt::tile_size;
+            const bool lz = ready && primary == lz_member && !member.filter && lz_limit > 1;
+            const bool eligible = lz || (ready && raw <= (1u << 20) && primary && primary <= raw);
             first_member = false;
-            if (!eligible) {
+            if (!eligible || lz != lz_batch) {
                 const auto pending = flush();
                 if (pending != FG_OK) return pending;
+            }
+            if (lz != lz_batch) {
+                // Never retain a full BWT link table alongside multiple
+                // large record buffers. Reuse slot zero for the next member.
+                batch[0].work = Workspace{};
+                for (unsigned i = 1; i < batch.size(); ++i) batch[i] = StreamMember{};
+                lz_batch = lz;
             }
             if (status != FG_OK) return status;
             if (!raw) {
@@ -5269,17 +5505,33 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
                 if (status != FG_OK) return status;
                 return got == 0 ? FG_OK : FG_BAD_DATA;
             }
-            auto &entry = batch[count];
+            const unsigned slot = lz ? (head + count) % lz_limit : count;
+            auto &entry = batch[slot];
             static_cast<Member &>(entry) = member;
-            status = read_record(input, &entry.record, member.size, primary);
+            try {
+                status = read_record(input, &entry.record, member.size, primary);
+            } catch (const std::bad_alloc &) {
+                // Pending members still precede this failure in archive order.
+                status = FG_NO_MEMORY;
+            }
             if (status != FG_OK) {
                 const auto pending = flush();
                 return pending == FG_OK ? status : pending;
             }
-            if (primary == verbatim_member && member.version != 54) {
+            // With no inverse filter the stored bytes are the output. Both
+            // v54 checksums cover those same bytes. Validate before delivery.
+            if (primary == verbatim_member && !member.filter) {
                 const byte *output = entry.record.data() + 4;
-                if (adler32(output, raw) != get32(entry.record.data())) return FG_BAD_DATA;
+                const auto checksum = get32(entry.record.data());
+                if ((member.version == 54 && checksum != member.integrity) ||
+                    adler32(output, raw) != checksum) return FG_BAD_DATA;
                 status = writer(user, output, raw);
+            } else if (lz) {
+                auto &job = jobs[slot];
+                if (!job && can_start) can_start = start_stream_worker(job, &StreamMember::run);
+                if (job) job->submit(entry);
+                else entry.run();
+                if (++count == lz_limit) status = publish();
             } else {
                 ++count;
                 if (!eligible || count == batch.size()) status = flush();

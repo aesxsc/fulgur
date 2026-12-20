@@ -31,7 +31,6 @@ __device__ __forceinline__ void load12_fast_cover(const byte *input, unsigned st
     v2 = load4_cover(input, start + 8u, size);
 }
 
-template<bool Dense>
 __device__ __forceinline__ void load_back_fast_cover(const byte *input, unsigned pos, unsigned size,
                                                      unsigned &b4, uint16_t &b2) {
     if (pos >= 6u) {
@@ -57,11 +56,7 @@ __device__ __forceinline__ void load_back_fast_cover(const byte *input, unsigned
     if (pos >= 3u) b4 |= unsigned(input[pos - 3u]) << 8;
     if (pos >= 4u) b4 |= unsigned(input[pos - 4u]);
     if (pos >= 5u) b2 |= uint16_t(unsigned(input[pos - 5u]) << 8);
-    // Preserve High's zero-padded sixth byte on the short input tail.
-    // Balanced previously read all six bytes whenever pos >= 6.
-    if constexpr (!Dense) {
-        if (pos >= 6u) b2 |= uint16_t(input[pos - 6u]);
-    }
+    if (pos >= 6u) b2 |= uint16_t(input[pos - 6u]);
 }
 
 // Select one four-byte word per triple of possible starts. Truncate the
@@ -377,7 +372,7 @@ __global__ void sorted_matches_staged_cover(const byte *input, unsigned size, un
         // aligned anchors, with bounded byte loads at either input edge.
         load12_fast_cover(input, pos + 4u, size, tile.bytes[0][slot], tile.bytes[1][slot],
                           tile.bytes[2][slot]);
-        load_back_fast_cover<Dense>(input, pos, size, tile.back4[slot], tile.back_hi[slot]);
+        load_back_fast_cover(input, pos, size, tile.back4[slot], tile.back_hi[slot]);
     }
     __syncthreads();
 

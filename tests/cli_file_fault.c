@@ -75,3 +75,10 @@ int fclose(FILE *stream) {
     }
     return next_fclose(stream);
 }
+
+// Deliver the signal after the cancellation check and before write(2).
+ssize_t write(int fd, const void *buf, size_t count) {
+    ssize_t (*next_write)(int, const void *, size_t) = dlsym(RTLD_NEXT, "write");
+    if (fd == STDOUT_FILENO && getenv("FG_FAULT_PIPE_ENTRY")) raise(SIGTERM);
+    return next_write(fd, buf, count);
+}

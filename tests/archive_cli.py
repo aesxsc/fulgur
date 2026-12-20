@@ -264,6 +264,9 @@ def main(root):
     automatic = json.loads(call("--json", "-a", "-o", small, tree, extra, exe=EXE))
     assert automatic["backend"] == "cpu", automatic
     call("--test", small, exe=DECODER)
+    dc_fail = subprocess.run([DECODER, "-d", "-c", small], capture_output=True)
+    assert dc_fail.returncode == 1 and dc_fail.stdout == b"", dc_fail
+    assert b"directory archive" in dc_fail.stderr, dc_fail.stderr
 
     report = json.loads(call("--json", "-a", "-o", packed, tree, extra))
     assert report["action"] == "archive" and report["stored_pct"] == report["ratio_pct"]

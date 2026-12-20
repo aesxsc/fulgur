@@ -55,9 +55,9 @@ CMake reports the numeric version in `Fulgur_VERSION` and the full release
 identifier, including any prerelease suffix, in `Fulgur_VERSION_STRING`.
 At runtime, `fg_version_string()` reports the loaded library's version.
 Use `fg_build_features()` to check whether it includes CUDA encoding,
-the CUDA device-buffer and decoder API, or CUDA Max Ratio. These flags
-describe the build. Encoder or decoder creation checks whether a GPU can
-actually run the requested operation.
+the CUDA device-buffer and decoder API, or CUDA support for Max-ratio and Extreme.
+These flags describe the build. Encoder or decoder creation checks device
+availability. Encoding can still fail if the workspace exceeds free VRAM.
 The static SDK links the standard library selected when Fulgur was built,
 typically libstdc++ on Linux. Make that runtime available to the consumer's
 linker. A C-only CMake project can use the SDK directly.
@@ -343,8 +343,8 @@ requirements. GPU workloads and available VRAM vary by preset. With
 and retry eligible staged operations on the CPU after an encoding failure.
 The C API returns the encoding status to the caller.
 
-Configure with `-DFULGUR_CUDA=ON`. For CUDA acceleration across all four
-presets, also set `-DFULGUR_BWT=ON` and point
+Configure with `-DFULGUR_CUDA=ON`. To enable CUDA encoding for
+Max-ratio and Extreme, also set `-DFULGUR_BWT=ON` and point
 `FULGUR_LIBCUBWT_SOURCE_DIR` at the pinned libbsc source subdirectory
 `libbsc/bwt/libcubwt`. Other presets use the built-in CUDA code.
 [CUDA compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/)
@@ -396,8 +396,8 @@ Install the development files and include `fulgur_cuda.h`
 from a C or C++ CUDA application linked to `Fulgur::fulgur`. The SDK accepts
 device input, writes complete FULG archives into a caller-provided device
 buffer, and can order work on the caller's CUDA stream. Choose Fast,
-Balanced or High and one to eight reusable queues. Max Ratio requires the
-host-buffer or streaming API. Each active queue uses its own device workspace.
+Balanced or High and one to eight reusable queues. Max-ratio and Extreme require
+the host-buffer or streaming API. Each active queue uses its own device workspace.
 The header describes buffer alignment, ownership and completion. The ordinary
 `fulgur.h` API remains available in both software and CUDA builds.
 

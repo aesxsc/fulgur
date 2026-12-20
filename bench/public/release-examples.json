@@ -7,7 +7,7 @@
     "os": "Arch Linux x86-64"
   },
   "versions": {
-    "fulgur": "0.1.0-beta.6",
+    "fulgur": "0.1.0-beta.7",
     "zstd": "1.6.0",
     "xz": "5.8.5",
     "bzip2": "1.0.8",
@@ -28,28 +28,28 @@
           "compressed_bytes": 25693557,
           "ratio_pct": 23.32344697695901,
           "bpb": 1.8658757581567207,
-          "encode_s": 0.22852315,
-          "decode_s": 0.057020696,
-          "encode_mb_s": 482.06022,
-          "decode_mb_s": 1931.963791,
+          "encode_s": 0.218284785,
+          "decode_s": 0.054474682,
+          "encode_mb_s": 504.67063,
+          "decode_mb_s": 2022.259074,
           "verified_md5": true,
           "runs": 3,
           "command_template": "fulgur -f --backend cuda -l high -o archive.fg INPUT",
           "decode_template": "fulgur -d -f -o restored archive.fg",
           "trials": [
             {
-              "encode_wall_s": 0.268481467,
-              "decode_wall_s": 0.056243236,
+              "encode_wall_s": 0.224936069,
+              "decode_wall_s": 0.054474682,
               "verified_md5": true
             },
             {
-              "encode_wall_s": 0.207261362,
-              "decode_wall_s": 0.057020696,
+              "encode_wall_s": 0.201876654,
+              "decode_wall_s": 0.053969399,
               "verified_md5": true
             },
             {
-              "encode_wall_s": 0.22852315,
-              "decode_wall_s": 0.057193014,
+              "encode_wall_s": 0.218284785,
+              "decode_wall_s": 0.054752849,
               "verified_md5": true
             }
           ]
@@ -59,28 +59,28 @@
           "compressed_bytes": 23099576,
           "ratio_pct": 20.96874854759249,
           "bpb": 1.6774998838073991,
-          "encode_s": 3.349513458,
-          "decode_s": 1.282639569,
-          "encode_mb_s": 32.888932,
-          "decode_mb_s": 85.886887,
+          "encode_s": 2.098104101,
+          "decode_s": 1.231904509,
+          "encode_mb_s": 52.50546,
+          "decode_mb_s": 89.424074,
           "verified_md5": true,
           "runs": 3,
           "command_template": "fulgur -f --backend cuda -l extreme -o archive.fg INPUT",
           "decode_template": "fulgur -d -f -o restored archive.fg",
           "trials": [
             {
-              "encode_wall_s": 3.349513458,
-              "decode_wall_s": 1.282639569,
+              "encode_wall_s": 2.098104101,
+              "decode_wall_s": 1.23094952,
               "verified_md5": true
             },
             {
-              "encode_wall_s": 3.356120437,
-              "decode_wall_s": 1.270995683,
+              "encode_wall_s": 2.097830884,
+              "decode_wall_s": 1.233711598,
               "verified_md5": true
             },
             {
-              "encode_wall_s": 3.333733783,
-              "decode_wall_s": 1.290267674,
+              "encode_wall_s": 2.430715209,
+              "decode_wall_s": 1.231904509,
               "verified_md5": true
             }
           ]
@@ -90,18 +90,18 @@
           "compressed_bytes": 23237431,
           "ratio_pct": 21.09388707095882,
           "bpb": 1.6875109656767058,
-          "encode_s": 10.014780991,
-          "decode_s": 0.067837873,
-          "encode_mb_s": 10.999933,
-          "decode_mb_s": 1623.899971,
+          "encode_s": 9.279049397,
+          "decode_s": 0.067721689,
+          "encode_mb_s": 11.872113,
+          "decode_mb_s": 1626.68595,
           "verified_md5": true,
           "runs": 1,
           "command_template": "zstd -19 -T0 -f -o archive.fg INPUT",
           "decode_template": "zstd -d -T0 -f -o restored archive.fg",
           "trials": [
             {
-              "encode_wall_s": 10.014780991,
-              "decode_wall_s": 0.067837873,
+              "encode_wall_s": 9.279049397,
+              "decode_wall_s": 0.067721689,
               "verified_md5": true
             }
           ]
@@ -117,28 +117,28 @@
           "compressed_bytes": 48475623,
           "ratio_pct": 22.292139313728608,
           "bpb": 1.7833711450982885,
-          "encode_s": 0.241695427,
-          "decode_s": 0.104331383,
-          "encode_mb_s": 899.711388,
-          "decode_mb_s": 2084.283,
+          "encode_s": 0.242327739,
+          "decode_s": 0.10156722,
+          "encode_mb_s": 897.363748,
+          "decode_mb_s": 2141.00699,
           "verified_md5": true,
           "runs": 3,
           "command_template": "fulgur -f --backend cuda -l high -o archive.fg INPUT",
           "decode_template": "fulgur -d -f -o restored archive.fg",
           "trials": [
             {
-              "encode_wall_s": 0.321053077,
-              "decode_wall_s": 0.104331383,
+              "encode_wall_s": 0.646832698,
+              "decode_wall_s": 0.10156722,
               "verified_md5": true
             },
             {
-              "encode_wall_s": 0.240127006,
-              "decode_wall_s": 0.103349805,
+              "encode_wall_s": 0.24134209,
+              "decode_wall_s": 0.100022048,
               "verified_md5": true
             },
             {
-              "encode_wall_s": 0.241695427,
-              "decode_wall_s": 0.105006794,
+              "encode_wall_s": 0.242327739,
+              "decode_wall_s": 0.105964899,
               "verified_md5": true
             }
           ]
@@ -148,28 +148,28 @@
           "compressed_bytes": 40323113,
           "ratio_pct": 18.543102634477147,
           "bpb": 1.483448210758172,
-          "encode_s": 3.817608031,
-          "decode_s": 2.444575647,
-          "encode_mb_s": 56.961355,
-          "decode_mb_s": 88.954551,
+          "encode_s": 2.280634968,
+          "decode_s": 2.429595882,
+          "encode_mb_s": 95.348941,
+          "decode_mb_s": 89.503003,
           "verified_md5": true,
           "runs": 3,
           "command_template": "fulgur -f --backend cuda -l extreme -o archive.fg INPUT",
           "decode_template": "fulgur -d -f -o restored archive.fg",
           "trials": [
             {
-              "encode_wall_s": 3.817608031,
-              "decode_wall_s": 2.428323738,
+              "encode_wall_s": 2.280634968,
+              "decode_wall_s": 2.455013749,
               "verified_md5": true
             },
             {
-              "encode_wall_s": 3.790836681,
-              "decode_wall_s": 2.444575647,
+              "encode_wall_s": 2.346677667,
+              "decode_wall_s": 2.429595882,
               "verified_md5": true
             },
             {
-              "encode_wall_s": 3.903408151,
-              "decode_wall_s": 2.490793247,
+              "encode_wall_s": 2.269711594,
+              "decode_wall_s": 2.428363306,
               "verified_md5": true
             }
           ]
@@ -179,18 +179,18 @@
           "compressed_bytes": 41453311,
           "ratio_pct": 19.06283873499302,
           "bpb": 1.5250270987994414,
-          "encode_s": 10.504094001,
-          "decode_s": 0.143175313,
-          "encode_mb_s": 20.702036,
-          "decode_mb_s": 1518.810216,
+          "encode_s": 9.124078333,
+          "decode_s": 0.142753475,
+          "encode_mb_s": 23.833216,
+          "decode_mb_s": 1523.298316,
           "verified_md5": true,
           "runs": 1,
           "command_template": "zstd -19 -T0 -f -o archive.fg INPUT",
           "decode_template": "zstd -d -T0 -f -o restored archive.fg",
           "trials": [
             {
-              "encode_wall_s": 10.504094001,
-              "decode_wall_s": 0.143175313,
+              "encode_wall_s": 9.124078333,
+              "decode_wall_s": 0.142753475,
               "verified_md5": true
             }
           ]
@@ -206,28 +206,28 @@
           "compressed_bytes": 64476478,
           "ratio_pct": 42.682221867635626,
           "bpb": 3.41457774941085,
-          "encode_s": 0.221662944,
-          "decode_s": 0.076286809,
-          "encode_mb_s": 681.492672,
-          "decode_mb_s": 1980.180768,
+          "encode_s": 0.219347284,
+          "decode_s": 0.073616842,
+          "encode_mb_s": 688.687223,
+          "decode_mb_s": 2051.998808,
           "verified_md5": true,
           "runs": 3,
           "command_template": "fulgur -f --backend cuda -l high -o archive.fg INPUT",
           "decode_template": "fulgur -d -f -o restored archive.fg",
           "trials": [
             {
-              "encode_wall_s": 0.269509613,
-              "decode_wall_s": 0.076286809,
+              "encode_wall_s": 0.262479307,
+              "decode_wall_s": 0.073000969,
               "verified_md5": true
             },
             {
-              "encode_wall_s": 0.221662944,
-              "decode_wall_s": 0.073189927,
+              "encode_wall_s": 0.219347284,
+              "decode_wall_s": 0.075586309,
               "verified_md5": true
             },
             {
-              "encode_wall_s": 0.217455126,
-              "decode_wall_s": 0.080060372,
+              "encode_wall_s": 0.204416655,
+              "decode_wall_s": 0.073616842,
               "verified_md5": true
             }
           ]
@@ -237,28 +237,28 @@
           "compressed_bytes": 64488683,
           "ratio_pct": 42.69030134923967,
           "bpb": 3.4152241079391734,
-          "encode_s": 4.664508458,
-          "decode_s": 1.300541898,
-          "encode_mb_s": 32.385336,
-          "decode_mb_s": 116.152868,
+          "encode_s": 4.196565286,
+          "decode_s": 1.237467664,
+          "encode_mb_s": 35.996502,
+          "decode_mb_s": 122.073228,
           "verified_md5": true,
           "runs": 3,
           "command_template": "fulgur -f --backend cuda -l extreme -o archive.fg INPUT",
           "decode_template": "fulgur -d -f -o restored archive.fg",
           "trials": [
             {
-              "encode_wall_s": 4.629354831,
-              "decode_wall_s": 1.34006727,
+              "encode_wall_s": 4.196565286,
+              "decode_wall_s": 1.263494355,
               "verified_md5": true
             },
             {
-              "encode_wall_s": 4.679747469,
-              "decode_wall_s": 1.300244032,
+              "encode_wall_s": 4.202104583,
+              "decode_wall_s": 1.235155261,
               "verified_md5": true
             },
             {
-              "encode_wall_s": 4.664508458,
-              "decode_wall_s": 1.300541898,
+              "encode_wall_s": 4.185732891,
+              "decode_wall_s": 1.237467664,
               "verified_md5": true
             }
           ]
@@ -268,18 +268,18 @@
           "compressed_bytes": 74561813,
           "ratio_pct": 49.35852490762846,
           "bpb": 3.9486819926102763,
-          "encode_s": 24.939230524,
-          "decode_s": 0.159261444,
-          "encode_mb_s": 6.057191,
-          "decode_mb_s": 948.513766,
+          "encode_s": 21.975980582,
+          "decode_s": 0.173718259,
+          "encode_mb_s": 6.873945,
+          "decode_mb_s": 869.578551,
           "verified_md5": true,
           "runs": 1,
           "command_template": "zstd -19 -T0 -f -o archive.fg INPUT",
           "decode_template": "zstd -d -T0 -f -o restored archive.fg",
           "trials": [
             {
-              "encode_wall_s": 24.939230524,
-              "decode_wall_s": 0.159261444,
+              "encode_wall_s": 21.975980582,
+              "decode_wall_s": 0.173718259,
               "verified_md5": true
             }
           ]
@@ -298,26 +298,26 @@
       "decode_template": "fulgur -q -d -r --output-dir-flat restored archives",
       "trials": [
         {
-          "encode_wall_s": 0.144325268,
-          "decode_wall_s": 0.05916944,
+          "encode_wall_s": 0.097740144,
+          "decode_wall_s": 0.040468334,
           "verified_md5": true,
           "compressed_bytes": 35390128
         },
         {
-          "encode_wall_s": 0.122425789,
-          "decode_wall_s": 0.05508027,
+          "encode_wall_s": 0.109463679,
+          "decode_wall_s": 0.042079466,
           "verified_md5": true,
           "compressed_bytes": 35390128
         },
         {
-          "encode_wall_s": 0.111975778,
-          "decode_wall_s": 0.053750987,
+          "encode_wall_s": 0.099109028,
+          "decode_wall_s": 0.041134396,
           "verified_md5": true,
           "compressed_bytes": 35390128
         }
       ],
-      "encode_mb_s": 428.249639461176,
-      "decode_mb_s": 951.8617101913262
+      "encode_mb_s": 529.0012530442737,
+      "decode_mb_s": 1274.5732306364728
     },
     {
       "files": 100,
@@ -329,26 +329,26 @@
       "decode_template": "zstd -q -d -r --output-dir-flat restored archives",
       "trials": [
         {
-          "encode_wall_s": 0.288684377,
-          "decode_wall_s": 0.070378462,
+          "encode_wall_s": 0.292038416,
+          "decode_wall_s": 0.068997976,
           "verified_md5": true,
           "compressed_bytes": 40831505
         },
         {
-          "encode_wall_s": 0.290327567,
-          "decode_wall_s": 0.070313182,
+          "encode_wall_s": 0.286683497,
+          "decode_wall_s": 0.069313051,
           "verified_md5": true,
           "compressed_bytes": 40831505
         },
         {
-          "encode_wall_s": 0.291942367,
-          "decode_wall_s": 0.071878123,
+          "encode_wall_s": 0.290172717,
+          "decode_wall_s": 0.071794133,
           "verified_md5": true,
           "compressed_bytes": 40831505
         }
       ],
-      "encode_mb_s": 180.58498730160198,
-      "decode_mb_s": 744.9551824534045
+      "encode_mb_s": 180.68135606284446,
+      "decode_mb_s": 756.4058895632801
     },
     {
       "files": 500,
@@ -360,26 +360,26 @@
       "decode_template": "fulgur -q -d -r --output-dir-flat restored archives",
       "trials": [
         {
-          "encode_wall_s": 0.129161646,
-          "decode_wall_s": 0.058142483,
+          "encode_wall_s": 0.122632478,
+          "decode_wall_s": 0.069621258,
           "verified_md5": true,
           "compressed_bytes": 45120639
         },
         {
-          "encode_wall_s": 0.138062926,
-          "decode_wall_s": 0.064078479,
+          "encode_wall_s": 0.121861346,
+          "decode_wall_s": 0.066248367,
           "verified_md5": true,
           "compressed_bytes": 45120639
         },
         {
-          "encode_wall_s": 0.129222455,
-          "decode_wall_s": 0.069752759,
+          "encode_wall_s": 0.121548179,
+          "decode_wall_s": 0.056296531,
           "verified_md5": true,
           "compressed_bytes": 45120639
         }
       ],
-      "encode_mb_s": 507.15643809738793,
-      "decode_mb_s": 1022.7458738525927
+      "encode_mb_s": 537.7915323534995,
+      "decode_mb_s": 989.247025515361
     },
     {
       "files": 500,
@@ -391,26 +391,26 @@
       "decode_template": "zstd -q -d -r --output-dir-flat restored archives",
       "trials": [
         {
-          "encode_wall_s": 0.296776367,
-          "decode_wall_s": 0.109952303,
+          "encode_wall_s": 0.298093637,
+          "decode_wall_s": 0.108144884,
           "verified_md5": true,
           "compressed_bytes": 52544901
         },
         {
-          "encode_wall_s": 0.297538448,
-          "decode_wall_s": 0.108213594,
+          "encode_wall_s": 0.290298326,
+          "decode_wall_s": 0.107854198,
           "verified_md5": true,
           "compressed_bytes": 52544901
         },
         {
-          "encode_wall_s": 0.306955011,
-          "decode_wall_s": 0.109511759,
+          "encode_wall_s": 0.290202007,
+          "decode_wall_s": 0.11106804,
           "verified_md5": true,
           "compressed_bytes": 52544901
         }
       ],
-      "encode_mb_s": 220.26060981537418,
-      "decode_mb_s": 598.4380179666368
+      "encode_mb_s": 225.75397145073444,
+      "decode_mb_s": 606.0018521079555
     },
     {
       "files": 1000,
@@ -422,26 +422,26 @@
       "decode_template": "fulgur -q -d -r --output-dir-flat restored archives",
       "trials": [
         {
-          "encode_wall_s": 0.20414161,
-          "decode_wall_s": 0.081683932,
+          "encode_wall_s": 0.197841631,
+          "decode_wall_s": 0.07637323,
           "verified_md5": true,
           "compressed_bytes": 46361676
         },
         {
-          "encode_wall_s": 0.203166533,
-          "decode_wall_s": 0.080265449,
+          "encode_wall_s": 0.219186315,
+          "decode_wall_s": 0.07718947,
           "verified_md5": true,
           "compressed_bytes": 46361676
         },
         {
-          "encode_wall_s": 0.201140588,
-          "decode_wall_s": 0.084798793,
+          "encode_wall_s": 0.226619719,
+          "decode_wall_s": 0.0772167,
           "verified_md5": true,
           "compressed_bytes": 46361676
         }
       ],
-      "encode_mb_s": 322.57281271812616,
-      "decode_mb_s": 802.3120140690583
+      "encode_mb_s": 298.99676902729993,
+      "decode_mb_s": 849.0277236001232
     },
     {
       "files": 1000,
@@ -453,26 +453,26 @@
       "decode_template": "zstd -q -d -r --output-dir-flat restored archives",
       "trials": [
         {
-          "encode_wall_s": 0.318621108,
-          "decode_wall_s": 0.128437774,
+          "encode_wall_s": 0.298420512,
+          "decode_wall_s": 0.12677324,
           "verified_md5": true,
           "compressed_bytes": 52643603
         },
         {
-          "encode_wall_s": 0.299252817,
-          "decode_wall_s": 0.127625295,
+          "encode_wall_s": 0.300681586,
+          "decode_wall_s": 0.1275853,
           "verified_md5": true,
           "compressed_bytes": 52643603
         },
         {
-          "encode_wall_s": 0.304726909,
-          "decode_wall_s": 0.127157641,
+          "encode_wall_s": 0.289775302,
+          "decode_wall_s": 0.12415456,
           "verified_md5": true,
           "compressed_bytes": 52643603
         }
       ],
-      "encode_mb_s": 215.0646958454201,
-      "decode_mb_s": 513.5032205018606
+      "encode_mb_s": 219.60956892936366,
+      "decode_mb_s": 516.9545244721993
     }
   ],
   "slicing": "Consecutive files from offset zero of censusdp1tract.sqlite. Three paired trials, separate medians. MD5 over concatenated files in index order.",
@@ -483,7 +483,7 @@
     "lz4": "705798a2204ef4d061b4a8a61778def97f68306b082a86c25319d4162e845220",
     "gzip": "b1f9e749ee0809d6e90100218e6bc13cdf3f26f23c243d5f62aae39162297cb1",
     "bzip2": "f7a4fc551da5bca1a77026c9530273224daeedfca5492665bed1c383feb42096",
-    "fulgur_cpu": "f175320485a14c01129acd884b31f56c0f52160e667f80134eb83bf8720ae287",
-    "fulgur_cuda": "3aaae59d533eeed3be6f6d49f0c464bd5a587431313dd154ee72a61780d81601"
+    "fulgur_cpu": "4651a787a69962a6a24ca502d5e199aa4191e3c769d92b8ce76683883f63c8fe",
+    "fulgur_cuda": "0144ddd52cd27f997dd64685d73e52857a69084c8aca57dfd13bc003dd331d80"
   }
 }

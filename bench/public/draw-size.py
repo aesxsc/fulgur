@@ -187,7 +187,7 @@ def draw_metric_table(elements, top, rows, enc_max, dec_max,
 
 
 def host_rows(subset=None, compact_names=False):
-    overall = load("release-warm-host")["summary"]["overall"]
+    overall = load("beta8-warm-host")["summary"]["overall"]
     rows = []
     for key, name, is_fg in HOST_CODECS:
         if subset is not None and key not in subset:
@@ -202,7 +202,7 @@ def host_rows(subset=None, compact_names=False):
 
 
 def device_rows(subset=None, compact_names=False):
-    overall = load("release-resident")["summary"]["overall"]
+    overall = load("beta8-resident")["summary"]["overall"]
     rows = []
     for key, name, is_fg in DEVICE_CODECS:
         if subset is not None and key not in subset:
@@ -217,7 +217,7 @@ def device_rows(subset=None, compact_names=False):
 
 
 def cold_cli_rows(subset=None):
-    result = load("release-holdout-cli")
+    result = load("beta8-holdout-cli")
     validate_cpu_v2(result)
     order = [
         ("auto-high", "Fulgur High (default)", True),
@@ -243,14 +243,14 @@ def cold_cli_rows(subset=None):
 
 def draw_overview():
     elements = [
-        text(MARGIN, 44, "Fulgur Performance", "title"),
+        text(MARGIN, 44, "Fulgur 0.1.0-beta.8", "title"),
     ]
     draw_legend(elements, 42)
     elements.append(rect(MARGIN, 58, WIDTH - 2 * MARGIN, 1, "grid"))
 
     # Panel 1: GPU Host SDK (transfers included)
     elements.append(text(MARGIN, 84, "GPU Host SDK", "section"))
-    elements.append(text(165, 84, "15 real files · 3.54 GB · PCIe transfers included · vs nvCOMP 6.1", "sub"))
+    elements.append(text(185, 84, "15 real files · 3.54 GB · PCIe transfers included · vs nvCOMP 6.1", "sub"))
     y = draw_metric_table(
         elements, 96,
         host_rows(subset={"fulgur-high", "fulgur-balanced", "fulgur-fast", "nvcomp-zstd-256k", "nvcomp-lz4"},
@@ -262,7 +262,7 @@ def draw_overview():
     y += 10
     elements.append(rect(MARGIN, y, WIDTH - 2 * MARGIN, 1, "grid"))
     elements.append(text(MARGIN, y + 26, "GPU Device Memory", "section"))
-    elements.append(text(200, y + 26, "7 real samples · 734 MB · zero host copies · vs nvCOMP 6.1", "sub"))
+    elements.append(text(228, y + 26, "7 real samples · 734 MB · zero host copies · vs nvCOMP 6.1", "sub"))
     y = draw_metric_table(
         elements, y + 38,
         device_rows(subset={"fulgur-high", "fulgur-balanced", "fulgur-fast", "nvcomp-zstd-256k", "nvcomp-lz4"},
@@ -274,18 +274,18 @@ def draw_overview():
     y += 10
     elements.append(rect(MARGIN, y, WIDTH - 2 * MARGIN, 1, "grid"))
     elements.append(text(MARGIN, y + 26, "Command Line", "section"))
-    elements.append(text(165, y + 26, "33 files · 4.60 GB · fresh process per file", "sub"))
+    elements.append(text(185, y + 26, "33 files · 4.60 GB · fresh process per file · CPU restore", "sub"))
     y = draw_metric_table(
         elements, y + 38,
         cold_cli_rows(subset={"auto-high", "zstd6-auto", "zstd3-auto", "lz4-1-auto"}),
-        enc_max=1800.0, dec_max=2300.0, show_headers=False, stored_digits=1,
+        enc_max=2000.0, dec_max=2300.0, show_headers=False, stored_digits=1,
     )
 
     y += 8
     elements.append(rect(MARGIN, y, WIDTH - 2 * MARGIN, 1, "grid"))
     elements.append(text(
         MARGIN, y + 22,
-        "RTX 4070 Ti SUPER · Ryzen 9 5900XT (32T) · CUDA 13.5 · Byte-exact verified",
+        "RTX 4070 Ti SUPER · Ryzen 9 5900XT (32T) · CUDA 13.5 · Byte-verified · Speed scales vary by panel",
         "foot",
     ))
     write(
@@ -349,12 +349,12 @@ def draw_device():
 def draw_holdout():
     elements = [
         text(MARGIN, 44, "Cold Single-File CLI (Holdout-33)", "title"),
-        text(MARGIN, 66, "33 files · 4.60 GB · fresh process per file · stream checksums on", "sub"),
+        text(MARGIN, 66, "33 files · 4.60 GB · fresh process per file · CPU restore", "sub"),
     ]
     draw_legend(elements, 42)
     y = draw_metric_table(
         elements, 92, cold_cli_rows(),
-        enc_max=1800.0, dec_max=2300.0, show_headers=True, dec_heading="Restore", stored_digits=2,
+        enc_max=2000.0, dec_max=2300.0, show_headers=True, dec_heading="Restore", stored_digits=2,
     )
     y += 8
     elements.append(rect(MARGIN, y, WIDTH - 2 * MARGIN, 1, "grid"))
@@ -372,7 +372,7 @@ def draw_holdout():
 
 
 def draw_cli():
-    data = load("release-holdout-cli")["files"]
+    data = load("beta8-holdout-cli")["files"]
     raw_by_cat = {}
     sizes = {"auto-high": {}, "zstd3-auto": {}}
     for row in data:
@@ -391,7 +391,9 @@ def draw_cli():
         total_zs += zs_out
         raw = raw_by_cat[cat]
         diff = 100.0 * (fg_out / zs_out - 1.0)
-        rows.append((diff, LABELS.get(cat, cat), 100.0 * fg_out / raw, 100.0 * zs_out / raw))
+        rows.append(
+            (diff, LABELS.get(cat, cat), 100.0 * fg_out / raw, 100.0 * zs_out / raw)
+        )
     rows.sort(key=lambda item: item[0])
     overall_diff = 100.0 * (1.0 - total_fg / total_zs)
 
@@ -403,7 +405,12 @@ def draw_cli():
 
     elements = [
         text(MARGIN, 44, "Archive Size by File Type (Holdout-33)", "title"),
-        text(MARGIN, 66, "Default Fulgur High vs Zstd 3 (-T0) · 33 files · 4.60 GB", "sub"),
+        text(
+            MARGIN,
+            66,
+            "Default Fulgur High vs Zstd 3 (-T0) · 33 files · 4.60 GB",
+            "sub",
+        ),
         text(x_name, 102, "File type", "head"),
         text(x_fg, 102, "Fulgur", "head", "end"),
         text(x_zs, 102, "Zstd 3", "head", "end"),
@@ -442,15 +449,19 @@ def draw_cli():
 
     foot_y = top + chart_h + 10
     elements.append(rect(MARGIN, foot_y, WIDTH - 2 * MARGIN, 1, "grid"))
-    elements.append(text(
-        MARGIN, foot_y + 22,
-        f"Overall Fulgur saved {overall_diff:.1f}% ({(total_zs - total_fg) / 1e6:.1f} MB). Delta = (Fulgur / Zstd − 1) × 100.",
-        "foot",
-    ))
+    elements.append(
+        text(
+            MARGIN,
+            foot_y + 22,
+            f"Overall Fulgur saved {overall_diff:.1f}% ({(total_zs - total_fg) / 1e6:.1f} MB). Delta = (Fulgur / Zstd − 1) × 100.",
+            "foot",
+        )
+    )
     write(
-        "cli", int(foot_y + 38),
+        "cli",
+        int(foot_y + 38),
         "Archive size by file type: Fulgur High vs Zstd 3 on Holdout-33",
-        "Diverging bar chart of 14 unseen holdout file categories comparing default Fulgur High against Zstandard 3.",
+        "Diverging bar chart of 14 holdout file categories comparing default Fulgur High against Zstandard 3.",
         elements,
     )
 

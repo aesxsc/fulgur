@@ -81,6 +81,9 @@ def cpu_configurations(zstd, zip7, lz4):
     return controls
 
 
+FULGUR_PRESETS = ("fast", "balanced", "high", "max-ratio", "extreme")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
@@ -100,8 +103,7 @@ def main():
                         help="select the encoding backend (default: CUDA)")
     parser.add_argument("--fulgur-point", action="append",
                         choices=[f"{backend}-{level}" for backend in ("auto", "cpu", "cuda")
-                                 for level in ("fast", "balanced", "high", "max-ratio")
-                                 if backend != "cuda" or level != "max-ratio"],
+                                 for level in FULGUR_PRESETS],
                         help="rotate explicit backend-preset pairs instead of --fulgur-backend and --preset")
     parser.add_argument("--bsc", type=Path)
     parser.add_argument("--bsc-configuration", action="append", metavar="NAME",
@@ -109,7 +111,7 @@ def main():
     parser.add_argument("--bwt-encoder", type=Path)
     parser.add_argument("--bwt-decoder", type=Path)
     parser.add_argument("--runs", type=int, default=3)
-    parser.add_argument("--preset", action="append", choices=["fast", "balanced", "high", "max-ratio"])
+    parser.add_argument("--preset", action="append", choices=FULGUR_PRESETS)
     parser.add_argument("--corpus", choices=["dev", "validation", "validation-supplement",
                                            "real-dev", "real-extended", "real-specialized", "real-holdout",
                                            "real-holdout-media", "real-sustained", *GENERAL_TIERS],

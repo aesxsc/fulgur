@@ -117,7 +117,7 @@ struct Record {
     unsigned raw, packed, checksum;
     unsigned history_limit, record_limit;
     bool entropy, linked, split, slots, adaptive, short_repeats, rep0_literal, repeats, repeat_list;
-    bool direct_rans, structured_entropy, shared_rans, shared_tables, context_group, independent_literals, large_record, is_v16, is_v17, is_v18;
+    bool direct_rans, structured_entropy, shared_rans, shared_tables, context_group, independent_literals, large_record, is_v16, is_v17, is_v18, is_v19;
     Record(const byte *header, unsigned version)
         : raw(get32(header)), packed(get32(header + 4)), checksum(get32(header + 8)),
           history_limit(history_capacity(version)),
@@ -143,7 +143,8 @@ struct Record {
                        raw > max_tile),
           is_v16(v16::is_v16_like(version)),
           is_v17(v16::is_v17(version)),
-          is_v18(v16::is_v18(version)) {
+          is_v18(v16::is_v18(version)),
+          is_v19(v16::is_v19(version)) {
         if (entropy) packed &= ~entropy_flag;
         if (linked) packed &= ~linked_flag;
         if (split) packed &= ~split_flag;
@@ -1727,52 +1728,6 @@ static fg_status fill(fg_read_fn reader, void *user, byte *buf, size_t size, siz
     return FG_OK;
 }
 
-template<class Buffer, class Task>
-class StreamJobWorker {
-    Task task;
-    std::mutex mutex;
-    std::condition_variable changed;
-    Buffer *pending = nullptr;
-    bool closing = false;
-    std::thread worker;
-
-    void run() {
-        std::unique_lock<std::mutex> lock(mutex);
-        for (;;) {
-            changed.wait(lock, [&] { return pending || closing; });
-            auto *job = pending;
-            if (!job) return;
-            lock.unlock();
-            std::invoke(task, *job);
-            lock.lock();
-            pending = nullptr;
-            changed.notify_one();
-        }
-    }
-
-public:
-    explicit StreamJobWorker(Task task) : task(task), worker([this] { run(); }) {}
-    ~StreamJobWorker() {
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            closing = true;
-            changed.notify_one();
-        }
-        worker.join();
-    }
-
-    void submit(Buffer &job) {
-        std::lock_guard<std::mutex> lock(mutex);
-        pending = &job;
-        changed.notify_one();
-    }
-
-    void wait() {
-        std::unique_lock<std::mutex> lock(mutex);
-        changed.wait(lock, [&] { return pending == nullptr; });
-    }
-};
-
 template<class Encoder>
 struct StreamEncodeTask {
     Encoder *encoder;
@@ -1786,22 +1741,10 @@ struct StreamEncodeTask {
 template<class Encoder, class Buffer>
 using StreamWorkerFor = StreamJobWorker<Buffer, StreamEncodeTask<Encoder>>;
 
-template<class Worker, class Task>
-static bool start_stream_worker(std::optional<Worker> &worker, Task task) {
-    try {
-        worker.emplace(task);
-        return true;
-    } catch (const std::system_error &) {
-        return false;
-    } catch (const std::bad_alloc &) {
-        return false;
-    }
-}
-
 static const byte *encoding_magic(const fg_encoder &encoder) {
     if (encoder.preset == FG_EXTREME) return extreme_magic;
     if (encoder.preset == FG_MAX_RATIO) return fbw_magic;
-    if (encoder.preset == FG_HIGH) return encoder.cpu ? magic_v10 : v16::magic_v18;
+    if (encoder.preset == FG_HIGH) return encoder.cpu ? magic_v10 : v16::magic_v19;
     if (!encoder.cpu && encoder.preset == FG_BALANCED) return v16::magic_v17;
     return magic;
 }
@@ -2411,7 +2354,7 @@ static fg_status decompress_records(const byte *input, size_t size, byte *output
         const auto status = info.shared_rans
             ? (info.is_v16
                    ? shared_v16.decode(input, info.packed, output + offset, info.raw, history,
-                                       info.checksum, info.shared_tables, info.is_v17, &rec_bcj, info.is_v18)
+                                       info.checksum, info.shared_tables, info.is_v17, &rec_bcj, info.is_v18, info.is_v19)
                    : shared.decode(input, output + offset, info, history, observer))
             : decode(input, output + offset, info, history, observer);
         if (status != FG_OK) return status;
@@ -2930,6 +2873,8 @@ fg_status fg_decompress(const void *src, size_t size, void *dst, size_t capacity
                     return decompress_parallel<v16::version_v17>(input, size, output, capacity, written, workers);
                 if (version == v16::version_v18)
                     return decompress_parallel<v16::version_v18>(input, size, output, capacity, written, workers);
+                if (version == v16::version_v19)
+                    return decompress_parallel<v16::version_v19>(input, size, output, capacity, written, workers);
                 return decompress_parallel<striped_rans_version>(input, size, output, capacity, written, workers);
             }
         }
@@ -3270,7 +3215,7 @@ static fg_status decompress_stream_serial(fg_read_fn reader, fg_write_fn writer,
         status = info.shared_rans
             ? (info.is_v16
                    ? shared_v16.decode(input.get(), info.packed, output.get() + history, info.raw,
-                                       history, info.checksum, info.shared_tables, info.is_v17, &rec_bcj, info.is_v18)
+                                       history, info.checksum, info.shared_tables, info.is_v17, &rec_bcj, info.is_v18, info.is_v19)
                    : shared.decode(input.get(), output.get() + history, info, history,
                                    ignore_literals{}))
             : decode(input.get(), output.get() + history, info, history);

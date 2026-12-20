@@ -16,35 +16,27 @@ constexpr byte nested_magic[] = {'F', 'U', 'L', 'G', 49, 0, 0, 0};
 
 
 struct PreparedMatches {
-    unsigned local, remote, long_key;
+    unsigned local, remote;
 };
 
 struct LzEncoder {
     int device = 0;
     cudaStream_t stream = nullptr;
-    byte *input = nullptr, *scratch = nullptr, *packed = nullptr, *host = nullptr;
-    byte *entropy = nullptr, *flags = nullptr, *split = nullptr, *adaptive = nullptr;
+    byte *input = nullptr, *host = nullptr;
+    byte *flags = nullptr;
     unsigned *lengths = nullptr, *offsets = nullptr, *tokens = nullptr;
-    unsigned *keys[2]{}, *positions[2]{};
-    PreparedMatches *prepared = nullptr;
+    byte *arena[2]{};
     void *scan = nullptr, *sort = nullptr;
     size_t scan_size = 0, sort_size = 0;
     unsigned tiles = 0;
 
     void release_buffers() {
         cudaFree(input); input = nullptr;
-        cudaFree(scratch); scratch = nullptr;
-        cudaFree(packed); packed = nullptr;
-        cudaFree(entropy); entropy = nullptr;
         cudaFree(flags); flags = nullptr;
-        cudaFree(split); split = nullptr;
-        cudaFree(adaptive); adaptive = nullptr;
         cudaFree(lengths); lengths = nullptr;
         cudaFree(offsets); offsets = nullptr;
         cudaFree(tokens); tokens = nullptr;
-        for (auto &data : keys) { cudaFree(data); data = nullptr; }
-        for (auto &data : positions) { cudaFree(data); data = nullptr; }
-        cudaFree(prepared); prepared = nullptr;
+        for (auto &data : arena) { cudaFree(data); data = nullptr; }
         cudaFree(scan); scan = nullptr;
         cudaFree(sort); sort = nullptr;
         if (host) cudaFreeHost(host);
@@ -91,21 +83,16 @@ __device__ unsigned match(const byte *src, unsigned at, unsigned prev, unsigned 
 using Prefix = unsigned long long;
 constexpr unsigned key_bits = sizeof(Prefix) * 8;
 
-__global__ void build_keys(const byte *input, unsigned size, Prefix *keys, unsigned *positions) {
+// Store the position in the unsorted low bits. SortKeys is stable,
+// so equal prefixes still occur in ascending source order.
+constexpr unsigned position_bits = 26;
+static_assert(group_size == 1u << position_bits);
+__global__ void build_keys(const byte *input, unsigned size, Prefix *keys) {
     const unsigned pos = blockIdx.x * blockDim.x + threadIdx.x;
     if (pos >= size) return;
-    Prefix key;
-    if (pos + 8 <= size) {
-        const unsigned left = __byte_perm(load4(input + pos), 0, 0x0123);
-        const unsigned right = __byte_perm(load4(input + pos + 4), 0, 0x0123);
-        key = (Prefix(left) << 32) | right;
-    } else {
-        key = 0;
-        for (unsigned i = 0; i < 8; ++i)
-            key = (key << 8) | (pos + i < size ? input[pos + i] : 0u);
-    }
-    keys[pos] = key;
-    positions[pos] = pos;
+    const unsigned word = pos + 4 <= size ? load4(input + pos) : 0;
+    const unsigned next = pos + 4 < size ? input[pos + 4] & 63u : 0;
+    keys[pos] = (Prefix(word) << 32) | (next << position_bits) | pos;
 }
 
 struct Match {
@@ -137,36 +124,75 @@ __device__ unsigned pack_match(Match m) {
     return (m.length << distance_bits) | m.distance;
 }
 
+// Rank candidate offsets by the same distance and length buckets as
+// parse_stripes. Keep the nearest match independently for short runs.
+__device__ int ranked_saving(Match m) {
+    if (!m.length) return 0;
+    return int(8 * m.length) - (5 + 31 - __clz(m.length - 3) + 31 - __clz(m.distance));
+}
+
 __global__ void sorted_matches(const byte *input, unsigned size, const Prefix *keys,
-                               const unsigned *positions, PreparedMatches *prepared) {
+                               PreparedMatches *prepared) {
     const unsigned rank = blockIdx.x * blockDim.x + threadIdx.x;
     if (rank >= size) return;
-    const unsigned pos = positions[rank], end = min(size, (pos / max_tile + 1) * max_tile);
+    const unsigned pos = unsigned(keys[rank]) & (group_size - 1);
+    const unsigned end = min(size, (pos / max_tile + 1) * max_tile);
     if (pos + 4 > end) return;
-    const unsigned prefix = unsigned(keys[rank] >> 32), limit = min(end, pos + 32);
+    const Prefix key = keys[rank];
+    const unsigned prefix = unsigned(key >> 32);
+    const unsigned limit = min(end, pos + 32);
     constexpr unsigned gaps[] = {1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 24, 32, 48, 64, 96, 128};
-    Match nearest, alternate, longest;
+    Match nearest, alternate;
     for (int step = -1; step <= 1; step += 2) {
         for (unsigned gap : gaps) {
             const unsigned peer = rank + step * int(gap);
-            if (peer >= size || unsigned(keys[peer] >> 32) != prefix) break;
-            const unsigned prev = positions[peer];
+            if (peer >= size) break;
+            const Prefix peer_key = keys[peer];
+            if (unsigned(peer_key >> 32) != prefix) break;
+            const unsigned prev = unsigned(peer_key) & (group_size - 1);
             if (prev >= pos) continue;
             auto candidate = extend_key(input, pos, prev, limit);
-            if (candidate.savings() > longest.savings()) longest = candidate;
-            candidate.length = min(candidate.length, quick_limit);
             if (!nearest.distance || candidate.distance < nearest.distance) {
                 const auto former = nearest;
                 nearest = candidate;
                 candidate = former;
             }
-            if (candidate.savings() > alternate.savings()) alternate = candidate;
-            if (nearest.distance == 1 && longest.length == limit - pos) break;
+            if (ranked_saving(candidate) > ranked_saving(alternate)) alternate = candidate;
+            if (nearest.distance == 1 && nearest.length == limit - pos) break;
         }
-        if (nearest.distance == 1 && longest.length == limit - pos) break;
+        if (nearest.distance == 1 && nearest.length == limit - pos) break;
     }
-    if (longest.distance == nearest.distance || longest.distance == alternate.distance) longest = {};
-    prepared[pos] = {pack_match(nearest), pack_match(alternate), pack_match(longest)};
+    prepared[pos] = {pack_match(nearest), pack_match(alternate)};
+}
+
+// A nearby suffix can expose an occurrence outside the sampled rank gaps.
+// Four preceding bytes suffice to certify the shifted match. Read an
+// immutable source table and write to the expired radix columns.
+__global__ void relay_matches(const byte *input, unsigned size,
+                              const PreparedMatches *source, PreparedMatches *result) {
+    const unsigned pos = blockIdx.x * blockDim.x + threadIdx.x;
+    const unsigned end = min(size, (pos / max_tile + 1) * max_tile);
+    if (pos + 4 > end) return;
+    auto row = source[pos];
+    // The suffix row is initialized only if four bytes remain there.
+    if (pos + 8 <= end) {
+        const auto suffix = source[pos + 4];
+        const unsigned word = load4(input + pos);
+        constexpr unsigned mask = group_size - 1;
+        const unsigned peers[] = {suffix.local, suffix.remote};
+        Match best{row.remote >> distance_bits, row.remote & mask, row.remote & mask};
+        for (unsigned key : peers) {
+            const unsigned dist = key & mask;
+            if (!dist || dist > pos || dist == (row.local & mask) ||
+                dist == (row.remote & mask)) continue;
+            Match shifted{min(32u, 4 + (key >> distance_bits)), dist, dist};
+            if (ranked_saving(shifted) > ranked_saving(best) && load4(input + pos - dist) == word)
+                best = shifted;
+        }
+        if (!row.local) row.local = pack_match(best);
+        else row.remote = pack_match(best);
+    }
+    result[pos] = row;
 }
 
 __device__ Match extend_prepared(const byte *input, unsigned current, unsigned end,
@@ -193,10 +219,6 @@ __device__ Match find_prepared(const byte *input, unsigned start, unsigned raw, 
     if (prepared.remote && best.length < raw - at) {
         const auto remote = extend_prepared(input, current, end, prepared.remote, recent);
         if (remote.savings() > best.savings()) best = remote;
-    }
-    if (prepared.long_key && best.length < raw - at) {
-        const auto distant = extend_prepared(input, current, end, prepared.long_key, recent);
-        if (distant.savings() > best.savings()) best = distant;
     }
     return best;
 }
@@ -365,20 +387,20 @@ __global__ void parse_stripes(const byte *input, unsigned size, const unsigned *
         const unsigned base = --stripe * 32;
         const unsigned at = base + lane, pos = start + at;
         const unsigned stop = min(n, base + 32);
-        unsigned lengths[6]{}, distances[6]{}, edge_prices[6]{};
+        unsigned lengths[4]{}, distances[4]{}, edge_prices[4]{};
         const unsigned literal = at < n ? prices[tile * 256 + input[pos]] : 0;
         const unsigned prefix = literal_prefix(lane, literal);
         unsigned cost = at + 1 == stop ? literal + costs[stop] : infinity, choice = 0;
         if (at + 4 <= n) {
             const auto pair = prepared[pos];
-            const unsigned packed[] = {pair.local, pair.remote, pair.long_key};
-            for (unsigned i = 0; i < 3; ++i) {
+            const unsigned packed[] = {pair.local, pair.remote};
+            for (unsigned i = 0; i < 2; ++i) {
                 const auto m = stripe_candidate(input, pos, start + n, packed[i]);
                 lengths[2 * i] = m.length >= 4 ? m.length : 0;
                 lengths[2 * i + 1] = m.length > quick_limit ? quick_limit : 0;
                 distances[2 * i] = distances[2 * i + 1] = m.distance;
             }
-            for (unsigned i = 0; i < 6; ++i) {
+            for (unsigned i = 0; i < 4; ++i) {
                 const unsigned len = lengths[i], dest = at + len;
                 if (!len) continue;
                 const unsigned price = price_unit * (5 + 31 - __clz(len - 3) + 31 - __clz(distances[i]));
@@ -392,7 +414,7 @@ __global__ void parse_stripes(const byte *input, unsigned size, const unsigned *
         literal_closure(lane, prefix, cost, choice);
         for (unsigned round = 0; round < 8; ++round) {
             unsigned next = cost, selected = choice;
-            for (unsigned i = 0; i < 6; ++i) {
+            for (unsigned i = 0; i < 4; ++i) {
                 const unsigned len = lengths[i], dest = at + len;
                 const unsigned tail = __shfl_sync(0xffffffff, cost, (lane + len) % 32);
                 if (len && dest < stop && edge_prices[i] + tail < next) {
@@ -424,6 +446,17 @@ __device__ int savings_with_repeat(const byte *input, unsigned pos, unsigned end
     const Match repeat{length, candidate.distance, 0};
     return savings + max(0, repeat.savings() - 1);
 }
+// Extend a chosen match into pending literals when the same distance holds.
+__device__ unsigned backward_extension(const byte *input, unsigned pos, unsigned distance,
+                                       unsigned limit) {
+    if (!distance || distance >= pos) return 0;
+    const unsigned reach = min(limit, pos - distance);
+    unsigned length = 0;
+    while (length < reach &&
+           input[pos - length - 1] == input[pos - length - distance - 1])
+        ++length;
+    return length;
+}
 
 __global__ void emit_priced(const byte *input, unsigned size, byte *scratch, unsigned *records,
                             byte *flags, const byte *choices, const PreparedMatches *prepared) {
@@ -452,7 +485,7 @@ __global__ void emit_priced(const byte *input, unsigned size, byte *scratch, uns
         if (choice) {
             const auto &entry = prepared[start + at];
             const unsigned selector = choice - 1, index = selector / 2;
-            const unsigned candidate = index == 0 ? entry.local : index == 1 ? entry.remote : entry.long_key;
+            const unsigned candidate = index == 0 ? entry.local : entry.remote;
             const unsigned segment_end = min(raw, (at / step + 1) * step);
             distance = candidate & (group_size - 1);
             length = selector & 1 ? quick_limit :
@@ -463,11 +496,18 @@ __global__ void emit_priced(const byte *input, unsigned size, byte *scratch, uns
             length += match(input, start + continuation, start + continuation - distance, start + raw);
         }
         const unsigned pos = start + at, end = start + raw;
+        unsigned backward = 0;
+        int best = 0;
+        if (length) {
+            backward = backward_extension(input, pos, distance, at - anchor);
+            best = max(0, savings_with_repeat(input, pos - backward, end,
+                                              {length + backward, distance,
+                                               recent.code(distance)}));
+        }
         unsigned rep0_diff = 1;
         if (recent.first) {
             const unsigned word = load4(input + pos);
             const unsigned repeats[] = {recent.first, recent.second, recent.third};
-            int best = max(0, savings_with_repeat(input, pos, end, {length, distance, recent.code(distance)}));
             for (unsigned code = 0; code < 3 && repeats[code]; ++code) {
                 const unsigned prior = repeats[code];
                 if (prior > pos) continue;
@@ -475,10 +515,13 @@ __global__ void emit_priced(const byte *input, unsigned size, byte *scratch, uns
                 if (code == 0) rep0_diff = word ^ prior_word;
                 if (prior == distance || prior_word != word) continue;
                 const unsigned repeated = 4 + match(input, pos + 4, pos - prior + 4, end);
-                const int estimate = savings_with_repeat(input, pos, end, {repeated, prior, code});
+                const unsigned extend = backward_extension(input, pos, prior, at - anchor);
+                const int estimate = savings_with_repeat(input, pos - extend, end,
+                                                         {repeated + extend, prior, code});
                 if (estimate > best) {
                     length = repeated;
                     distance = prior;
+                    backward = extend;
                     best = estimate;
                 }
             }
@@ -504,6 +547,10 @@ __global__ void emit_priced(const byte *input, unsigned size, byte *scratch, uns
             }
             ++at;
             continue;
+        }
+        if (backward) {
+            at -= backward;
+            length += backward;
         }
         const unsigned code = recent.code(distance);
         const unsigned literals = at - anchor;
@@ -832,6 +879,17 @@ struct ShortRepeat {
     int savings = 0;
 };
 
+// Each low byte of pairs is zero iff the corresponding two adjacent
+// bytes match. Subtraction can create extra hits after a zero byte but
+// never hides the first hit. No repeat state changes on rejected starts.
+__device__ unsigned repeat_starts(const byte *group, unsigned pos, unsigned word, unsigned d) {
+    if (!d) return 0;
+    if (d > pos) return 0x80;
+    const unsigned diff = word ^ load4(group + pos - d);
+    const unsigned pairs = diff | (diff >> 8);
+    return (pairs - 0x01010101u) & ~pairs & 0x00808080u;
+}
+
 __device__ ShortRepeat best_short_repeat(const AdaptiveModel &model, const byte *group,
                                          unsigned history, unsigned anchor, unsigned at,
                                          unsigned lit_end, const recent_distances &recent,
@@ -974,15 +1032,68 @@ __device__ void emit_adaptive_token(AdaptiveRangeEncoder &encoder, AdaptiveModel
     recent.use(match_dist);
 }
 
+// Prioritize expensive range-coding trials using the entropy candidate
+// length as a proxy for work. Equal lengths retain input order.
+__global__ void adaptive_order(const unsigned *records, unsigned *order, unsigned count) {
+    const unsigned t = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= count) return;
+    unsigned rank = 0;
+    for (unsigned i = 0; i < count; ++i)
+        rank += records[i] > records[t] || (records[i] == records[t] && i < t);
+    order[rank] = t;
+}
+
+// Screen only raw tiles for which no other coding method has
+// saved a byte. Within short windows, count pairs with identical
+// literal context and symbol. Alternating distributions can look
+// uniform over a full tile. The price plane is dead at this point.
+__device__ bool noisy_literals(const byte *input, unsigned start, unsigned *bins) {
+    constexpr unsigned cells = adaptive_literal_plain_contexts * 256;
+    constexpr unsigned window = 2048;
+    static_assert(2 * cells * sizeof(unsigned) <= max_tile && max_tile % window == 0);
+    // For each position only one of eight alignment classes is
+    // possible. Other positions in that class have 8 * 256 keys.
+    constexpr unsigned expected = (max_tile / 2) * (window - 8) / cells;
+    // Check the whole tile too. Avoiding repeats locally does not
+    // preclude a predictable bit in every byte over longer spans.
+    constexpr unsigned global_expected = (max_tile / 2 / cells) * (max_tile - 8);
+    static_assert(max_tile % (2 * cells) == 0);
+    unsigned *all = bins + cells;
+    for (unsigned i = threadIdx.x; i < cells; i += blockDim.x) all[i] = 0;
+    __shared__ unsigned collisions, total;
+    if (!threadIdx.x) collisions = total = 0;
+    unsigned sum = 0, cumulative = 0;
+    for (unsigned base = 0; base < max_tile; base += window) {
+        for (unsigned i = threadIdx.x; i < cells; i += blockDim.x) bins[i] = 0;
+        __syncthreads();
+        for (unsigned i = threadIdx.x; i < window; i += blockDim.x) {
+            const unsigned at = start + base + i;
+            const unsigned context = adaptive_literal_plain_context(input, at);
+            const unsigned key = context * 256 + input[at];
+            sum += atomicAdd(bins + key, 1);
+            cumulative += atomicAdd(all + key, 1);
+        }
+        __syncthreads();
+    }
+    atomicAdd(&collisions, sum);
+    atomicAdd(&total, cumulative);
+    __syncthreads();
+    return collisions > expected - expected / 16 && collisions < expected + expected / 16 &&
+           total > global_expected - global_expected / 64 &&
+           total < global_expected + global_expected / 64;
+}
+
 __global__ void adaptive_encode(const byte *input, unsigned size, const byte *scratch,
                                 const unsigned *tokens, unsigned *records, byte *encoded,
-                                byte *flags) {
+                                byte *flags, const unsigned *order, unsigned *bins) {
     constexpr unsigned stride = max_tile;
-    const unsigned tile = blockIdx.x, start = tile * max_tile;
+    const unsigned tile = order[blockIdx.x], start = tile * max_tile;
     const unsigned raw = min(max_tile, size - start);
     const unsigned payload = tokens[tile] - record;
     const unsigned best = records[tile] - record;
     if (best <= 5) return;
+    if (raw == max_tile && payload == raw && best == raw &&
+        noisy_literals(input, start, bins + start / sizeof(unsigned))) return;
     __shared__ AdaptiveModel model;
     for (unsigned i = threadIdx.x; i < AdaptiveModel::count; i += blockDim.x)
         model.probability[i] = AdaptiveModel::initial_probability(i);
@@ -1033,6 +1144,19 @@ __global__ void adaptive_encode(const byte *input, unsigned size, const byte *sc
                 at = lit_end;
                 break;
             }
+            while (at + 4 <= lit_end) {
+                const unsigned pos = history + at;
+                const unsigned word = load4(group + pos);
+                const unsigned hits = repeat_starts(group, pos, word, emit_recent.first) |
+                                      repeat_starts(group, pos, word, emit_recent.second) |
+                                      repeat_starts(group, pos, word, emit_recent.third);
+                if (hits) {
+                    at += (__ffs(hits) - 1) >> 3;
+                    break;
+                }
+                at += 3;
+            }
+            if (at + 2 > lit_end) break;
             const auto found = best_short_repeat(model, group, history, anchor, at, lit_end,
                                                  emit_recent, has_next, next_dist, use_rep0_literal);
             if (found.length) {
@@ -1155,35 +1279,43 @@ __global__ void pack(const byte *input, unsigned size, unsigned tile_size,
     }
 }
 
+// Each arena holds either packed radix keys or two matches per position.
+constexpr size_t row_bytes = sizeof(PreparedMatches);
+static_assert(sizeof(Prefix) <= row_bytes);
+
 cudaError_t reserve_sort(LzEncoder &enc, unsigned input) {
     cudaError_t err;
-    for (unsigned i = 0; i < 2; ++i) {
-        if ((err = cudaMalloc(&enc.keys[i], input * sizeof(Prefix))) != cudaSuccess ||
-            (err = cudaMalloc(&enc.positions[i], input * sizeof(unsigned))) != cudaSuccess)
-            return err;
+    for (auto &data : enc.arena) {
+        if ((err = cudaMalloc(&data, input * row_bytes)) != cudaSuccess) return err;
     }
-    cub::DoubleBuffer<Prefix> keys(reinterpret_cast<Prefix *>(enc.keys[0]),
-                                   reinterpret_cast<Prefix *>(enc.keys[1]));
-    cub::DoubleBuffer<unsigned> positions(enc.positions[0], enc.positions[1]);
-    err = cub::DeviceRadixSort::SortPairs(nullptr, enc.sort_size, keys, positions, int(input),
-                                          0, key_bits, enc.stream);
+    cub::DoubleBuffer<Prefix> keys(reinterpret_cast<Prefix *>(enc.arena[0]),
+                                   reinterpret_cast<Prefix *>(enc.arena[1]));
+    err = cub::DeviceRadixSort::SortKeys(nullptr, enc.sort_size, keys, int(input),
+                                          position_bits, key_bits, enc.stream);
     return err == cudaSuccess ? cudaMalloc(&enc.sort, enc.sort_size) : err;
 }
 
-cudaError_t find_sorted_matches(LzEncoder &enc, unsigned size) {
+cudaError_t find_sorted_matches(LzEncoder &enc, unsigned size, byte *&work,
+                                PreparedMatches *&prepared) {
     constexpr unsigned threads = 256;
     const unsigned blocks = (size + threads - 1) / threads;
-    build_keys<<<blocks, threads, 0, enc.stream>>>(enc.input, size, reinterpret_cast<Prefix *>(enc.keys[0]), enc.positions[0]);
+    cub::DoubleBuffer<Prefix> keys(reinterpret_cast<Prefix *>(enc.arena[0]),
+                                   reinterpret_cast<Prefix *>(enc.arena[1]));
+    build_keys<<<blocks, threads, 0, enc.stream>>>(enc.input, size, keys.Current());
     auto err = cudaGetLastError();
     if (err != cudaSuccess) return err;
-    cub::DoubleBuffer<Prefix> keys(reinterpret_cast<Prefix *>(enc.keys[0]),
-                                   reinterpret_cast<Prefix *>(enc.keys[1]));
-    cub::DoubleBuffer<unsigned> positions(enc.positions[0], enc.positions[1]);
     size_t workspace = enc.sort_size;
-    err = cub::DeviceRadixSort::SortPairs(enc.sort, workspace, keys, positions, int(size), 0, key_bits, enc.stream);
+    err = cub::DeviceRadixSort::SortKeys(enc.sort, workspace, keys, int(size), position_bits, key_bits, enc.stream);
     if (err != cudaSuccess) return err;
+    work = reinterpret_cast<byte *>(keys.Current());
+    prepared = reinterpret_cast<PreparedMatches *>(keys.Alternate());
     sorted_matches<<<blocks, threads, 0, enc.stream>>>(
-        enc.input, size, keys.Current(), positions.Current(), enc.prepared);
+        enc.input, size, keys.Current(), prepared);
+    if ((err = cudaGetLastError()) != cudaSuccess) return err;
+    auto *relayed = reinterpret_cast<PreparedMatches *>(work);
+    relay_matches<<<blocks, threads, 0, enc.stream>>>(enc.input, size, prepared, relayed);
+    work = reinterpret_cast<byte *>(prepared);
+    prepared = relayed;
     return cudaGetLastError();
 }
 
@@ -1194,14 +1326,8 @@ cudaError_t reserve(LzEncoder &enc, unsigned count) {
     const unsigned output = input + count * record;
     cudaError_t err;
     if ((err = cudaMalloc(&enc.input, input)) != cudaSuccess ||
-        (err = cudaMalloc(&enc.scratch, input)) != cudaSuccess ||
-        (err = cudaMalloc(&enc.packed, output)) != cudaSuccess ||
-        (err = cudaMalloc(&enc.entropy, input)) != cudaSuccess ||
         (err = cudaMalloc(&enc.flags, count)) != cudaSuccess ||
         (err = reserve_sort(enc, input)) != cudaSuccess ||
-        (err = cudaMalloc(&enc.prepared, input * sizeof(PreparedMatches))) != cudaSuccess ||
-        (err = cudaMalloc(&enc.split, input)) != cudaSuccess ||
-        (err = cudaMalloc(&enc.adaptive, input)) != cudaSuccess ||
         (err = cudaMalloc(&enc.tokens, count * sizeof(unsigned))) != cudaSuccess ||
         (err = cudaMalloc(&enc.lengths, (count + 1) * sizeof(unsigned))) != cudaSuccess ||
         (err = cudaMalloc(&enc.offsets, (count + 1) * sizeof(unsigned))) != cudaSuccess ||
@@ -1234,37 +1360,56 @@ static fg_status encode_batch(LzEncoder &enc, const byte *src, unsigned size,
     };
     err = cudaMemcpyAsync(enc.input, src, size, cudaMemcpyHostToDevice, enc.stream);
     if (err != cudaSuccess) return fail(err);
-    if ((err = find_sorted_matches(enc, size)) != cudaSuccess) return fail(err);
+    byte *work;
+    PreparedMatches *prepared;
+    if ((err = find_sorted_matches(enc, size, work, prepared)) != cudaSuccess) return fail(err);
+    // Stream ordering lets us reuse the original match table after relay.
+    // Keep the relayed matches in the other arena until parsing finishes.
+    constexpr size_t planes = 8;
+    static_assert(row_bytes >= planes && record <= max_tile && 256 * sizeof(unsigned) <= max_tile);
+    const size_t span = enc.tiles * max_tile;
+    auto *scratch = work;
+    auto *prices = reinterpret_cast<unsigned *>(work + span);
+    auto *choices = work + 2 * span;
+    auto *entropy = work + 3 * span;
+    auto *split = work + 4 * span;
+    auto *adaptive = work + 5 * span;
+    auto *packed = work + 6 * span;  // Up to two planes with record headers.
     prepare_prices<<<count, 32, 0, enc.stream>>>(
-        enc.input, size, enc.scratch, enc.lengths, enc.flags, enc.prepared,
-        enc.keys[0]);
+        enc.input, size, scratch, enc.lengths, enc.flags, prepared,
+        prices);
     if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
     parse_stripes<<<parse_blocks_per_tile * count, parse_warps * 32, 0, enc.stream>>>(
-        enc.input, size, enc.lengths, enc.prepared, enc.keys[0], reinterpret_cast<byte *>(enc.keys[1]));
+        enc.input, size, enc.lengths, prepared, prices, choices);
     if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
     emit_priced<<<count, 32, 0, enc.stream>>>(
-        enc.input, size, enc.scratch, enc.lengths, enc.flags,
-        reinterpret_cast<byte *>(enc.keys[1]), enc.prepared);
+        enc.input, size, scratch, enc.lengths, enc.flags,
+        choices, prepared);
     if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
     if ((err = cudaMemcpyAsync(enc.tokens, enc.lengths, count * sizeof(unsigned),
                                cudaMemcpyDeviceToDevice, enc.stream)) != cudaSuccess)
         return fail(err);
-    static_assert(ans_lanes * ans_lane_capacity<true> <= max_tile * sizeof(unsigned));
-    entropy_encode<true><<<count, 128, 0, enc.stream>>>(enc.input, size, enc.scratch, enc.lengths,
-                                                        enc.entropy, enc.flags, enc.split,
-                                                        reinterpret_cast<byte *>(enc.keys[0]),
-                                                        reinterpret_cast<byte *>(enc.keys[1]));
+    // emit_priced is the final reader of the match table.
+    static_assert(ans_lanes * ans_lane_capacity<true> <= max_tile * 4 && row_bytes >= 8);
+    auto *side = reinterpret_cast<byte *>(prepared);
+    auto *streams = side + 4 * span;
+    entropy_encode<true><<<count, 128, 0, enc.stream>>>(enc.input, size, scratch, enc.lengths,
+                                                        entropy, enc.flags, split,
+                                                        side, streams);
+    if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+    adaptive_order<<<(count + 127) / 128, 128, 0, enc.stream>>>(
+        enc.lengths, enc.offsets, count);
     if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
     adaptive_encode<<<count, 128, 0, enc.stream>>>(
-        enc.input, size, enc.scratch, enc.tokens, enc.lengths, enc.adaptive, enc.flags);
+        enc.input, size, scratch, enc.tokens, enc.lengths, adaptive, enc.flags, enc.offsets, prices);
     if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
     if ((err = cudaMemsetAsync(enc.lengths + count, 0, sizeof(unsigned), enc.stream)) != cudaSuccess ||
         (err = cub::DeviceScan::ExclusiveSum(enc.scan, enc.scan_size, enc.lengths,
                                             enc.offsets, count + 1, enc.stream)) != cudaSuccess)
         return fail(err);
-    pack<<<count, 128, 0, enc.stream>>>(enc.input, size, tile, enc.scratch,
-                                       enc.lengths, enc.offsets, enc.packed, enc.entropy,
-                                       enc.adaptive, enc.flags, true);
+    pack<<<count, 128, 0, enc.stream>>>(enc.input, size, tile, scratch,
+                                       enc.lengths, enc.offsets, packed, entropy,
+                                       adaptive, enc.flags, true);
     if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
     if ((err = cudaMemcpyAsync(enc.host, enc.offsets + count, sizeof(unsigned),
                                cudaMemcpyDeviceToHost, enc.stream)) != cudaSuccess)
@@ -1273,7 +1418,7 @@ static fg_status encode_batch(LzEncoder &enc, const byte *src, unsigned size,
     unsigned total;
     std::memcpy(&total, enc.host, sizeof(total));
     if (total > capacity) return FG_NO_SPACE;
-    if ((err = cudaMemcpyAsync(enc.host, enc.packed, total, cudaMemcpyDeviceToHost,
+    if ((err = cudaMemcpyAsync(enc.host, packed, total, cudaMemcpyDeviceToHost,
                                enc.stream)) != cudaSuccess)
         return fail(err);
     if ((err = cudaStreamSynchronize(enc.stream)) != cudaSuccess) return fail(err);

@@ -103,7 +103,7 @@ with tempfile.TemporaryDirectory() as directory:
         check_stream(default, b"cuda", expected)
         assert default.stdout == forced.stdout
         info = json.loads(call("--info", "--json", "-", data=default.stdout).stdout)
-        assert info["checked"] and info["version"] == 18, info
+        assert info["checked"] and info["version"] == 19, info
         check_stream(call("-v", "-l", "high", "-c", "-", data=expected), b"cuda", expected)
         source.write_bytes(expected + b"b")
         selected = call("-v", "-l", "high", "-c", source, env=auto_env)
@@ -149,7 +149,7 @@ with tempfile.TemporaryDirectory() as directory:
         gpu_src.write_bytes(gpu_sample)
         for preset, expected_version in (("fast", 7),
                                          ("balanced", 17),
-                                         ("high", 18)):
+                                         ("high", 19)):
             gpu_fg = root / f"{preset}.fg"
             call("--backend", "cuda", "-l", preset, "-o", gpu_fg, gpu_src)
             info = json.loads(call("--info", "--json", gpu_fg).stdout)

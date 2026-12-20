@@ -6,6 +6,7 @@
 #define BWT_TILE_LOG 18
 #include "fbw_format.h"
 #include "extreme.h"
+#include "extreme_sort.h"
 
 #include <algorithm>
 #include <array>
@@ -384,7 +385,19 @@ struct Workspace {
 
     template<bool Extreme>
     void bwt_tiles(const byte *input, unsigned size) {
-        transform(input, size);
+        if constexpr (Extreme) {
+            const auto rows = extreme::suffixes(input, size, 256);
+            transformed.resize(size);
+            classes.resize(size + 1);
+            unsigned at = 0;
+            for (unsigned row = 0; row <= size; ++row) {
+                const unsigned pos = rows[row];
+                classes[pos] = row;
+                if (pos) transformed[at++] = input[pos - 1];
+            }
+        } else {
+            transform(input, size);
+        }
         // Once ranks are unique, each suffix class is its row number. The
         // omitted sentinel occupies row classes[0] in the suffix order.
         const unsigned primary = classes[0], stride = fbw::member_stride(size);
@@ -538,7 +551,7 @@ fg_status cpu_compress(CpuEncoder *encoder, const byte *src, unsigned size, byte
         needed += chunk.room;
     }
     const unsigned concurrent = std::max(1u, fg::available_threads());
-    const unsigned workers = std::min({count, concurrent, is_fbw(preset) ? 4u : max_workers});
+    const unsigned workers = std::min({count, concurrent, preset == FG_MAX_RATIO ? 4u : max_workers});
     std::vector<byte> staging;
     auto *out = dst;
     try {

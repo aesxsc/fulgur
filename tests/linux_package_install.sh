@@ -42,10 +42,10 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 
-# Replay the first shell example as a user would, with this build's runtime name.
+# Find the runtime example by its assignment, independent of guide order.
 download="$scratch/download"
 mkdir -- "$download"
-awk '/^```sh$/ { example = 1; next } example && /^```$/ { exit } example' \
+awk '/^archive=Fulgur-.*[.]tar[.]gz$/ { example = 1 } example && /^```$/ { exit } example' \
     "$root/docs/install.md" | sed "s/^archive=.*/archive=$archive/" > "$download/install-example.sh"
 ln -s -- "$package_dir/$archive" "$download/$archive"
 ln -s -- "$package_dir/$name-sdk.tar.gz" "$download/$name-sdk.tar.gz"

@@ -22,9 +22,18 @@ sha256sum -- "$file" | cmp - "$file.sha256" &&
   chmod +x "$file" && "./$file" --version
 ```
 
-Run `./fulgur-linux-x86_64-static data.csv` directly. To use `fulgur` from
-any directory, put the verified file on your PATH as `fulgur`, for example
-with `install -Dm755 "$file" ~/.local/bin/fulgur`.
+To install or upgrade the verified executable for your account, run
+
+```sh
+sha256sum -- "$file" | cmp - "$file.sha256" &&
+  install -Dm755 "$file" "$HOME/.local/bin/fulgur" &&
+  export PATH="$HOME/.local/bin:$PATH" &&
+  command -v fulgur && fulgur --version
+```
+
+If your shell does not already include that directory, add the `export`
+line to its startup file. To uninstall this copy, run
+`rm "$HOME/.local/bin/fulgur"`. Your archives stay in place.
 
 The CPU executable is statically linked with glibc and runs without a system libc. The CUDA executable
 uses the glibc 2.34+ loader, libc and libm. It runs on the CPU without a
@@ -47,7 +56,7 @@ detects damage but cannot authenticate a compromised download site.
 Run the check in the download directory, substituting the exact filename.
 
 ```bash
-file=fulgur_0.1.0-beta.6-1_amd64.deb
+file=fulgur_0.1.0-beta.9-1_amd64.deb
 sha256sum -- "$file" | cmp - "$file.sha256" && sudo apt install "./$file"
 ```
 
@@ -61,7 +70,6 @@ The DEB and RPM development packages provide the static CPU library,
 CMake and pkg-config metadata. They work alongside either runtime.
 Use the [CUDA SDK archive](#sdk-packages) for the device API.
 
-[Homebrew and Nix on Linux](../release/channels/README.md) ·
 [Distribution status](../release/distribution.md)
 
 ## Linux x86-64
@@ -71,7 +79,7 @@ and matching `.sha256` file to the same directory. Use `cuda` in the filename
 for the CUDA package.
 
 ```sh
-archive=Fulgur-0.1.0-beta.6-linux-x86_64-cpu.tar.gz
+archive=Fulgur-0.1.0-beta.9-linux-x86_64-cpu.tar.gz
 if read -r expected _ < "$archive.sha256" &&
     checksum=$(sha256sum < "$archive") &&
     [ "${checksum%% *}" = "$expected" ]; then
@@ -109,39 +117,10 @@ to the CUDA CLI. The AUR recipes have not been submitted.
 
 ## Windows x64
 
-Windows packages await native validation. See the
-[WinGet and Scoop instructions](../release/windows-channels.md) for channel status.
-
-Save the portable ZIP or installer and its `.sha256` file
-in the same directory. Open PowerShell in that directory and verify the
-download. Use `cuda` for the CUDA package or `.exe` for the installer.
-
-```powershell
-$package = 'Fulgur-0.1.0-beta.2-windows-x64-cpu.zip'
-$expected = ((Get-Content -LiteralPath "$package.sha256" -Raw -ErrorAction Stop).Trim() -split '\s+')[0]
-if ((Get-FileHash -LiteralPath $package -Algorithm SHA256 -ErrorAction Stop).Hash -ne $expected) {
-    throw "SHA-256 checksum mismatch for $package"
-}
-```
-
-For the portable ZIP, extract it into the current directory and run Fulgur.
-
-```powershell
-Expand-Archive -LiteralPath $package -DestinationPath . -ErrorAction Stop
-$folder = [System.IO.Path]::GetFileNameWithoutExtension($package)
-& ".\$folder\bin\fulgur.exe" --version
-```
-
-If you downloaded the installer, run the verified `.exe`, open a new terminal,
-and run `fulgur --version`.
-
-The [CLI guide](usage.md) assumes `fulgur` is on PATH. For the portable Windows ZIP, use
-the full executable path or add its `bin` directory to PATH.
-
-See the [build guide](build.md) to build from source or create packages.
-The unpacked packages include the installation, build and command-line guides
-at `share/doc/Fulgur/install.md`, `share/doc/Fulgur/build.md` and
-`share/doc/Fulgur/usage.md` under the package directory.
+For Windows x64, [build from source](build.md) with Visual Studio.
+The Linux packages above cannot be installed on Windows. See the
+[Windows packaging guide](../release/windows-channels.md) for native
+validation and installer requirements.
 
 ## SDK packages
 
@@ -149,7 +128,7 @@ Download the SDK archive and its matching `.sha256` file. Use `cuda` in
 the filename for the CUDA SDK.
 
 ```sh
-archive=Fulgur-0.1.0-beta.6-linux-x86_64-cpu-sdk.tar.gz
+archive=Fulgur-0.1.0-beta.9-linux-x86_64-cpu-sdk.tar.gz
 if read -r expected _ < "$archive.sha256" &&
     checksum=$(sha256sum < "$archive") &&
     [ "${checksum%% *}" = "$expected" ]; then
@@ -181,10 +160,3 @@ The Linux CUDA SDK additionally includes `fulgur_cuda.h` for producing
 archives from device buffers on a caller-owned CUDA stream. Link that API
 with a compatible CUDA Toolkit and use the portable `fulgur.h` API when a
 device-buffer integration is unnecessary.
-
-On Windows, download `Fulgur-0.1.0-beta.2-windows-x64-cpu-sdk.zip` and its
-matching `.sha256` file. Use the SDK filename as `$package` in the
-[Windows verification and extraction commands](#windows-x64). The extracted
-directory is the CMake prefix. It includes the CLI, C headers, CMake package,
-MSVC import library and `bin/fulgur.dll`. Keep the DLL alongside your
-application when deploying it.
