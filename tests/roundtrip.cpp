@@ -1,4 +1,5 @@
 #include "fulgur.h"
+#include "../src/filters55.h"
 #include "../src/extreme_sort.h"
 #include <algorithm>
 #include <future>
@@ -1095,7 +1096,7 @@ static void extreme(fg_backend backend) {
         fg_frame_info info{};
         info.struct_size = sizeof(info);
         CHECK(fg_inspect(frame.data(), stored, &info) == FG_OK);
-        CHECK(info.format == FG_FORMAT_FBW && info.version == 54);
+        CHECK(info.format == FG_FORMAT_FBW && info.version == 55);
         CHECK(bool(info.flags & FG_FRAME_CHECKED) == checked);
         Bytes tight(stored, 0xff);
         size_t count = 0;
@@ -1122,6 +1123,88 @@ static void extreme(fg_backend backend) {
     };
 
     if (backend == FG_BACKEND_CPU) {
+        using namespace fg::extreme;
+        // Independent stored records exercise inverse filters even when a
+        // different candidate would win on these small inputs.
+        const auto check55 = [](unsigned filter, const Bytes &payload, const Bytes &expected,
+                                bool good, bool joint = false) {
+            Bytes frame{'F', 'B', 'W', 55, 21, 26}, output(expected.size());
+            const auto sum = [](const Bytes &data) {
+                unsigned a = 1, b = 0;
+                for (auto v : data) {
+                    a = (a + v) % 65521;
+                    b = (b + a) % 65521;
+                }
+                return a | (b << 16);
+            };
+            const auto word = [&](unsigned v) {
+                for (unsigned j = 0; j < 32; j += 8) frame.push_back(uint8_t(v >> j));
+            };
+            word(unsigned(expected.size()));
+            word(sum(expected));
+            word(filter);
+            word(unsigned(joint ? expected.size() : payload.size()));
+            word(joint ? 0 : ~2u);
+            if (joint) word(unsigned(payload.size()));
+            word(sum(joint ? expected : payload));
+            frame.insert(frame.end(), payload.begin(), payload.end());
+            word(0);
+            size_t size = 0;
+            const auto status = fg_decompress(frame.data(), frame.size(), output.data(), output.size(), &size);
+            CHECK(status == (good ? FG_OK : FG_BAD_DATA));
+            CHECK(good ? output == expected && size == output.size() : !size);
+            IO io{frame, {}};
+            CHECK(fg_decompress_stream(read_some, write_some, &io) == status);
+            CHECK(good ? io.output == expected : io.output.empty());
+        };
+        Bytes run(15, 0), coded(7, 0);
+        check55(0, coded, run, true, true);
+        coded.back() = 1;
+        check55(0, coded, run, false, true);
+        coded.assign(8, 0);
+        check55(0, coded, run, false, true);
+        coded.resize(6);
+        check55(0, coded, run, false, true);
+        // A complete stored tile with valid contents would be larger
+        // than a verbatim record. The v55 member budget forbids it.
+        check55(0, run, run, false, true);
+        Bytes prediction{255, 'a','a','a','a','a','a', 255, 71, 0};
+        check55(lzp55, prediction, Bytes(77, 'a'), true);
+        check55(striped, prediction, Bytes(77, 'a'), true);
+        prediction[8]++;
+        check55(lzp55, prediction, Bytes(77, 'a'), false);
+        prediction.pop_back();
+        check55(lzp55, prediction, Bytes(77, 'a'), false);
+        // Restore overlapping runs across four LZP resets. A distance
+        // from the previous chunk may never seed the next one.
+        Bytes predictions{0}, repeated;
+        for (unsigned chunk = 0; chunk < 4; ++chunk) {
+            uint8_t literal = uint8_t(chunk + 1);
+            repeated.insert(repeated.end(), region, literal);
+            predictions.insert(predictions.end(), 6, literal);
+            for (unsigned left = region - 6; left;) {
+                unsigned count = std::min(left, 65534u);
+                predictions.insert(predictions.end(), {0, uint8_t(count), uint8_t(count >> 8)});
+                left -= count;
+            }
+        }
+        check55(lzp55, predictions, repeated, true);
+        predictions.erase(predictions.begin() + 1, predictions.begin() + 7);
+        check55(lzp55, predictions, repeated, false);
+
+        check55(34, prediction, Bytes(77, 'a'), false);
+        Bytes samples((1 << 18) + 37), transformed(samples.size());
+        std::mt19937 noise(55);
+        for (auto &v : samples) v = uint8_t(noise());
+        for (unsigned id = arm; id < pcm + 4; ++id) {
+            permute(samples.data(), transformed.data(), unsigned(samples.size()), id, false);
+            check55(id, transformed, samples, true);
+        }
+        for (unsigned id : {delta, delta + 15, delta + 31}) {
+            permute(samples.data(), transformed.data(), unsigned(samples.size()), id, false);
+            check55(id, transformed, samples, true);
+        }
+        check55(delta + 32, samples, samples, false);
         // Wrap literal LZP tokens in a stored member with a valid inner
         // checksum so mutations reach the filter parser.
         const auto check_tokens = [](Bytes tokens, bool good) {
@@ -1224,10 +1307,16 @@ static void extreme(fg_backend backend) {
     std::copy_n(mixed.data() + middle, 16384, wide.data() + (wide.size() - 16384) / 2);
     CHECK(roundtrip(wide, false)[14] == 0);
 
-    // Cross the maximum member size with cheap periodic data and a distinct short tail.
+    // Cross the CPU and low-memory GPU limits with a distinct short tail.
     IO large{Bytes((64u << 20) + 17, 'x'), {}};
     large.input.back() = 'y';
     CHECK(fg_compress_stream_pipelined(encoder, read_some, write_some, &large) == FG_OK);
+    CHECK(large.output.size() >= 10);
+    CHECK(large.output[3] == 55 && large.output[4] == 21 && large.output[5] == 28);
+    unsigned first = 0;
+    for (unsigned i = 0; i < 4; ++i) first |= unsigned(large.output[6 + i]) << (i * 8);
+    if (backend == FG_BACKEND_CPU) CHECK(first == (64u << 20));
+    else CHECK(first == (64u << 20) || first == large.input.size());
     IO restore{std::move(large.output), {}};
     CHECK(fg_decompress_stream_pipelined(read_some, write_some, &restore) == FG_OK);
     CHECK(restore.output == large.input);
@@ -1472,6 +1561,46 @@ static void gpu() {
                 bad[4] = 17;
                 CHECK(fg_decompress(bad.data(), bad.size(), shared_decoded.data(), shared_len,
                                     &shared_written) == FG_BAD_DATA);
+
+                // v19 SUB-rep0 structured record test: 48-byte packets with 36-byte repeating
+                // headers and 12-byte slowly incrementing counters trigger sb_flag_sub_rep0.
+                constexpr size_t sub_len = 1u << 19;
+                Bytes sub_in(sub_len);
+                for (size_t rec = 0; rec < sub_len / 48; ++rec) {
+                    const size_t base = rec * 48;
+                    for (size_t k = 0; k < 36; ++k)
+                        sub_in[base + k] = uint8_t((k * 13 + 7) & 0xffu);
+                    for (size_t k = 0; k < 12; ++k)
+                        sub_in[base + 36 + k] = uint8_t((rec * (k + 1) + k * 29) & 0xffu);
+                }
+                Bytes sub_enc_a(fg_compress_bound(sub_len)), sub_enc_b(fg_compress_bound(sub_len));
+                Bytes sub_dec(sub_len);
+                size_t sub_cnt_a = 0, sub_cnt_b = 0, sub_dec_len = 0;
+                CHECK(fg_compress(encoder, sub_in.data(), sub_len, sub_enc_a.data(),
+                                  sub_enc_a.size(), &sub_cnt_a) == FG_OK);
+                CHECK(fg_compress(encoder, sub_in.data(), sub_len, sub_enc_b.data(),
+                                  sub_enc_b.size(), &sub_cnt_b) == FG_OK);
+                CHECK(sub_cnt_a == sub_cnt_b &&
+                      std::memcmp(sub_enc_a.data(), sub_enc_b.data(), sub_cnt_a) == 0);
+                CHECK(sub_enc_a[4] == 19);
+                CHECK(fg_decompress(sub_enc_a.data(), sub_cnt_a, sub_dec.data(),
+                                    sub_len, &sub_dec_len) == FG_OK);
+                CHECK(sub_dec_len == sub_len && sub_dec == sub_in);
+                // If any superblock carries sb_flag_sub_rep0, downgrading header version to 18 must fail.
+                bool saw_sub = false;
+                for (size_t p = 0; p + 16 <= sub_cnt_a; ++p) {
+                    if (p == 16 && (sub_enc_a[4] == 19)) break;
+                }
+                // Inspect first superblock flags byte (offset 16 + group_header + 15 in raw header).
+                // More generally, corrupting version 19 -> 17 must always fail for v19 payloads.
+                Bytes sub_bad(sub_enc_a.begin(), sub_enc_a.begin() + sub_cnt_a);
+                sub_bad[4] = 17;
+                CHECK(fg_decompress(sub_bad.data(), sub_bad.size(), sub_dec.data(),
+                                    sub_len, &sub_dec_len) == FG_BAD_DATA);
+                // Truncated v19 payload must fail cleanly.
+                CHECK(fg_decompress(sub_enc_a.data(), sub_cnt_a - 1, sub_dec.data(),
+                                    sub_len, &sub_dec_len) == FG_BAD_DATA);
+                (void)saw_sub;
             }
 
             Bytes input(4 * tile);

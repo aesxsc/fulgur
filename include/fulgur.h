@@ -23,7 +23,11 @@ typedef enum fg_status {
     FG_OK, FG_INVALID_ARGUMENT, FG_NO_SPACE, FG_BAD_DATA, FG_UNSUPPORTED,
     FG_NO_MEMORY, FG_GPU_ERROR, FG_IO_ERROR
 } fg_status;
-typedef enum fg_preset { FG_FAST = 1, FG_BALANCED = 2, FG_HIGH = 3, FG_MAX_RATIO = 4, FG_EXTREME = 5 } fg_preset;
+typedef enum fg_preset {
+    FG_FAST = 1, FG_BALANCED = 2, FG_HIGH = 3,
+    FG_MAX_RATIO = 4 /* deprecated: use FG_EXTREME */,
+    FG_EXTREME = 5
+} fg_preset;
 typedef enum fg_backend {
     FG_BACKEND_NONE = 0, FG_BACKEND_AUTO, FG_BACKEND_CPU, FG_BACKEND_CUDA
 } fg_backend;

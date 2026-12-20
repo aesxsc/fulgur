@@ -109,14 +109,14 @@ def generated_checks(exe, cli, backend, rounds):
             size = rng.choice((8192, tile, 65536, 262144)) + tail - 8
             widths = [rng.randrange(1, 9) for _ in range(rng.randrange(1, 10))]
             raw = bytes(rng.getrandbits(widths[i % len(widths)]) for i in range(size))
-        for level in ("fast", "balanced", "high", "max-ratio", "extreme"):
+        for level in ("fast", "balanced", "high", "extreme"):
             try:
                 packed = run(cli, "--backend", backend, "-l", level, "-c", "-", data=raw)
                 assert packed.startswith(b"FGIC")
-                if level in ("max-ratio", "extreme"):
-                    assert packed[8:12] == (b"FBW5" if level == "max-ratio" else b"FBW6")
+                if level == "extreme":
+                    assert packed[8:12] == b"FBW7"
                 elif backend == "cuda" and level == "high":
-                    assert packed[8:16] == b"FULG" + struct.pack("<I", 18)
+                    assert packed[8:16] == b"FULG" + struct.pack("<I", 19)
                 assert run(exe, "-", "-", data=packed) == raw
                 assert run(cli, "--backend", "cpu", "-dc", "-", data=packed) == raw
                 if backend == "cuda" and level in ("fast", "balanced", "high"):
@@ -129,7 +129,7 @@ def generated_checks(exe, cli, backend, rounds):
                 assert result.returncode == 1 and result.stderr, result.stderr[:2048]
             except Exception as error:
                 raise AssertionError((backend, level, case, len(raw))) from error
-    print(backend, rounds * 5, "generated archives verified", flush=True)
+    print(backend, rounds * 4, "generated archives verified", flush=True)
 
 
 def stored_members(exe, cli):
@@ -157,6 +157,31 @@ def stored_members(exe, cli):
         result = subprocess.run([cli, "--backend", "cpu", "-dc", "-"],
                                 input=damaged, capture_output=True, timeout=60)
         assert result.returncode == 1 and result.stderr and not result.stdout
+
+
+def sprint_members(exe, cli):
+    """Independent v55 fixtures for both stripe sizes and the larger limit."""
+    for log, kind, stripe in ((26, 35, 2 << 20), (28, 43, 8 << 20)):
+        raw = b"a" * stripe + b"b" * 77
+        payload = bytearray([0])
+        for value, length in ((b"a", stripe), (b"b", 77)):
+            payload.extend(value * 6)
+            left = length - 6
+            while left:
+                span = min(left, 65534)
+                payload.extend(struct.pack("<BH", 0, span))
+                left -= span
+        header = b"FBW7" + bytes([21, log])
+        frame = header + struct.pack("<6I", len(raw), zlib.adler32(raw), kind, len(payload),
+                                     0xfffffffd, zlib.adler32(payload)) + payload + bytes(4)
+        assert run(exe, "-", "-", data=frame) == raw
+        assert run(cli, "--backend", "cpu", "-dc", "-", data=frame) == raw
+        for length in ((1 << log) + 1, 0xffffffff):
+            run(exe, "--test", "-", data=header + struct.pack("<I", length) + frame[10:], reject=True)
+        # A checkpoint beyond the member cannot be a valid suffix row.
+        length = 1 << log
+        bad = header + struct.pack("<6I", length, 0, 0, length, 1, length + 1)
+        run(exe, "--test", "-", data=bad, reject=True)
 
 
 def extra_checks(exe, tmp):
@@ -197,6 +222,7 @@ if __name__ == "__main__":
             verify(exe, sys.argv[1], tmp, row)
         extra_checks(exe, tmp)
         stored_members(exe, sys.argv[1])
+        sprint_members(exe, sys.argv[1])
         rounds = int(os.environ.get("FULGUR_RESCUE_ROUNDS", "4"))
         if rounds < 1:
             sys.exit("FULGUR_RESCUE_ROUNDS must be positive")

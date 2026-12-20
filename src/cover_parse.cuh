@@ -410,7 +410,45 @@ __device__ __forceinline__ void extend_slot_capped_cover(const byte *input, unsi
     }
 }
 
-template<bool Dense>
+__device__ __forceinline__ unsigned length_cost_v18(
+    unsigned ml, const uint16_t *ml_cost, unsigned &ml_slot) {
+    unsigned ml_tail, ml_bits;
+    v16::encode_ll_ml(ml - 3u, ml_slot, ml_tail, ml_bits);
+    return ml_cost[ml_slot] + 16u * ml_bits;
+}
+
+__device__ __forceinline__ unsigned encoded_distance_cost_v18(
+    unsigned ml_ctx, unsigned ds_slot, unsigned ds_tail, unsigned ds_bits,
+    unsigned rep, unsigned seg_rep_hits, const v16_reparse::Pass2Prices *prices) {
+    const unsigned explicit_cost = unsigned(__ldg(&prices->dist[ml_ctx][ds_slot])) +
+        (ds_slot >= v16::v18_align_slot_min
+            ? unsigned(__ldg(&prices->align[ds_tail & 15u])) + 16u * (ds_bits - 4u)
+            : 16u * ds_bits);
+    if (rep == 0u) {
+        const unsigned r0 = unsigned(__ldg(&prices->dist[ml_ctx][0u]));
+        const unsigned estimate = seg_rep_hits >= 2u ? r0
+            : seg_rep_hits == 1u ? r0 + 16u : (r0 + explicit_cost) >> 1;
+        return min(explicit_cost, estimate);
+    }
+    if (rep < 3u && seg_rep_hits >= 1u)
+        return min(explicit_cost, unsigned(__ldg(&prices->dist[ml_ctx][rep])) +
+                                  (seg_rep_hits >= 2u ? 0u : 16u));
+    return explicit_cost;
+}
+
+__device__ __forceinline__ unsigned distance_cost_v18(
+    unsigned ml_ctx, unsigned dist, unsigned seg_rep0, unsigned seg_rep1, unsigned seg_rep2,
+    unsigned seg_rep_hits, const v16_reparse::Pass2Prices *prices) {
+    unsigned ds_slot, ds_tail, ds_bits;
+    v16::encode_dist(dist + 2u, ds_slot, ds_tail, ds_bits);
+    const unsigned rep = dist == seg_rep0 && seg_rep0 ? 0u
+        : dist == seg_rep1 && seg_rep1 ? 1u
+        : dist == seg_rep2 && seg_rep2 ? 2u : 3u;
+    return encoded_distance_cost_v18(ml_ctx, ds_slot, ds_tail, ds_bits, rep,
+                                     seg_rep_hits, prices);
+}
+
+template<bool Dense, bool Reprice = false>
 __global__ void
 #if __CUDA_ARCH__ >= 800
 __launch_bounds__(128, 10)
@@ -419,31 +457,40 @@ __launch_bounds__(128, 8)
 #endif
 price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, const byte *offsets,
                      const uint16_t *local_near, unsigned *wf_base,
-                     unsigned *choices) {
+                     unsigned *choices, unsigned total_tiles, unsigned pilot_stride = 1u,
+                     const v16_reparse::Pass2Prices *prices = nullptr) {
     constexpr unsigned segments = 32u;
     constexpr unsigned step = max_tile / segments;
+    static_assert(!Reprice || Dense);
     static_assert(step <= 1u << (32 - distance_bits));
     static_assert(price_unit * 16u <= 0xffffu);
-    const unsigned count = gridDim.x >> 3;
-    const auto wf = WavefrontScratch::from(wf_base, count);
-    const unsigned tile = blockIdx.x >> 3;
+    const auto wf = WavefrontScratch::from(wf_base, total_tiles);
+    const unsigned tile = Dense && !Reprice
+        ? v16_reparse::pilot_tile_for_index(blockIdx.x >> 3, total_tiles, pilot_stride)
+        : blockIdx.x >> 3;
     const unsigned start = tile * max_tile;
     const unsigned raw = min(max_tile, size - start);
     if (raw < 4u || wf.tile_greedy[tile]) return;
-    // Literal prices are in [0, 240], so uint16_t is exact and keeps full
-    // smem_price[4][step] (required by finalize_segment_trace for w == 0) +
-    // smem_masks[4][16] within 9,184 B (10 blocks/SM on SM 8.9).
+    // Pass 2 stages literal and ML prices; distance and align prices use the read-only cache.
+    using TokenPrice = std::conditional_t<Reprice, uint16_t, unsigned>;
+    constexpr unsigned token_prices = Reprice ? v16::alpha_ml : (Dense ? 32u : 1u);
+    const auto *const group_prices = Reprice ? prices + tile / v16_reparse::group_tiles : nullptr;
     __shared__ uint16_t literal[256];
-    __shared__ unsigned distance_price[Dense ? 32 : 1];
+    __shared__ TokenPrice token_price[token_prices];
     __shared__ unsigned smem_price[4][step];
     __shared__ unsigned smem_masks[4][16];
     for (unsigned i = threadIdx.x; i < 256u; i += 128u) {
-        const unsigned price = wf.literal_prices[tile * 256u + i];
-        literal[i] = uint16_t(price);
-        if constexpr (Dense) {
-            if (i < 32u) {
-                const unsigned learned = price >> 16;
-                distance_price[i] = price_unit * ((learned ? learned : 5u) + i);
+        if constexpr (Reprice) {
+            literal[i] = __ldg(&group_prices->lit[i]);
+            if (i < token_prices) token_price[i] = __ldg(&group_prices->ml_cost[i]);
+        } else {
+            const unsigned price = wf.literal_prices[tile * 256u + i];
+            literal[i] = uint16_t(price);
+            if constexpr (Dense) {
+                if (i < 32u) {
+                    const unsigned learned = price >> 16;
+                    token_price[i] = price_unit * ((learned ? learned : 5u) + i);
+                }
             }
         }
     }
@@ -507,6 +554,11 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
         for (unsigned delta = 1u; delta < 32u; delta <<= 1u) {
             const unsigned other = __shfl_down_sync(0xffffffffu, S, delta);
             if (lane + delta < 32u) S += other;
+        }
+        unsigned avg_lit_q4 = 0u;
+        if constexpr (Reprice) {
+            const unsigned window_lit = __shfl_sync(0xffffffffu, S, 0);
+            avg_lit_q4 = w_cnt == 32u ? (window_lit + 16u) >> 5 : (window_lit + w_cnt / 2u) / w_cnt;
         }
 
         unsigned c0 = 0u;
@@ -600,18 +652,44 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
                 const unsigned inv_above = (~eq_mask) >> lane;
                 const unsigned rlen = inv_above ? unsigned(__ffs(inv_above) - 1) : 32u - lane;
                 const bool hits_edge = active && rlen > 0u && (lane + rlen == w_cnt) && (w_base + w_cnt < seg_stop);
-                if (can_match && (rlen >= 3u || hits_edge)) {
-                    const unsigned log_r = 31u - unsigned(__clz(r));
-                    const unsigned base_bits = (r <= 16u) ? 8u : (7u + log_r);
-                    unsigned rbits;
-                    if (seg_rep_hits >= 2u) {
-                        rbits = min(base_bits, (ri == 0u) ? 6u : (ri == 1u ? 8u : 10u));
-                    } else if (seg_rep_hits == 1u) {
-                        rbits = min(base_bits, (ri == 0u) ? 7u : (ri == 1u ? 9u : 11u));
-                    } else {
-                        rbits = min(base_bits, max(12u, base_bits - 5u));
+                unsigned rep_score_cost = 0u;
+                if constexpr (Reprice) {
+                    // Each of the first four lanes prices one ML context for
+                    // this uniform distance; every candidate reuses that cost.
+                    unsigned rc = 0u;
+                    if (lane < 4u) {
+                        unsigned ds_slot, ds_tail, ds_bits;
+                        v16::encode_dist(r + 2u, ds_slot, ds_tail, ds_bits);
+                        rc = encoded_distance_cost_v18(lane, ds_slot, ds_tail, ds_bits, ri,
+                                                       seg_rep_hits, group_prices);
                     }
-                    const int score = int(rlen + (hits_edge ? 4u : 0u)) * 8 - int(rbits);
+                    unsigned ml_slot = 0u, len_cost = 0u;
+                    if (can_match && (rlen >= 3u || hits_edge)) {
+                        const unsigned len = min(seg_stop - at, rlen + (hits_edge ? 4u : 0u));
+                        len_cost = length_cost_v18(len, token_price, ml_slot);
+                    }
+                    rep_score_cost = max(1u, len_cost + __shfl_sync(0xffffffffu, rc, min(ml_slot, 3u)));
+                }
+                if (can_match && (rlen >= 3u || hits_edge)) {
+                    unsigned rbits = 0u;
+                    int score;
+                    if constexpr (Reprice) {
+                        // Use the same edge lookahead as the first pass to
+                        // choose which repeat to extend, then price its full length.
+                        const unsigned len = min(seg_stop - at, rlen + (hits_edge ? 4u : 0u));
+                        score = int(len * avg_lit_q4) - int(rep_score_cost);
+                    } else {
+                        const unsigned log_r = 31u - unsigned(__clz(r));
+                        const unsigned base_bits = (r <= 16u) ? 8u : (7u + log_r);
+                        if (seg_rep_hits >= 2u) {
+                            rbits = min(base_bits, (ri == 0u) ? 6u : (ri == 1u ? 8u : 10u));
+                        } else if (seg_rep_hits == 1u) {
+                            rbits = min(base_bits, (ri == 0u) ? 7u : (ri == 1u ? 9u : 11u));
+                        } else {
+                            rbits = min(base_bits, max(12u, base_bits - 5u));
+                        }
+                        score = int(rlen + (hits_edge ? 4u : 0u)) * 8 - int(rbits);
+                    }
                     if (score > best_rep_score) {
                         best_rep_score = score;
                         l_rep = rlen;
@@ -642,6 +720,7 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
         const bool capped = (c0 & 0x800000u) != 0u;
         extend_slot_capped_cover(input, start, seg_stop, at, lane, active, capped,
                                  carry, l0, d0);
+        unsigned tok = 0u, dist_cost = 0u;
         if constexpr (Dense) {
             // The helper already votes on whether any lane needs extension.
             extend_slot_capped_cover(input, start, seg_stop, at, lane, active, rep_hits_edge,
@@ -649,6 +728,22 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
             if (l_rep >= min_ml && d_rep != d0) {
                 if (l0 < min_ml) {
                     l0 = l_rep; d0 = d_rep;
+                } else if constexpr (Reprice) {
+                    unsigned rep_slot, ml_slot;
+                    const unsigned len_rep = length_cost_v18(l_rep, token_price, rep_slot);
+                    const unsigned len0 = length_cost_v18(l0, token_price, ml_slot);
+                    const unsigned dist_rep = distance_cost_v18(min(rep_slot, 3u), d_rep, seg_rep0,
+                        seg_rep1, seg_rep2, seg_rep_hits, group_prices);
+                    dist_cost = distance_cost_v18(min(ml_slot, 3u), d0, seg_rep0,
+                        seg_rep1, seg_rep2, seg_rep_hits, group_prices);
+                    const unsigned tok_rep = max(1u, len_rep + dist_rep);
+                    tok = max(1u, len0 + dist_cost);
+                    if (int(l_rep * avg_lit_q4) - int(tok_rep) >= int(l0 * avg_lit_q4) - int(tok)) {
+                        l0 = l_rep;
+                        d0 = d_rep;
+                        tok = tok_rep;
+                        dist_cost = dist_rep;
+                    }
                 } else {
                     const unsigned log2_c0 = 31u - unsigned(__clz(d0));
                     const int s_rep = int(l_rep) * 8 - int(rep_tok_bits);
@@ -662,38 +757,56 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
         carry = (l0 << distance_bits) | d0;
 
         // Exact Reduced-Cost Sparse Min-Plus Warp DP in Q8 = (P + Q_BIAS - S) << 3 space.
-        constexpr unsigned Q_BIAS = 16384u;
+        constexpr unsigned Q_BIAS = v16_reparse::q_bias;
         const unsigned right_q8 = (right_price + Q_BIAS) << 3;
         unsigned best_key = 0xffffffffu;
         int w0 = 0;
         unsigned ql_tok = 0u;
 
         if (l0 >= min_ml) {
-            const unsigned log_d = 31u - unsigned(__clz(d0));
-            unsigned dist_tok;
-            if constexpr (Dense) {
-                dist_tok = distance_price[log_d];
-            } else {
-                dist_tok = (d0 <= 16u)
-                    ? (7u * price_unit + 6u * log_d)
-                    : (price_unit * (7u + log_d) + 8u);
-            }
-            if constexpr (Dense) {
-                if (d0 == seg_rep0 && seg_rep0 != 0u) {
-                    const unsigned base_b = (d0 <= 16u) ? 8u : (7u + log_d);
-                    const unsigned r0b = (seg_rep_hits >= 2u) ? 6u
-                                       : (seg_rep_hits == 1u) ? 7u
-                                                              : max(12u, base_b - 5u);
-                    dist_tok = min(dist_tok, r0b * price_unit);
-                } else if (seg_rep_hits >= 1u && d0 == seg_rep1 && seg_rep1 != 0u) {
-                    const unsigned r1b = (seg_rep_hits >= 2u) ? 8u : 9u;
-                    dist_tok = min(dist_tok, r1b * price_unit);
-                } else if (seg_rep_hits >= 1u && d0 == seg_rep2 && seg_rep2 != 0u) {
-                    const unsigned r2b = (seg_rep_hits >= 2u) ? 10u : 11u;
-                    dist_tok = min(dist_tok, r2b * price_unit);
+            unsigned tok_ql = 0u;
+            if constexpr (Reprice) {
+                if (!tok) {
+                    unsigned ml_slot;
+                    const unsigned len_cost = length_cost_v18(l0, token_price, ml_slot);
+                    dist_cost = distance_cost_v18(min(ml_slot, 3u), d0, seg_rep0,
+                        seg_rep1, seg_rep2, seg_rep_hits, group_prices);
+                    tok = max(1u, len_cost + dist_cost);
                 }
+                // Both lengths map to context 3, including the repeat blend.
+                static_assert(quick_limit - 3u >= 3u);
+                if (l0 > quick_limit) {
+                    unsigned ml_slot;
+                    tok_ql = max(1u, length_cost_v18(quick_limit, token_price, ml_slot) + dist_cost);
+                }
+            } else {
+                const unsigned log_d = 31u - unsigned(__clz(d0));
+                unsigned dist_tok;
+                if constexpr (Dense) {
+                    dist_tok = token_price[log_d];
+                } else {
+                    dist_tok = (d0 <= 16u)
+                        ? (7u * price_unit + 6u * log_d)
+                        : (price_unit * (7u + log_d) + 8u);
+                }
+                if constexpr (Dense) {
+                    if (d0 == seg_rep0 && seg_rep0 != 0u) {
+                        const unsigned base_b = (d0 <= 16u) ? 8u : (7u + log_d);
+                        const unsigned r0b = (seg_rep_hits >= 2u) ? 6u
+                                           : (seg_rep_hits == 1u) ? 7u
+                                                                  : max(12u, base_b - 5u);
+                        dist_tok = min(dist_tok, r0b * price_unit);
+                    } else if (seg_rep_hits >= 1u && d0 == seg_rep1 && seg_rep1 != 0u) {
+                        const unsigned r1b = (seg_rep_hits >= 2u) ? 8u : 9u;
+                        dist_tok = min(dist_tok, r1b * price_unit);
+                    } else if (seg_rep_hits >= 1u && d0 == seg_rep2 && seg_rep2 != 0u) {
+                        const unsigned r2b = (seg_rep_hits >= 2u) ? 10u : 11u;
+                        dist_tok = min(dist_tok, r2b * price_unit);
+                    }
+                }
+                tok = dist_tok + (Dense ? 13u : 12u) * (31u - unsigned(__clz(l0 - (min_ml - 1u))));
+                tok_ql = dist_tok + 36u;
             }
-            const unsigned tok = dist_tok + (Dense ? 13u : 12u) * (31u - unsigned(__clz(l0 - (min_ml - 1u))));
             if (lane + l0 >= w_cnt) {
                 const unsigned next_p =
                     (at + l0 == seg_stop) ? 0u : (seg_price[(at - seg_begin) + l0] & 0xfffffu);
@@ -703,7 +816,6 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
                 w0 = int(tok);
             }
             if (l0 > quick_limit) {
-                const unsigned tok_ql = dist_tok + 36u;
                 if (lane + quick_limit >= w_cnt) {
                     const unsigned next_p = (at + quick_limit == seg_stop)
                                                 ? 0u

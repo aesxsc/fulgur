@@ -53,6 +53,14 @@ def main():
         raise RuntimeError("The checked seed requires a stream checksum writer")
     verify_seed(writer, args.directory / "checked-fulg.fg", checked, source)
 
+    joint = subprocess.run(
+        [writer, "-q", "--backend", "cpu", "-l", "extreme", "--no-stream-checksum", "-c", "-"],
+        input=source, stdout=subprocess.PIPE, check=True,
+    ).stdout
+    if not joint.startswith(b"FBW" + bytes((55, 21, 28))):
+        raise RuntimeError("The Extreme seed requires an FBW v55 writer")
+    verify_seed(writer, args.directory / "fbw-v55.fg", joint, source)
+
     # Each independently encoded 4 MiB segment starts with an unlinked record.
     segments = [line * (1 << 19) for line in (b"weather\n", b"station\n", b"reading\n")]
     members = [encode_seed(writer, "fast", 7, segment) for segment in segments]

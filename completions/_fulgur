@@ -2,14 +2,15 @@
 
 _fulgur_bench() {
     _arguments -s -S \
-        '(-l --level --preset)'{-l+,--level=,--preset=}'[Compression preset]:preset:(fast balanced high max-ratio extreme)' \
+        '(-l --level --preset)'{-l+,--level=,--preset=}'[Compression preset]:preset:(fast balanced high extreme)' \
         '--backend=[Select encoder backend]:backend:(auto cpu cuda)' \
         '--device=[Select CUDA device index]:device:(0 1 2 3)' \
         '--compare=[Compare CLI codecs]:codecs:(zstd lz4 xz all)' \
         '--quick[Run one CLI pass]' \
         '--runs=[Run 1 to 100 CLI passes]:passes:' \
         '--duration=[Target benchmark duration in seconds]:seconds:(5 10 22 60 90 180)' \
-        '--extended[Run larger workload including max-ratio and extreme]' \
+        '--extended[Run larger workload including extreme]' \
+        '--color=[Select terminal colors]:mode:(auto always never)' \
         '(-v --verbose)'{-v,--verbose}'[Show per-workload sizes and rates]' \
         '--json[Emit versioned JSON to stdout]' \
         '(-h --help)'{-h,--help}'[Show benchmark help]'
@@ -17,7 +18,7 @@ _fulgur_bench() {
 
 _fulgur() {
     local curcontext="$curcontext" state line
-    local -a presets=(fast balanced high max-ratio extreme)
+    local -a presets=(fast balanced high extreme)
     local -a backends=(auto cpu cuda)
 
     if (( CURRENT >= 2 )) && [[ ${words[2]} == (bench|-b|--benchmark) ]]; then

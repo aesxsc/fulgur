@@ -48,10 +48,15 @@ std::vector<unsigned> suffixes(const Symbol *input, unsigned size, unsigned alph
 
     // Name substrings through the next boundary, including its symbol.
     // Boundaries are nonadjacent, so halving their offsets is injective.
-    std::vector<unsigned> names(size / 2 + 1);
+    // Compact the sorted non-sentinel boundaries into the front. At
+    // most floor(size/2) survive, leaving the other half for names.
+    unsigned count = 0;
+    for (unsigned pos : rows)
+        if (pos != size && boundary(pos)) rows[count++] = pos;
+    unsigned *names = rows.data() + count;
     unsigned previous = size, distinct = 0;
-    for (unsigned pos : rows) {
-        if (!boundary(pos) || pos == size) continue;
+    for (unsigned k = 0; k < count; ++k) {
+        const unsigned pos = rows[k];
         for (unsigned j = 0;; ++j) {
             if (symbol(pos + j) != symbol(previous + j) || small[pos + j] != small[previous + j]) {
                 ++distinct;
@@ -62,17 +67,20 @@ std::vector<unsigned> suffixes(const Symbol *input, unsigned size, unsigned alph
         names[pos / 2] = distinct - 1;
         previous = pos;
     }
-    const unsigned count = unsigned(positions.size()) - 1;
-    std::vector<unsigned> reduced(count), sorted(count + 1);
-    for (unsigned i = 0; i < count; ++i) reduced[i] = names[positions[i] / 2];
     if (distinct == count) {
-        sorted[0] = size;
-        for (unsigned i = 0; i < count; ++i) sorted[1 + reduced[i]] = positions[i];
+        positions[0] = size;
+        std::copy_n(rows.begin(), count, positions.begin() + 1);
     } else {
-        sorted = suffixes(reduced.data(), count, distinct);
+        std::vector<unsigned> reduced(count);
+        for (unsigned i = 0; i < count; ++i) reduced[i] = names[positions[i] / 2];
+        // Do not retain a full suffix array at each recursion level.
+        std::vector<unsigned>().swap(rows);
+        auto sorted = suffixes(reduced.data(), count, distinct);
         for (auto &i : sorted) i = positions[i];
+        positions.swap(sorted);
     }
-    induce(sorted);
+    rows.resize(size + 1);
+    induce(positions);
     return rows;
 }
 }

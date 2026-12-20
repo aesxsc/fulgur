@@ -39,8 +39,6 @@ inline bool inverse_bwt(const std::uint8_t *transformed, std::uint8_t *original,
     return row == primary;
 }
 
-constexpr unsigned inverse_width = 8;
-
 struct ForwardSymbols {
     std::array<unsigned, 256> end;
     std::array<std::uint16_t, 8193> hints;
@@ -69,10 +67,10 @@ struct ForwardSymbols {
     }
 };
 
+template<unsigned width>
 inline bool inverse_groups(std::uint8_t *original, unsigned size, const unsigned *indexes,
                            unsigned stride, const unsigned *link, const ForwardSymbols &symbols,
                            unsigned count, unsigned first, unsigned last) {
-    constexpr unsigned width = inverse_width;
     for (unsigned chunk = first; chunk < last; chunk += width) {
         unsigned row[width]{}, out[width]{}, end[width]{};
         const unsigned lanes = std::min(width, count - chunk);
@@ -92,6 +90,9 @@ inline bool inverse_groups(std::uint8_t *original, unsigned size, const unsigned
                     if (!at) return false;
                     target[lane][i] = symbols.at(at);
                     row[lane] = link[at];
+#if defined(__GNUC__) || defined(__clang__)
+                    __builtin_prefetch(link + row[lane], 0, 1);
+#endif
                 }
             }
         } else {
@@ -102,6 +103,9 @@ inline bool inverse_groups(std::uint8_t *original, unsigned size, const unsigned
                     if (!at) return false;
                     original[out[lane]++] = symbols.at(at);
                     row[lane] = link[at];
+#if defined(__GNUC__) || defined(__clang__)
+                    __builtin_prefetch(link + row[lane], 0, 1);
+#endif
                 }
             }
         }
@@ -199,12 +203,17 @@ inline bool inverse_bwt_sampled(const std::uint8_t *transformed, std::uint8_t *o
         if (indexes[i] == 0 || indexes[i] > size) return false;
     ForwardSymbols symbols;
     bwt_forward_links(transformed, size, indexes[0], link, symbols);
-    const unsigned groups = (count + inverse_width - 1) / inverse_width;
-    unsigned workers = 1 + (size - 1) / (4 << 20);
-    if (workers > 1) workers = std::min(workers, fg::available_threads());
-    return parallel_ranges<16>(groups, workers, [&](unsigned first, unsigned end) {
-        return inverse_groups(original, size, indexes, stride, link, symbols, count,
-                              first * inverse_width, end * inverse_width);
+    // Use four concurrent walks per thread when eight would leave
+    // cores idle on intermediate-sized members. Keep eight on full blocks.
+    const unsigned workers = std::clamp(fg::available_threads(), 1u, 32u);
+    const bool narrow = size >= (8u << 20) && count <= 4 * workers;
+    const unsigned width = narrow ? 4 : 8;
+    const unsigned groups = (count + width - 1) / width;
+    const unsigned requested = size < (8u << 20)
+        ? std::min(workers, 1 + (size - 1) / (4 << 20)) : workers;
+    return parallel_ranges<32>(groups, requested, [&](unsigned first, unsigned end) {
+        const auto walk = narrow ? inverse_groups<4> : inverse_groups<8>;
+        return walk(original, size, indexes, stride, link, symbols, count, first * width, end * width);
     });
 }
 }

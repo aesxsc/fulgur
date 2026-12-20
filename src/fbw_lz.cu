@@ -1458,14 +1458,18 @@ fg_status compress(LzEncoder *encoder, const byte *src, size_t size, byte *dst,
                    size_t capacity, size_t *written) {
     *written = 0;
     constexpr size_t overhead = sizeof(nested_magic) + record;
-    if (!encoder || size > group_size || (!src && size) || (!dst && capacity))
+    if (!encoder || size > (256u << 20) || (!src && size) || (!dst && capacity))
         return FG_INVALID_ARGUMENT;
     if (capacity < overhead) return FG_NO_SPACE;
     unsigned packed = 0;
-    if (size) {
-        const auto result = encode_batch(*encoder, src, unsigned(size), dst + sizeof(nested_magic),
-                                         capacity - overhead, &packed);
+    // Each group starts its own history and fits the 26-bit match positions.
+    for (size_t at = 0; at < size; at += group_size) {
+        unsigned bytes = 0;
+        const auto result = encode_batch(*encoder, src + at, std::min(group_size, unsigned(size - at)),
+                                         dst + sizeof(nested_magic) + packed,
+                                         capacity - overhead - packed, &bytes);
         if (result != FG_OK) return result;
+        packed += bytes;
     }
     std::memcpy(dst, nested_magic, sizeof(nested_magic));
     std::memcpy(dst + sizeof(nested_magic) + packed, end, record);

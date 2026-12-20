@@ -33,6 +33,8 @@ struct Options {
     bool dereference = false;
     bool verbose_list = false;
     bool json = false;
+    bool quiet = false;
+    std::string color = "auto";
 };
 
 struct Stats {

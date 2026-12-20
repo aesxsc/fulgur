@@ -46,9 +46,13 @@ for flag in ("--duration=", "--device=", "--backend=", "--level=", "--preset=", 
 for flag in ("-1", "-19"):
     error = run("bench", flag, status=2)
     assert b"numeric levels" in error.stderr and b"--level" in error.stderr and b"fast" in error.stderr
-for level in ("fast", "balanced", "high", "max-ratio", "extreme"):
+bench_help = run("bench", "--help").stdout
+for level in ("fast", "balanced", "high", "extreme"):
     for option in ("-l" + level, "--level=" + level, "--preset=" + level):
         assert b"Usage:" in run("bench", "--backend=auto", "--device=0", "--duration=1", option, "-h").stdout
+assert b"max-ratio" not in bench_help
+assert b"Usage:" in run("bench", "--duration=1", "-lmax-ratio", "-h").stdout
+assert b"--color" in bench_help
 for unavailable in (["--backend", "cuda"], ["--device", "0"]):
     p = run("-b", *unavailable, "--json", status=1)
     assert not p.stdout and b"CUDA" in p.stderr

@@ -2029,7 +2029,7 @@ size_t fg_compress_bound(size_t size) {
     const size_t tiles = size / min_tile + (size % min_tile != 0);
     const size_t fixed_framing = sizeof(magic) + record;
     if (tiles > (SIZE_MAX - fixed_framing) / record) return 0;
-    // FBW54 needs 10 frame bytes plus 24 per nonempty member. From
+    // Extreme needs 10 frame bytes plus 24 per nonempty member. From
     // two 8 KiB tiles onward the ordinary record allowance covers this.
     const size_t framing = std::max<size_t>(size ? 34 : 10, fixed_framing + tiles * record);
     return size > SIZE_MAX - framing ? 0 : size + framing;
@@ -2051,7 +2051,11 @@ fg_status fg_compress(fg_encoder *encoder, const void *src, size_t size,
     const auto *header = encoding_magic(*encoder);
     const size_t header_size = fbw ? sizeof(fbw_magic) : sizeof(magic);
     const size_t end_size = fbw ? 4 : record;
-    const unsigned chunk_size = fbw && !encoder->cpu ? fbw_block_size : batch;
+    unsigned chunk_size = encoder->preset == FG_EXTREME ? fbw_block_size : batch;
+#ifdef FG_CUDA
+    if (encoder->gpu && fbw)
+        chunk_size = encoder->preset == FG_EXTREME ? gpu_extreme_limit(*encoder->gpu) : fbw_block_size;
+#endif
     if (capacity < header_size + end_size) return FG_NO_SPACE;
     auto *output = static_cast<byte *>(dst);
     auto *input = static_cast<const byte *>(src);
@@ -2902,7 +2906,8 @@ static fg_status compress_gpu_stream(fg_encoder &context, fg_read_fn reader,
     const auto *header = encoding_magic(context);
     const size_t header_size = fbw ? sizeof(fbw_magic) : sizeof(magic);
     const size_t end_size = fbw ? 4 : record;
-    const unsigned chunk_size = fbw ? fbw_block_size : batch;
+    const unsigned chunk_size = preset == FG_EXTREME ? gpu_extreme_limit(*encoder) :
+                                fbw ? fbw_block_size : batch;
     const bool reusable = extra_read_ahead && borrow;
     constexpr unsigned shared_stride = batch + (batch / min_tile) * record;
     byte *pinned = reusable ? context.stream_upload : nullptr;
@@ -3081,9 +3086,10 @@ static fg_status compress_stream(fg_encoder *encoder, fg_read_fn reader,
     auto status = writer(user, header, fbw ? sizeof(fbw_magic) : sizeof(magic));
     if (status != FG_OK) return status;
 
+    const size_t input_limit = encoder->preset == FG_EXTREME ? fbw_block_size : batch;
     auto &buffer = encoder->stream_in;
     size_t size = 0;
-    for (size_t limit = 64u << 10;; limit = std::min<size_t>(batch, limit * 4)) {
+    for (size_t limit = 64u << 10;; limit = std::min<size_t>(input_limit, limit * 4)) {
         if (limit > encoder->stream_in_capacity) {
             std::unique_ptr<byte[]> larger(new (std::nothrow) byte[limit]);
             if (!larger) return FG_NO_MEMORY;
@@ -3095,7 +3101,7 @@ static fg_status compress_stream(fg_encoder *encoder, fg_read_fn reader,
         status = fill(reader, user, buffer.get() + size, limit - size, rest);
         if (status != FG_OK) return status;
         size += rest;
-        if (size < limit || size == batch) break;
+        if (size < limit || size == input_limit) break;
     }
     if (!size) return writer(user, end, end_size);
     byte *input = buffer.get();
@@ -3126,9 +3132,9 @@ static fg_status compress_stream(fg_encoder *encoder, fg_read_fn reader,
         if (status != FG_OK) return status;
         status = writer(user, output.get(), packed);
         if (status != FG_OK) return status;
-        if (size < batch) break;
+        if (size < input_limit) break;
         reset_history = true;
-        status = fill(reader, user, input, batch, size);
+        status = fill(reader, user, input, input_limit, size);
         if (status != FG_OK) return status;
     }
     return writer(user, end, end_size);

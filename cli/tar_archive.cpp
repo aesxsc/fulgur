@@ -9,6 +9,7 @@
 #include "json_text.h"
 #include "path_glob.h"
 #include "source_file.h"
+#include "term.h"
 
 #include <archive.h>
 #include <archive_entry.h>
@@ -925,6 +926,14 @@ void decode_tar(Pipe &pipe, Action action, const fs::path &staging,
     constexpr int directory_options = ARCHIVE_EXTRACT_TIME | ARCHIVE_EXTRACT_PERM |
                                       ARCHIVE_EXTRACT_SECURE_NODOTDOT | ARCHIVE_EXTRACT_SECURE_SYMLINKS;
     bool json_first = true;
+    fg_term::Caps list_caps{};
+    fg_term::Style list_style{};
+    fg_term::Glyphs list_glyphs{};
+    if (action == Action::list && !opt.json) {
+        list_caps = fg_term::detect(stdout, opt.color, opt.quiet, opt.json, false);
+        list_style = fg_term::style(list_caps);
+        list_glyphs = fg_term::glyphs(list_caps);
+    }
     std::unordered_map<std::string, std::string> raw_symlinks;
     std::unordered_map<std::string, std::string> selected_symlinks;
     for (;;) {
@@ -1007,16 +1016,28 @@ void decode_tar(Pipe &pipe, Action action, const fs::path &staging,
                 const auto tstr = format_utc_time(static_cast<int64_t>(archive_entry_mtime(entry)));
                 std::snprintf(buf, sizeof(buf), "%s %12lld %s ", mstr.c_str(),
                               static_cast<long long>(size), tstr.c_str());
-                line = std::string(buf) + member;
-                if (directory) line += "/";
-                else if (symlink) line += " -> " + link_target;
+                line = std::string(buf);
+                if (directory) {
+                    line += list_style.accent + member + "/" + list_style.reset;
+                } else {
+                    line += member;
+                    if (symlink)
+                        line += " " + std::string(list_style.dim) + list_glyphs.arrow + " " +
+                                link_target + list_style.reset;
+                }
                 line += "\n";
             } else {
                 char field[32];
                 std::snprintf(field, sizeof field, "%12lld ", static_cast<long long>(size));
-                line = field + member;
-                if (directory) line += "/";
-                else if (symlink) line += " -> " + link_target;
+                line = field;
+                if (directory) {
+                    line += list_style.accent + member + "/" + list_style.reset;
+                } else {
+                    line += member;
+                    if (symlink)
+                        line += " " + std::string(list_style.dim) + list_glyphs.arrow + " " +
+                                link_target + list_style.reset;
+                }
                 line += "\n";
             }
             if (list_writer(list_output, line.data(), line.size()) != FG_OK)

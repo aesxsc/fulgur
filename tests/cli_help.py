@@ -7,15 +7,17 @@ exe = sys.argv[1]
 cuda, decoder, bwt = (flag == "1" for flag in sys.argv[2:])
 
 
-def help_text(*args):
-    result = subprocess.run([exe, *args], check=True, capture_output=True, timeout=5)
+def help_text(*args, env=None):
+    result = subprocess.run([exe, *args], check=True, capture_output=True, timeout=5, env=env)
     assert not result.stderr, result.stderr
     return result.stdout
 
 
 assert help_text("-V") == help_text("--version")
 main = help_text("--help")
+assert b"Presets (-l, --level)" in main and b"Examples" in main
 assert b"--verify" in main and b"--color" in main
+assert b"--no-stream-checksum" in main and b"--stream-checksum" not in main
 assert b"\x1b[" not in main and b"\x1b[" in help_text("--help", "--color=always")
 assert main == help_text("--color", "never", "-h") == help_text("--color=always", "-qh")
 assert main == help_text("--json", "--color=always", "-h")
@@ -26,7 +28,8 @@ if os.name == "posix" and not exe.lower().endswith(".exe"):
     try:
         for changes in ({"NO_COLOR": "1"}, {"TERM": "dumb"}):
             proc = subprocess.Popen([exe, "-h"], stdout=slave,
-                                    env={**os.environ, "TERM": "xterm", "NO_COLOR": "", **changes})
+                                    env={**os.environ, "TERM": "xterm", "NO_COLOR": "",
+                                         "FULGUR_ASCII": "1", **changes})
             output = b""
             while len(output.replace(b"\r", b"")) < len(main):
                 assert select.select([master], [], [], 5)[0]
@@ -35,18 +38,24 @@ if os.name == "posix" and not exe.lower().endswith(".exe"):
     finally:
         os.close(master)
         os.close(slave)
-assert b"fast, balanced, high (default), max-ratio, or extreme" in main
+assert b"fast" in main and b"balanced" in main and b"high" in main and b"extreme" in main
+assert b"max-ratio" not in main
+assert (b"GPU-native lossless compression" in main) == cuda
+assert (b"CPU build" in main) == (not cuda)
+assert (b"auto (default), cpu or cuda" in main) == cuda
+assert (b"auto (default) or cpu" in main) == (not cuda)
+assert (b"--device" in main) == cuda
+assert (b"(CPU encode in this build)" in main) == (cuda and not bwt)
 assert b"-V, --version" in main and b"-o, --output PATH" in main
-assert b"--stream-checksum" in main and b"--no-stream-checksum" in main
+
 bench = help_text("bench", "--help")
 assert b"Usage: fulgur bench" in bench
-assert (b"Restore on the CPU or GPU" in main) == decoder
-assert (b"auto (default), cpu, or cuda" in main) == cuda
+assert b"--color MODE" in bench and b"--name=value" in bench
+assert b"fast, balanced, high or extreme" in bench
+assert b"max-ratio" not in bench
+assert b"Extreme (180 s)" in bench
+assert (b"--device" in bench) == cuda
 assert (b"auto|cpu|cuda" in bench) == cuda
-for output in (main, bench):
-    assert (b"--device" in output) == cuda
-    assert b"--name=value" in output
-    assert b"max-ratio" in output and b"extreme" in output and b"--preset" in output
-    assert (b"max-ratio and extreme require the CPU" in output) == (cuda and not bwt)
+assert (b"extreme requires the CPU in this build" in bench) == (cuda and not bwt)
 for alias in ("bench", "-b", "--benchmark"):
     assert help_text(alias, "--backend", "cpu", "-h") == bench

@@ -350,19 +350,20 @@ with tempfile.TemporaryDirectory() as temporary:
     help_output = run("--help").stdout.decode()
     with tempfile.TemporaryDirectory() as work:
         check_sfx(Path(work), "--archive" in help_output)
-    assert "Usage: fulgur" in help_output
-    assert "Examples:" in help_output
-    assert "--force" in help_output and "--level PRESET" in help_output
-    assert "Use - once to read stdin" in help_output
+    assert "Usage" in help_output and "fulgur [options] FILE" in help_output
+    assert "Presets (-l, --level)" in help_output and "Examples" in help_output
+    assert "--force" in help_output and "--level" in help_output
+    assert "Stream stdin to stdout" in help_output
     version_output = run("--version").stdout.decode().strip()
     assert version_output.startswith("fulgur ")
     invalid = run("--definitely-invalid", expected=2)
     assert invalid.stdout == b""
-    assert b"unknown option: --definitely-invalid" in invalid.stderr and b"See --help" in invalid.stderr
+    assert b"error: unknown option --definitely-invalid" in invalid.stderr
+    assert b"See fulgur --help" in invalid.stderr
     assert run("-qh").stdout.decode() == help_output
     for flag in ("-dhZ", "-dcZ", "-qb"):
         invalid = run(flag, expected=2)
-        assert not invalid.stdout and f"unknown option: {flag}".encode() in invalid.stderr
+        assert not invalid.stdout and f"unknown option {flag}".encode() in invalid.stderr
 
     for flag in ("-ql", "-qo", "--output=", "--level=", "--preset=", "--backend=", "--device=",
                  "--output-dir-flat=", "--include=", "--exclude=", "--strip-components=",
@@ -436,7 +437,7 @@ with tempfile.TemporaryDirectory() as temporary:
             screen = b""
             while select.select([master], [], [], 0.1)[0]:
                 screen += os.read(master, 8192)
-            assert b"verifying..." in screen and b"verified" in screen and b"\x1b[" in screen
+            assert b"verify" in screen and b"verified" in screen and b"\x1b[" in screen
         finally:
             os.close(master)
             os.close(slave)
@@ -460,7 +461,7 @@ with tempfile.TemporaryDirectory() as temporary:
     assert run("-qdc", "-", input_data=encoded).stdout == payload
     assert run("-tc", input_data=encoded, expected=2).stdout == b""
 
-    for level in ("fast", "balanced", "high", "max-ratio", "extreme"):
+    for level in ("fast", "balanced", "high", "extreme"):
         reference = run("--backend=cpu", "--level=" + level, "--output=-", "-", input_data=payload).stdout
         assert run("--backend=cpu", "--preset", level, "-c", "-", input_data=payload).stdout == reference
         if level == "high":
@@ -611,8 +612,8 @@ with tempfile.TemporaryDirectory() as temporary:
     assert not restored_path.exists()
 
     occupied = run("-q", "--backend", "cpu", "-o", output, source, expected=1)
-    assert b"output.fg: destination exists" in occupied.stderr
-    assert b"--force" in occupied.stderr
+    assert b"output output.fg exists" in occupied.stderr
+    assert b"pass -f to replace it" in occupied.stderr
     assert output.read_bytes() == original_archive
 
     same_file = run("-q", "--backend", "cpu", "-f", "-o", source, source, expected=1)
@@ -787,7 +788,7 @@ with tempfile.TemporaryDirectory() as temporary:
         dangling = root / "dangling.fg"
         dangling.symlink_to(absent)
         failure = run("-q", "--backend", "cpu", "-o", dangling, source, expected=1)
-        assert b"dangling.fg: destination exists" in failure.stderr
+        assert b"output dangling.fg exists" in failure.stderr
         assert dangling.is_symlink()
         run("-q", "--backend", "cpu", "-f", "-o", dangling, source)
         assert not dangling.is_symlink()
@@ -927,7 +928,7 @@ with tempfile.TemporaryDirectory() as temporary:
     fbw_info = json.loads(run("--info", "--json", "-", input_data=fbw).stdout.decode())
     assert fbw_info["format"] == "FBW" and fbw_info["decoded_bytes"] is None
     assert fbw_info["stored_pct"] is None
-    fbw_args = ("--backend", "cpu", "-l", "max-ratio", "-c", "-")
+    fbw_args = ("--backend", "cpu", "-l", "extreme", "-c", "-")
     checked_fbw = run(*fbw_args, input_data=payload).stdout
     plain_fbw = run("--no-stream-checksum", *fbw_args, input_data=payload).stdout
     assert plain_fbw.startswith(b"FBW") and checked_fbw[8:-16] == plain_fbw

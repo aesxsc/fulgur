@@ -1,0 +1,200 @@
+[
+  {
+    "name": "enwik9",
+    "category": "knowledge_text",
+    "family": "wikipedia",
+    "version": "enwik9",
+    "url": "https://mattmahoney.net/dc/enwik9.zip",
+    "license": "GFDL-1.2 / CC-BY-SA-3.0",
+    "assignment": "real-workloads-2026",
+    "bytes": 1000000000,
+    "sha256": "159b85351e5f76e60cbe32e04c677847a9ecba3adc79addab6f4c6c7aa3744bc"
+  },
+  {
+    "name": "smollm2-135m-bf16.safetensors",
+    "category": "ml_weights_bf16",
+    "family": "smollm2",
+    "version": "135M-Instruct",
+    "url": "https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/main/model.safetensors",
+    "license": "Apache-2.0",
+    "assignment": "real-workloads-2026",
+    "bytes": 269060552,
+    "sha256": "5af571cbf074e6d21a03528d2330792e532ca608f24ac70a143f6b369968ab8c"
+  },
+  {
+    "name": "bert-base-uncased.safetensors",
+    "category": "ml_weights_fp32",
+    "family": "bert",
+    "version": "base-uncased",
+    "url": "https://huggingface.co/google-bert/bert-base-uncased/resolve/main/model.safetensors",
+    "license": "Apache-2.0",
+    "assignment": "real-workloads-2026",
+    "bytes": 440449768,
+    "sha256": "68d45e234eb4a928074dfd868cead0219ab85354cc53d20e772753c6bb9169d3"
+  },
+  {
+    "name": "whisper-tiny.safetensors",
+    "category": "ml_weights_fp32",
+    "family": "whisper",
+    "version": "tiny",
+    "url": "https://huggingface.co/openai/whisper-tiny/resolve/main/model.safetensors",
+    "license": "MIT",
+    "assignment": "real-workloads-2026",
+    "bytes": 151061672,
+    "sha256": "7ebd0e69e78190ffe1438491fa05cc1f5c1aa3a4c4db3bc1723adbb551ea2395"
+  },
+  {
+    "name": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+    "category": "ml_weights_quantized",
+    "family": "qwen2.5",
+    "version": "0.5B-Q4_K_M",
+    "url": "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+    "license": "Apache-2.0",
+    "assignment": "real-workloads-2026",
+    "bytes": 491400032,
+    "sha256": "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db"
+  },
+  {
+    "name": "HDFS.log",
+    "category": "observability_logs",
+    "family": "hdfs-loghub",
+    "version": "v1",
+    "url": "https://zenodo.org/records/8196385/files/HDFS_v1.zip",
+    "license": "MIT / Loghub",
+    "assignment": "real-workloads-2026",
+    "bytes": 1577982906,
+    "sha256": "0783096174d7832c618337f9609e06e04abd86ddd7089b3c12b407e63bfebc52"
+  },
+  {
+    "name": "ghcn-2020.csv",
+    "category": "tabular_csv",
+    "family": "noaa-ghcn",
+    "version": "2020",
+    "url": "https://www.ncei.noaa.gov/pub/data/ghcn/daily/by_year/2020.csv.gz",
+    "license": "Public Domain (NOAA)",
+    "assignment": "real-workloads-2026",
+    "bytes": 1333195832,
+    "sha256": "1a5647142f2e2d4a77b7448becc93a2e11ca3e50b792fd1fb652dd127d49f9ad"
+  },
+  {
+    "name": "openalex-sources-2026-02-09.jsonl",
+    "category": "structured_jsonl",
+    "family": "openalex",
+    "version": "2026-02-09",
+    "url": "https://openalex.s3.amazonaws.com/data/sources/updated_date%3D2026-02-09/part_000.gz",
+    "license": "CC0-1.0",
+    "assignment": "real-workloads-2026",
+    "bytes": 9253712,
+    "sha256": "298d7b185789255aa9171299e29f101db42779787b5fef87178b87a2104aa44b"
+  },
+  {
+    "name": "ubuntu-24.04-oci-amd64-root.tar",
+    "category": "container_rootfs",
+    "family": "ubuntu-oci",
+    "version": "24.04-noble",
+    "url": "https://partner-images.canonical.com/oci/noble/current/ubuntu-noble-oci-amd64-root.tar.gz",
+    "license": "Ubuntu main open-source licenses",
+    "assignment": "real-workloads-2026",
+    "bytes": 84244480,
+    "sha256": "d16b62ddc24faf65894eaa0eea3c30fab94b84cf88562b301ea412cde4c3319d"
+  },
+  {
+    "name": "go-1.25.1-linux.tar",
+    "category": "toolchains",
+    "family": "go",
+    "version": "1.25.1",
+    "url": "https://go.dev/dl/go1.25.1.linux-amd64.tar.gz",
+    "license": "BSD-3-Clause",
+    "assignment": "real-workloads-2026",
+    "bytes": 217456128,
+    "sha256": "37ef7b1d4037116f18daaed05a3f33de1ecd1cc69ef02f737141cf02d03d5815"
+  },
+  {
+    "name": "linux-6.12.tar",
+    "category": "source_trees",
+    "family": "linux",
+    "version": "6.12",
+    "url": "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.12.tar.xz",
+    "license": "GPL-2.0-only",
+    "assignment": "real-workloads-2026",
+    "bytes": 1546106880,
+    "sha256": "d1da13cc60d2fb52b8d7cc436fd97990d308ade6e9b6a0ee4712d6b2ee07816d"
+  },
+  {
+    "name": "linux-firmware.tar",
+    "category": "firmware_blobs",
+    "family": "linux-firmware",
+    "version": "20241110",
+    "url": "https://cdn.kernel.org/pub/linux/kernel/firmware/linux-firmware-20241110.tar.xz",
+    "license": "Redistributable firmware licenses",
+    "assignment": "real-workloads-2026",
+    "bytes": 1762621440,
+    "sha256": "db7b277c251f748c7d080c9e9e036ca0548df2c3dda19f70505317652589bbd3"
+  },
+  {
+    "name": "ncep-air-2023.nc",
+    "category": "scientific_arrays",
+    "family": "noaa-ncep",
+    "version": "2023",
+    "url": "https://downloads.psl.noaa.gov/Datasets/ncep.reanalysis/surface/air.sig995.2023.nc",
+    "license": "Public Domain (NOAA)",
+    "assignment": "real-workloads-2026",
+    "bytes": 320757967,
+    "sha256": "a9aa1d6610f3d9f962be5c843464430f5fabf1783181593f0a034ed32ab37e0d"
+  },
+  {
+    "name": "librispeech-dev.s16le",
+    "category": "raw_audio_pcm",
+    "family": "librispeech",
+    "version": "dev-clean",
+    "url": "https://www.openslr.org/resources/12/dev-clean.tar.gz",
+    "license": "CC-BY-4.0",
+    "assignment": "real-workloads-2026",
+    "bytes": 620675864,
+    "sha256": "d501a8470af18f267a5500616d2bef8e1884dd5bb83c37767a26b97cae6976dd"
+  },
+  {
+    "name": "kodak-rgb.tar",
+    "category": "raw_images_rgb",
+    "family": "kodak",
+    "version": "24-images",
+    "url": "https://r0k.us/graphics/kodak/",
+    "license": "Public lossless test set",
+    "assignment": "real-workloads-2026",
+    "bytes": 28344320,
+    "sha256": "068fbb7f8808c120bc33a68926e29e5e299fbdef6a39050a212aa4b32283b81a"
+  },
+  {
+    "name": "nyc-yellow-2025-01.parquet",
+    "category": "columnar_parquet",
+    "family": "nyc-tlc",
+    "version": "2025-01",
+    "url": "https://d37ci6vzurychx.cloudfront.net/trip-data/yellow_tripdata_2025-01.parquet",
+    "license": "NYC Open Data",
+    "assignment": "real-workloads-2026",
+    "bytes": 59158238,
+    "sha256": "9af277e4c0d3f9deb30644da822981e1e7df6af58313170fd3aa8a474485488a"
+  },
+  {
+    "name": "librispeech-dev.flac",
+    "category": "precompressed_media",
+    "family": "librispeech-flac",
+    "version": "dev-clean",
+    "url": "https://www.openslr.org/resources/12/dev-clean.tar.gz",
+    "license": "CC-BY-4.0",
+    "assignment": "real-workloads-2026",
+    "bytes": 359034309,
+    "sha256": "116c68c496fa2105f4ef1ff64e7a386960dcce36b4408c33183adf7dd585b934"
+  },
+  {
+    "name": "big-buck-bunny.ogv",
+    "category": "precompressed_media",
+    "family": "blender-bbb",
+    "version": "480p",
+    "url": "https://download.blender.org/peach/bigbuckbunny_movies/big_buck_bunny_480p_stereo.ogg",
+    "license": "CC-BY-3.0",
+    "assignment": "real-workloads-2026",
+    "bytes": 98231849,
+    "sha256": "495a9b346f6bea484b949f2805a243a13ca86a1be292ef57fb4a2729f13bebd3"
+  }
+]

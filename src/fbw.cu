@@ -1,7 +1,7 @@
 #include "internal.h"
 
 #define BWT_TILE_LOG 18
-#define BWT_BLOCK_LOG 26
+#define BWT_BLOCK_LOG 28
 #define BWT_HYBRID_SELECT 1
 #define BWT_OVERLAP_LZ 1
 #include "fbw_encoder.h"

@@ -57,12 +57,27 @@ each member to disk. Directory archives do not support `--rm`.
 
 ### Terminal output
 
-`--color=auto` styles each terminal stream independently unless `NO_COLOR`
-is nonempty or `TERM=dumb`. Use `--color=always` to force styling, including
-in captured help and info, or `--color=never` for plain text. Progress appears on
-interactive standard error with color enabled. Redirected diagnostics stay
-plain. `-q` and `--json` disable styling and progress.
-Binary output and `--version` stay plain.
+Fulgur detects terminal capabilities once per stream and renders the CLI and
+`fulgur bench` consistently.
+
+| Decision | Rule |
+| --- | --- |
+| Color off | `--color=never`, `-q`, `--json`, or binary output (`-c`, `-o -`, `-O`) for that stdout stream |
+| Color forced | `--color=always`, or nonempty `CLICOLOR_FORCE` or `FORCE_COLOR` (additive) |
+| Color auto | Stream is a TTY, `NO_COLOR` is unset or empty, and `TERM` is not `dumb` |
+| Truecolor | Color is on and `COLORTERM` is `truecolor` or `24bit`; otherwise ANSI-16 |
+| UTF-8 glyphs | POSIX: UTF-8 `LC_CTYPE` with `TERM` not `linux`; Windows: console code page 65001. `FULGUR_ASCII=1` forces ASCII |
+| Progress | stderr is a TTY, `TERM` is not `dumb`, and neither `-q` nor `--json` is set; independent of color and `NO_COLOR` |
+| Width | Terminal size from `ioctl` or the console API, then `COLUMNS`, then 80; clamped to 60–160 columns |
+
+`--color=auto` styles each terminal stream independently. Redirected
+diagnostics stay plain. `--color=always` forces styling, including captured
+help and `--info` output, and `--color=never` disables styling. `NO_COLOR` on
+its own disables color but not progress. `FULGUR_ASCII=1` keeps output in
+7-bit ASCII with ASCII glyphs and bars. Below 60 columns Fulgur drops the
+progress bar and ETA. `fulgur bench` accepts the same `--color` values and
+honors the same environment variables. `-q` and `--json` disable styling and
+progress. Binary output and `--version` stay plain.
 
 ### Multiple files
 
@@ -281,21 +296,24 @@ arguments. A handled interrupt returns 130. A handled SIGTERM on Linux returns
 | `fast` | Write throughput matters most |
 | `balanced` | Trade some speed for smaller files than `fast` |
 | `extreme` | Spend more time on compression to reduce storage |
-| `max-ratio` | Block sorting with a simpler model and less work on restore |
 
-The two archival presets use CPU restoration. `extreme` adds reversible
-filters and adaptive coding (FBW v54) to the block-sorting approach used by
-`max-ratio` (FBW v53). Either can produce the smaller file. CPU encoding with
-`max-ratio` can take longer than `extreme`. To measure the
-tradeoff on a representative archive, compare sizes and time each restore.
+`extreme` restores on the CPU and uses 256 MiB GPU block sorting, reversible
+filters, and adaptive joint coding (FBW v55). To measure the tradeoff on a
+representative archive, compare its size and time a restore.
 
 ```sh
-fulgur -l max-ratio --verify -o compact.fg sample.tar
-fulgur -l extreme   --verify -o extreme.fg sample.tar
-wc -c sample.tar compact.fg extreme.fg
-time fulgur -dc compact.fg > /dev/null
+fulgur -l extreme --verify -o extreme.fg sample.tar
+wc -c sample.tar extreme.fg
 time fulgur -dc extreme.fg > /dev/null
 ```
+
+### Compatibility
+
+`max-ratio` is retired on the command line. `fulgur -l max-ratio` maps to
+`extreme` and prints one note to stderr (suppressed by `-q` and `--json`).
+Archives written by the retired preset (FBW v53) restore forever with current
+readers. The C ABI value `FG_MAX_RATIO` and Python `level="max-ratio"` remain
+deprecated ABI-compatible interfaces with their existing FBW v53 semantics.
 
 Use `-v` to see which backend handled a compression job and how many bytes were processed.
 In CUDA builds, `-v` also explains automatic encoder selection on stderr,
@@ -303,8 +321,8 @@ including when small inputs favor the CPU or CUDA is unavailable. Both `-q` and
 `--json` suppress this explanation.
 
 Run `fulgur --help` to see which backends your build supports. CPU builds
-accept `auto` and `cpu` for all five presets. CUDA encoding at `max-ratio` and
-`extreme` requires a build with `FULGUR_BWT=ON`.
+accept `auto` and `cpu` for all four presets. CUDA encoding at `extreme`
+requires a build with `FULGUR_BWT=ON`.
 
 In CUDA builds with `--backend auto`, regular-file jobs use the CPU up to
 and including the following total input sizes. Linux counts threads using

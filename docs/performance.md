@@ -1,15 +1,21 @@
 # Performance
 
+| Workload | Fulgur result | Context |
+| --- | --- | --- |
+| [Wikipedia `enwik9`](#enwik9) | High: 274,830,954 bytes, 2,071 MB/s encode, 2,396 MB/s CPU restore | Smaller than `zstd -3` and at least as fast in both directions |
+| [33 real files from 2026](#one-process-per-file) | High stored 58.32% of 4.60 GB at 1,196 MB/s encode, 1,994 MB/s decode | Beats `zstd -3` in 10 of 14 categories; loses on logs, plain text, source and documents |
+| [GPU SDK host buffers](#reused-encoders-on-host-buffers) | High stored 61.68% at 4,802 MB/s encode, 9,666 MB/s decode including PCIe | Smaller and faster than every nvCOMP setting tested |
+
+> **Provenance.** Measured with Fulgur 0.1.0-beta.8 on Linux with a Ryzen 9 5900XT
+> (16 cores, 32 logical CPUs) and an RTX 4070 Ti SUPER with CUDA 13.5. Rates use
+> uncompressed bytes and decimal MB/s or GB/s. Stored percentage is archive bytes
+> divided by input bytes. Every measurement includes a separate check of the
+> restored data. Raw trials are in `bench/public/beta8-*.json`.
+
 Choose the measurement that matches how you run Fulgur.
 
-- **Command line** — [Wikipedia text](#large-text-compression-benchmark), [archives and model weights](#extreme-on-archives-and-model-weights), [individual files](#one-process-per-file) or [batches](#one-command-for-many-files).
+- **Command line** — [Wikipedia text](#large-text-compression-benchmark), [archives and model weights](#extreme-on-archives-and-model-weights), [individual files](#one-process-per-file), [batches](#one-command-for-many-files) or [small directories](#small-directories).
 - **CUDA SDK** — [host buffers including PCIe transfers](#reused-encoders-on-host-buffers) or [data already in GPU memory](#data-already-on-the-gpu).
-
-The measurements use Fulgur 0.1.0-beta.8 on Linux with a Ryzen 9 5900XT
-(16 cores, 32 logical CPUs) and an
-RTX 4070 Ti SUPER with CUDA 13.5. Rates use uncompressed bytes and decimal
-MB/s or GB/s. Stored percentage is archive bytes divided by input bytes.
-Every measurement includes a separate check of the restored data.
 
 ## Large Text Compression Benchmark
 
@@ -26,11 +32,9 @@ as eight times the stored fraction. Rows are ordered by archive size.
 | Encoder | Archive bytes | Stored | Bits/byte | Encode s | Encode MB/s | CPU decode s | CPU decode MB/s | Runs |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | **Fulgur Extreme (CUDA)** | 190,843,307 | 19.084% | 1.5267 | 8.0293 | 124.54 | 6.9393 | 144.11 | 1 |
-| **Fulgur Max-ratio (CUDA)** | 192,152,561 | 19.215% | 1.5372 | 6.0490 | 165.32 | 5.3209 | 187.94 | 1 |
 | `xz -6` | 233,403,104 | 23.340% | 1.8672 | 29.1976 | 34.25 | 0.7151 | 1,398.36 | 1 |
 | `zstd -19` | 235,328,939 | 23.533% | 1.8826 | 43.7334 | 22.87 | 0.7188 | 1,391.21 | 1 |
 | **Fulgur Extreme (CPU)** | 237,582,123 | 23.758% | 1.9007 | 15.8102 | 63.25 | 4.5987 | 217.45 | 1 |
-| **Fulgur Max-ratio (CPU)** | 238,807,064 | 23.881% | 1.9105 | 59.7435 | 16.74 | 3.9407 | 253.76 | 1 |
 | `bzip2 -9` | 253,977,891 | 25.398% | 2.0318 | 44.5157 | 22.46 | 21.1346 | 47.32 | 1 |
 | **Fulgur High (CUDA)** | 274,830,954 | 27.483% | 2.1986 | 0.4829 | 2,070.73 | 0.4174 | 2,395.52 | 3 |
 | `zstd -3` | 312,109,709 | 31.211% | 2.4969 | 0.5375 | 1,860.57 | 0.7407 | 1,349.99 | 3 |
@@ -45,11 +49,9 @@ First 100,000,000 bytes of `enwik9` · MD5 `a1fa5ffddb56f4953e226637dabbb36a`
 | Encoder | Archive bytes | Stored | Bits/byte | Encode s | Encode MB/s | CPU decode s | CPU decode MB/s | Runs |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | **Fulgur Extreme (CUDA)** | 22,121,594 | 22.122% | 1.7697 | 1.1308 | 88.43 | 0.7084 | 141.17 | 3 |
-| **Fulgur Max-ratio (CUDA)** | 22,268,922 | 22.269% | 1.7815 | 0.9844 | 101.59 | 0.6371 | 156.97 | 3 |
 | `xz -6` | 26,665,156 | 26.665% | 2.1332 | 10.9771 | 9.11 | 0.1983 | 504.36 | 1 |
 | `zstd -19` | 26,944,227 | 26.944% | 2.1555 | 16.6346 | 6.01 | 0.0862 | 1,159.42 | 1 |
 | **Fulgur Extreme (CPU)** | 27,116,895 | 27.117% | 2.1694 | 1.4982 | 66.75 | 0.5024 | 199.04 | 3 |
-| **Fulgur Max-ratio (CPU)** | 27,259,500 | 27.259% | 2.1808 | 7.0923 | 14.10 | 0.4473 | 223.57 | 1 |
 | `bzip2 -9` | 29,008,758 | 29.009% | 2.3207 | 4.6378 | 21.56 | 2.4075 | 41.54 | 3 |
 | **Fulgur High (CUDA)** | 31,363,526 | 31.364% | 2.5091 | 0.2150 | 465.19 | 0.0661 | 1,511.84 | 3 |
 | `zstd -3` | 35,445,335 | 35.445% | 2.8356 | 0.0959 | 1,042.47 | 0.0848 | 1,179.62 | 3 |
@@ -59,11 +61,13 @@ First 100,000,000 bytes of `enwik9` · MD5 `a1fa5ffddb56f4953e226637dabbb36a`
 
 ### Choosing a preset for text
 
-On enwik9, CUDA Max-ratio gave up 1.31 MB versus Extreme and saved
-1.62 seconds on each CPU restore. High saved another 4.90 seconds
-per restore at a cost of 82.68 MB versus Max-ratio. File size matters
-for encoding too. At 100 MB, CPU High finished before CUDA High.
-At 1 GB, CUDA High was more than twice as fast.
+On `enwik9`, CUDA Extreme stored 83,987,647 fewer bytes than CUDA High
+(190,843,307 versus 274,830,954 bytes, 30.6% smaller), but encoded 16.6×
+more slowly (124.54 versus 2,070.73 MB/s) and restored on a CPU 16.6× more
+slowly (144.11 versus 2,395.52 MB/s). CPU High and CPU Extreme show the same
+tradeoff: Extreme is 23.97% smaller, encodes 13.9× more slowly and restores
+11.7× more slowly. At 100 MB, CPU High finished before CUDA High; at 1 GB,
+CUDA High was more than twice as fast.
 
 ### How to read the text results
 
@@ -74,8 +78,8 @@ opened before launch. The input MD5 is checked before timing. After each
 decode, the runner checks the canonical MD5 and compares every byte outside
 the timed interval.
 
-Fulgur uses `-f --backend cuda` or `-f --backend cpu` with `-l high`,
-`-l extreme` or `-l max-ratio`. The CPU-only build handles CPU encoding and all Fulgur restores
+Fulgur uses `-f --backend cuda` or `-f --backend cpu` with `-l high` or
+`-l extreme`. The CPU-only build handles CPU encoding and all Fulgur restores
 (`-d -f -o restored`). Peers use their own decoders. Zstandard 1.6.0 and
 XZ 5.8.5 use `-T0` in both directions. Zstandard selected 16 compression
 workers and reported single-threaded decompression. XZ could use all 32
@@ -86,24 +90,35 @@ The runner tested `enwik8` first and repeated any group flagged for
 background activity. If the first encode and decode each took under five
 seconds, the table uses separate medians of three paired runs. Slower
 pairs ran once.
-[Exact times, commands and verification for each trial](../bench/public/beta8-ltcb.json)
 
-### Replay the text comparison
+### Losing cases
 
-Use Python 3.11+ with `psutil`, the uncompressed `enwik9` file and at
-least 3 GB free in `/dev/shm`. From the source tree, run on an idle host
-with enough available RAM for the encoder and the temporary files.
+Extreme restores at 144 MB/s on CUDA (CPU archive) or 217 MB/s on the CPU,
+slower than every peer except `bzip2 -9`. The CPU encoder is slower than
+`zstd -3`, `gzip -6`, `lz4 -1` and both High configurations; High on the CPU
+also encodes at 878 MB/s, slower than `zstd -3` (1,861 MB/s) and `lz4 -1`
+(2,021 MB/s). Extreme is the smallest archive, but it trades away encode and
+restore speed for that size.
+
+### Reproduce
+
+Use Python 3.11+ with `psutil`, the uncompressed `enwik9` file and at least
+3 GB free in `/dev/shm`. Run on an idle host with enough available RAM for the
+encoder and temporary files. The [harness](../bench/wikipedia.py) checks the
+input digest before timing and compares every restored byte.
 
 ```sh
 python3 bench/wikipedia.py enwik9 results.json \
   --cpu ./fulgur-linux-x86_64-static --cuda ./fulgur-linux-x86_64-cuda \
-  --mode cuda-high --mode cuda-extreme --mode cuda-max-ratio --mode zstd3
+  --mode cuda-high --mode cuda-extreme --mode cpu-high --mode cpu-extreme \
+  --mode zstd3 --mode zstd19 --mode xz --mode bzip2 --mode gzip --mode lz4
 ```
 
-Add `--dataset enwik8` to test the first 100 MB. Omit the mode flags to
-run all presets in the comparison and all six external configurations.
-Each run needs a new output name. Check the adjacent conditions file if
-the command exits with status 75 due to background activity.
+Add `--dataset enwik8` to test the first 100 MB. Each run needs a new output
+name. Check the adjacent conditions file if the command exits with status 75
+due to background activity.
+
+[Exact times, commands and verification for each trial](../bench/public/beta8-ltcb.json)
 
 ## Extreme on archives and model weights
 
@@ -122,6 +137,31 @@ CUDA Extreme archive.
 | `whisper-tiny.safetensors` | 151,061,672 | 42.68% (669.0) | 42.64% (19.4) | 49.36% (6.5) | 134.0 |
 
 [Inputs, MD5s and individual trials](../bench/public/beta8-examples.json)
+
+### Losing cases
+
+Extreme saves little on `whisper-tiny.safetensors` (42.64% versus 42.68% for
+High) while encoding at 19.4 MB/s instead of 669.0 MB/s, and it restores only
+on the CPU at 88.9–134.0 MB/s. It is 5–34× slower to encode than High on these
+three inputs.
+
+### Reproduce
+
+Fetch the three inputs and verify their MD5 digests from the trial record,
+then time each process on tmpfs with the same commands:
+
+```sh
+for f in cpython-3.13.0.tar go-1.25.1-linux.tar whisper-tiny.safetensors; do
+  fulgur -f --backend cuda -l high -o "$f.high.fg" "$f"
+  fulgur -f --backend cuda -l extreme -o "$f.extreme.fg" "$f"
+  fulgur -q -d -o "$f.restored" "$f.extreme.fg"
+  cmp "$f" "$f.restored"
+  zstd -19 -T0 -f -o "$f.zst" "$f"
+done
+```
+
+[Archive paths and provenance](../bench/public/beta8-examples.json) ·
+[Development corpus](../bench/GENERAL-V1.md)
 
 ## One process per file
 
@@ -166,6 +206,35 @@ High used more space for logs (+14.59%), plain text (+4.77%), source code
 [All 891 trials](../bench/public/beta8-holdout-cli.json) ·
 [Holdout files and hashes](../bench/real-general-v2-holdout-manifest.json)
 
+### Losing cases
+
+High lost on size to `zstd -3 -T0` for logs (+14.59%), plain text (+4.77%),
+source code (+0.78%) and documents (+0.09%). `zstd -3 -T0` also encoded
+faster in aggregate (1,426 versus 1,196 MB/s) and in category-weighted means
+(643 versus 553 MB/s), and `LZ4 1` led both throughputs (1,830/2,225 MB/s)
+while storing 72.12% of the input. CUDA High encoded slower than CPU High
+(611 versus 1,021 MB/s) on this many-small-file workload.
+
+### Reproduce
+
+Acquire the holdout with the frozen manifest, then run three rounds with
+separate processes and a CPU-only decoder:
+
+```sh
+python3 bench/run.py results.json --suite fulgur \
+  --corpus real-general-v2-holdout \
+  --data-root ~/fulgur-bench/general-v2 --scratch-root /dev/shm \
+  --fulgur ./fulgur-linux-x86_64-cuda --fulgur-decoder ./fulgur-linux-x86_64-static \
+  --fulgur-point auto-high --fulgur-point auto-balanced --fulgur-point auto-fast \
+  --fulgur-point cpu-high --fulgur-point cuda-high \
+  --cpu-configuration zstd1-auto --cpu-configuration zstd3-auto \
+  --cpu-configuration zstd6-auto --cpu-configuration lz4-1-auto
+```
+
+The [holdout manifest](../bench/real-general-v2-holdout-manifest.json) lists
+acquisition parameters and hash checks. The [harness](../bench/run.py) records
+per-file trials and verification status.
+
 ## One command for many files
 
 A single process compresses 15 named files (3.54 GB) into separate
@@ -182,7 +251,28 @@ selection and the CPU-only decoder.
 
 [Batch trials and flags](../bench/public/beta8-batch.json)
 
-### Small directories
+### Losing cases
+
+None in this comparison: High produced 198,148,418 fewer bytes than both
+`zstd -3` modes and was faster in both directions. The batch tests only High
+against Zstandard 3 with `-T0` and `-T32`; other presets and codecs were not
+included in these trials.
+
+### Reproduce
+
+Acquire the `real-general-v1-dev` manifest inputs, then run the batch harness
+with a CPU-only decoder so every restored file is verified:
+
+```sh
+python3 bench/batch_compare.py ./fulgur-linux-x86_64-cuda results.json \
+  --corpus real-general-v1-dev --data-root ~/fulgur-bench/general-v1 \
+  --scratch-root /dev/shm --decoder ./fulgur-linux-x86_64-static --restore-file
+```
+
+[Batch harness](../bench/batch_compare.py) ·
+[Acquisition guide](../bench/GENERAL-V1.md)
+
+## Small directories
 
 Each directory contains consecutive slices from the start of
 `censusdp1tract.sqlite`. The harness runs `fulgur -q -r` and
@@ -196,6 +286,25 @@ bytes and MD5 in filename order.
 | 100 × 512 KiB | 484.9 | 1,228.4 | 181.1 | 753.6 |
 | 500 × 128 KiB | 512.1 | 920.1 | 226.4 | 596.8 |
 | 1,000 × 64 KiB | 324.0 | 817.1 | 220.8 | 521.5 |
+
+[Directory trials and commands](../bench/public/beta8-examples.json)
+
+### Losing cases
+
+High beat `zstd -3 -T0 -r` on both encode and decode throughput for every
+directory size tested. No losing case was recorded; the comparison covers
+only High against `zstd -3 -T0` on these three directories.
+
+### Reproduce
+
+Slice the first bytes of `censusdp1tract.sqlite` into the three directory
+sizes, then run both recursive commands into flat output directories on
+tmpfs and compare the restored bytes and concatenated MD5 in filename order:
+
+```sh
+fulgur -q -r -l high --backend auto --output-dir-flat out/high slices-100x512k/
+zstd -q -3 -T0 -r --output-dir-flat out/zstd slices-100x512k/
+```
 
 [Directory trials and commands](../bench/public/beta8-examples.json)
 
@@ -224,6 +333,35 @@ but stored a larger fraction than nvCOMP LZ4.
 
 [Host trials and category results](../bench/public/beta8-warm-host.json)
 
+### Losing cases
+
+Fulgur Fast stored 82.62% of the input, more than every nvCOMP setting tested
+(nvCOMP LZ4 was 80.96%, nvCOMP Zstd 71.13%), and its 8,073 MB/s decode
+trailed High and Balanced. Fulgur High and Balanced did not lose a size or
+throughput metric to the nvCOMP configurations in this run.
+
+### Reproduce
+
+Build `fg_bench` with `FULGUR_CUDA=ON`, `FULGUR_BENCHMARK=ON` and
+`FULGUR_NVCOMP_ROOT` pointing at nvCOMP 6.1, then run the host comparison and
+the SDK-decoded comparison separately (the frozen run records memory samples
+with a separate `--memory-sample` pass):
+
+```sh
+python3 bench/gpu_compare.py ./build/fg_bench host.json \
+  --corpus real-general-v1-dev --data-root ~/fulgur-bench/general-v1 \
+  --codec fulgur-high --codec fulgur-balanced --codec fulgur-fast \
+  --codec nvcomp-lz4 --codec nvcomp-gdeflate-1 --codec nvcomp-zstd \
+  --codec nvcomp-zstd-256k --repeats 3
+
+python3 bench/gpu_compare.py ./build/fg_bench host-decode.json \
+  --corpus real-general-v1-dev --data-root ~/fulgur-bench/general-v1 \
+  --codec fulgur-high --codec fulgur-balanced --codec fulgur-fast \
+  --repeats 3 --sdk-decode
+```
+
+[Host-buffer harness](../bench/gpu_compare.py)
+
 ## Data already on the GPU
 
 Rates use the sum of per-sample median times after one warm-up.
@@ -247,11 +385,34 @@ decoding, nvCOMP LZ4 and GDeflate led all three Fulgur presets.
 
 [Device trials and sample hashes](../bench/public/beta8-resident.json)
 
+### Losing cases
+
+On VRAM-resident data, nvCOMP LZ4 and GDeflate 1 decoded faster than every
+Fulgur preset (39,538 and 30,704 MB/s versus High at 19,114 MB/s).
+Fulgur Fast stored 78.89% of the input, more than every nvCOMP setting
+tested (nvCOMP LZ4 was 77.43%, Zstd-256k 61.52%). High and Balanced still
+stored fewer bytes and encoded faster than the nvCOMP configurations.
+
+### Reproduce
+
+Build `fg_device_bench` and `fg_bench` with the pinned nvCOMP 6.1 SDK, then
+run the resident comparison with the seven development files or their first
+128 MiB:
+
+```sh
+python3 bench/gpu_resident_compare.py ./build/fg_device_bench ./build/fg_bench \
+  ~/fulgur-bench/general-v1 device.json --scratch-root /dev/shm \
+  --codec nvcomp-lz4 --codec nvcomp-gdeflate-1 --codec nvcomp-zstd-256k
+```
+
+[Device harness](../bench/gpu_resident_compare.py) ·
+[Device trials and sample hashes](../bench/public/beta8-resident.json)
+
 ## Verified GPU architectures
 
 The architecture qualification runs covered native tests, Compute Sanitizer
 memory checks, cross-architecture comparisons and CPU-only restoration.
-The beta.8 figures above use the RTX 4070 Ti SUPER. The other GPUs were
+The figures above use the RTX 4070 Ti SUPER. The other GPUs were
 tested separately during development.
 
 | Architecture | Compute capability | Hardware |
@@ -261,3 +422,23 @@ tested separately during development.
 | Ada Lovelace | SM 8.9 | RTX 4070 Ti SUPER |
 | Hopper | SM 9.0 | H100 PCIe |
 | Blackwell | SM 12.0 | RTX 5090 |
+
+### Losing cases
+
+Only the RTX 4070 Ti SUPER has published performance figures. The
+other architectures were qualified for correctness and restoration, not for
+speed, so no cross-GPU throughput claim is made. Windows native validation
+was performed separately and is not claimed by these Linux trials.
+
+### Reproduce
+
+Run the native CUDA test suite on each architecture and restore every archive
+with the static CPU-only executable:
+
+```sh
+ctest --test-dir build-cuda --output-on-failure
+./fulgur-linux-x86_64-static -t archive.fg
+```
+
+[CUDA image qualification](../tests/linux_cuda_images.py) ·
+[Release validation workflow](../.github/workflows/release-validation.yml)

@@ -8,14 +8,15 @@ fulgur bench --extended -v
 ```
 
 `-b` and `--benchmark` are aliases. No files, network or toolkit required.
-Use `fulgur -- bench` to compress a file called `bench`.
+Use `fulgur -- bench` to compress a file called `bench`. `--color` accepts
+`auto`, `always` or `never` for report styling.
 
 The standard run targets 22 seconds across all available paths. CPU and
 CUDA run sequentially. Auto skips absent CUDA hardware. A requested CUDA
 backend or device must be available. Run `fulgur bench --help` to check
-which encoders were compiled in. CUDA encoding for Max-ratio and Extreme
-requires `FULGUR_BWT=ON`. Selecting either preset alone defaults to 90
-seconds. The extended run targets 180 seconds and includes all five presets
+which encoders were compiled in. CUDA encoding for Extreme requires
+`FULGUR_BWT=ON`. Selecting Extreme alone defaults to 90
+seconds. The extended run targets 180 seconds and includes all four presets
 unless you select one with `--level`.
 Use `--duration` for a shared target in whole seconds (1–600). Noninterruptible
 codec calls and calibration may overrun a short target. Ctrl-C stops at
@@ -31,7 +32,41 @@ the median, reported from three passes onward. Treat low counts as
 preliminary. CUDA speedup divides encoding rates for the same preset and
 host path. The Decode column always measures portable CPU restoration.
 With the CUDA device API enabled, Fast, Balanced and High can also report
-a separate GPU decode rate. Max-ratio and Extreme use the CPU for restoration.
+a separate GPU decode rate. Extreme uses the CPU for restoration.
+
+## Sample report
+
+On a terminal, the in-memory benchmark prints aligned system, preset, round-trip
+and footer lines:
+
+```text
+fulgur bench · 0.1.0 · corpus v1 standard · 3 × 24.0 MiB
+cpu  AMD Ryzen 9 5900XT · 16 cores / 32 threads · 62.7 GiB (51.2 free)
+gpu  RTX 4070 Ti SUPER · 16.0 GiB · sm_89 · driver 13050 · init 91.4 ms
+
+preset    path       encode    restore   stored   ratio   n   spread      cuda×
+fast      buffer    2,941 MB/s 12,052    78.9%    1.27×   9   1.1 / 0.7%
+          device    13.2 GB/s  22.7 GB/s  ...      ...     5   ...
+balanced  buffer    ...
+high      buffer       878      2,547    31.3%    3.20×   5   0.9 / 1.4%   2.36×
+          checked      ...
+extreme   buffer        63        217    23.8%    4.21×   3   low count
+
+✓ 36 round trips verified · 22.4 s · peak RSS 812 MiB · device buffers 288 MiB
+```
+
+`--color=auto|always|never` controls styling on the terminal; auto follows
+the same rules as the CLI (`NO_COLOR`, `TERM=dumb`, and terminal detection).
+`-q`, `--json` and redirected output stay plain, and `--json` schema is
+unchanged.
+
+When `--compare` is used, the footer turns the table into margins:
+
+```text
+smallest         fulgur extreme   23.8%   (xz -6 +3.1 pts)
+fastest encode   lz4 -1           2,021 MB/s
+fastest restore  fulgur high      2,547 MB/s   (1.88× zstd -3)
+```
 
 - **buffer** measures synchronous memory calls including CUDA transfers.
 - **checked** uses pipelined checked streams and bounded memory callbacks.
@@ -125,7 +160,7 @@ least one byte. Windows builds support the in-memory benchmark only.
 
 Fulgur runs Fast, Balanced and High with automatic backend selection and
 normal stream checksums. Use `--level` to select one preset or `--extended`
-to add Max-ratio and Extreme. `--backend` and `--device` select the encoder.
+to add Extreme. `--backend` and `--device` select the encoder.
 Fulgur always restores with `-d -c --backend cpu`. Peer names are
 case-insensitive. The benchmark looks in PATH and prints versions and flags.
 Use a trusted PATH. Zstandard runs at `-3 -T0` and adds `-19 -T0` when

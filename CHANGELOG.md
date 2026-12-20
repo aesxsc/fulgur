@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- CLI presentation overhaul: terminal progress bars with throughput and ETA,
+  aligned completion summaries, aligned `--info` on terminals, member/verified
+  footer for `--list`, and error diagnostics with did-you-mean suggestions.
+  `fulgur bench` now accepts `--color auto|always|never` and shares the same
+  terminal detection and styling rules.
+- `max-ratio` is retired on the CLI and bench. It remains a hidden alias for
+  `extreme` with a one-line stderr note (suppressed by `-q` and `--json`).
+  The C ABI `FG_MAX_RATIO` and Python `level="max-ratio"` keep their deprecated
+  FBW v53 semantics, and archives written by the preset decode forever.
+- Python emits a `DeprecationWarning` for `level="max-ratio"`.
+- New Fulgurite brand identity SVGs, shared chart language and an enwik9
+  frontier chart; README and documentation refreshed for the four presets.
+
 ## 0.1.0-beta.9
 
 Linux x86-64 beta candidate. The archive format and C API are unchanged.

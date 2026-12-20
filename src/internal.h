@@ -31,7 +31,7 @@ constexpr unsigned adaptive_history_size = 64 << 20;
 constexpr unsigned group_size = batch;
 constexpr byte magic[] = {'F', 'U', 'L', 'G', 7, 0, 0, 0};
 constexpr byte fbw_magic[] = {'F', 'B', 'W', 53, 18, 26};
-constexpr byte extreme_magic[] = {'F', 'B', 'W', 54, 18, 26};
+constexpr byte extreme_magic[] = {'F', 'B', 'W', 55, 21, 28};
 constexpr bool is_fbw(fg_preset preset) { return preset == FG_MAX_RATIO || preset == FG_EXTREME; }
 constexpr unsigned fbw_block_size = 1u << fbw_magic[5];
 constexpr byte end[record] = {};
@@ -134,6 +134,7 @@ fg_status gpu_fast_batch(GpuEncoder &enc, const FastBatchTile *tiles, unsigned c
 fg_status gpu_create_lazy_peer(GpuEncoder **peer, const GpuEncoder &encoder);
 fg_status gpu_create_peer(GpuEncoder **peer, const GpuEncoder &encoder, bool shared_staging = false);
 GpuEncoder *gpu_create_buffer_peer(GpuEncoder &encoder);
+unsigned gpu_extreme_limit(const GpuEncoder &encoder);
 byte *gpu_allocate_upload_slab(const GpuEncoder &encoder, size_t bytes, bool &registered);
 void gpu_free_upload_slab(const GpuEncoder &encoder, byte *buffer, bool registered);
 void gpu_destroy(GpuEncoder *encoder);
@@ -141,7 +142,7 @@ fg_status gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
                        byte *dst, size_t capacity, unsigned *written, const byte **borrowed = nullptr,
                        byte *shared_staging = nullptr, bool compact_raw = false);
 #ifdef FG_BWT
-// Optional FBW v53 and v54 driver, defined in fbw.cu. Builds without it
+// Optional FBW v53 and v55 driver, defined in fbw.cu. Builds without it
 // reject both FBW presets in gpu_create.
 namespace fbw {
 struct Encoder;

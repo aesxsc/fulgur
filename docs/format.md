@@ -37,7 +37,8 @@ describes the full utility.
 | 35, 36, 49, 50 | FULG | Adaptive variants, including nested 49 | LZ and range coding | Yes |
 | 51 | FBW3 | Legacy | Block sort and learned mixing | Yes |
 | 53 | FBW5 | CPU/CUDA Max Ratio | Block sort and fixed mixing | Yes |
-| 54 | FBW6 | CPU/CUDA Extreme | Filtered block sort and adaptive mixing | Yes |
+| 54 | FBW6 | Legacy Extreme | Filtered block sort and adaptive mixing | Yes |
+| 55 | FBW7 | CPU/CUDA Extreme | Joint reverse rank and run coding | Yes |
 | 3 | FGIC | Optional integrity envelope | XXH3-128 | Yes |
 | 1 | FGAR | Directory archive | Compressed POSIX tar/PAX | Strip 8 bytes before library decode |
 
@@ -54,7 +55,7 @@ Concatenated frames are invalid. One frame can contain many data records.
 | Optional outer | FGAR | u32 1 | At 8, checked or bare stream | No extra bytes |
 | Optional checked | FGIC | u32 3 | At 8, bare stream | 16-byte digest |
 | Bare LZ | FULG | u32 version | At 8, records | 12 zero bytes |
-| Bare block sort | FBW + u8 version | u8 18, u8 26 | At 6, members | 4 zero bytes |
+| Bare block sort | FBW + u8 version | u8 18 (21 for v55), u8 26 | At 6, members | 4 zero bytes |
 
 EOF after an inner terminator means the end of that layer. For checked
 frames the digest follows immediately. At digest offsets 0 and 8 store
@@ -136,9 +137,9 @@ A=(A+x) mod 65521 then B=(B+A) mod 65521. Store (B<<16)|A.
 | 27 | Slots, requires 28 | All from 7 |
 | 26, 24 | Short repeats, exact prediction | 49, 50 |
 | 25 | Adaptive, requires 29 and excludes 31 | 35, 36, 49, 50 |
-| 23, 22 | Direct rANS, SPPE respectively | 10, 12, 16–18, 64 |
+| 23, 22 | Direct rANS, SPPE respectively | 10, 12, 16–19, 64 |
 | 21 | Context group | 10 |
-| 21, 20 | Shared rANS, install tables (requires 21) | 12, 16–18, 64 |
+| 21, 20 | Shared rANS, install tables (requires 21) | 12, 16–19, 64 |
 
 Direct and SPPE are mutually exclusive, carry no other flags, and require
 P < R ≤ 262144. Shared rANS permits only installation and linking alongside
@@ -434,18 +435,19 @@ Version 17 extends version 16 with two GPU-native features:
   carry bit 0 or none do. Mixed linked batches are rejected with `FG_BAD_DATA`.
   Record Adler-32 checksums always verify the original unfiltered bytes.
 
-## Version 18 match length 3 and conditional sequence entropy
+## Version 18 and 19 match length 3, conditional sequence entropy, and SUB-rep0
 
-The portable reader accepts version 18 streams. CUDA
-`high` writes version 18 by default; Fast and Balanced keep versions 7 and 17.
+The portable reader accepts version 18 and 19 streams. CUDA
+`high` writes version 19 by default; Fast and Balanced keep versions 7 and 17.
 Version 18 keeps the version 16 super-block layout and version 17 flags plus
-two extension bits in reserved super-block header byte 15:
+two extension bits in reserved super-block header byte 15, and version 19 adds
+bit 3 (`0x08`) for rep0 literal prediction (`SUB-rep0`):
 
 - **Bit 1 (`0x02`) selects a minimum match length of 3** instead of 4. Tile
   sequence counts and literal bounds are validated against the same minimum.
   A 16 KiB tile holds at most 5,461 sequences and a 256 KiB super-block at
   most 87,381.
-- **Bit 2 (`0x04`) selects conditional sequence entropy.** For all v18 installations the five bytes are group span, 16-bit
+- **Bit 2 (`0x04`) selects conditional sequence entropy.** For all v18–v19 installations the five bytes are group span, 16-bit
   present-model mask, and 16-bit dense-bitmap mask. Twelve models are
   available: four literal models (alpha 256), literal-count model 4 (alpha
   40), match-length models 5–6 conditioned on whether the literal count slot
@@ -454,6 +456,13 @@ two extension bits in reserved super-block header byte 15:
   of a distance extra-bit value (alpha 16). Tables use the version 12
   serialization; dense symbol bitmaps are 32 bytes for literals, 5 bytes for
   models 4–6, 22 bytes for models 7–10, and 2 bytes for model 11.
+- **Bit 3 (`0x08`, version 19 only) selects `SUB-rep0` literal prediction.**
+  When set, each literal byte at tile position `p` with active nonzero `rep0`
+  distance `d` (`d <= p - restart`) stores `(raw[p] - raw[p - d]) & 0xff`, and
+  the literal context uses `v16::lit_ctx(sym, true)` (zero-centered residual
+  magnitude buckets). When `rep0 == 0` (before the first match in a tile), the
+  literal is stored verbatim. Version 18 streams with bit 3 set are rejected
+  with `FG_BAD_DATA`.
 
 With bit 2 clear, use model IDs 4, 5 and 6 for controls as in v16,
 retaining the v18 installation alphabets and minimum-match flag. When bit 2 is
@@ -502,18 +511,20 @@ for literal index i ≥ 1 within a run and a predictor, first decode an
 exact-match bit keyed by min(i−1,3) and position modulo 4. One copies
 the prediction. On zero, force the last bit to differ if still matching.
 
-## FBW versions 51, 53, and 54
+## FBW versions 51, 53, 54 and 55
 
 The buffer and stream decoders accept the six-byte hexadecimal headers
 `46 42 57 33 12 1a` for version 51, `46 42 57 35 12 1a` for version 53
 (`max-ratio`), and `46 42 57 36 12 1a` for version 54 (`extreme`). All three
-use 256 KiB entropy tiles and at most 64 MiB per block. Other tile or block logs
+use 256 KiB entropy tiles. Version 55 uses 2 MiB tiles and starts with
+`46 42 57 37 15 1c` for a 256 MiB limit. The earlier v55 header ending
+in `1a` and all previous versions limit blocks to 64 MiB. Other tile or block logs
 are unsupported. Each block starts with a 32-bit raw size and member selector
-(or, for version 54, raw size, whole-member original Adler-32, reversible filter
+(or, for versions 54 and 55, raw size, whole-member original Adler-32, reversible filter
 ID, transformed length, and member selector). A zero raw size ends the stream
 and must be followed immediately by EOF.
 
-| Member offset | v51 / v53 | v54 |
+| Member offset | v51 / v53 | v54 / v55 |
 | --- | --- | --- |
 | 0 | u32 original size R | u32 original size R |
 | 4 | u32 selector | u32 original Adler-32 |
@@ -523,34 +534,35 @@ and must be followed immediately by EOF.
 | 20 | — | Body begins |
 
 For the zero terminator read **only** the size word. Otherwise validate
-R ≤ 67108864. In v51/53 set N=R. In v54 require N=R except for filter
-1, which requires R ≥ 77 and 8 ≤ N < R. All selectors, tile and checkpoint
+R ≤ 2 raised to the final header byte. In v51/53 set N=R. In v54 require N=R except for filter
+1, which requires R ≥ 77 and 8 ≤ N < R. Version 55 adds the two length-changing
+filters 35 and 43 described below. All selectors, tile and checkpoint
 calculations, period bounds and inner checksums below operate on **N**
 bytes before inverse filtering. All body integers are u32. A nested frame
 of decoded size n must consume its entire declared length and return
 exactly n bytes. For selector 0xffffffff the length must be positive and
-at most n + max(34,20+12×ceil(n/8192)).
+at most n + max(34,20+12×ceil(n/8192)). In version 55 the complete member
+must fit in N+24 bytes, so the nested length is at most N.
 
 Selector `0xfffffffd` stores an Adler-32 word followed by verbatim raw bytes. Selector `0xffffffff` stores a 32-bit nested FULG payload length followed by that payload. Selector `0xfffffffe` stores a period, packed prefix length, Adler-32 of the expanded block, and either a raw prefix when both lengths match or a nested FULG prefix. Require 1 ≤ packed prefix length ≤ period ≤ min(65536,floor(N/2)). Repeat the decoded prefix to fill N, truncating the last copy as needed. Nested payloads must be FULG, not recursively nested FBW frames.
 
 In an unchecked stream intact FBW blocks can be removed or reordered while retaining valid checksums
 and a valid stream ending.
 
-Other selectors are a primary BWT row index. Blocks shorter than 16 bytes use selector zero and omit the inverse transform; larger blocks require an index from 1 through N. Sampled inverse checkpoints follow the primary index. The checkpoint stride starts at 256 KiB and doubles until `ceil(N / stride) <= 255`; `floor((N - 1) / stride)` additional indexes are stored. All checkpoint indexes must be in 1..N. Divide N bytes into consecutive 262144-byte tiles with a possibly shorter last tile. Each tile then has a positive packed length at most its tile size, Adler-32 of its BWT output bytes XORed with the primary index, and its payload. A packed length equal to the tile's raw length selects verbatim bytes; otherwise the payload uses reverse-MTF range coding. Version 51 uses learned linear weights in the exponent model. Version 53 uses fixed weights of one half for the byte-local estimate and one quarter each for the magnitude and trend estimates. All three estimates continue adapting. Mantissa coding is unchanged. All lengths, checkpoint indexes, tile outputs, nested output sizes, checksums, and final stream boundaries are validated.
+Other selectors are a primary BWT row index. Blocks shorter than 16 bytes use selector zero and omit the inverse transform; larger blocks require an index from 1 through N. Sampled inverse checkpoints follow the primary index. The checkpoint stride starts at 256 KiB and doubles until `ceil(N / stride) <= 255`; `floor((N - 1) / stride)` additional indexes are stored. All checkpoint indexes must be in 1..N. Divide N bytes into consecutive 262144-byte tiles (2097152 for v55) with a possibly shorter last tile. Each tile then has a positive packed length at most its tile size, Adler-32 of its BWT output bytes XORed with the primary index, and its payload. A packed length equal to the tile's raw length selects verbatim bytes; otherwise the payload uses reverse-MTF range coding. Version 51 uses learned linear weights in the exponent model. Version 53 uses fixed weights of one half for the byte-local estimate and one quarter each for the magnitude and trend estimates. All three estimates continue adapting. Mantissa coding is unchanged. All lengths, checkpoint indexes, tile outputs, nested output sizes, checksums, and final stream boundaries are validated.
 
 Version 54 (`extreme`) extends version 53 with rank-conditioned adaptive
 exponent/run modeling and an optional per-member reversible prefilter: `0`
 (identity), `1` (1 MiB chunked LZP with 15-bit context hash, lengths 72–4096),
 `2..32` (byte-plane stride transposition), or `33` (4 KiB-parallel x86-64 BCJ).
-Nested FULG members in version 54 are restricted to versions 7 and 49.
+Nested FULG members in versions 54 and 55 are restricted to versions 7 and 49.
 
-Both encoders write version 53 for `max-ratio` and version 54 for `extreme`.
-Software members currently consume up to 1 MiB each (`max-ratio`) or bounded
-software members (`extreme`). The optional CUDA encoder (`FULGUR_BWT=ON`) uses
-up to 64 MiB members. FBW decoding is portable, multi-threaded on CPU, and uses
+Both encoders write version 53 for `max-ratio` and version 55 for `extreme`.
+Software members currently consume up to 1 MiB each (`max-ratio`) or 64 MiB each (`extreme`). The optional CUDA encoder (`FULGUR_BWT=ON`) uses
+up to 64 MiB for max-ratio and 64, 128 or 256 MiB for extreme depending on free VRAM. FBW decoding is portable, multi-threaded on CPU, and uses
 the same `fg_decompress` and `fg_decompress_stream` APIs as FULG.
 
-### Decoding a compressed tile
+### Decoding a compressed tile in versions 51, 53 and 54
 
 A tile resets its models. Read a u32 rank-stream byte length followed by
 that stream and a run stream occupying the remainder. Each has at least
@@ -598,6 +610,26 @@ after the exponent. Clamp exponent bit probabilities to [32,4064].
   Read from table [min(final exponent,15), path if path<16 else 0],
   train with shift 6, then set path=2×path+bit including implicit zeros.
 
+### Decoding a compressed tile in version 55
+
+Use one range decoder per tile, with the same leading zero, exact byte
+consumption and final code zero as before. Decode the distinct front list
+as in v53. For each run while more than one symbol remains, decode a
+retirement bit. Its zero probability starts at 4095. On retirement subtract
+p >> 8, otherwise add (4095 − p + 255) >> 8. A retained symbol has a
+positive reinsertion rank bounded by live−1. Decode the positive length
+after the rank, reserving live−retire future bytes. Reinsert or remove
+the front symbol as in v53. Fill the remainder with the final symbol.
+
+For a positive integer test >1, >2 and >4 in order, stopping at the
+first false result. Distinguish 3 and 4 with one bit. Above 4, encode
+floor(log2(value−3)) starting at one with continuation bits, then the
+lower bits of value−3 most significant first. Skip decisions forced by
+the bound. Each field has its own decision nodes. Six adaptive estimates
+feed an integer log-odds mixer and two interpolated probability maps.
+The exact node numbers, context functions, tables, rounding and updates
+are shared in [joint.h](../src/joint.h) and frozen in the rescue reader.
+
 ### Inverse block sort and filters
 
 Concatenate the decoded tiles. For N ≥ 16, number sorted rows 1..N
@@ -608,7 +640,7 @@ sorted byte at the current row then follow its link, exactly N times.
 Require nonzero rows before each emission, agreement with each sampled
 row at its stride boundary and final row zero.
 
-Undo the v54 filter before checking the original checksum.
+Undo the v54 or v55 filter before checking the original checksum.
 
 - 0 copies bytes. For D=2..32 require D ≤ R. Consume input in order,
   filling output positions c,c+D,c+2D,... below R for columns c=0..D−1.
@@ -623,6 +655,28 @@ Undo the v54 filter before checking the original checksum.
 - 33 uses the following inverse BCJ procedure with member-relative offsets.
   FULG uses the same procedure with linked-history offsets and keeps
   filtered bytes in match history until the chain is complete.
+
+Version 55 also allows the following IDs. Consume all N bytes and emit
+exactly R bytes. Except for 35 and 43 these filters preserve length.
+
+- 35 requires 10 ≤ N < R. Read the escape byte, then follow filter 1
+  with 2 MiB chunks, lengths 32..65535 and five preceding bytes. Hash
+  them in order with h=257h+byte starting at zero. Use the high 17 bits
+  of h×2654435761, with all arithmetic modulo 2³².
+- 36 reads aligned little-endian words. For B and BL instructions
+  (word AND 0x7c000000 equals 0x14000000) subtract the zero-based word
+  position from the low 26 bits modulo 2²⁶. Leave trailing bytes alone.
+- 37 and 38 deinterleave bit planes of 2- and 4-byte words respectively.
+  For each bit in little-endian order, read one byte per group of eight
+  words, low bit first. Copy any tail shorter than eight words verbatim.
+  BF16 and FP16 use the same bit permutation.
+- 39..42 restore 1, 2, 4 or 8 interleaved PCM16 channels. Combine the
+  first floor(N/2) low bytes with the following high bytes, then sum
+  differences modulo 65536 per channel, resetting to zero every 256 KiB
+  of output. Copy an odd final byte verbatim.
+- 43 uses the same predictor as 35 with 8 MiB chunks.
+- 44..75 add the decoded byte at distance ID−43 modulo 256. Use zero
+  before the start of the member. Require R greater than the distance.
 
 ### Inverse x86 BCJ
 

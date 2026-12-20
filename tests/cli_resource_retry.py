@@ -48,12 +48,12 @@ with tempfile.TemporaryDirectory() as directory:
     cuda = subprocess.run([exe, *args, "--backend", "cuda", "-c", source],
                           capture_output=True, timeout=30)
     assert cuda.returncode == 0, cuda.stderr
-    assert b" [cuda]:" in cuda.stderr
+    assert b" [cuda - high]:" in cuda.stderr
 
     for fault in ("memory", "gpu"):
         output.write_bytes(b"previous archive")
         result = run(*args, "-f", "-o", output, source, fault=fault)
-        assert not result.stdout and retry in result.stderr and b" [cpu]:" in result.stderr
+        assert not result.stdout and retry in result.stderr and b" [cpu - high]:" in result.stderr
         assert output.read_bytes() == expected
         assert run("-d", "-c", output).stdout == original
         assert not list(root.glob(".fulgur-*.tmp"))
@@ -62,7 +62,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert checked_cpu.startswith(b"FGIC") and len(checked_cpu) < 256 << 10
     for fault in ("memory", "gpu"):
         result = run(*checked, "-f", "-o", output, source, fault=fault)
-        assert not result.stdout and retry in result.stderr and b" [cpu]:" in result.stderr
+        assert not result.stdout and retry in result.stderr and b" [cpu - high]:" in result.stderr
         assert output.read_bytes() == checked_cpu
         run("--test", output)
         assert run("-d", "-c", output).stdout == original
@@ -90,12 +90,12 @@ with tempfile.TemporaryDirectory() as directory:
     with redirected_source.open("rb") as stream:
         stream.seek(len(prefix))
         result = run(*checked, "-f", "-o", output, fault="memory", stdin=stream)
-    assert retry in result.stderr and b" [cpu]:" in result.stderr
+    assert retry in result.stderr and b" [cpu - high]:" in result.stderr
     assert output.read_bytes() == checked_cpu
     assert not list(root.glob(".fulgur-*.tmp"))
 
     batch = run(*args, source, other, fault="gpu")
-    assert batch.stderr.count(retry) == 1 and batch.stderr.count(b" [cpu]:") == 2
+    assert batch.stderr.count(retry) == 1 and batch.stderr.count(b" [cpu - high]:") == 2
     for path in (source, other):
         assert run("-d", "-c", path.with_suffix(".fg")).stdout == path.read_bytes()
 
@@ -147,7 +147,7 @@ with tempfile.TemporaryDirectory() as directory:
         for opts in (checked, args):
             for fault in ("memory", "gpu"):
                 result = run(*opts, "-f", "-o", output, tree, fault=fault)
-                assert retry in result.stderr and b" [cpu]:" in result.stderr
+                assert retry in result.stderr and b" [cpu - high]:" in result.stderr
                 assert marker not in output.read_bytes()
                 run("--test", output)
                 restored = root / f"restored-{len(opts)}-{fault}"

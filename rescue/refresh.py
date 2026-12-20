@@ -18,7 +18,7 @@ def snapshot():
     yield '#ifdef _MSC_VER\n#include <intrin.h>\n#endif\n'
     for name in ('include/fulgur.h', 'internal.h', 'parallelism.h', 'adaptive.h', 'adler32.h',
                  'cpu_group.h', 'stream_checksum.h', 'v16_format.h', 'v16_cpu_decoder.h',
-                 'codec.cpp', 'bwt_range.h', 'bwt_inverse.h', 'extreme.h', 'bwt.cpp'):
+                 'codec.cpp', 'bwt_range.h', 'joint.h', 'bwt_inverse.h', 'filters55.h', 'extreme.h', 'bwt.cpp'):
         path = name if '/' in name else 'src/' + name
         text = (ROOT / path).read_text(encoding='utf8')
         text = re.sub(r'^#include "[^"]+"\n|^#pragma once\n', '', text, flags=re.M)
@@ -54,8 +54,11 @@ def snapshot():
             text = omit(text, '// Reverse MTF records', 'struct ExtremeField')
             text = omit(text, 'template<bool Ranks,', 'template <bool Learned = true, bool Extreme')
             text = '#define BWT_TILE_LOG 18\n' + text
+        if name == 'joint.h':
+            text = text[:text.index('inline unsigned encode_joint')] + '}\n'
+        if name == 'filters55.h':
+            text = text[:text.index('// Encoder helpers')] + '}\n'
         if name == 'extreme.h':
-            text = omit(text, '// The predictor', 'inline bool restore_predictions(')
             text = text[:text.index('// Estimate the entropy reduction')] + '}\n'
         if name == 'bwt.cpp':
             text = omit(text, 'unsigned get32(', 'bool read_word(')

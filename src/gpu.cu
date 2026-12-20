@@ -2,6 +2,7 @@
 #include "v16_format.h"
 #include <cuda_runtime.h>
 #include <cudaTypedefs.h>
+#include "v16_reparse.h"
 #ifdef FG_CUDA_DEVICE_API
 #include "fulgur_cuda.h"
 #endif
@@ -13,6 +14,7 @@
 #include <cstring>
 #include <mutex>
 #include <new>
+#include <type_traits>
 
 using namespace fg;
 
@@ -24,6 +26,7 @@ static cudaError_t mark(GpuEncoder &enc, TimingPoint point);
 #endif
 
 struct GpuEncoder {
+    unsigned extreme_limit = 64u << 20;
     int device = 0;
     CUcontext context = nullptr;
     fg_preset preset = FG_HIGH;
@@ -636,6 +639,12 @@ constexpr bool ranked_layout_fits() {
             prices > size_t(cap) * max_tile * 2u +
                          size_t(ranked_key_capacity(cap, false)) * sizeof(unsigned))
             return false;
+        const size_t dense_offsets_floor = align256(size_t(cap) * max_tile * 2u) +
+                                           size_t(ranked_key_capacity(cap, true)) * sizeof(unsigned);
+        if (prices != v16_reparse::pricing_bytes(cap) || v16_reparse::layout(cap).stats_offset != meta_off ||
+            dense_offsets_floor != v16_reparse::ranked_anchor_offsets_bytes(cap) ||
+            !v16_reparse::fits(cap, cap))
+            return false;
     }
     return true;
 }
@@ -826,11 +835,12 @@ fg_status fg::gpu_create(GpuEncoder **encoder, fg_preset preset, int device) {
     };
     prefer_smem(reinterpret_cast<const void *>(fast_lz_warp<12, max_tile>));
     prefer_smem(reinterpret_cast<const void *>(fast_lz_warp_coalesced));
-    prefer_smem(reinterpret_cast<const void *>(price_segments_cover<true>));
-    prefer_smem(reinterpret_cast<const void *>(price_segments_cover<false>));
+    prefer_smem(reinterpret_cast<const void *>(price_segments_cover<true, false>));
+    prefer_smem(reinterpret_cast<const void *>(price_segments_cover<false, false>));
     prefer_smem(reinterpret_cast<const void *>(sorted_matches_staged_cover<true>));
     prefer_smem(reinterpret_cast<const void *>(sorted_matches_staged_cover<false>));
     prefer_smem(reinterpret_cast<const void *>(prep_tiles_cover<true>));
+    prefer_smem(reinterpret_cast<const void *>(price_segments_cover<true, true>));
     prefer_smem(reinterpret_cast<const void *>(v16_enc::encode_streams_kernel<true>));
     prefer_smem(reinterpret_cast<const void *>(v16_enc::encode_streams_kernel<false>));
     prefer_smem(reinterpret_cast<const void *>(v16_enc::assemble_and_histogram<true>));
@@ -847,6 +857,16 @@ fg_status fg::gpu_create(GpuEncoder **encoder, fg_preset preset, int device) {
     }
 #ifdef FG_BWT
     if (fg::is_fbw(preset)) {
+        if (preset == FG_EXTREME) {
+            size_t free_bytes, total;
+            result = cudaMemGetInfo(&free_bytes, &total);
+            if (result != cudaSuccess) {
+                gpu_destroy(ctx);
+                return status(result);
+            }
+            if (free_bytes >= (2560ull << 20)) ctx->extreme_limit = 256u << 20;
+            else if (free_bytes >= (13ull << 30) / 10) ctx->extreme_limit = 128u << 20;
+        }
         const auto created = fbw::create_encoder(&ctx->hybrid, device);
         if (created != FG_OK) {
             gpu_destroy(ctx);
@@ -944,6 +964,8 @@ GpuEncoder *fg::gpu_create_buffer_peer(GpuEncoder &encoder) {
     }
     return peer;
 }
+
+unsigned fg::gpu_extreme_limit(const GpuEncoder &encoder) { return encoder.extreme_limit; }
 
 byte *fg::gpu_allocate_upload_slab(const GpuEncoder &encoder, size_t bytes, bool &registered) {
     registered = false;
@@ -1266,10 +1288,11 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
 #ifdef FG_BENCHMARK
         if ((err = mark(enc, lz_begin)) != cudaSuccess) return fail(err);
 #endif
+        const bool is_v18 = enc.preset == FG_HIGH;
         const auto wf = WavefrontScratch::from(enc.keys[0], count);
         auto *const local_near = reinterpret_cast<uint16_t *>(enc.positions[0]);
         const auto *offsets = ranked_anchor_offsets(enc);
-        if (enc.preset == FG_HIGH) {
+        if (is_v18) {
             prep_tiles_cover<true><<<count, 256, 0, enc.stream>>>(
                 lz_input, size, enc.prepared, offsets,
                 wf.literal_prices, wf.tile_seg_mask, wf.tile_greedy, local_near);
@@ -1282,18 +1305,34 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
 #ifdef FG_BENCHMARK
         if ((err = mark(enc, price_begin)) != cudaSuccess) return fail(err);
 #endif
-        if (enc.preset == FG_HIGH) {
-            price_segments_cover<true><<<count * 8u, 128, 0, enc.stream>>>(
-                lz_input, size, enc.prepared, offsets, local_near, enc.keys[0], enc.keys[1]);
+        if (is_v18) {
+            constexpr unsigned pilot_stride = 8u;
+            const unsigned pilots = v16_reparse::total_pilot_count(count, pilot_stride);
+            price_segments_cover<true, false><<<pilots * 8u, 128, 0, enc.stream>>>(
+                lz_input, size, enc.prepared, offsets, local_near, enc.keys[0], enc.keys[1],
+                count, pilot_stride);
+            if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+            const auto reparse = v16_reparse::layout(count);
+            const unsigned groups = v16_reparse::group_count(count);
+            auto *const arena = reinterpret_cast<byte *>(enc.keys[0]);
+            auto *const stats = reinterpret_cast<v16_reparse::Pass1Stats *>(arena + reparse.stats_offset);
+            auto *const prices = reinterpret_cast<v16_reparse::Pass2Prices *>(arena + reparse.prices_offset);
+            v16_enc::collect_pass1_stats_v18<<<pilots, 128, 0, enc.stream>>>(
+                lz_input, size, enc.keys[1], enc.keys[0], stats, count, pilot_stride);
+            if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+            v16_enc::reduce_pass1_prices_v18<<<groups, 256, 0, enc.stream>>>(
+                count, pilot_stride, enc.keys[0], stats, prices);
+            if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
+            price_segments_cover<true, true><<<count * 8u, 128, 0, enc.stream>>>(
+                lz_input, size, enc.prepared, offsets, local_near, enc.keys[0], enc.keys[1], count, 1u, prices);
         } else {
-            price_segments_cover<false><<<count * 8u, 128, 0, enc.stream>>>(
-                lz_input, size, enc.prepared, offsets, local_near, enc.keys[0], enc.keys[1]);
+            price_segments_cover<false, false><<<count * 8u, 128, 0, enc.stream>>>(
+                lz_input, size, enc.prepared, offsets, local_near, enc.keys[0], enc.keys[1], count);
         }
         if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
 #ifdef FG_BENCHMARK
         if ((err = mark(enc, emit_begin)) != cudaSuccess) return fail(err);
 #endif
-        const bool is_v18 = (enc.preset == FG_HIGH);
         const auto v16_work = v16_enc::Workspace::from(
             reinterpret_cast<byte *>(enc.prepared), enc.keys[0], enc.keys[1],
             enc.positions[0], count, is_v18);
@@ -1359,6 +1398,7 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
 #ifdef FG_BENCHMARK
         if ((err = mark(enc, lz_begin)) != cudaSuccess) return fail(err);
 #endif
+
         fast_lz_warp<12, max_tile><<<count, 32, 0, enc.stream>>>(
             input, size, enc.scratch, enc.lengths);
         if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);

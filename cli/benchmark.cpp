@@ -2,6 +2,7 @@
 #include "json_text.h"
 #include "bench_corpus.h"
 #include "bench_system.h"
+#include "term.h"
 #include "fulgur.h"
 #ifdef FG_CUDA
 #include <cuda_runtime_api.h>
@@ -31,6 +32,7 @@
 #include <iostream>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <sstream>
 
 namespace fg_bench {
@@ -40,6 +42,31 @@ using Time = Clock::time_point;
 double since(Time t) { return std::chrono::duration<double>(Clock::now() - t).count(); }
 constexpr size_t MiB = 1u << 20;
 constexpr const char *levels[] = {"", "fast", "balanced", "high", "max-ratio", "extreme"};
+fg_term::Caps bench_out_caps, bench_err_caps;
+fg_term::Style bench_out_style, bench_err_style;
+fg_term::Glyphs bench_out_glyphs, bench_err_glyphs;
+bool bench_unicode_glyphs(const fg_term::Glyphs &g) {
+    return static_cast<unsigned char>(g.arrow[0]) >= 0x80;
+}
+std::string bench_commas(uint64_t value) {
+    std::string digits = std::to_string(value), out;
+    out.reserve(digits.size() + digits.size() / 3);
+    const size_t first = digits.size() % 3 ? digits.size() % 3 : 3;
+    for (size_t i = 0; i < digits.size(); ++i) {
+        if (i >= first && (i - first) % 3 == 0) out.push_back(',');
+        out.push_back(digits[i]);
+    }
+    return out;
+}
+const char *bench_preset_name(fg_preset p) {
+    switch (p) {
+        case FG_FAST: return "fast";
+        case FG_BALANCED: return "balanced";
+        case FG_HIGH: return "high";
+        case FG_EXTREME: return "extreme";
+        default: return "unknown";
+    }
+}
 enum Path { Buffer, Checked, Device };
 constexpr const char *paths[] = {"buffer", "checked", "device"};
 struct Options {
@@ -48,6 +75,8 @@ struct Options {
     int runs = 0;
     int level = 0, device = -1, duration = 0;
     bool help = false, extended = false, json = false, verbose = false;
+    bool retired_alias = false;
+    std::string color = "auto";
 };
 
 const char usage[] =
@@ -58,16 +87,15 @@ const char usage[] =
 #else
     "  --backend auto|cpu        Run the CPU encoder\n"
 #endif
-    "  -l, --level PRESET        fast, balanced, high, max-ratio, or extreme\n"
-    "                            For archives, try extreme for size or max-ratio\n"
-    "                            for a quicker CPU restore.\n"
+    "  -l, --level PRESET        fast, balanced, high or extreme\n"
     "      --preset PRESET       Alias for --level\n"
 #if defined(FG_CUDA) && !defined(FG_BWT)
-    "                            max-ratio and extreme require the CPU in this build\n"
+    "                            extreme requires the CPU in this build\n"
 #endif
-    "  --duration SECONDS        Total target, 1..600 (22 s, max-ratio or extreme 90 s)\n"
-    "  --extended                Larger workload including Max Ratio and Extreme (180 s)\n"
+    "  --duration SECONDS        Total target, 1..600 (22 s, extreme 90 s)\n"
+    "  --extended                Larger workload including Extreme (180 s)\n"
     "  -v, --verbose             Per-workload sizes and rates for every row\n"
+    "  --color MODE              auto (default), always or never\n"
     "  --json                    Write only versioned JSON to stdout\n"
     "  PATH...                   Benchmark files and directories recursively (POSIX)\n"
     "  --compare LIST            Fresh CLI runs with zstd,lz4,xz or all (POSIX)\n"
@@ -85,7 +113,7 @@ Options parse(const std::vector<std::string> &args) {
             break;
         }
         if (arg.size() > 1 && arg[0] == '-' && arg.find_first_not_of("0123456789", 1) == std::string::npos)
-            throw std::invalid_argument("numeric levels are not supported. Use -l or --level with fast, balanced, high, max-ratio, or extreme");
+            throw std::invalid_argument("numeric levels are not supported. Use -l or --level with fast, balanced, high or extreme");
         const bool short_level = arg.compare(0, 2, "-l") == 0;
         const auto eq = arg.find('=');
         const auto option = arg.substr(0, eq);
@@ -136,10 +164,23 @@ Options parse(const std::vector<std::string> &args) {
             else if (name == "cuda") opt.backend = FG_BACKEND_CUDA;
             else if (name == "auto") opt.backend = FG_BACKEND_AUTO;
             else throw std::invalid_argument("backend must be auto, cpu or cuda");
+        } else if (option == "--color") {
+            const auto name = value();
+            if (name != "auto" && name != "always" && name != "never")
+                throw std::invalid_argument("--color requires auto, always or never");
+            opt.color = name;
         } else if (short_level || option == "--level" || option == "--preset") {
             const auto name = value();
             for (opt.level = 1; opt.level <= FG_EXTREME && name != levels[opt.level]; ++opt.level) {}
-            if (opt.level > FG_EXTREME) throw std::invalid_argument("unknown preset: " + name);
+            if (opt.level > FG_EXTREME) {
+                if (name == "max-ratio") {
+                    opt.level = FG_EXTREME;
+                    opt.retired_alias = true;
+                } else {
+                    throw std::invalid_argument("unknown preset '" + name +
+                                                "'. Presets: fast, balanced, high (default), extreme");
+                }
+            }
         } else if (arg == "--extended") opt.extended = true;
         else if (arg == "--json") opt.json = true;
         else if (arg == "--verbose" || arg == "-v") opt.verbose = true;
@@ -152,7 +193,8 @@ Options parse(const std::vector<std::string> &args) {
         if (opt.duration) throw std::invalid_argument("use --runs instead of --duration for CLI benchmarks");
         return opt;
     }
-    if (!opt.duration) opt.duration = opt.extended ? 180 : opt.level >= FG_MAX_RATIO ? 90 : 22;
+    if (!opt.duration) opt.duration = opt.extended ? 180 :
+        (opt.level == FG_EXTREME || opt.level == FG_MAX_RATIO) ? 90 : 22;
     return opt;
 }
 
@@ -481,6 +523,7 @@ void execute(Report &r, const std::atomic<int> &stop, Time start) {
     }
     std::vector<Job> jobs;
     for (int l = 1; l <= FG_EXTREME; ++l) {
+        if (l == FG_MAX_RATIO) continue;
         auto level = static_cast<fg_preset>(l);
         if (o.level ? l != o.level : (!o.extended && l >= FG_MAX_RATIO)) continue;
         for (auto backend : {FG_BACKEND_CPU, FG_BACKEND_CUDA}) {
@@ -509,7 +552,7 @@ void execute(Report &r, const std::atomic<int> &stop, Time start) {
 #endif
     if (jobs.empty()) throw std::runtime_error("requested preset unavailable on this backend");
     const size_t size = (o.extended ? 32 : 24) * MiB + 317;
-    const bool progress = !o.json && terminal(2);
+    const bool progress = bench_err_caps.progress;
     if (progress) std::fprintf(stderr, "\rGenerating corpus v1 ...");
     auto gen = Clock::now();
     for (unsigned k = 0; k < r.corpus.size(); ++k) generate(r.corpus[k], size, k, stop);
@@ -926,32 +969,69 @@ void show_cli(const Report &r, const std::vector<Tool> &tools, const std::vector
                     << R"(,"decode_peak_rss_mib":)" << t.dec_peak << R"(,"verified":true,"runs":)"
                     << row.passes.size() << '}';
             } else {
-                out << std::left << std::setw(width) << row.label() << std::right
+                std::ostringstream row_out;
+                row_out << std::left << std::setw(width) << row.label() << std::right
                     << std::setw(13) << t.bytes << std::fixed << std::setprecision(1)
                     << std::setw(7) << pct << '%' << std::setprecision(2) << std::setw(7) << ratio << 'x'
                     << std::setw(11) << enc << std::setw(11) << dec << std::setprecision(5)
                     << std::setw(10) << t.enc << std::setw(10) << t.dec << std::setprecision(1)
-                    << std::setw(7) << t.enc_peak << '/' << std::setw(6) << t.dec_peak << "  OK\n";
+                    << std::setw(7) << t.enc_peak << '/' << std::setw(6) << t.dec_peak << "  OK";
+                const std::string plain = row_out.str();
+                const auto &s = bench_out_style;
+                if (bench_out_caps.color != fg_term::Tier::plain && row.codec == "fulgur") {
+                    out << s.bold << s.accent << row.label() << s.reset << s.bold
+                        << plain.substr(row.label().size()) << s.reset << '\n';
+                } else {
+                    out << plain << '\n';
+                }
             }
         }
         if (!json_mode && k < 0 && rows.size() > 1) {
-            auto leaders = [&](auto field) {
-                auto best = std::min_element(data.begin(), data.end(), [&](auto &a, auto &b) {
-                    return a.*field < b.*field;
-                });
-                std::string names;
-                for (size_t i = 0; i < rows.size(); ++i)
-                    if (data[i].*field == (*best).*field) {
-                        if (!names.empty()) names += ", ";
-                        names += rows[i].label();
-                    }
-                return names;
+            auto stored_pct = [&](size_t i) { return 100.0 * double(data[i].bytes) / double(size); };
+            auto speed_mb = [&](size_t i, bool encode) {
+                const double seconds = encode ? data[i].enc : data[i].dec;
+                return seconds > 0 ? double(size) / seconds / 1e6 : 0.0;
             };
-            auto term = std::getenv("TERM");
-            bool color = terminal(1) && !std::getenv("NO_COLOR") && term && std::strcmp(term, "dumb");
-            out << (color ? "\033[1;36m" : "") << "\nSmallest  " << leaders(&Trial::bytes)
-                << "\nFastest encode  " << leaders(&Trial::enc)
-                << "\nFastest restore  " << leaders(&Trial::dec) << (color ? "\033[0m" : "") << '\n';
+            auto best_other = [&](size_t own, auto better) -> std::optional<size_t> {
+                std::optional<size_t> best;
+                for (size_t i = 0; i < rows.size(); ++i) {
+                    if (i == own || rows[i].codec == rows[own].codec) continue;
+                    if (!best || better(i, *best)) best = i;
+                }
+                return best;
+            };
+            size_t best_store = 0, best_encode = 0, best_restore = 0;
+            for (size_t i = 1; i < rows.size(); ++i) {
+                if (stored_pct(i) < stored_pct(best_store)) best_store = i;
+                if (speed_mb(i, true) > speed_mb(best_encode, true)) best_encode = i;
+                if (speed_mb(i, false) > speed_mb(best_restore, false)) best_restore = i;
+            }
+            const std::string times = bench_unicode_glyphs(bench_out_glyphs) ? "\xc3\x97" : "x";
+            out << "\n" << std::left << std::setw(16) << "smallest" << " "
+                << std::setw(15) << rows[best_store].label()
+                << std::right << std::fixed << std::setprecision(1) << stored_pct(best_store) << '%';
+            if (const auto other = best_other(best_store, [&](size_t a, size_t b) {
+                    return data[a].bytes < data[b].bytes; })) {
+                out << "   (" << rows[*other].label() << " +"
+                    << (stored_pct(*other) - stored_pct(best_store)) << " pts)";
+            }
+            out << "\n" << std::left << std::setw(16) << "fastest encode" << " "
+                << std::setw(15) << rows[best_encode].label()
+                << "  " << bench_commas(static_cast<uint64_t>(
+                       std::llround(speed_mb(best_encode, true)))) << " MB/s"
+                << "\n" << std::setw(16) << "fastest restore" << " "
+                << std::setw(15) << rows[best_restore].label()
+                << "  " << bench_commas(static_cast<uint64_t>(
+                       std::llround(speed_mb(best_restore, false)))) << " MB/s";
+            if (const auto other = best_other(best_restore, [&](size_t a, size_t b) {
+                    return speed_mb(a, false) > speed_mb(b, false); })) {
+                const double other_speed = speed_mb(*other, false);
+                if (other_speed > 0)
+                    out << "   (" << std::fixed << std::setprecision(2)
+                        << speed_mb(best_restore, false) / other_speed << times << " "
+                        << rows[*other].label() << ")";
+            }
+            out << '\n';
         }
     };
     table(-1, raw);
@@ -999,6 +1079,7 @@ void compare(Report &r, std::string self, const std::atomic<int> &stop) {
     std::vector<Tool> tools{{"fulgur", self, fg_version_string()}};
     std::vector<Entry> rows;
     for (int level = 1; level <= FG_EXTREME; ++level) {
+        if (level == FG_MAX_RATIO) continue;
         if (o.level ? level != o.level : !o.extended && level > FG_HIGH) continue;
         Args enc{self, "-c", "--level", levels[level], "--backend",
                  o.backend == FG_BACKEND_AUTO ? "auto" : o.backend == FG_BACKEND_CPU ? "cpu" : "cuda"};
@@ -1038,10 +1119,26 @@ int run(const std::vector<std::string> &args, const std::atomic<int> &stop) {
     try {
         Report r;
         r.opt = parse(args);
+        bench_out_caps = fg_term::detect(stdout, r.opt.color, false, r.opt.json, false);
+        bench_out_style = fg_term::style(bench_out_caps);
+        bench_out_glyphs = fg_term::glyphs(bench_out_caps);
+        bench_err_caps = fg_term::detect(stderr, r.opt.color, false, r.opt.json, false);
+        bench_err_style = fg_term::style(bench_err_caps);
+        bench_err_glyphs = fg_term::glyphs(bench_err_caps);
         if (r.opt.help) {
-            std::puts(usage);
+            const auto &s = bench_out_style;
+            if (*s.accent) {
+                const char *end = std::strchr(usage, '\n');
+                std::printf("%s%.*s%s%s\n", s.accent, int(end - usage), usage, s.reset,
+                            end + 1);
+            } else {
+                std::fputs(usage, stdout);
+            }
             return 0;
         }
+        if (r.opt.retired_alias && !r.opt.json)
+            std::fprintf(stderr, "fulgur: %snote:%s preset max-ratio is retired; using extreme\n",
+                         bench_err_style.warn, bench_err_style.reset);
         if (!r.opt.duration) {
 #ifdef _WIN32
             throw std::invalid_argument("file and comparison benchmarks require POSIX");
@@ -1059,14 +1156,16 @@ int run(const std::vector<std::string> &args, const std::atomic<int> &stop) {
         if (!std::cout || std::fflush(stdout)) throw std::runtime_error("cannot write results");
         return 0;
     } catch (const std::invalid_argument &e) {
-        std::fprintf(stderr, "fulgur bench: %s. See fulgur bench --help.\n", e.what());
+        std::fprintf(stderr, "fulgur bench: %serror:%s %s. See fulgur bench --help.\n",
+                     bench_err_style.error, bench_err_style.reset, e.what());
         return 2;
     } catch (const std::exception &e) {
         if (stop) {
             std::fputs("\nfulgur bench: interrupted\n", stderr);
             return stop == SIGTERM ? 143 : 130;
         }
-        std::fprintf(stderr, "fulgur bench: %s\n", e.what());
+        std::fprintf(stderr, "fulgur bench: %serror:%s %s\n",
+                     bench_err_style.error, bench_err_style.reset, e.what());
         return 1;
     }
 }
@@ -1182,116 +1281,160 @@ void json(const Report &r) {
 }
 
 void present(const Report &r) {
-    const auto &s = r.sys;
-    const auto &g = r.gpu;
-    bool color = terminal(1) && !std::getenv("NO_COLOR");
-    unsigned width = 80;
-#ifdef _WIN32
-    DWORD mode;
-    HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
-    color = color && GetConsoleMode(h, &mode) && (mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING);
-    CONSOLE_SCREEN_BUFFER_INFO info;
-    if (GetConsoleScreenBufferInfo(h, &info)) width = info.srWindow.Right - info.srWindow.Left + 1;
-#else
-    winsize ws{};
-    if (!ioctl(1, TIOCGWINSZ, &ws) && ws.ws_col) width = ws.ws_col;
-    const auto term = std::getenv("TERM");
-    color = color && term && std::strcmp(term, "dumb");
-#endif
-    const char *accent = color ? "\033[1;36m" : "";
-    const char *reset = color ? "\033[0m" : "";
-    const bool narrow = width < 77;
-    std::printf("%sFulgur %s%s   %s v1   %s %s\n", accent, fg_version_string(), reset,
-                r.opt.extended ? "extended" : "standard", s.os.c_str(), s.arch.c_str());
-    std::printf("CPU   %s\n", s.cpu.empty() ? "unknown" : s.cpu.c_str());
-    if (s.cores) std::printf("      %u cores", s.cores);
-    if (s.logical) std::printf("  %u logical", s.logical);
-    if (s.available) std::printf("  %u available", s.available);
-    if (s.ram) std::printf("  %.1f GiB RAM", s.ram / 1024. / MiB);
-    if (s.free_ram) std::printf("  %.1f GiB available", s.free_ram / 1024. / MiB);
-    std::puts("");
-    if (!g.model.empty())
-        std::printf("GPU %d %s  %.1f GiB  CC %d.%d\n      CUDA driver %d  runtime %d  init %.1f ms\n",
-                    g.device, g.model.c_str(), g.total / 1024. / MiB, g.major, g.minor,
-                    g.driver, g.runtime, g.init * 1000);
-    std::printf("\n%zu bytes/pass   MB/s   CPU decode   MAD %% encode/decode\n",
-                r.corpus.size() * r.corpus[0].data.size());
-    for (auto backend : {FG_BACKEND_CPU, FG_BACKEND_CUDA}) {
+    const auto &sys = r.sys;
+    const auto &gpu = r.gpu;
+    const auto &s = bench_out_style;
+    const auto &g = bench_out_glyphs;
+    const std::string dot = std::string(" ") + g.dot + " ";
+    const std::string times = bench_unicode_glyphs(g) ? "\xc3\x97" : "x";
+    const size_t size = r.corpus.front().data.size();
+    char size_buf[32];
+    std::snprintf(size_buf, sizeof size_buf, "%.1f MiB", double(size) / MiB);
+    const std::string title = std::string("fulgur bench") + dot + fg_version_string() + dot +
+        "corpus v1 " + (r.opt.extended ? "extended" : "standard") + dot +
+        std::to_string(r.corpus.size()) + " " + times + " " + size_buf;
+    std::printf("%s%s%s\n", s.bold, title.c_str(), s.reset);
+    std::string cpu_line = "cpu  " + (sys.cpu.empty() ? std::string("unknown") : sys.cpu);
+    if (sys.cores || sys.logical) {
+        cpu_line += dot;
+        if (sys.cores) cpu_line += std::to_string(sys.cores) + " cores";
+        if (sys.cores && sys.logical) cpu_line += " / ";
+        if (sys.logical) cpu_line += std::to_string(sys.logical) + " threads";
+    }
+    if (sys.ram) {
+        char buf[64];
+        std::snprintf(buf, sizeof buf, "%.1f GiB", double(sys.ram) / 1024.0 / MiB);
+        cpu_line += dot + buf;
+        if (sys.free_ram) {
+            std::snprintf(buf, sizeof buf, "(%.1f free)", double(sys.free_ram) / 1024.0 / MiB);
+            cpu_line += " " + std::string(buf);
+        }
+    }
+    std::printf("%s\n", cpu_line.c_str());
+    if (!gpu.model.empty()) {
+        char buf[160];
+        std::snprintf(buf, sizeof buf, "gpu  %s%s%.1f GiB%ssm_%d%d%sdriver %d%sinit %.1f ms",
+                      gpu.model.c_str(), dot.c_str(), double(gpu.total) / 1024.0 / MiB,
+                      dot.c_str(), gpu.major, gpu.minor, dot.c_str(), gpu.driver,
+                      dot.c_str(), gpu.init * 1000.0);
+        std::printf("%s\n", buf);
+    }
+    const std::string cuda_header = std::string("cuda") + times;
+    std::printf("\n%s%-10s%-11s%13s%13s%9s%8s%4s   %-16s%s%s\n", s.accent, "preset", "path",
+                "encode", "restore", "stored", "ratio", "n", "spread", cuda_header.c_str(),
+                s.reset);
+    auto host_rate = [&](double mbps) {
+        char buf[48];
+        std::snprintf(buf, sizeof buf, "%s MB/s",
+                      bench_commas(static_cast<uint64_t>(std::llround(mbps))).c_str());
+        return std::string(buf);
+    };
+    auto device_rate = [&](double mbps) {
+        char buf[48];
+        if (mbps >= 1000.0)
+            std::snprintf(buf, sizeof buf, "%.1f GB/s", mbps / 1000.0);
+        else
+            std::snprintf(buf, sizeof buf, "%s MB/s",
+                          bench_commas(static_cast<uint64_t>(std::llround(mbps))).c_str());
+        return std::string(buf);
+    };
+    for (int l = 1; l <= FG_EXTREME; ++l) {
+        if (l == FG_MAX_RATIO) continue;
         bool first = true;
-        for (auto &row : r.results) {
-            auto j = row.job;
-            if (j.backend != backend) continue;
-            if (first) {
-                std::printf("\n%s%-10s%s Path      Encode  Decode   Ratio  Stored", accent, j.name(), reset);
-                std::puts(narrow ? "" : "    N    MAD %      vs CPU");
-                first = false;
+        for (int p = Buffer; p <= Device; ++p) {
+            const Result *chosen = nullptr;
+            const Result *cpu = nullptr;
+            for (const auto &row : r.results) {
+                if (int(row.job.level) != l || int(row.job.path) != p) continue;
+                if (row.job.backend == FG_BACKEND_CUDA) chosen = &row;
+                else cpu = &row;
             }
-            auto t = totals(r, row);
-            std::printf("%-10s %-8s %7.0f %7.0f %6.2fx %5.1f%%",
-                        levels[j.level], paths[j.path], t.encode(), t.decode(),
-                        double(t.raw) / t.stored, 100. * t.stored / t.raw);
-            if (narrow) std::printf("\n  passes");
-            std::printf(" %4zu", row.samples.size());
-            if (row.samples.size() >= 3) std::printf(" %4.1f/%4.1f", t.enc_mad, t.dec_mad);
-            else std::printf("  low count");
-            if (auto x = speedup(r, row, t)) std::printf("  %6.2fx", x);
-            std::puts("");
-            if (j.path == Device) {
-                std::printf("  GPU decode   %.0f MB/s", t.gpu_decode());
-                if (row.samples.size() >= 3) std::printf("   MAD %.1f%%", t.gpu_mad);
-                std::puts("");
-                if (r.opt.verbose)
-                    std::printf("  decoder create %.3f ms   first GPU decode %.2f ms\n",
-                                row.decoder_creation * 1000, row.warmup[0].device_decode * 1000);
-            }
-            if (t.sdk_calls) {
-                std::printf("  CUDA SDK decode %.0f MB/s   GPU on %zu/%zu calls",
-                            t.sdk_decode(), t.sdk_gpu_calls, t.sdk_calls);
-                if (row.samples.size() >= 3) std::printf("   MAD %.1f%%", t.sdk_mad);
-                std::puts("");
-                if (r.opt.verbose)
-                    std::printf("  decoder create %.3f ms   first SDK decode %.2f ms\n",
-                                row.decoder_creation * 1000, row.warmup[0].sdk_decode * 1000);
-            }
-            if (r.opt.verbose) {
-                std::printf("  create %.3f ms   first encode %.2f ms   decode %.2f ms\n",
-                            row.creation * 1000, row.warmup[0].encode * 1000, row.warmup[0].decode * 1000);
-                for (int k = 0; k < 3; ++k) {
-                    auto a = totals(r, row, k);
-                    std::printf("  %-8s %zu -> %zu bytes   %.0f / %.0f MB/s", r.corpus[k].name,
-                                r.corpus[k].data.size(), row.samples[0][k].bytes, a.encode(), a.decode());
-                    if (j.path == Device) std::printf("   GPU decode %.0f MB/s", a.gpu_decode());
-                    if (a.sdk_calls) std::printf("   SDK %.0f MB/s, GPU %zu/%zu",
-                                                 a.sdk_decode(), a.sdk_gpu_calls, a.sdk_calls);
-                    std::puts("");
-                }
+            if (!chosen) chosen = cpu;
+            if (!chosen) continue;
+            const auto t = totals(r, *chosen);
+            char stored_buf[32], ratio_buf[32], spread_buf[48];
+            std::snprintf(stored_buf, sizeof stored_buf, "%.1f%%", 100.0 * t.stored / t.raw);
+            std::snprintf(ratio_buf, sizeof ratio_buf, "%.2f%s", double(t.raw) / t.stored,
+                          times.c_str());
+            if (chosen->samples.size() >= 3)
+                std::snprintf(spread_buf, sizeof spread_buf, "%.1f / %.1f%%",
+                              t.enc_mad, t.dec_mad);
+            else
+                std::snprintf(spread_buf, sizeof spread_buf, "low count");
+            const double encode = t.encode();
+            const double restore = p == Device ? t.gpu_decode() : t.decode();
+            const std::string encode_text = p == Device ? device_rate(encode) : host_rate(encode);
+            const std::string restore_text = p == Device ? device_rate(restore) : host_rate(restore);
+            std::string preset_padded = first ? levels[l] : "";
+            while (preset_padded.size() < 10) preset_padded += ' ';
+            const std::string preset_text = (first && *s.accent)
+                ? std::string(s.accent) + preset_padded + s.reset : preset_padded;
+            std::string cuda_text;
+            if (auto x = speedup(r, *chosen, t))
+                cuda_text = [&] {
+                    char buf[32];
+                    std::snprintf(buf, sizeof buf, "%.2f%s", x, times.c_str());
+                    return std::string(buf);
+                }();
+            std::printf("%s%-11s%13s%13s%9s%8s%4zu%16s%s\n", preset_text.c_str(),
+                        paths[p], encode_text.c_str(), restore_text.c_str(), stored_buf,
+                        ratio_buf, chosen->samples.size(), spread_buf, cuda_text.c_str());
+            first = false;
+        }
+    }
+    if (r.opt.verbose) {
+        for (const auto &row : r.results) {
+            const auto t = totals(r, row);
+            const auto j = row.job;
+            std::printf("\n  %s %s %s: create %.3f ms   first encode %.2f ms   decode %.2f ms\n",
+                        j.name(), levels[j.level], paths[j.path], row.creation * 1000,
+                        row.warmup[0].encode * 1000, row.warmup[0].decode * 1000);
+            if (j.path == Device)
+                std::printf("    GPU decode %.0f MB/s   first %.2f ms   decoder create %.3f ms\n",
+                            t.gpu_decode(), row.warmup[0].device_decode * 1000,
+                            row.decoder_creation * 1000);
+            if (t.sdk_calls)
+                std::printf("    CUDA SDK decode %.0f MB/s   GPU on %zu/%zu calls   create %.3f ms\n",
+                            t.sdk_decode(), t.sdk_gpu_calls, t.sdk_calls,
+                            row.decoder_creation * 1000);
+            for (int k = 0; k < 3; ++k) {
+                const auto a = totals(r, row, k);
+                std::printf("    %-8s %s / %s MB/s   %.1f%% stored", r.corpus[k].name,
+                            bench_commas(static_cast<uint64_t>(std::llround(a.encode()))).c_str(),
+                            bench_commas(static_cast<uint64_t>(std::llround(a.decode()))).c_str(),
+                            100.0 * a.stored / a.raw);
+                if (j.path == Device) std::printf("   GPU decode %s MB/s",
+                            bench_commas(static_cast<uint64_t>(std::llround(a.gpu_decode()))).c_str());
+                if (a.sdk_calls) std::printf("   SDK %zu/%zu GPU",
+                            a.sdk_gpu_calls, a.sdk_calls);
+                std::putchar('\n');
             }
         }
     }
-    for (auto backend : {FG_BACKEND_CPU, FG_BACKEND_CUDA}) {
-        const Result *best = nullptr;
-        for (auto &row : r.results)
-            if (row.job.backend == backend && row.job.path == Buffer) best = &row;
-        if (!best) continue;
-        std::printf("\n%s %s buffer   create %.3f ms   first encode %.2f ms\n",
-                    best->job.name(), levels[best->job.level], best->creation * 1000,
-                    best->warmup[0].encode * 1000);
-        if (!r.opt.verbose)
-            for (int k = 0; k < 3; ++k) {
-                const auto t = totals(r, *best, k);
-                std::printf("  %-8s %7.0f / %7.0f MB/s   %5.1f%% stored",
-                            r.corpus[k].name, t.encode(), t.decode(), 100. * t.stored / t.raw);
-                if (t.sdk_calls) std::printf("   SDK %.0f MB/s, GPU %zu/%zu",
-                                             t.sdk_decode(), t.sdk_gpu_calls, t.sdk_calls);
-                std::puts("");
-            }
+    for (const auto &reason : r.skipped) std::printf("Skipped  %s\n", reason.c_str());
+    uint64_t roundtrips = 0;
+    for (const auto &row : r.results) roundtrips += row.samples.size() * r.corpus.size();
+    std::string footer;
+    footer += s.ok;
+    footer += g.ok;
+    footer += s.reset;
+    footer += ' ';
+    footer += bench_commas(roundtrips) +
+        (roundtrips == 1 ? " round trip verified" : " round trips verified");
+    char sec_buf[32];
+    std::snprintf(sec_buf, sizeof sec_buf, "%.1f s", r.elapsed);
+    footer += s.dim + dot + s.reset + sec_buf;
+    if (r.rss) {
+        char rss_buf[48];
+        std::snprintf(rss_buf, sizeof rss_buf, "peak RSS %.0f MiB", double(r.rss) / MiB);
+        footer += s.dim + dot + s.reset + rss_buf;
     }
-    for (auto &reason : r.skipped) std::printf("Skipped  %s\n", reason.c_str());
-    if (g.buffers) std::printf("\nDevice buffers %.1f MiB   ", double(g.buffers) / MiB);
-    if (g.initial_free) std::printf("Observed free VRAM drop %.1f MiB\n", double(g.largest_drop) / MiB);
-    std::printf("%sVerified%s   %.2f s", accent, reset, r.elapsed);
-    if (r.rss) std::printf("   peak RSS %.1f MiB", double(r.rss) / MiB);
-    std::puts("");
+    if (gpu.buffers) {
+        char buf[64];
+        std::snprintf(buf, sizeof buf, "device buffers %.0f MiB", double(gpu.buffers) / MiB);
+        footer += s.dim + dot + s.reset + buf;
+    }
+    std::printf("\n%s\n", footer.c_str());
 }
 } // namespace
 } // namespace fg_bench

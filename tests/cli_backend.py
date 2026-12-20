@@ -26,7 +26,7 @@ def call(*args, data=None, stdin=None, check=True, env=None):
 
 
 def check_stream(result, backend, expected):
-    assert b" [" + backend + b"]:" in result.stderr, result.stderr
+    assert b" [" + backend + b" - high]:" in result.stderr, result.stderr
     assert call("-q", "-d", "-c", "-", data=result.stdout).stdout == expected
 
 
@@ -45,7 +45,7 @@ with tempfile.TemporaryDirectory() as directory:
     archive = source.with_suffix(".fg")
     archive.write_bytes(b"existing archive")
     occupied = call(*unavailable, source, check=False)
-    assert occupied.returncode == 1 and b"destination exists" in occupied.stderr, occupied.stderr
+    assert occupied.returncode == 1 and b"output input.fg exists" in occupied.stderr, occupied.stderr
     bad_target = call(*unavailable, "-o", root / "absent" / "output.fg", source, check=False)
     assert bad_target.returncode == 1 and b"cannot open destination" in bad_target.stderr, bad_target.stderr
     failed = call(*unavailable, "-f", source, check=False)
@@ -63,7 +63,7 @@ with tempfile.TemporaryDirectory() as directory:
         with source.open("wb") as stream:
             stream.truncate(total - 1)
         result = call("-v", "-l", preset, first, source, check=False)
-        assert result.returncode == 1 and b"destination exists" in result.stderr, result.stderr
+        assert result.returncode == 1 and b"output input.fg exists" in result.stderr, result.stderr
         assert call("-dc", first_archive).stdout == b"x"
         first_archive.unlink()
         if b"auto backend: cpu (within the regular-file size threshold)" in result.stderr:
@@ -138,7 +138,7 @@ with tempfile.TemporaryDirectory() as directory:
             source.write_bytes(data)
             result = call("-v", "-f", "-l", "high", source, second, env=batch_env)
             assert result.stderr.count(b"auto backend: " + backend) == 1, result.stderr
-            assert result.stderr.count(b" [" + backend + b"]:") == 2, result.stderr
+            assert result.stderr.count(b" [" + backend + b" - high]:") == 2, result.stderr
             for original in (source, second):
                 archive = original.with_suffix(".fg")
                 assert call("-q", "-d", "-c", archive).stdout == original.read_bytes()
@@ -175,16 +175,16 @@ with tempfile.TemporaryDirectory() as directory:
         no_device_env = auto_env.copy()
         no_device_env["CUDA_VISIBLE_DEVICES"] = ""
         no_device_source = root / "no-device-input"
-        for preset in ("fast", "balanced", "high", "max-ratio", "extreme"):
-            size = (64 << 10) + 1 if preset in ("max-ratio", "extreme") else (1 << 20) + 1
+        for preset in ("fast", "balanced", "high", "extreme"):
+            size = (64 << 10) + 1 if preset == "extreme" else (1 << 20) + 1
             with no_device_source.open("wb") as stream:
                 stream.truncate(size)
             options = () if preset == "high" else ("-l", preset)
             expected = call("-q", "--backend", "cpu", *options, "-c", no_device_source).stdout
             automatic = call("-v", *options, "-c", no_device_source,
                              env=no_device_env)
-            assert b" [cpu]:" in automatic.stderr, automatic.stderr
-            if preset not in ("max-ratio", "extreme"):
+            assert f" [cpu - {preset}]:".encode() in automatic.stderr, automatic.stderr
+            if preset != "extreme":
                 assert b"auto backend: cpu (CUDA unavailable" in automatic.stderr
             assert automatic.stdout == expected
             assert call("-q", "-d", "-c", "-", data=automatic.stdout,

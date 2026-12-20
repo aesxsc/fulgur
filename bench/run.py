@@ -114,7 +114,7 @@ def main():
     parser.add_argument("--preset", action="append", choices=FULGUR_PRESETS)
     parser.add_argument("--corpus", choices=["dev", "validation", "validation-supplement",
                                            "real-dev", "real-extended", "real-specialized", "real-holdout",
-                                           "real-holdout-media", "real-sustained", *GENERAL_TIERS],
+                                           "real-holdout-media", "real-sustained", "real-workloads-2026", *GENERAL_TIERS],
                         default="dev")
     parser.add_argument("--workload", choices=["screen", "long-range", "small-block", "small-file", "large-stream", "mixed-entropy", "incompressible"],
                         help="select a workload in a versioned manifest")

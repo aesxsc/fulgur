@@ -100,7 +100,7 @@ void sample_source(const Byte *input, unsigned size, unsigned *result) {
 #endif
 
 // Sum the contributions of each position in the period, including any
-// incomplete final copy. The largest member is 64 MiB.
+// incomplete final copy. At 256 MiB the weighted sum still fits uint64_t.
 unsigned period_checksum(const Byte *input, unsigned size, unsigned period) {
     unsigned long long a = 1, b = size;
     for (unsigned i = 0; i < period; ++i) {
@@ -124,19 +124,24 @@ void cuda_check(cudaError_t status) {
 template<bool Extreme>
 bool encode_tiles_host(const Byte *input, unsigned size, unsigned tiles, Byte *output,
                        std::array<uint2, tile_count> &metadata) {
+    constexpr unsigned width = Extreme ? bwt::joint_tile : tile_size;
     bwt::TileQueue queue;
     const auto worker = [&](unsigned, unsigned) {
         try {
-            std::vector<Byte> ranks(tile_size);
-            auto model = std::make_unique<bwt::Model<Extreme>>();
+            std::vector<Byte> ranks(std::min(size, width));
+            std::unique_ptr<bwt::Model<Extreme>> model;
+            std::unique_ptr<bwt::Joint> joint;
+            if constexpr (Extreme) joint = std::make_unique<bwt::Joint>();
+            else model = std::make_unique<bwt::Model<Extreme>>();
             Byte initial[alphabet];
             for (unsigned tile = queue.take(); tile < tiles; tile = queue.take()) {
-                const unsigned at = tile * tile_size;
-                const unsigned raw = std::min(tile_size, size - at);
+                const unsigned at = tile * width;
+                const unsigned raw = std::min(width, size - at);
                 const Byte *data = input + at;
                 Byte *payload = output + at;
                 unsigned packed = raw;
-                if (raw > 4) {
+                if constexpr (Extreme) packed = bwt::encode_joint(data, raw, payload, ranks.data(), *joint);
+                else if (raw > 4) {
                     const unsigned symbols = bwt::reverse_runs(data, raw, ranks.data(), initial);
                     model->init();
                     const unsigned rank_size = bwt::encode_field<true, false, Extreme>(
@@ -162,7 +167,7 @@ bool encode_tiles_host(const Byte *input, unsigned size, unsigned tiles, Byte *o
         return true;
     };
     const unsigned limit = size < (8u << 20) ? 8u : 16u;
-    return bwt::parallel_ranges<16>(tiles, std::min(limit, available_threads()), worker);
+    return bwt::parallel_ranges<64>(tiles, Extreme ? available_threads() : std::min(limit, available_threads()), worker);
 }
 
 } // namespace
@@ -195,8 +200,8 @@ struct Encoder {
         }
     }
 
-    // Reusable buffers grow in powers of two. A full member still uses
-    // one allocation per buffer. Periodic and stored members skip BWT.
+    // Max-ratio rounds up reusable buffers. Extreme requests only the
+    // transformed input length, including for a short first member.
     static unsigned workspace_size(unsigned size) {
         unsigned capacity = 1u << 20;
         while (capacity < size) capacity *= 2;
@@ -204,7 +209,7 @@ struct Encoder {
     }
 
     fg_status reserve_transform(unsigned size) {
-        const unsigned capacity = workspace_size(size);
+        const unsigned capacity = extreme ? size : workspace_size(size);
         if (transformed.size() < size) transformed.resize(capacity);
         if (encoded.size() < size) encoded.resize(capacity);
         if (bwt_capacity >= size || size < 16) return FG_OK;
@@ -226,7 +231,7 @@ struct Encoder {
 
     void reserve_lz(unsigned size) {
         if (lz_output.size() < fg_compress_bound(size))
-            lz_output.resize(fg_compress_bound(workspace_size(size)));
+            lz_output.resize(fg_compress_bound(extreme ? size : workspace_size(size)));
     }
 
     ~Encoder() {
@@ -276,15 +281,19 @@ struct Encoder {
             const unsigned raw = unsigned(std::min<std::size_t>(block_size, original_size - at));
             const Byte *bytes = original + at;
             const auto period_begin = Clock::now();
+            const auto start = output.size();
             const bool periodic = pack_period(bytes, raw, output);
+            const auto period_bytes = output.size() - start;
             if (failure != FG_OK) return false;
             if (phases) phases->periods += elapsed_ms(period_begin);
-            if (periodic) {
+            // A BWT record needs two words, a tile header, and at
+            // least six range bytes. A shorter period wins outright.
+            if (periodic && (!extreme || period_bytes <= 22)) {
                 if (phases) phases->period_bytes += raw;
                 at += raw;
                 continue;
             }
-            reserve_lz(raw);
+            if (!extreme) reserve_lz(raw);
             std::size_t lz_size = 0;
             bool lz_done = false;
             const auto run_lz = [&](double *elapsed) -> fg_status {
@@ -295,7 +304,7 @@ struct Encoder {
                 return status;
             };
 #if BWT_HYBRID_SELECT
-            if (raw >= 4096) {
+            if (!extreme && raw >= 4096) {
                 const auto selection_begin = Clock::now();
                 unsigned sample[4];
                 sample_source(bytes, raw, sample);
@@ -357,14 +366,30 @@ struct Encoder {
                 primary = indexes[0];
                 bytes = transformed.data();
             }
-            const unsigned tiles = (raw + tile_size - 1) / tile_size;
+            const unsigned width = extreme ? bwt::joint_tile : tile_size;
+            const unsigned tiles = (raw + width - 1) / width;
             const auto entropy_start = Clock::now();
             // Run GPU LZ concurrently with parallel CPU tile range coding so
             // libcubwt_bwt_aux runs without GPU contention and sequential range
             // coding executes across CPU cores without extra H2D/D2H copies.
             double lz_ms = 0;
             std::future<fg_status> lz_result;
+            // A sparse BWT of printable input rarely benefits from LZ.
+            // Keep competing on binary streams, even with many zero runs.
+            if (extreme && raw >= (8u << 20)) {
+                unsigned changes = 0, printable = 0;
+                for (unsigned k = 0; k < 4096; ++k) {
+                    const unsigned i = 1 + k * ((raw - 1) / 4096);
+                    changes += bytes[i] != bytes[i - 1];
+                    printable += bytes[i] >= 32 && bytes[i] < 127;
+                }
+                if (changes < 1024 && printable > 3584) {
+                    lz_done = true;
+                    lz_size = raw + 1;
+                }
+            }
             if (!lz_done) {
+                if (extreme) reserve_lz(raw);
 #ifdef BWT_OVERLAP_LZ
                 lz_result = std::async(std::launch::async, [&] { return run_lz(&lz_ms); });
 #else
@@ -380,7 +405,10 @@ struct Encoder {
             if (lz_result.valid()) {
                 const auto lz_status = lz_result.get();
                 if (phases) phases->lz += lz_ms;
-                if (lz_status != FG_OK) {
+                if (extreme && lz_status == FG_NO_MEMORY) {
+                    // The optional LZ arenas can exceed the remaining VRAM.
+                    lz_size = raw + 1;
+                } else if (lz_status != FG_OK) {
                     failure = lz_status;
                     return false;
                 }
@@ -394,6 +422,14 @@ struct Encoder {
             std::size_t framed_bwt = 8 + 4 * checkpoints + 8 * tiles;
             for (unsigned tile = 0; tile < tiles; ++tile) framed_bwt += metadata[tile].x;
             const auto framed_lz = 12 + lz_size;
+            if (periodic) {
+                if (period_bytes <= std::min<std::size_t>(raw + 12, std::min(framed_bwt, framed_lz))) {
+                    if (phases) phases->period_bytes += raw;
+                    at += raw;
+                    continue;
+                }
+                output.resize(start);
+            }
             if (raw + 12 < std::min(framed_bwt, framed_lz)) {
                 pack_verbatim(original + at, raw, output);
                 if (phases) phases->verbatim_bytes += raw;
@@ -411,7 +447,7 @@ struct Encoder {
                     const auto part = metadata[tile];
                     append_word(output, part.x);
                     append_word(output, part.y ^ primary);
-                    const auto begin = encoded.begin() + tile * tile_size;
+                    const auto begin = encoded.begin() + tile * width;
                     output.insert(output.end(), begin, begin + part.x);
                 }
                 if (phases) phases->bwt_bytes += raw;

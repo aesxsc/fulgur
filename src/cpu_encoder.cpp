@@ -386,13 +386,17 @@ struct Workspace {
     template<bool Extreme>
     void bwt_tiles(const byte *input, unsigned size) {
         if constexpr (Extreme) {
+            // Keep entropy buffers out of the recursive sort's peak.
+            std::vector<byte>().swap(transformed);
+            std::vector<byte>().swap(ranks);
             const auto rows = extreme::suffixes(input, size, 256);
             transformed.resize(size);
-            classes.resize(size + 1);
+            classes.resize(1 + (size - 1) / fbw::member_stride(size));
+            const unsigned step = fbw::member_stride(size);
             unsigned at = 0;
             for (unsigned row = 0; row <= size; ++row) {
                 const unsigned pos = rows[row];
-                classes[pos] = row;
+                if (pos < size && !(pos & (step - 1))) classes[pos / step] = row;
                 if (pos) transformed[at++] = input[pos - 1];
             }
         } else {
@@ -405,8 +409,36 @@ struct Workspace {
         fbw::append_word(bw_frame, size);
         fbw::append_word(bw_frame, primary);
         for (unsigned start = stride; start < size; start += stride)
-            fbw::append_word(bw_frame, classes[start]);
+            fbw::append_word(bw_frame, classes[Extreme ? start / stride : start]);
 
+        if constexpr (Extreme) {
+            const unsigned tiles = 1 + (size - 1) / bwt::joint_tile;
+            std::vector<std::vector<byte>> parts(tiles);
+            ranks.resize(size);
+            for (unsigned i = 0; i < tiles; ++i)
+                parts[i].resize(8 + std::min(bwt::joint_tile, size - i * bwt::joint_tile));
+            if (!bwt::parallel_ranges<64>(tiles, available_threads(),
+                [&](unsigned first, unsigned last) {
+                    try {
+                        auto model = std::make_unique<bwt::Joint>();
+                        for (unsigned i = first; i < last; ++i) {
+                            const unsigned start = i * bwt::joint_tile;
+                            const auto *data = transformed.data() + start;
+                            auto &part = parts[i];
+                            const unsigned raw = unsigned(part.size()) - 8;
+                            const unsigned packed = bwt::encode_joint(data, raw, part.data() + 8,
+                                                                      ranks.data() + start, *model);
+                            if (packed == raw) std::memcpy(part.data() + 8, data, raw);
+                            put32(part.data(), packed);
+                            put32(part.data() + 4, fbw::checksum(data, raw) ^ primary);
+                            part.resize(8 + packed);
+                        }
+                        return true;
+                    } catch (const std::bad_alloc &) { return false; }
+                })) throw std::bad_alloc();
+            for (const auto &part : parts) bw_frame.insert(bw_frame.end(), part.begin(), part.end());
+            return;
+        }
         for (unsigned start = 0; start < size; start += bwt::tile_size) {
             const byte *const data = transformed.data() + start;
             const unsigned raw = std::min(bwt::tile_size, size - start);
@@ -458,7 +490,7 @@ struct Workspace {
         constexpr unsigned info_size = 12;
         constexpr unsigned period_info_size = 20;
         const unsigned step = period(input, size);
-        if (step && period_info_size + step < info_size + size) {
+        const auto emit_period = [&] {
             if (period_info_size + step > capacity) return FG_NO_SPACE;
             put32(output, size);
             put32(output + 4, fbw::periodic_member);
@@ -468,15 +500,23 @@ struct Workspace {
             std::memcpy(output + period_info_size, input, step);
             written = period_info_size + step;
             return FG_OK;
-        }
+        };
+        const unsigned periodic = step ? period_info_size + step : ~0u;
+        if (step && periodic < info_size + size && (!Extreme || periodic <= 22))
+            return emit_period();
 
         const size_t limit = fg_compress_bound(size);
         nested.resize(limit);
         std::memcpy(nested.data(), magic, sizeof(magic));
         unsigned payload = 0;
-        const auto status = fulg(input, size, nested.data() + sizeof(magic), limit - sizeof(magic) - record,
-                                 payload, FG_HIGH);
-        if (status != FG_OK) return status;
+        for (unsigned start = 0; start < size; start += member_size) {
+            unsigned used = 0;
+            const auto status = fulg(input + start, std::min(size - start, member_size),
+                                     nested.data() + sizeof(magic) + payload,
+                                     limit - sizeof(magic) - record - payload, used, FG_HIGH);
+            if (status != FG_OK) return status;
+            payload += used;
+        }
         std::memcpy(nested.data() + sizeof(magic) + payload, end, record);
         const unsigned nested_size = unsigned(sizeof(magic)) + payload + record;
         const unsigned smaller = std::min(size, nested_size);
@@ -484,6 +524,8 @@ struct Workspace {
         // cannot beat the alternatives.
         if (size >= 16 && info_size + smaller > 22) {
             bwt_tiles<Extreme>(input, size);
+            if (periodic <= std::min<size_t>(bw_frame.size(), info_size + smaller))
+                return emit_period();
             if (bw_frame.size() < info_size + smaller) {
                 if (bw_frame.size() > capacity) return FG_NO_SPACE;
                 std::memcpy(output, bw_frame.data(), bw_frame.size());
@@ -533,7 +575,7 @@ fg_status cpu_compress(CpuEncoder *encoder, const byte *src, unsigned size, byte
     if (!capacity) return FG_NO_SPACE;
     // Balanced benefits from more parallel parsers. Preserve the wider
     // dictionary for Fast and the original FBW member boundaries.
-    const unsigned block = preset == FG_BALANCED ? member_size / 2 : member_size;
+    const unsigned block = preset == FG_EXTREME ? fbw_block_size : preset == FG_BALANCED ? member_size / 2 : member_size;
     const unsigned count = 1 + (size - 1) / block;
     // Each parallel member owns an independent slice. These slices are
     // compacted in input order after all workers have finished.
@@ -551,7 +593,7 @@ fg_status cpu_compress(CpuEncoder *encoder, const byte *src, unsigned size, byte
         needed += chunk.room;
     }
     const unsigned concurrent = std::max(1u, fg::available_threads());
-    const unsigned workers = std::min({count, concurrent, preset == FG_MAX_RATIO ? 4u : max_workers});
+    const unsigned workers = std::min({count, concurrent, preset == FG_EXTREME ? 1u : preset == FG_MAX_RATIO ? 4u : max_workers});
     std::vector<byte> staging;
     auto *out = dst;
     try {

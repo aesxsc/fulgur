@@ -75,6 +75,10 @@ static int options(Context *c, const char *level, const char *backend, int devic
     for (int i = 1; i <= FG_EXTREME; i++)
         if (!strcmp(level, levels[i]))
             c->level = (fg_preset)i;
+    if (c->level == FG_MAX_RATIO &&
+        PyErr_WarnEx(PyExc_DeprecationWarning,
+                     "level='max-ratio' is deprecated; use 'extreme'", 1) < 0)
+        return 0;
     for (int i = 1; i <= 3; i++)
         if (!strcmp(backend, backends[i]))
             c->backend = (fg_backend)i;

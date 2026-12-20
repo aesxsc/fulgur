@@ -48,7 +48,7 @@ tar -xf files.tar -C restored
 
 ## Compatibility and audit scope
 
-Reads FULG 1–7, 10, 12, 16–18, 35, 36, 49, 50 and 64, FBW 51, 53 and 54,
+Reads FULG 1–7, 10, 12, 16–19, 35, 36, 49, 50 and 64, FBW 51, 53, 54 and 55,
 FGIC 3 and FGAR 1. See the [wire specification](../docs/format.md) and
 [permanent examples](../tests/fixtures/). Only one complete stream per input
 is accepted. Keep the original if the version is newer or recovery fails.

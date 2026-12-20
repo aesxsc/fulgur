@@ -21,7 +21,7 @@ function __fulgur_needs_archive
     and __fish_seen_argument -s d -l decompress -s t -l test -l info -s x -l extract -l list
 end
 
-set -l __fulgur_presets 'fast balanced high max-ratio extreme'
+set -l __fulgur_presets 'fast balanced high extreme'
 set -l __fulgur_backends 'auto cpu cuda'
 set -l __fulgur_devices '0 1 2 3'
 
@@ -75,7 +75,8 @@ complete -c fulgur -n __fulgur_is_bench -l compare -x -a 'zstd lz4 xz all' -d 'C
 complete -c fulgur -n __fulgur_is_bench -l quick -d 'Run one CLI pass'
 complete -c fulgur -n __fulgur_is_bench -l runs -x -d 'Run 1 to 100 CLI passes'
 complete -c fulgur -n __fulgur_is_bench -l duration -x -a '5 10 22 60 90 180' -d 'Target benchmark duration in seconds'
-complete -c fulgur -n __fulgur_is_bench -l extended -d 'Run larger workload including max-ratio and extreme'
+complete -c fulgur -n __fulgur_is_bench -l extended -d 'Run larger workload including extreme'
+complete -c fulgur -n __fulgur_is_bench -l color -x -a 'auto always never' -d 'Select terminal colors'
 complete -c fulgur -n __fulgur_is_bench -s v -l verbose -d 'Show per-workload sizes and rates'
 complete -c fulgur -n __fulgur_is_bench -l json -d 'Write versioned JSON to stdout'
 complete -c fulgur -n __fulgur_is_bench -s h -l help -d 'Show benchmark help'

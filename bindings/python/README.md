@@ -12,16 +12,16 @@ build. The CUDA build also requires a compatible CUDA toolkit and host compiler.
 # Portable CPU build
 python -m pip install ./bindings/python
 
-# CUDA host and device APIs (Fast, Balanced, High on GPU; max-ratio and extreme on CPU)
+# CUDA host and device APIs (Fast, Balanced, High on GPU; extreme on CPU)
 python -m pip install ./bindings/python -Ccmake.define.FULGUR_CUDA=ON
 
-# Optional: add CUDA max-ratio (FBW v53) and extreme (FBW v54) from a local libcubwt checkout
+# Optional: add CUDA extreme (FBW v54) from a local libcubwt checkout
 python -m pip install ./bindings/python \
     -Ccmake.define.FULGUR_CUDA=ON \
     -Ccmake.define.FULGUR_BWT=ON \
     -Ccmake.define.FULGUR_LIBCUBWT_SOURCE_DIR=/path/to/libcubwt
 
-# Installed SDK (also works with the standalone bindings source; a release CUDA SDK includes CUDA max-ratio and extreme)
+# Installed SDK (also works with the standalone bindings source; a release CUDA SDK includes CUDA extreme)
 python -m pip install ./bindings/python -Ccmake.define.Fulgur_DIR=/opt/fulgur/lib/cmake/Fulgur
 ```
 
@@ -49,17 +49,18 @@ outer checksum. Only trust payloads after successful decompression. If
 within the limit. Codec errors raise `fg.FulgurError` with an integer
 `status`, for example `fg.FG_NO_SPACE`. Discard destination contents after failure.
 
-Use `fast`, `balanced`, `high` (default), `max-ratio`, or `extreme`. One-shot `compress`
+Use `fast`, `balanced`, `high` (default), or `extreme`. One-shot `compress`
 and `compress_into` calls with `backend="auto"` use CPU directly for buffers
 under 256 KiB and try CUDA above that threshold. A reusable `Encoder` with
 `backend="auto"` selects CUDA at creation (falling back to CPU) and keeps its
 backend and workspaces between calls. Select `backend="cpu"` for software
 encoding or `backend="cuda", device=0` for a specific GPU. Use `Decoder` (or
 module-level `decompress` / `decompress_into` / `decompress_batch`) for portable
-host decoding. CUDA `max-ratio` and `extreme` require `features().cuda_max_ratio` (built with
+host decoding. CUDA `extreme` requires `features().cuda_max_ratio` (built with
 `FULGUR_BWT=ON` and `libcubwt`, or linked against a release CUDA SDK); otherwise
 `backend="auto"` keeps the requested preset on CPU and `backend="cuda"` raises
-`FulgurError` (`FG_UNSUPPORTED`).
+`FulgurError` (`FG_UNSUPPORTED`). The deprecated `level="max-ratio"` remains
+accepted for FBW v53 compatibility and emits a `DeprecationWarning`.
 
 ```python
 import numpy as np

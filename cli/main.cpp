@@ -1,6 +1,7 @@
 #include "benchmark.h"
 #include "json_text.h"
 #include "path_glob.h"
+#include "term.h"
 #include "../src/parallelism.h"
 #include "fulgur.h"
 #ifdef FG_CUDA_DEVICE_API
@@ -22,6 +23,7 @@
 #include <cerrno>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -157,6 +159,8 @@ size_t write_stdout_pipe(const void *data, size_t size, std::error_code &error) 
 
 struct Options {
     bool decode = false, stdout_output = false, force = false, verbose = false, quiet = false;
+    bool retired_alias = false;
+    std::string color = "auto";
     bool sfx = false;
     std::string stub;
 #ifndef _WIN32
@@ -177,37 +181,145 @@ struct Options {
     bool filtered() const { return !includes.empty() || !excludes.empty(); }
 };
 
-struct Palette {
-    const char *accent = "", *bold = "", *dim = "", *ok = "", *error = "", *reset = "";
-};
-
-Palette out_style, err_style;
+fg_term::Style out_style, err_style;
+fg_term::Glyphs out_glyphs, err_glyphs;
+fg_term::Caps out_caps, err_caps;
 bool live_progress = false;
 
-bool terminal(FILE *stream) {
-#ifdef _WIN32
-    return _isatty(_fileno(stream)) != 0;
-#else
-    return isatty(fileno(stream)) != 0;
-#endif
+bool terminal(FILE *stream) { return fg_term::stream_tty(stream); }
+
+bool glyph_unicode(const fg_term::Glyphs &g) {
+    return static_cast<unsigned char>(g.arrow[0]) >= 0x80;
 }
 
-Palette palette(FILE *stream, std::string_view mode) {
-    if (mode == "never") return {};
-    if (mode == "auto") {
-        const char *off = std::getenv("NO_COLOR"), *term = std::getenv("TERM");
-        if (!terminal(stream) || (off && *off) || (term && !std::strcmp(term, "dumb"))) return {};
+std::string comma_uint(uint64_t value) {
+    std::string digits = std::to_string(value), out;
+    out.reserve(digits.size() + digits.size() / 3);
+    const size_t first = digits.size() % 3 ? digits.size() % 3 : 3;
+    for (size_t i = 0; i < digits.size(); ++i) {
+        if (i >= first && (i - first) % 3 == 0) out.push_back(',');
+        out.push_back(digits[i]);
     }
-#ifdef _WIN32
-    if (terminal(stream)) {
-        HANDLE handle = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(stream)));
-        DWORD flags;
-        if ((!GetConsoleMode(handle, &flags) ||
-             !SetConsoleMode(handle, flags | ENABLE_VIRTUAL_TERMINAL_PROCESSING)) && mode == "auto")
-            return {};
+    return out;
+}
+
+std::string si_bytes(uint64_t value) {
+    if (value < 1000) return std::to_string(value) + " B";
+    static constexpr const char *units[] = {"kB", "MB", "GB", "TB", "PB", "EB"};
+    double scaled = double(value);
+    int unit = -1;
+    while (scaled >= 1000.0 && unit + 1 < 6) {
+        scaled /= 1000.0;
+        ++unit;
     }
-#endif
-    return {"\033[36m", "\033[1m", "\033[2m", "\033[32m", "\033[31m", "\033[0m"};
+    const int decimals = scaled < 10.0 ? 2 : scaled < 100.0 ? 1 : 0;
+    char buf[48];
+    std::snprintf(buf, sizeof buf, "%.*f %s", decimals, scaled, units[unit]);
+    return buf;
+}
+
+std::string si_rate(double mbps) {
+    if (!(mbps > 0)) return "0 MB/s";
+    char buf[48];
+    if (mbps >= 1000.0)
+        std::snprintf(buf, sizeof buf, "%.2f GB/s", mbps / 1000.0);
+    else
+        std::snprintf(buf, sizeof buf, "%.0f MB/s", mbps);
+    return buf;
+}
+
+size_t display_width(std::string_view text) {
+    size_t count = 0;
+    for (unsigned char c : text)
+        if ((c & 0xc0) != 0x80) ++count;
+    return count;
+}
+
+std::string truncate_middle(const std::string &text, size_t max_width, const char *ellipsis) {
+    const size_t width = display_width(text);
+    if (width <= max_width) return text;
+    const size_t ell_width = display_width(ellipsis);
+    if (max_width <= ell_width + 1) {
+        std::string out;
+        size_t seen = 0;
+        for (unsigned char c : text) {
+            if ((c & 0xc0) == 0x80) continue;
+            if (seen >= max_width) break;
+            ++seen;
+        }
+        size_t bytes = 0, seen2 = 0;
+        for (char c : text) {
+            if ((static_cast<unsigned char>(c) & 0xc0) == 0x80) {
+                ++bytes;
+                continue;
+            }
+            if (seen2 >= max_width) break;
+            ++seen2;
+            ++bytes;
+        }
+        return text.substr(0, bytes);
+    }
+    const size_t left = (max_width - ell_width) / 2;
+    const size_t right = max_width - ell_width - left;
+    // Extract by code point offsets for both ends.
+    std::string head, tail;
+    size_t cp = 0;
+    for (size_t i = 0; i < text.size();) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        size_t len = 1;
+        if ((c & 0xe0) == 0xc0) len = 2;
+        else if ((c & 0xf0) == 0xe0) len = 3;
+        else if ((c & 0xf8) == 0xf0) len = 4;
+        if (len > text.size() - i) len = 1;
+        if (cp < left) head.append(text, i, len);
+        ++cp;
+        i += len;
+    }
+    const size_t total = cp;
+    cp = 0;
+    for (size_t i = 0; i < text.size();) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        size_t len = 1;
+        if ((c & 0xe0) == 0xc0) len = 2;
+        else if ((c & 0xf0) == 0xe0) len = 3;
+        else if ((c & 0xf8) == 0xf0) len = 4;
+        if (len > text.size() - i) len = 1;
+        if (cp >= total - right) tail.append(text, i, len);
+        ++cp;
+        i += len;
+    }
+    return head + ellipsis + tail;
+}
+
+int edit_distance(std::string_view a, std::string_view b) {
+    const size_t n = a.size(), m = b.size();
+    std::vector<std::vector<int>> d(n + 1, std::vector<int>(m + 1, 0));
+    for (size_t i = 0; i <= n; ++i) d[i][0] = int(i);
+    for (size_t j = 0; j <= m; ++j) d[0][j] = int(j);
+    for (size_t i = 1; i <= n; ++i)
+        for (size_t j = 1; j <= m; ++j) {
+            const int cost = a[i - 1] == b[j - 1] ? 0 : 1;
+            d[i][j] = std::min({d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost});
+            if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1])
+                d[i][j] = std::min(d[i][j], d[i - 2][j - 2] + cost);
+        }
+    return d[n][m];
+}
+
+template<size_t N>
+std::string closest_match(std::string_view value, const std::array<const char *, N> &table,
+                          size_t offset = 0) {
+    int best = 3;
+    std::string match;
+    for (const char *candidate : table) {
+        const std::string_view name(candidate + offset);
+        const int distance = edit_distance(value, name);
+        if (distance < best) {
+            best = distance;
+            match = std::string(name);
+        }
+    }
+    return best <= 2 ? match : std::string();
 }
 
 struct Digest {
@@ -228,6 +340,11 @@ struct FileIO {
     std::array<unsigned char, 8 + 8 + 4> prefix{};
     size_t prefix_offset = 0, prefix_size = 0;
     const char *progress_label = nullptr;
+    std::string progress_name;
+    std::array<unsigned char, 5> sniff{};
+    size_t sniff_size = 0;
+    double last_rate = 0;
+    bool rate_stable = true;
     bool progress_shown = false;
     std::chrono::steady_clock::time_point start_time{};
     std::chrono::steady_clock::time_point next_progress{};
@@ -243,19 +360,162 @@ void clear_progress(FileIO &io) {
 }
 
 void emit_progress(FileIO &io, bool archive_mode) {
+    if (!err_caps.progress) return;
     const auto now = std::chrono::steady_clock::now();
     if (now < io.next_progress) return;
     const double secs = std::chrono::duration<double>(now - io.start_time).count();
     const double bytes = double(archive_mode ? io.output_bytes : io.input_bytes);
     const double mbps = secs > 0 ? bytes / secs / 1e6 : 0;
-    const char spinner[] = "|/-\\";
-    std::fprintf(stderr, "\r%s%c %-12s%s ", err_style.accent,
-                 spinner[static_cast<unsigned>(secs * 10) % 4], io.progress_label, err_style.reset);
-    if (!archive_mode && io.total_input_bytes)
-        std::fprintf(stderr, "%5.1f%%", std::min(100.0, 100 * bytes / io.total_input_bytes));
-    else
-        std::fprintf(stderr, "%.1f MB", bytes / 1e6);
-    std::fprintf(stderr, "  %.0f MB/s  %.1f s\033[K", mbps, secs);
+    if (io.last_rate > 0)
+        io.rate_stable = std::abs(mbps - io.last_rate) <= 0.25 * std::max(mbps, io.last_rate);
+    io.last_rate = mbps;
+    const bool known = io.total_input_bytes > 0;
+    const bool unicode = glyph_unicode(err_glyphs);
+    const unsigned columns = std::max(20u, err_caps.columns);
+    const std::string verb = io.progress_label ? io.progress_label : "working";
+    std::string name = io.progress_name.empty() ? std::string("-") : io.progress_name;
+    name = truncate_middle(name, 24, err_glyphs.ellipsis);
+
+    const double fraction = known ? std::clamp(bytes / double(io.total_input_bytes), 0.0, 1.0)
+                                  : 0.0;
+    const unsigned pct = static_cast<unsigned>(fraction * 100.0 + 0.5);
+    std::string pct_text = std::to_string(pct) + "%";
+    std::string size_text = si_bytes(static_cast<uint64_t>(bytes)) + " / " +
+                            si_bytes(io.total_input_bytes);
+    std::string rate_text = si_rate(mbps);
+    std::string eta_text;
+    if (known && secs >= 2.0 && io.rate_stable && mbps > 0) {
+        const double remaining = std::max(0.0, double(io.total_input_bytes) - bytes) / (mbps * 1e6);
+        char buf[32];
+        std::snprintf(buf, sizeof buf, "%.1f s left", remaining);
+        eta_text = buf;
+    }
+    std::string indeterminate_text = si_bytes(static_cast<uint64_t>(bytes)) + " read";
+    std::string elapsed_text;
+    if (!known) {
+        char buf[32];
+        std::snprintf(buf, sizeof buf, "%.1f s", secs);
+        elapsed_text = buf;
+    }
+    const char *spin;
+    if (unicode) {
+        static constexpr const char *frames[] = {
+            "\xe2\xa0\x8b", "\xe2\xa0\x99", "\xe2\xa0\xb9", "\xe2\xa0\xb8",
+            "\xe2\xa0\xbc", "\xe2\xa0\xb4", "\xe2\xa0\xa6", "\xe2\xa0\xa7",
+            "\xe2\xa0\x87", "\xe2\xa0\x8f"};
+        spin = frames[static_cast<unsigned>(secs * 10) % 10];
+    } else {
+        static constexpr const char *ascii_frames[] = {"|", "/", "-", "\\"};
+        spin = ascii_frames[static_cast<unsigned>(secs * 10) % 4];
+    }
+
+    bool show_bar = known && columns >= 60;
+    bool show_eta = known && !eta_text.empty() && columns >= 60;
+    bool show_rate = true;
+    bool show_size = true;
+    bool show_pct = known;
+    unsigned bar_width = show_bar ? 20u : 0u;
+    const size_t prefix_width = 11;
+    const std::string dot = err_glyphs.dot;
+
+    auto bar_total = [&]() -> size_t {
+        if (!show_bar) return 0;
+        return unicode ? bar_width : bar_width + 2;
+    };
+    auto visible_length = [&]() -> size_t {
+        size_t total = prefix_width + display_width(name) + 2;
+        bool first = true;
+        auto add = [&](size_t len) {
+            if (!len) return;
+            if (!first) total += 2;
+            total += len;
+            first = false;
+        };
+        if (show_bar) add(bar_total());
+        if (known) {
+            if (show_pct) add(display_width(pct_text));
+            if (show_size) add(display_width(size_text));
+        } else {
+            add(display_width(indeterminate_text) + 2);
+        }
+        if (show_rate) add(display_width(rate_text));
+        if (!known) add(display_width(elapsed_text));
+        if (show_eta) add(display_width(eta_text));
+        return total;
+    };
+
+    if (columns < 60) {
+        show_bar = false;
+        show_eta = false;
+    }
+    while (visible_length() > columns) {
+        if (show_eta) { show_eta = false; continue; }
+        if (show_rate) { show_rate = false; continue; }
+        if (known && show_size) { show_size = false; continue; }
+        if (show_bar) {
+            if (bar_width > 6) { bar_width = std::max(6u, bar_width - 4); continue; }
+            show_bar = false;
+            continue;
+        }
+        if (known && show_pct) { show_pct = false; continue; }
+        if (!known && !elapsed_text.empty()) { elapsed_text.clear(); continue; }
+        if (display_width(name) > 4) {
+            name = truncate_middle(name, std::max<size_t>(1, display_width(name) - 1),
+                                   err_glyphs.ellipsis);
+            continue;
+        }
+        break;
+    }
+
+    std::string out;
+    out.reserve(256);
+    out += '\r';
+    out += ' ';
+    out += err_style.accent;
+    out += verb;
+    if (verb.size() < 8) out.append(8 - verb.size(), ' ');
+    out += err_style.reset;
+    out += "  ";
+    out += name;
+    out += "  ";
+    bool first = true;
+    auto sep = [&] {
+        if (!first) out += "  ";
+        first = false;
+    };
+    if (show_bar) {
+        sep();
+        const unsigned filled = static_cast<unsigned>(fraction * bar_width + 0.5);
+        if (unicode) {
+            out += err_style.accent;
+            for (unsigned i = 0; i < filled; ++i) out += err_glyphs.bar_full;
+            out += err_style.dim;
+            for (unsigned i = filled; i < bar_width; ++i) out += err_glyphs.bar_empty;
+            out += err_style.reset;
+        } else {
+            out += '[';
+            out += err_style.accent;
+            for (unsigned i = 0; i < filled; ++i) out += '#';
+            out += err_style.dim;
+            for (unsigned i = filled; i < bar_width; ++i) out += '.';
+            out += err_style.reset;
+            out += ']';
+        }
+    }
+    if (known) {
+        if (show_pct) { sep(); out += pct_text; }
+        if (show_size) { sep(); out += size_text; }
+    } else {
+        sep();
+        out += spin;
+        out += ' ';
+        out += indeterminate_text;
+    }
+    if (show_rate) { sep(); out += rate_text; }
+    if (!known && !elapsed_text.empty()) { sep(); out += elapsed_text; }
+    if (show_eta) { sep(); out += eta_text; }
+    out += "\033[K";
+    std::fwrite(out.data(), 1, out.size(), stderr);
     std::fflush(stderr);
     io.progress_shown = true;
     io.next_progress = now + std::chrono::milliseconds(100);
@@ -310,8 +570,15 @@ fg_status read_input(FileIO &io, void *dst, size_t capacity, size_t *count) {
     if (pipe) active_stdin_pipe.store(stdin_pipe);
 #endif
     capacity = std::min<uint64_t>(capacity, io.limit - io.input_bytes);
+    const uint64_t before = io.input_bytes;
     *count = interrupted ? 0 : std::fread(dst, 1, capacity, io.input);
     if (std::ferror(io.input)) io.read_error = stdio_error();
+    if (before < io.sniff.size() && *count) {
+        const size_t take = static_cast<size_t>(std::min<uint64_t>(
+            io.sniff.size() - before, *count));
+        std::memcpy(io.sniff.data() + before, dst, take);
+        io.sniff_size = std::max(io.sniff_size, static_cast<size_t>(before) + take);
+    }
 #ifdef _WIN32
     if (pipe) active_stdin_pipe.store(nullptr);
 #endif
@@ -628,11 +895,13 @@ FILE *create_staged_output(const fs::path &target, fs::path &temp) {
     return nullptr;
 }
 
-void path_error(const fs::path &path, const char *message, std::error_code error = {}) {
+void path_error(const fs::path &path, const char *message, std::error_code error = {},
+                const char *hint = nullptr) {
     const auto utf8 = path.u8string();
-    std::fprintf(stderr, "%sfulgur:%s %s: %s%s%s\n", err_style.error, err_style.reset,
+    std::fprintf(stderr, "fulgur: %serror:%s %s: %s%s%s\n", err_style.error, err_style.reset,
                  reinterpret_cast<const char *>(utf8.c_str()),
                  message, error ? ": " : "", error ? error.message().c_str() : "");
+    if (hint && *hint) std::fprintf(stderr, "  hint: %s\n", hint);
 }
 
 bool finish_stdout_report() {
@@ -914,102 +1183,149 @@ std::error_code publish_file(Staging &from, const fs::path &to, bool force, bool
     return error;
 }
 
-const char help[] =
+void print_help() {
+    const auto &s = out_style;
+    const auto &g = out_glyphs;
+    const std::string dot = std::string(" ") + g.dot + " ";
+    const std::string arrow = std::string(" ") + g.arrow + " ";
+    auto title = std::string("fulgur ") + fg_version_string() + " " + g.dot + " ";
 #ifdef FG_CUDA
-    "fulgur  /  GPU-native lossless compression\n"
+    title += std::string("GPU-native lossless compression") + dot + "restore on any CPU";
 #else
-    "fulgur  /  lossless compression (CPU build)\n"
+    title += std::string("lossless compression") + dot + "CPU build";
 #endif
-    "\n"
-    "Usage: fulgur [options] [--] FILE...\n"
-    "       fulgur [options] [-]          Read redirected stdin\n"
-    "       fulgur bench [options]        Run verified benchmarks (-b, --benchmark)\n"
-    "       fulgur bench --help           Benchmark options. Use -- bench for a file.\n"
-    "\n"
-    "Compress to .fg and keep the original (use --rm to remove after success).\n"
-#ifdef FG_CUDA_DEVICE_API
-    "Restore on the CPU or GPU (--backend cuda). Use - once to read stdin.\n"
-#else
-    "Restore on the CPU. Use - once to read stdin.\n"
-#endif
-    "Combine short flags like -dc. Attach values as in -qlhigh or -oFILE.\n"
-    "Long options with values accept --name=value or --name value.\n"
-    "Use -- before dash-prefixed paths or ./- for a file named -.\n"
+    std::printf("%s%s%s\n\n", s.accent, title.c_str(), s.reset);
+    std::puts("Usage");
+    std::puts("  fulgur [options] FILE...          Compress FILE to FILE.fg (keeps FILE)");
+    std::puts("  fulgur -d [options] FILE.fg...    Restore");
 #ifdef FG_ARCHIVE
-    "Directories become .tar.fg archives (or use -r to compress files individually).\n"
+    std::puts("  fulgur -a -o OUT.tar.fg PATH...   Pack files and directories");
+    std::puts("  fulgur -x [-o DIR] OUT.tar.fg     Extract into a new directory");
 #endif
-    "\n"
-    "Examples:\n"
-    "  fulgur -l high report.bin                 Write report.bin.fg\n"
-    "  fulgur --info report.bin.fg               Inspect archive metadata\n"
-    "  fulgur --test report.bin.fg               Check the archive\n"
-    "  fulgur -d -o report.copy report.bin.fg    Restore to a new file\n"
+    std::puts("  cmd | fulgur | cmd                Stream stdin to stdout (-d to restore)");
+    std::puts("  fulgur bench [PATH...]            Verified benchmark (fulgur bench --help)");
+    std::printf("\n%sPresets (-l, --level)%s\n", s.accent, s.reset);
+    auto preset = [&](const char *name, const char *description) {
+        std::printf("  %s%s%s", s.accent, name, s.reset);
+        for (size_t i = std::strlen(name); i < 10; ++i) std::putchar(' ');
+        std::printf("  %s\n", description);
+    };
+    preset("fast", "Highest throughput");
+    preset("balanced", "Smaller than fast, nearly as quick");
+    preset("high", "Default. Best everyday size and speed");
+    preset("extreme", "Smallest archives. Slower encode, CPU restore");
+#if defined(FG_CUDA) && !defined(FG_BWT)
+    std::puts("              (CPU encode in this build)");
+#endif
+    std::printf("\n%sExamples%s\n", s.accent, s.reset);
+    std::puts(("  fulgur report.bin                   report.bin" + arrow + "report.bin.fg").c_str());
+    std::puts("  fulgur -l extreme --verify db.tar   Smallest archive, read back first");
+    std::puts(("  fulgur -d report.bin.fg             report.bin.fg" + arrow + "report.bin").c_str());
+    std::puts("  fulgur --info report.bin.fg         Format, sizes, checksum; no restore");
 #ifdef FG_ARCHIVE
-    "  fulgur --archive -o logs.tar.fg logs/     Pack a directory\n"
-    "  fulgur --list -v logs.tar.fg              List archive members in detail\n"
-    "  fulgur --extract -o restored logs.tar.fg  Extract into restored/\n"
+    std::puts("  fulgur -a -o logs.tar.fg logs/      Pack a directory");
 #endif
-    "  fulgur -d < report.bin.fg > report.copy   Restore stdin to stdout\n"
-    "  fulgur -dc old.log.fg new.log.fg          Join restored files on stdout\n"
-    "\n"
-    "Restore, verify, and inspect\n"
-    "  -d, --decompress         Restore compressed input\n"
-    "  -t, --test               Verify compressed input without writing output\n"
-    "      --info               Inspect framing, inner version and size; verify FGIC\n"
+    std::puts("  tar c src | fulgur > src.tar.fg     Compress a pipe");
+    std::printf("\n%sRestore and inspect%s\n", s.accent, s.reset);
+    std::puts("  -d, --decompress           Restore compressed input");
+    std::puts("  -t, --test                 Decode and verify without writing output");
+    std::puts("      --info                 Show framing, version, sizes; check FGIC");
 #ifdef FG_ARCHIVE
-    "\nDirectory archives\n"
-    "  -a, --archive            Pack files and directories into one archive\n"
-    "  -x, --extract            Extract an archive into a new directory\n"
-    "      --list               List archive members and verify the stream\n"
-    "      --strip-components N Strip N leading path components on extract/list\n"
-    "  -O, --to-stdout          Extract selected regular members to stdout\n"
-    "      --symlinks           Store/restore safe relative intra-archive symlinks\n"
-    "  -L, --dereference        Follow symlinks when creating an archive\n"
+    std::printf("\n%sArchives%s\n", s.accent, s.reset);
+    std::puts("  -a, --archive              Pack inputs into one .tar.fg");
+    std::puts("  -x, --extract              Extract into a new directory");
+    std::puts("      --list                 List members and verify the stream");
+    std::puts("      --strip-components N   Drop N leading path components");
+    std::puts("  -O, --to-stdout            Extract selected regular members to stdout");
+    std::puts("      --symlinks             Keep safe relative symlinks");
+    std::puts("  -L, --dereference          Follow symlinks when packing");
 #endif
-    "\nOutput and files\n"
-    "  -c, --stdout             Write binary output to stdout\n"
-    "  -o, --output PATH        Set the output path. Use - for binary stdout\n"
-    "      --output-dir-flat DIR Write individual outputs into an existing directory\n"
-    "  -f, --force              Replace an existing output file\n"
-    "  -k, --keep               Keep source files (default)\n"
-    "      --rm                 Verify compression, sync and publish before removal\n"
-    "  -r, --recursive          Process regular files inside directories individually\n"
-    "      --include GLOB       Include only matching paths (repeatable)\n"
-    "      --exclude GLOB       Exclude matching paths (repeatable)\n"
-    "\nCompression and backends\n"
-    "  -l, --level PRESET       fast, balanced, high (default), max-ratio, or extreme\n"
-    "                           For archives, try extreme for size or max-ratio\n"
-    "                           for a quicker CPU restore.\n"
-    "      --preset PRESET      Alias for --level\n"
+    std::printf("\n%sOutput and files%s\n", s.accent, s.reset);
+    std::puts("  -o, --output PATH          Output path (- for stdout)");
+    std::puts("  -c, --stdout               Write to stdout");
+    std::puts("      --output-dir-flat DIR  Put individual outputs in DIR");
+    std::puts("  -r, --recursive            Process files in directories individually");
+    std::puts("      --include GLOB         Select paths (repeatable)");
+    std::puts("      --exclude GLOB         Skip paths (repeatable)");
+    std::puts("  -f, --force                Replace existing outputs");
+    std::puts("  -k, --keep                 Keep sources (default)");
+    std::puts("      --rm                   Remove sources after verified publish");
+    std::printf("\n%sIntegrity%s\n", s.accent, s.reset);
+    std::puts("      --verify               Read back before publishing");
+    std::puts("      --no-stream-checksum   Omit FGIC (for very old readers)");
+    std::puts("      --sfx                  Self-extracting executable");
+    std::puts("      --sfx-stub PATH        Use a trusted standalone stub");
+    std::printf("\n%sBackend%s\n", s.accent, s.reset);
 #ifdef FG_CUDA
-#ifndef FG_BWT
-    "                           max-ratio and extreme require the CPU in this build\n"
-#endif
-    "      --backend NAME       auto (default), cpu, or cuda\n"
-    "      --device INDEX       Require CUDA on the selected device\n"
+    std::puts("      --backend NAME         auto (default), cpu or cuda");
+    std::puts("      --device N             Require CUDA device N");
 #else
-    "      --backend NAME       auto (default) or cpu\n"
+    std::puts("      --backend NAME         auto (default) or cpu");
 #endif
-    "      --sfx                Create a self-extracting executable (inherits stub dependencies)\n"
-    "      --sfx-stub PATH      Use a trusted standalone Fulgur binary for portability\n"
-    "      --verify             Read back compressed files before publishing\n"
-    "      --stream-checksum    Verify record order with a whole-stream checksum (default)\n"
-    "      --no-stream-checksum Write without the whole-stream checksum\n"
-    "\nReporting\n"
-    "      --color MODE         auto (default), always or never\n"
-    "      --json               Emit JSON (stored_pct = compressed / decoded x 100)\n"
-    "  -q, --quiet              Suppress verbose and progress reporting\n"
-    "  -v, --verbose            Show backend, sizes, speed, time and compression ratio\n"
-#ifdef FG_CUDA
-    "                           Explain automatic encoder selection on stderr\n"
-#endif
-    "  -h, --help               Show this help\n"
-    "  -V, --version            Show the build version\n";
+    std::printf("\n%sReporting%s\n", s.accent, s.reset);
+    std::puts("  -v, --verbose              Backend, exact bytes, timing, selection");
+    std::puts("  -q, --quiet                No progress, no summary");
+    std::puts("      --json                 Machine-readable records on stdout");
+    std::puts("      --color WHEN           auto (default), always or never");
+    std::puts(("  -h, --help  " + std::string(g.dot) + "  -V, --version").c_str());
+    std::puts("");
+    std::puts("Syntax: group flags (-dc), attach values (-lhigh, -oOUT), use -- before");
+    std::puts("paths starting with -. Environment: NO_COLOR, FULGUR_ASCII,");
+    std::puts("FULGUR_AUTO_LIMIT_MIB. Full reference: man fulgur");
+}
+
+void error_label_line(const std::string &message) {
+    std::fprintf(stderr, "fulgur: %serror:%s %s\n", err_style.error, err_style.reset,
+                 message.c_str());
+}
+
+void hint_label_line(const std::string &hint) {
+    if (!hint.empty()) std::fprintf(stderr, "  hint: %s\n", hint.c_str());
+}
 
 int usage_error(const char *msg, const char *argument = nullptr) {
-    std::fprintf(stderr, "%sfulgur:%s %s%s%s. See --help.\n", err_style.error, err_style.reset, msg, argument ? ": " : "",
-                 argument ? argument : "");
+    std::string message = msg;
+    if (argument) {
+        message += ": ";
+        message += argument;
+    }
+    error_label_line(message);
+    std::fputs("See fulgur --help\n", stderr);
     return 2;
+}
+
+int usage_error_hint(const std::string &message, const std::string &hint) {
+    error_label_line(message);
+    hint_label_line(hint);
+    std::fputs("See fulgur --help\n", stderr);
+    return 2;
+}
+
+constexpr std::array<const char *, 34> cli_long_options = {
+    "decompress", "test", "info", "archive", "extract", "list", "strip-components",
+    "to-stdout", "symlinks", "dereference", "stdout", "output", "output-dir-flat",
+    "force", "keep", "recursive", "include", "exclude", "sfx", "sfx-stub", "verify",
+    "stream-checksum", "no-stream-checksum", "rm", "json", "level", "preset",
+    "backend", "device", "color", "quiet", "verbose", "help", "version"};
+constexpr std::array<const char *, 4> cli_presets = {"fast", "balanced", "high", "extreme"};
+
+int unknown_option_error(const std::string &argument) {
+    std::string hint;
+    if (argument.rfind("--", 0) == 0) {
+        const std::string match = closest_match(argument.substr(2), cli_long_options);
+        if (!match.empty()) hint = "did you mean --" + match + "?";
+    }
+    return usage_error_hint("unknown option " + argument, hint);
+}
+
+int unknown_preset_error(const std::string &value) {
+    const std::string match = closest_match(value, cli_presets);
+    std::string hint;
+    if (!match.empty())
+        hint = "did you mean " + match + "? Presets: fast, balanced, high (default), extreme";
+    else
+        hint = "preset must be fast, balanced, high or extreme";
+    return usage_error_hint("unknown preset '" + value + "'", hint);
 }
 
 #ifdef FG_CUDA_DEVICE_API
@@ -1146,24 +1462,62 @@ bool inspect_stream_info(const Options &opt, const std::string &name, std::strin
             ",\"decoded_bytes\":" + (size_known ? std::to_string(info.decoded_size) : "null") +
             ",\"ratio_pct\":" + stored + ",\"stored_pct\":" + stored +
             ",\"records\":" + std::to_string(info.record_count) + "}";
+    } else if (out_caps.tty || *out_style.bold) {
+        const auto &s = out_style;
+        const auto &g = out_glyphs;
+        const std::string dot = std::string(" ") + g.dot + " ";
+        std::string description;
+        if (info.format == FG_FORMAT_FBW) {
+            description = "FBW v" + std::to_string(info.version) + dot + "block-sorting archival";
+        } else if (info.format == FG_FORMAT_FGAR) {
+            description = "FGAR v" + std::to_string(info.version) + dot + "tar archive";
+            if (inner.format)
+                description += " (" + std::string(format_name(inner.format)) + " v" +
+                               std::to_string(inner.version) + ")";
+        } else if (info.format == FG_FORMAT_FULG) {
+            description = "FULG v" + std::to_string(info.version) + dot + "framed stream";
+        } else {
+            description = std::string(format_name(info.format)) + " v" +
+                          std::to_string(info.version);
+        }
+        auto key = [&](const char *label) {
+            std::printf("  %s%s%s", s.dim, label, s.reset);
+            for (size_t i = std::strlen(label); i < 9; ++i) std::putchar(' ');
+            std::printf("  ");
+        };
+        std::printf("%s%s%s\n", s.bold, name.c_str(), s.reset);
+        key("format");
+        std::printf("%s\n", description.c_str());
+        key("stored");
+        std::printf("%s bytes   %s%s%s\n", comma_uint(comp_bytes).c_str(),
+                    s.dim, si_bytes(comp_bytes).c_str(), s.reset);
+        key("decoded");
+        if (!size_known) {
+            std::printf("unknown (streamed; use --test to decode)\n");
+        } else {
+            std::printf("%s bytes   %s%s%s", comma_uint(info.decoded_size).c_str(),
+                        s.dim, si_bytes(info.decoded_size).c_str(), s.reset);
+            if (info.decoded_size) {
+                const double pct = 100.0 * double(comp_bytes) / double(info.decoded_size);
+                const double ratio = double(info.decoded_size) / double(comp_bytes);
+                const char *times = glyph_unicode(g) ? "\xc3\x97" : "x";
+                std::printf("   %.2f%%%s%.2f%s", pct, dot.c_str(), ratio, times);
+            }
+            std::putchar('\n');
+        }
+        key("records");
+        std::printf("%llu\n", static_cast<unsigned long long>(info.record_count));
+        key("integrity");
+        if (checked) {
+            std::printf("%s%s%s FGIC stream checksum valid\n", s.ok, g.ok, s.reset);
+        } else {
+            std::printf("%sper-record checksums only (no FGIC)%s\n", s.dim, s.reset);
+        }
+        return true;
     } else {
         std::printf("%s%s%s: %s%s v%u%s", out_style.bold, name.c_str(), out_style.reset,
                     out_style.accent, format_name(info.format), info.version, out_style.reset);
         if (archive) std::printf(" (%s v%u)", format_name(inner.format), inner.version);
-        if (*out_style.bold) {
-            std::printf("\n  %sStored    %s%llu %sbytes%s\n", out_style.bold, out_style.reset,
-                        static_cast<unsigned long long>(comp_bytes), out_style.dim, out_style.reset);
-            if (size_known) {
-                std::printf("  %sDecoded   %s%llu %sbytes%s  (", out_style.bold, out_style.reset,
-                            static_cast<unsigned long long>(info.decoded_size), out_style.dim, out_style.reset);
-                if (info.decoded_size) std::printf("%s%% stored, ", stored.c_str());
-                std::printf("%llu record%s)\n", static_cast<unsigned long long>(info.record_count),
-                            info.record_count == 1 ? "" : "s");
-            }
-            std::printf("  %sFGIC      %s%s%s\n", out_style.bold, checked ? out_style.ok : out_style.dim,
-                        checked ? "valid" : "absent", out_style.reset);
-            return true;
-        }
         if (checked) std::printf(" (checked)");
         std::printf(", %llu compressed bytes", static_cast<unsigned long long>(comp_bytes));
         if (size_known) {
@@ -1218,6 +1572,8 @@ fg_archive::Options make_archive_options(const Options &opt) {
     ao.dereference = opt.dereference;
     ao.verbose_list = opt.verbose;
     ao.json = opt.json;
+    ao.color = opt.color;
+    ao.quiet = opt.quiet;
     return ao;
 }
 #endif
@@ -1247,7 +1603,8 @@ bool inspect_or_extract(const Options &opt, const std::string &name,
             destination.replace_extension().replace_extension();
         }
         if (destination.empty()) {
-            std::fprintf(stderr, "fulgur: specify an extraction directory with -o\n");
+            error_label_line("specify an extraction directory with -o");
+            hint_label_line("pass -o DIRECTORY to choose the extraction destination");
             return false;
         }
         const auto absolute = fs::absolute(destination, ec);
@@ -1276,7 +1633,9 @@ bool inspect_or_extract(const Options &opt, const std::string &name,
     }
 #endif
     if (live_progress) {
-        io.progress_label = opt.test ? "testing" : opt.list ? "listing" : "extracting";
+        io.progress_label = opt.test ? "test" : opt.list ? "list" : "extract";
+        io.progress_name = from_stdin ? std::string("stdin") : std::string(
+            reinterpret_cast<const char *>(source.filename().u8string().c_str()));
         io.next_progress = start + std::chrono::milliseconds(500);
     }
     if (!from_stdin && !input) input = open_decode_input(source);
@@ -1464,11 +1823,23 @@ bool inspect_or_extract(const Options &opt, const std::string &name,
         } else if (!opt.quiet && (opt.verbose || interactive_stderr())) {
 #ifdef FG_ARCHIVE
             if (opt.list) {
-                std::fprintf(stderr, "%s [%s]: %llu members, %llu bytes (%zu compressed bytes in %.3f s)\n",
-                             name.c_str(), backend,
-                             static_cast<unsigned long long>(stats.members),
-                             static_cast<unsigned long long>(stats.total_bytes),
-                             io.input_bytes, seconds);
+                if (interactive_stderr()) {
+                    const std::string dot = std::string(" ") + err_glyphs.dot + " ";
+                    const std::string footer =
+                        comma_uint(stats.members) +
+                        (stats.members == 1 ? " member" : " members") +
+                        err_style.dim + dot + err_style.reset +
+                        si_bytes(stats.total_bytes) +
+                        err_style.dim + dot + err_style.reset +
+                        err_style.ok + err_glyphs.ok + err_style.reset + " stream verified";
+                    std::fprintf(stderr, "%s\n", footer.c_str());
+                } else {
+                    std::fprintf(stderr, "%s [%s]: %llu members, %llu bytes (%zu compressed bytes in %.3f s)\n",
+                                 name.c_str(), backend,
+                                 static_cast<unsigned long long>(stats.members),
+                                 static_cast<unsigned long long>(stats.total_bytes),
+                                 io.input_bytes, seconds);
+                }
             } else if (action == fg_archive::Action::extract) {
                 std::fprintf(stderr, "%s [%s]: extracted %llu members (%llu bytes) in %.3f s\n",
                              name.c_str(), backend,
@@ -1507,7 +1878,7 @@ fg_status initialize_encoder(const Options &opt, Encoder &encoder, bool small_ar
             if (small_archive) reason = "small directory archive";
             else if (backend == FG_BACKEND_CPU) reason = "within the regular-file size threshold";
 #ifndef FG_BWT
-            else if (opt.preset >= FG_MAX_RATIO) reason = "max-ratio and extreme require the CPU in this build";
+            else if (opt.preset >= FG_MAX_RATIO) reason = "extreme uses CPU encoding in this build";
 #endif
             else if (cpu) reason = "CUDA unavailable, using the software encoder";
             std::fprintf(stderr, "fulgur: auto backend: %s (%s)\n", cpu ? "cpu" : "cuda", reason);
@@ -1588,7 +1959,10 @@ bool check_target(const Options &opt, const fs::path &source, const std::string 
     else if (!opt.decode) { target = source; target += is_archive ? ".tar.fg" : ".fg"; }
     else if (source.extension() == ".fg") { target = source; target.replace_extension(); }
     else {
-        if (report) std::fprintf(stderr, "fulgur: %s: specify an output path with -o\n", name.c_str());
+        if (report) {
+            error_label_line(name + ": specify an output path with -o");
+            hint_label_line("pass -o PATH, or -c to restore to stdout");
+        }
         return false;
     }
     if (from_stdin ? opt.force && input_matches_file(stdin, target) : fs::equivalent(source, target, error)) {
@@ -1606,18 +1980,41 @@ bool check_target(const Options &opt, const fs::path &source, const std::string 
         return false;
     }
     if (fs::exists(target_status) && !opt.force) {
-        if (report) path_error(target, "destination exists (use --force to replace a file)");
+        if (report) {
+            const auto target_name = target.filename().u8string();
+            const std::string message = "output " +
+                std::string(reinterpret_cast<const char *>(target_name.c_str())) + " exists";
+            path_error(source, message.c_str(), {},
+                       "pass -f to replace it, or -o to choose another path");
+        }
         return false;
     }
     if (fs::exists(target_status) && overlaps_batch(target, batch_inputs, flat_outputs, report)) return false;
     return true;
 }
 
+struct BatchTotals {
+    uint64_t count = 0, input = 0, output = 0, raw = 0, failed = 0;
+    double seconds = 0;
+};
+BatchTotals batch_totals;
+
+const char *preset_name(fg_preset preset) {
+    switch (preset) {
+        case FG_FAST: return "fast";
+        case FG_BALANCED: return "balanced";
+        case FG_HIGH: return "high";
+        case FG_EXTREME: return "extreme";
+        case FG_MAX_RATIO: return "max-ratio";
+        default: return "unknown";
+    }
+}
+
 void report_success(const Options &opt, const std::string &name, const fs::path &target,
                     const char *backend, uint64_t input_bytes, size_t output_bytes,
                     double seconds, std::string &json_out, bool to_stdout = false,
                     bool is_archive = false, [[maybe_unused]] uint64_t members = 0,
-                    [[maybe_unused]] uint64_t skipped = 0) {
+                    [[maybe_unused]] uint64_t skipped = 0, bool fg_input = false) {
     const auto raw_bytes = opt.decode ? output_bytes : input_bytes;
     const double mbps = seconds > 0 ? double(raw_bytes) / seconds / 1e6 : 0.0;
     const double ratio = input_bytes ? 100.0 * double(output_bytes) / double(input_bytes) : 0.0;
@@ -1649,20 +2046,86 @@ void report_success(const Options &opt, const std::string &name, const fs::path 
         json_out += "}";
     } else if (!opt.quiet && interactive_stderr() && !opt.verbose) {
         const auto destination = target.u8string();
-        std::fprintf(stderr, "%s -> %s  %llu -> %zu bytes  %.1f MB/s  %s%s%s\n",
-                     name.c_str(), to_stdout ? "-" : reinterpret_cast<const char *>(destination.c_str()),
-                     static_cast<unsigned long long>(input_bytes), output_bytes,
-                     mbps, err_style.ok, opt.verify ? "verified" : "OK", err_style.reset);
+        const std::string dest = to_stdout ? std::string("-")
+            : std::string(reinterpret_cast<const char *>(destination.c_str()));
+        const std::string arrow = std::string(" ") + err_glyphs.arrow + " ";
+        const std::string dot = std::string(" ") + err_glyphs.dot + " ";
+        const bool uni = glyph_unicode(err_glyphs);
+        const char *times = uni ? "\xc3\x97" : "x";
+        const std::string col1 = name + arrow + dest;
+        std::string col2 = si_bytes(input_bytes) + arrow + si_bytes(output_bytes);
+        std::string col3;
+        if (!opt.decode && input_bytes) {
+            char buf[64];
+            std::snprintf(buf, sizeof buf, "%.1f%%%s%.2f%s",
+                          100.0 * double(output_bytes) / double(input_bytes),
+                          dot.c_str(), double(input_bytes) / double(std::max<size_t>(output_bytes, 1)),
+                          times);
+            col3 = buf;
+        }
+        std::string col4 = si_rate(mbps);
+        std::string info;
+        if (opt.decode) {
+            info = backend;
+        } else {
+            const char *disp_backend = backend;
+            std::string backend_label = backend;
+            if (opt.backend == FG_BACKEND_AUTO && !std::strcmp(backend, "cpu"))
+                backend_label = "auto(cpu)";
+            else if (opt.backend == FG_BACKEND_AUTO)
+                backend_label = "cuda";
+            (void)disp_backend;
+            info = std::string(preset_name(opt.preset)) + dot + backend_label;
+        }
+#ifdef FG_ARCHIVE
+        if (is_archive) {
+            info += dot + comma_uint(members) + (members == 1 ? " file" : " files");
+            if (skipped) info += dot + comma_uint(skipped) + " skipped";
+        }
+#endif
+        if (opt.verify) info += dot + "verified";
+        std::string line;
+        line += err_style.ok;
+        line += err_glyphs.ok;
+        line += err_style.reset;
+        line += ' ';
+        line += col1;
+        const size_t col1_width = display_width(col1) + 2;
+        for (size_t i = col1_width; i < 24; ++i) line += ' ';
+        if (col1_width >= 24) line += ' ';
+        line += col2;
+        line += "   ";
+        line += col3;
+        for (size_t i = display_width(col3); i < 13; ++i) line += ' ';
+        line += "   ";
+        line += col4;
+        line += "   ";
+        line += err_style.dim;
+        line += info;
+        line += err_style.reset;
+        std::fprintf(stderr, "%s\n", line.c_str());
+        batch_totals.count += 1;
+        batch_totals.input += input_bytes;
+        batch_totals.output += output_bytes;
+        batch_totals.raw += raw_bytes;
+        batch_totals.seconds += seconds;
     } else if (opt.verbose && !opt.quiet && opt.decode) {
-        std::fprintf(stderr, "%s [%s]: %llu -> %zu bytes restored in %.3f s (%.2f MB/s)\n",
-                     name.c_str(), backend, static_cast<unsigned long long>(input_bytes),
-                     output_bytes, seconds, mbps);
+        const std::string arrow = std::string(" ") + err_glyphs.arrow + " ";
+        std::fprintf(stderr, "%s [%s]: %s%s%s bytes restored in %.3f s (%.2f MB/s)%s%s%s\n",
+                     name.c_str(), backend, comma_uint(input_bytes).c_str(), arrow.c_str(),
+                     comma_uint(output_bytes).c_str(), seconds, mbps,
+                     err_style.ok, opt.verify ? " verified" : "", err_style.reset);
     } else if (opt.verbose && !opt.quiet) {
-        std::fprintf(stderr, "%s [%s]: %llu%s -> %zu bytes in %.3f s (%.2f MB/s, %.2f%% of input)%s%s%s\n",
-                     name.c_str(), backend, static_cast<unsigned long long>(input_bytes),
-                     is_archive ? " tar bytes" : " bytes", output_bytes, seconds,
-                     mbps, ratio, err_style.ok, opt.verify ? " verified" : "", err_style.reset);
+        const std::string arrow = std::string(" ") + err_glyphs.arrow + " ";
+        const std::string dot = std::string(" ") + err_glyphs.dot + " ";
+        std::fprintf(stderr, "%s [%s%s%s]: %s%s%s bytes in %.3f s (%.2f MB/s, %.2f%%)%s%s%s\n",
+                     name.c_str(), backend, dot.c_str(), preset_name(opt.preset),
+                     comma_uint(input_bytes).c_str(), arrow.c_str(),
+                     comma_uint(output_bytes).c_str(), seconds, mbps, ratio,
+                     err_style.ok, opt.verify ? " verified" : "", err_style.reset);
     }
+    if (fg_input && !opt.decode && !opt.quiet && interactive_stderr())
+        std::fputs("  hint: already a Fulgur archive; restore with fulgur -d\n", stderr);
 }
 
 // Each slot owns its buffers and handles. The caller participates so thread
@@ -1943,6 +2406,7 @@ bool publish_chunk(SmallBatch &batch, const Options &opt,
         if (r.message) {
             path_error(r.source_error ? file.source : file.target, r.message, r.error);
             success = false;
+            batch_totals.failed += 1;
             if (opt.json) json = "{\"path\":\"" + fg_cli::json_escape(name) + "\",\"ok\":false}";
         } else {
             report_success(opt, name, file.target, backend, file.initial.size(), file.written,
@@ -2071,7 +2535,9 @@ bool verify_output(const fs::path &path, const fs::path &source, FileIO &io,
     }
 #endif
     if (io.progress_label) {
-        v.encoded.progress_label = "verifying...";
+        v.encoded.progress_label = "verify";
+        v.encoded.progress_name = source.filename().empty() ? std::string("-")
+            : std::string(reinterpret_cast<const char *>(source.filename().u8string().c_str()));
         v.encoded.start_time = std::chrono::steady_clock::now();
         emit_progress(v.encoded, false);
     }
@@ -2197,7 +2663,7 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
             in = fs::absolute(in, error).lexically_normal();
             if (in.filename().empty()) in = in.parent_path();
             if (error || in.filename().empty() || !fg_archive::safe_ancestors(in.parent_path(), error)) {
-                std::fprintf(stderr, "fulgur: archive source must have a link-free parent\n");
+                error_label_line("archive source must have a link-free parent");
                 return false;
             }
         }
@@ -2205,7 +2671,7 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
             for (size_t j = 0; j < i; ++j)
                 if (fg_archive::contains(archive_inputs[i].filename(), archive_inputs[j].filename()) &&
                     fg_archive::contains(archive_inputs[j].filename(), archive_inputs[i].filename())) {
-                    std::fprintf(stderr, "fulgur: duplicate archive root names\n");
+                    error_label_line("duplicate archive root names");
                     return false;
                 }
     }
@@ -2237,7 +2703,7 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
             for (const auto &in : archive_inputs) {
                 const auto absolute_input = fs::weakly_canonical(in, error);
                 if (error || fg_archive::contains(absolute_input, absolute_target)) {
-                    std::fprintf(stderr, "fulgur: archive output is inside an input path\n");
+                    path_error(target, "archive output is inside an input path");
                     return false;
                 }
             }
@@ -2246,7 +2712,12 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
     }
 
     if (live_progress) {
-        io.progress_label = opt.decode ? "decompress" : is_archive ? "archive" : "compress";
+        io.progress_label = opt.decode ? "restore" : is_archive ? "archive" : "compress";
+        std::string progress_name = from_stdin ? std::string("stdin")
+            : std::string(reinterpret_cast<const char *>(source.filename().u8string().c_str()));
+        if (progress_name.empty()) progress_name = name == "-" ? "stdin" : name;
+        if (is_archive) progress_name += "/";
+        io.progress_name = progress_name;
         io.next_progress = start + std::chrono::milliseconds(500);
     }
     Staging staging(false);
@@ -2471,18 +2942,23 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
         if (interrupted) path_error(source, "interrupted");
         else if (status == FG_IO_ERROR && io.read_error)
             path_error(source, "cannot read input", io.read_error);
-        else if (status == FG_IO_ERROR && io.write_error)
-            path_error(to_stdout ? argument_path("-") : target, "cannot write output", io.write_error);
+        else if (status == FG_IO_ERROR && io.write_error) {
+            const char *hint = io.write_error == std::errc::no_space_on_device
+                ? "free disk space or choose another destination" : nullptr;
+            path_error(to_stdout ? argument_path("-") : target, "cannot write output", io.write_error,
+                       hint);
+        }
 #ifndef FG_CUDA
         else if (status == FG_UNSUPPORTED && !opt.decode && opt.backend == FG_BACKEND_CUDA)
-            path_error(source, "this build has no CUDA encoder (use --backend cpu without --device, or install the CUDA build)");
+            path_error(source, "this build has no CUDA encoder", {},
+                       "use --backend cpu without --device, or install the CUDA build");
 #elif !defined(FG_BWT)
         else if (status == FG_UNSUPPORTED && !opt.decode && opt.preset >= FG_MAX_RATIO &&
                  opt.backend == FG_BACKEND_CUDA)
-            path_error(source, "CUDA max-ratio and extreme are unavailable in this build (use --backend cpu, or rebuild with -DFULGUR_BWT=ON)");
+            path_error(source, "CUDA extreme is unavailable in this build", {},
+                       "use --backend cpu, or rebuild with -DFULGUR_BWT=ON");
 #endif
-        else std::fprintf(stderr, "fulgur: %s: %s%s%s\n", name.c_str(), fg_status_string(status),
-                          detail.empty() ? "" : ": ", detail.c_str());
+        else path_error(argument_path(name), detail.empty() ? fg_status_string(status) : detail.c_str());
         return false;
     }
     if (sync_error) {
@@ -2537,12 +3013,20 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
     const char *backend = opt.decode
         ? (decoder.used_backend == FG_BACKEND_CUDA ? "cuda" : "cpu")
         : (fg_encoder_backend(encoder.get()) == FG_BACKEND_CUDA ? "cuda" : "cpu");
-    report_success(opt, name, target, backend, input_bytes, io.output_bytes, seconds,
-                   json_out, to_stdout, is_archive
+    bool fg_input = false;
+    if (!opt.decode && !is_archive && !prepared && !opt.sfx && io.sniff_size >= 4) {
+        const std::string_view sig(reinterpret_cast<const char *>(io.sniff.data()), 4);
+        fg_input = sig == "FGIC" || sig == "FULG" || sig == "FGAR" ||
+                   sig == "FBW5" || sig == "FBW6";
+    }
 #ifdef FG_ARCHIVE
-                   , archive_stats.members, archive_stats.skipped
+    report_success(opt, name, target, backend, input_bytes, io.output_bytes, seconds,
+                   json_out, to_stdout, is_archive, archive_stats.members,
+                   archive_stats.skipped, fg_input);
+#else
+    report_success(opt, name, target, backend, input_bytes, io.output_bytes, seconds,
+                   json_out, to_stdout, is_archive, 0, 0, fg_input);
 #endif
-    );
     return true;
 }
 
@@ -2732,7 +3216,7 @@ int run_sfx(const std::vector<std::string> &args, OpenFile input, Sfx &sfx) {
     FileIO io;
     io.input = input.get();
     if (!sfx.validate(io)) {
-        std::fputs("fulgur: corrupt SFX checksum or unsafe filename\n", stderr);
+        error_label_line("corrupt SFX checksum or unsafe filename");
         return 1;
     }
     if (opt.info) {
@@ -2741,7 +3225,7 @@ int run_sfx(const std::vector<std::string> &args, OpenFile input, Sfx &sfx) {
         inner.struct_size = sizeof(inner);
         if (fg_inspect_stream(read_file, &io, &info, &inner) != FG_OK ||
             (info.format == FG_FORMAT_FGAR) != sfx.archive) {
-            std::fputs("fulgur: invalid SFX stream\n", stderr);
+            error_label_line("invalid SFX stream");
             return 1;
         }
         const auto decoded = info.flags & FG_FRAME_SIZE_KNOWN ?
@@ -2813,7 +3297,7 @@ int run(const std::vector<std::string> &args) {
         uint64_t length;
         const auto kind = sfx.probe(self.get(), length);
         if (kind == Sfx::Kind::invalid) {
-            std::fputs("fulgur: unreadable executable or corrupt SFX trailer\n", stderr);
+            error_label_line("unreadable executable or corrupt SFX trailer");
             return 1;
         }
         if (kind == Sfx::Kind::embedded) return run_sfx(args, std::move(self), sfx);
@@ -2849,6 +3333,33 @@ int run(const std::vector<std::string> &args) {
     bool show_usage = false;
     std::string_view color = "auto";
     bool positional = false;
+    {
+        std::string_view pre_color = "auto";
+        bool pre_quiet = false, pre_json = false;
+        for (size_t k = 1; k < args.size(); ++k) {
+            const std::string_view arg = args[k];
+            if (arg == "--json") { pre_json = true; continue; }
+            if (arg == "--quiet") { pre_quiet = true; continue; }
+            if (arg == "--color" && k + 1 < args.size()) {
+                pre_color = args[++k];
+                continue;
+            }
+            if (arg.rfind("--color=", 0) == 0) { pre_color = arg.substr(8); continue; }
+            if (arg.size() > 1 && arg[0] == '-' && arg[1] != '-') {
+                for (size_t j = 1; j < arg.size(); ++j) {
+                    const char letter = arg[j];
+                    if (letter == 'l' || letter == 'o') break;
+                    if (letter == 'q') pre_quiet = true;
+                }
+            }
+        }
+        out_caps = fg_term::detect(stdout, pre_color, pre_quiet, pre_json, false);
+        out_style = fg_term::style(out_caps);
+        out_glyphs = fg_term::glyphs(out_caps);
+        err_caps = fg_term::detect(stderr, pre_color, pre_quiet, pre_json, false);
+        err_style = fg_term::style(err_caps);
+        err_glyphs = fg_term::glyphs(err_caps);
+    }
     for (size_t i = 1; i < args.size(); ++i) {
         std::string_view a = args[i];
         if (positional || a.empty() || a.front() != '-' || a == "-") {
@@ -2859,7 +3370,7 @@ int run(const std::vector<std::string> &args) {
         std::string_view value;
         if (a[1] != '-') {
             if (a.find_first_not_of("0123456789", 1) == std::string_view::npos)
-                return usage_error("numeric levels are not supported. Use -l or --level with fast, balanced, high, max-ratio, or extreme");
+                return usage_error("numeric levels are not supported. Use -l or --level with fast, balanced, high or extreme");
             bool show_help = false, show_version = false;
             size_t j = 1;
             for (; j < a.size(); ++j) {
@@ -2869,7 +3380,7 @@ int run(const std::vector<std::string> &args) {
                 if (letter == 'l' || letter == 'o') break;
                 const auto flag = std::find_if(std::begin(flags), std::end(flags),
                                                [letter](const Flag &f) { return f.letter == letter; });
-                if (flag == std::end(flags)) return usage_error("unknown option", args[i].c_str());
+                if (flag == std::end(flags)) return unknown_option_error(args[i]);
                 opt.*(flag->member) = true;
             }
             if (show_help) a = "--help";
@@ -2945,9 +3456,11 @@ int run(const std::vector<std::string> &args) {
             if (value == "fast") opt.preset = FG_FAST;
             else if (value == "balanced") opt.preset = FG_BALANCED;
             else if (value == "high") opt.preset = FG_HIGH;
-            else if (value == "max-ratio") opt.preset = FG_MAX_RATIO;
             else if (value == "extreme") opt.preset = FG_EXTREME;
-            else return usage_error("preset must be fast, balanced, high, max-ratio, or extreme");
+            else if (value == "max-ratio") {
+                opt.preset = FG_EXTREME;
+                opt.retired_alias = true;
+            } else return unknown_preset_error(std::string(value));
         } else if (option == "--backend") {
             if (!read_value()) return usage_error("missing backend");
             if (value == "auto") opt.backend = FG_BACKEND_AUTO;
@@ -2964,18 +3477,24 @@ int run(const std::vector<std::string> &args) {
             const auto parsed = std::from_chars(value.data(), last, opt.device);
             if (parsed.ec != std::errc() || parsed.ptr != last || opt.device < 0)
                 return usage_error("invalid device index");
-        } else return usage_error("unknown option", args[i].c_str());
+        } else return unknown_option_error(args[i]);
     }
-    if (opt.quiet || opt.json) color = "never";
-    if (!opt.stdout_output && !opt.to_stdout && opt.output != "-") out_style = palette(stdout, color);
-    if (interactive_stderr()) err_style = palette(stderr, color);
-    live_progress = *err_style.reset != 0;
+    opt.color = std::string(color);
+    const bool style_binary_stdout = opt.stdout_output || opt.to_stdout || opt.output == "-";
+    out_caps = fg_term::detect(stdout, color, opt.quiet, opt.json, style_binary_stdout);
+    out_style = fg_term::style(out_caps);
+    out_glyphs = fg_term::glyphs(out_caps);
+    err_caps = fg_term::detect(stderr, color, opt.quiet, opt.json, false);
+    err_style = fg_term::style(err_caps);
+    err_glyphs = fg_term::glyphs(err_caps);
+    live_progress = err_caps.progress;
     if (show_usage) {
-        if (*out_style.accent)
-            std::printf("%s   ___\n  / _/   F U L G U R\n /__ >\n   /%s\n", out_style.accent, out_style.reset);
-        std::fputs(help, stdout);
+        print_help();
         return 0;
     }
+    if (opt.retired_alias && !opt.quiet && !opt.json)
+        std::fprintf(stderr, "fulgur: %snote:%s preset max-ratio is retired; using extreme\n",
+                     err_style.warn, err_style.reset);
     opt.decode = opt.decode || opt.test || opt.extract || opt.list;
     if (opt.inputs.empty()) {
         if (!redirected_stdin()) return usage_error("missing input");
@@ -3113,7 +3632,9 @@ int run(const std::vector<std::string> &args) {
 #ifdef _WIN32
     if (binary_stdout) {
         const int fd = _fileno(stdout);
-        if (_isatty(fd)) return usage_error("refusing binary output to a terminal");
+        if (_isatty(fd))
+            return usage_error_hint("refusing binary output to a terminal",
+                                    "pass -o FILE to write the output to a file");
         if (_setmode(fd, _O_BINARY) == -1) return usage_error("cannot set binary stdout");
     }
     if (binary_stdout || opt.list) stdout_pipe = pipe_handle(_fileno(stdout));
@@ -3124,7 +3645,9 @@ int run(const std::vector<std::string> &args) {
     }
 #else
     if (binary_stdout) {
-        if (isatty(STDOUT_FILENO)) return usage_error("refusing binary output to a terminal");
+        if (isatty(STDOUT_FILENO))
+            return usage_error_hint("refusing binary output to a terminal",
+                                    "pass -o FILE to write the output to a file");
         struct stat info{};
         stdout_pipe = fstat(STDOUT_FILENO, &info) == 0 && S_ISFIFO(info.st_mode);
     }
@@ -3144,6 +3667,7 @@ int run(const std::vector<std::string> &args) {
     }
     bool backend_failed = false;
     bool success = true;
+    batch_totals = {};
     const fs::path no_flat_target;
     std::set<FileIdentity> flat_outputs;
     std::vector<std::string> json_records;
@@ -3189,6 +3713,7 @@ int run(const std::vector<std::string> &args) {
                      backend_failed, batch_inputs, flat_target, flat_outputs, json_item, prepared,
                      prepared ? batch.per_file : std::chrono::steady_clock::duration{})) {
             success = false;
+            batch_totals.failed += 1;
             if (stream_output) break;
             if (opt.json) json_item = "{\"path\":\"" + fg_cli::json_escape(in) + "\",\"ok\":false}";
         }
@@ -3196,6 +3721,30 @@ int run(const std::vector<std::string> &args) {
             json_records.push_back(std::move(json_item));
         }
         if (opt.archive || backend_failed) break;
+    }
+    if (!opt.json && !opt.quiet && !opt.verbose && interactive_stderr() && !opt.archive &&
+        !opt.sfx && !opt.info && !opt.test && !opt.list && !opt.extract &&
+        batch_totals.count + batch_totals.failed >= 2) {
+        const std::string arrow = std::string(" ") + err_glyphs.arrow + " ";
+        const std::string dot = std::string(" ") + err_glyphs.dot + " ";
+        const char *times = glyph_unicode(err_glyphs) ? "\xc3\x97" : "x";
+        const uint64_t files = batch_totals.count + batch_totals.failed;
+        const double pct = !opt.decode
+            ? (batch_totals.input ? 100.0 * double(batch_totals.output) / double(batch_totals.input) : 0.0)
+            : (batch_totals.output ? 100.0 * double(batch_totals.input) / double(batch_totals.output) : 0.0);
+        const double ratio = !opt.decode
+            ? (batch_totals.output ? double(batch_totals.input) / double(batch_totals.output) : 0.0)
+            : (batch_totals.input ? double(batch_totals.output) / double(batch_totals.input) : 0.0);
+        const double speed = batch_totals.seconds > 0
+            ? double(batch_totals.raw) / batch_totals.seconds / 1e6 : 0.0;
+        char pct_buf[32], ratio_buf[32];
+        std::snprintf(pct_buf, sizeof pct_buf, "%.1f%%", pct);
+        std::snprintf(ratio_buf, sizeof ratio_buf, "%.2f", ratio);
+        const std::string total = "  " + comma_uint(files) + " files   " +
+            si_bytes(batch_totals.input) + arrow + si_bytes(batch_totals.output) + "   " +
+            pct_buf + dot + ratio_buf + times + "   " + si_rate(speed) + "   " +
+            comma_uint(batch_totals.failed) + " failed";
+        std::fprintf(stderr, "%s\n", total.c_str());
     }
     if (opt.json) {
         if (json_records.size() == 1 && (opt.inputs.size() == 1 || opt.archive)) {
@@ -3234,9 +3783,9 @@ int wmain(int argc, wchar_t **argv) try {
 int main(int argc, char **argv) try { return run({argv, argv + argc}); }
 #endif
 catch (const std::bad_alloc &) {
-    std::fputs("fulgur: out of memory\n", stderr);
+    error_label_line("out of memory");
     return 1;
 } catch (const std::exception &error) {
-    std::fprintf(stderr, "fulgur: %s\n", error.what());
+    error_label_line(error.what());
     return 1;
 }

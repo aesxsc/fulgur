@@ -17,9 +17,12 @@ fulgur \- lossless compression for files, directories and streams
 .B bench
 (also \-b or \-\-benchmark) measures verified CPU and available CUDA paths
 using generated inputs. Use \-\-backend cpu or cuda, \-\-device N,
-\-l PRESET, \-\-duration SECONDS (1 to 600), \-\-extended, \-v or \-\-json.
+\-l PRESET, \-\-duration SECONDS (1 to 600), \-\-extended, \-\-color auto|always|never,
+\-v or \-\-json. Presets are fast, balanced, high (default) and extreme.
 The Decode column measures CPU restoration. Device rows also time GPU restoration.
-The standard run targets 22 seconds total. Extended adds Max Ratio and Extreme.
+The standard run targets 22 seconds total. Extended adds Extreme.
+The terminal report uses aligned system, preset and footer lines; \-\-compare
+reports smallest archive, fastest encode and fastest restore margins.
 Use fulgur \-\- bench for a file named bench.
 .SH DESCRIPTION
 Fulgur compresses each input file to a separate
@@ -166,7 +169,11 @@ List the members of a directory archive on standard output and verify it.
 Combine with
 .B \-v
 for mode, size, UTC timestamp and symlink targets.
-A failed or interrupted listing can leave partial output.
+On a terminal, directory and symlink columns are styled without changing the
+standard\-output text, and a member/bytes/verified footer goes to standard
+error unless
+.B \-q
+is set. A failed or interrupted listing can leave partial output.
 .TP
 .BI \-\-include " glob"
 Include only paths matching any given glob pattern
@@ -217,10 +224,10 @@ as the destination to write binary data to standard output.
 .TP
 .BR \-l ", " \-\-level ", " \-\-preset " " \fIpreset\fR
 Choose
-.BR fast ", " balanced ", " high " (the default), " max\-ratio ", or " extreme .
-Max Ratio writes FBW version 53 and Extreme writes FBW version 54.
-Both support CPU compression and restoration.
-CUDA compression for these presets requires a build with FULGUR_BWT enabled.
+.BR fast ", " balanced ", " high " (the default), or " extreme .
+Extreme writes FBW version 54 and restores on the CPU.
+All four presets support CPU compression and restoration.
+CUDA compression for extreme requires a build with FULGUR_BWT enabled.
 .TP
 .BI \-\-backend " backend"
 Choose
@@ -290,17 +297,24 @@ Requires named paths. For existing files use
 .BI \-\-color= MODE
 Use auto (default), always or never. Auto styles terminal streams only,
 unless NO_COLOR is nonempty or TERM is dumb. Always forces styling even on
-redirected help and info. Redirected diagnostics stay plain. Live progress
-requires a styled terminal on standard error.
-Quiet and JSON modes disable styling and progress. Binary output and version
-text remain plain.
+redirected help and info. Redirected diagnostics stay plain. Truecolor is
+used when COLORTERM is truecolor or 24bit; otherwise ANSI\-16 is used.
+Live progress requires an interactive standard error that is not TERM=dumb
+and is independent of color and NO_COLOR. Quiet and JSON modes disable
+styling and progress. Binary output and version text remain plain.
+.B fulgur bench
+accepts the same values.
 .TP
 .B \-\-info
 Read files or pipes through EOF with bounded memory. Check framing and
 any FGIC checksum without restoring contents. Show the inner format and
 version of FGAR archives. Use
 .B \-\-test
-to verify decoded contents.
+to verify decoded contents. On a terminal it prints an aligned layout with
+format, stored and decoded sizes, record count and integrity status;
+redirected output and
+.B \-\-json
+remain machine\-readable.
 .TP
 .B \-\-json
 Print machine-readable results on standard output. Compression, archiving,
@@ -334,6 +348,53 @@ Show the available options.
 .TP
 .BR \-V ", " \-\-version
 Show the build version.
+.SH TERMINAL OUTPUT
+On a terminal, successful file compression and restoration print one aligned
+summary line per file: input arrow output, human\-readable sizes, stored
+percentage and ratio, throughput, and preset and backend. A batch adds a
+total line. Verbose mode keeps exact bytes and timing; quiet and JSON modes
+suppress summaries. The built\-in benchmark and \-\-info use the same
+alignment conventions.
+.SH COMPATIBILITY
+.B max\-ratio
+is retired on the command line. It is accepted as a hidden alias for
+.B extreme
+and prints one note to standard error unless
+.B \-q
+or
+.B \-\-json
+is set. Archives written by the former preset use FBW version 53 and decode
+forever. The C ABI value
+.B FG_MAX_RATIO
+(4) and Python
+.B level="max\-ratio"
+remain deprecated but ABI\-compatible with their existing FBW v53 semantics.
+.SH ENVIRONMENT
+.TP
+.B NO_COLOR
+If set and nonempty, disable color in auto mode. Live progress remains.
+.TP
+.B CLICOLOR_FORCE ", " FORCE_COLOR
+If set and nonempty, force color unless explicitly disabled by
+.B \-\-color=never
+or quiet/JSON mode.
+.TP
+.B COLORTERM
+Set to truecolor or 24bit for 24\-bit color; otherwise ANSI\-16 is used.
+.TP
+.B TERM
+A value of dumb disables color and live progress.
+.TP
+.B FULGUR_ASCII
+Set to 1 to force 7\-bit ASCII glyphs, bars and separators.
+.TP
+.B COLUMNS
+Fallback terminal width when the terminal size is unavailable; clamped to
+60\-160 columns. Below 60 columns the progress bar and ETA are omitted.
+.TP
+.B FULGUR_AUTO_LIMIT_MIB
+Override the regular\-file software cutoff in MiB for automatic backend
+selection.
 .SH EXIT STATUS
 .TP
 .B 0

@@ -20,10 +20,10 @@ _fulgur_complete() {
         fi
     fi
 
-    local presets="fast balanced high max-ratio extreme"
+    local presets="fast balanced high extreme"
     local backends="auto cpu cuda"
     local devices="0 1 2 3"
-    local bench_opts="-l --level --preset --backend --device --duration --compare --quick --runs --extended -v --verbose --json -h --help"
+    local bench_opts="-l --level --preset --backend --device --duration --compare --quick --runs --extended -v --verbose --color --json -h --help"
     local main_opts="
         -d --decompress -t --test --info
         -a --archive -x --extract --list --strip-components -O --to-stdout --symlinks -L --dereference
