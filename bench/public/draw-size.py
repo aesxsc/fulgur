@@ -13,48 +13,66 @@ WIDTH = 1120
 MARGIN = 32
 
 PROVENANCE = {
-    "label": "0.1.0-beta.8",
+    "label": "0.1.0-rc.1",
     "cpu": "Ryzen 9 5900XT",
     "gpu": "RTX 4070 Ti SUPER",
     "cuda": "CUDA 13.5",
-    "verified": "every byte verified",
-    "data": "bench/public/beta8-*.json",
+    "verified": "byte-verified",
+    "data": "bench/public/rc1-*.json",
     "stems": {
-        "host": "beta8-warm-host",
-        "device": "beta8-resident",
-        "holdout": "beta8-holdout-cli",
-        "ltcb": "beta8-ltcb",
-        "examples": "beta8-examples",
-        "batch": "beta8-batch",
+        "host": "rc1-warm-host",
+        "device": "rc1-resident",
+        "holdout": "rc1-holdout-cli",
+        "ltcb": "rc1-ltcb",
+        "batch": "rc1-batch",
+        "w26": "rc1-workloads-2026",
     },
 }
 
+# Cool slate + electric storm cobalt + teal palette harmonized with the
+# midnight-indigo masthead (assets/fulgur-masthead.svg) and archive-flow.svg.
 TOKENS = {
     "light": {
-        "ground": "#F6F4EE",
-        "surface": "#FFFFFF",
-        "rule": "#E3DFD5",
-        "ink": "#15161B",
-        "ink-2": "#5C5E66",
-        "arc": "#5B3DF5",
-        "arc-glow": "#C9BDFF",
-        "fulgurite": "#B86E00",
-        "peer": "#A9A6A0",
-        "win": "#1F8F5A",
+        "ground": "#FFFFFF",
+        "surface": "#F8FAFC",
+        "border": "#DCE3EE",
+        "rule": "#E6ECF4",
+        "track": "#EDF2F8",
+        "fg-row": "#EFF5FF",
+        "fg-track": "#DCE8FA",
+        "ink": "#0F172A",
+        "ink-2": "#475569",
+        "ink-3": "#64748B",
+        "enc": "#2563EB",
+        "dec": "#0D9488",
+        "sto": "#334155",
+        "cpu": "#0D9488",
+        "peer": "#CBD5E1",
+        "peer-dot": "#94A3B8",
+        "win": "#0F766E",
         "loss": "#C2410C",
+        "halo": "#FFFFFF",
     },
     "dark": {
-        "ground": "#0D0E12",
-        "surface": "#16181E",
-        "rule": "#262932",
-        "ink": "#ECEAE4",
-        "ink-2": "#9A9CA5",
-        "arc": "#9D85FF",
-        "arc-glow": "#3A2C8F",
-        "fulgurite": "#F2A93B",
-        "peer": "#4A4D57",
-        "win": "#4ADE80",
+        "ground": "#0D1117",
+        "surface": "#161B22",
+        "border": "#263143",
+        "rule": "#212936",
+        "track": "#1A2230",
+        "fg-row": "#121D33",
+        "fg-track": "#1C2C4A",
+        "ink": "#E6EDF3",
+        "ink-2": "#9BA7B4",
+        "ink-3": "#7D8794",
+        "enc": "#58A6FF",
+        "dec": "#2DD4BF",
+        "sto": "#8FA6CE",
+        "cpu": "#2DD4BF",
+        "peer": "#3B4659",
+        "peer-dot": "#6E7B91",
+        "win": "#2DD4BF",
         "loss": "#FB923C",
+        "halo": "#0D1117",
     },
 }
 
@@ -94,51 +112,64 @@ LABELS = {
     "text": "Plain text",
 }
 
-SHORT_LABELS = {
-    "logs": "logs",
-    "text": "plain text",
-    "source": "source",
-    "documents": "documents",
-}
+W26_DISPLAY = [
+    ("whisper-tiny.safetensors", "Whisper Tiny (FP32)"),
+    ("ghcn-2020.csv", "GHCN 2020 (CSV)"),
+    ("HDFS.log", "HDFS (system logs)"),
+    ("librispeech-dev.s16le", "LibriSpeech (PCM16)"),
+    ("kodak-rgb.tar", "Kodak (raw RGB)"),
+    ("linux-6.12.tar", "Linux 6.12 (source)"),
+    ("go-1.25.1-linux.tar", "Go 1.25.1 (toolchain)"),
+    ("smollm2-135m-bf16.safetensors", "SmolLM2 135M (BF16)"),
+    ("enwik9", "enwik9 (Wikipedia XML)"),
+    ("ubuntu-24.04-oci-amd64-root.tar", "Ubuntu 24.04 (OCI)"),
+    ("linux-firmware.tar", "Linux firmware (blobs)"),
+    ("bert-base-uncased.safetensors", "BERT Base (FP32)"),
+    ("qwen2.5-0.5b-instruct-q4_k_m.gguf", "Qwen 2.5 0.5B (Q4)"),
+    ("librispeech-dev.flac", "LibriSpeech (FLAC)"),
+]
 
 
 def _rules(t):
-    return f"""text {{ font-family: Inter, "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif; font-variant-numeric: tabular-nums; fill: {t['ink']} }}
-.mono, .val, .val-hi, .foot, .tick {{ font-family: "JetBrains Mono", "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-variant-numeric: tabular-nums }}
-.title {{ font-size: 28px; font-weight: 700; letter-spacing: -0.01em; fill: {t['ink']} }}
-.section {{ font-size: 18px; font-weight: 600; fill: {t['ink']} }}
-.sub {{ font-size: 14px; font-weight: 400; fill: {t['ink-2']} }}
-.head {{ font-size: 12px; font-weight: 600; fill: {t['ink-2']} }}
-.head-sub {{ font-size: 12px; font-weight: 400; fill: {t['ink-2']} }}
-.row {{ font-size: 14px; font-weight: 500; fill: {t['ink-2']} }}
-.row-hi {{ font-size: 14px; font-weight: 700; fill: {t['ink']} }}
-.val {{ font-size: 13px; font-weight: 600; fill: {t['ink']} }}
-.val-hi {{ font-size: 13px; font-weight: 700; fill: {t['ink']} }}
-.tag {{ font-size: 12px; font-weight: 600; fill: {t['ink-2']} }}
-.foot {{ font-size: 12px; font-weight: 400; fill: {t['ink-2']} }}
+    return f"""text {{ font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; fill: {t['ink']} }}
+.mono, .val, .val-hi, .foot, .tick, .anno {{ font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-variant-numeric: tabular-nums }}
+.title {{ font-size: 22px; font-weight: 700; letter-spacing: -0.015em; fill: {t['ink']} }}
+.section {{ font-size: 15px; font-weight: 700; letter-spacing: -0.005em; fill: {t['ink']} }}
+.sub {{ font-size: 13px; font-weight: 400; fill: {t['ink-2']} }}
+.head {{ font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em; fill: {t['ink-3']} }}
+.head-sub {{ font-size: 11.5px; font-weight: 500; fill: {t['ink-3']} }}
+.row {{ font-size: 13.5px; font-weight: 500; fill: {t['ink-2']} }}
+.row-hi {{ font-size: 13.5px; font-weight: 650; fill: {t['ink']} }}
+.val {{ font-size: 12.5px; font-weight: 500; fill: {t['ink-2']} }}
+.val-hi {{ font-size: 12.5px; font-weight: 650; fill: {t['ink']} }}
+.tag {{ font-size: 12px; font-weight: 600; fill: {t['ink-3']} }}
+.foot {{ font-size: 11.5px; font-weight: 400; fill: {t['ink-3']} }}
 .foot-sans {{ font-size: 12px; font-weight: 400; fill: {t['ink-2']} }}
-.tick {{ font-size: 12px; font-weight: 500; fill: {t['ink-2']} }}
-.bg {{ fill: {t['ground']}; stroke: {t['rule']}; stroke-width: 1 }}
-.panel {{ fill: {t['surface']}; stroke: {t['rule']}; stroke-width: 1 }}
-.row-fg {{ fill: {t['arc-glow']}; fill-opacity: 0.32 }}
-.zebra {{ fill: {t['surface']} }}
-.track {{ fill: {t['rule']} }}
-.fg-track {{ fill: {t['arc-glow']}; fill-opacity: 0.5 }}
+.tick {{ font-size: 11.5px; font-weight: 500; fill: {t['ink-3']} }}
+.anno {{ font-size: 11.5px; font-weight: 600; fill: {t['ink']}; paint-order: stroke; stroke: {t['halo']}; stroke-width: 4px; stroke-linejoin: round }}
+.anno-peer {{ font-size: 11.5px; font-weight: 500; fill: {t['ink-2']}; paint-order: stroke; stroke: {t['halo']}; stroke-width: 4px; stroke-linejoin: round }}
+.legend {{ font-size: 12px; font-weight: 500; fill: {t['ink-2']} }}
+.bg {{ fill: {t['ground']}; stroke: {t['border']}; stroke-width: 1 }}
+.plot-bg {{ fill: {t['surface']}; stroke: {t['rule']}; stroke-width: 1 }}
+.row-fg {{ fill: {t['fg-row']} }}
+.track {{ fill: {t['track']} }}
+.fg-track {{ fill: {t['fg-track']} }}
 .grid {{ fill: {t['rule']} }}
-.axis {{ fill: {t['ink-2']} }}
-.enc {{ fill: {t['arc']} }}
-.dec {{ fill: {t['fulgurite']} }}
+.axis {{ fill: {t['ink-3']} }}
+.enc {{ fill: {t['enc']} }}
+.dec {{ fill: {t['dec']} }}
+.sto {{ fill: {t['sto']} }}
 .peer-bar {{ fill: {t['peer']} }}
-.sto {{ fill: {t['surface']}; stroke: {t['ink']}; stroke-width: 1.25 }}
 .win {{ fill: {t['win']} }}
 .loss {{ fill: {t['loss']} }}
-.dot-arc {{ fill: {t['arc']}; stroke: {t['ground']}; stroke-width: 1.5 }}
-.dot-cpu {{ fill: {t['fulgurite']}; stroke: {t['ground']}; stroke-width: 1.5 }}
-.dot-peer {{ fill: {t['peer']}; stroke: {t['ground']}; stroke-width: 1.2 }}
-.frontier {{ fill: none; stroke: {t['arc']}; stroke-width: 2.2; stroke-linecap: round }}
+.dot-enc {{ fill: {t['enc']}; stroke: {t['ground']}; stroke-width: 1.75 }}
+.dot-cpu {{ fill: {t['cpu']}; stroke: {t['ground']}; stroke-width: 1.75 }}
+.dot-peer {{ fill: {t['peer-dot']}; stroke: {t['ground']}; stroke-width: 1.4 }}
+.frontier {{ fill: none; stroke: {t['enc']}; stroke-width: 2; stroke-dasharray: 5 4; stroke-linecap: round; opacity: 0.7 }}
+.enc-text {{ fill: {t['enc']} }}
+.dec-text {{ fill: {t['dec']} }}
+.sto-text {{ fill: {t['sto']} }}
 .peer-text {{ fill: {t['ink-2']} }}
-.arc-text {{ fill: {t['arc']} }}
-.ful-text {{ fill: {t['fulgurite']} }}
 .win-text {{ fill: {t['win']} }}
 .loss-text {{ fill: {t['loss']} }}"""
 
@@ -179,7 +210,7 @@ def write(stem, height, title, desc, elements):
         f'<title id="title">{escape(title)}</title>',
         f'<desc id="desc">{escape(desc)}</desc>',
         f'<style>{STYLE}</style>',
-        rect(0.5, 0.5, WIDTH - 1, height - 1, "bg", 14),
+        rect(0.5, 0.5, WIDTH - 1, height - 1, "bg", 12),
         *elements,
         "</svg>",
     ]
@@ -188,7 +219,7 @@ def write(stem, height, title, desc, elements):
 
 def provenance_line():
     p = PROVENANCE
-    return f"Fulgur {p['label']} · {p['cpu']} · {p['gpu']} · {p['cuda']} · {p['verified']} · data: {p['data']}"
+    return f"Fulgur {p['label']} · {p['cpu']} · {p['gpu']} · {p['cuda']} · {p['verified']} · {p['data']}"
 
 
 def draw_footer(elements, y, note=None):
@@ -196,27 +227,33 @@ def draw_footer(elements, y, note=None):
     yy = y + 22
     if note:
         elements.append(text(MARGIN, yy, note, "foot-sans"))
-        yy += 18
+        yy += 19
     elements.append(text(MARGIN, yy, provenance_line(), "foot"))
-    return yy + 14
+    return yy + 16
 
 
 def draw_metric_table(elements, top, rows, dec_heading="Restore", stored_digits=1):
-    """Render one panel: one scale per metric, direct monospace labels at bar ends."""
-    x_name = MARGIN + 10
-    x_enc = 225.0
-    x_dec = 505.0
-    x_sto = 800.0
-    bar_w_enc = 190.0
-    bar_w_dec = 190.0
-    bar_w_sto = 160.0
+    """Render a 3-metric comparison table with dedicated non-overlapping value gutters."""
+    x_name = MARGIN + 12
+    # Three cleanly spaced metric columns: [bar track] [right-aligned tabular value]
+    x_enc = 232.0
+    bar_enc = 172.0
+    val_enc = x_enc + bar_enc + 84.0  # 488
+
+    x_dec = 524.0
+    bar_dec = 172.0
+    val_dec = x_dec + bar_dec + 84.0  # 780
+
+    x_sto = 816.0
+    bar_sto = 186.0
+    val_sto = WIDTH - MARGIN - 12.0   # 1076
 
     y = float(top)
     elements.extend([
-        text(x_name, y, "Codec", "head"),
-        text(x_enc, y, "Encode →", "head"),
-        text(x_dec, y, dec_heading + " →", "head"),
-        text(x_sto, y, "Stored ↓", "head"),
+        text(x_name, y, "ENCODER", "head"),
+        text(x_enc, y, "ENCODE (higher better)", "head"),
+        text(x_dec, y, f"{dec_heading.upper()} (higher better)", "head"),
+        text(x_sto, y, "STORED (lower better)", "head"),
         rect(MARGIN, y + 10, WIDTH - 2 * MARGIN, 1, "grid"),
     ])
     y += 18
@@ -228,34 +265,30 @@ def draw_metric_table(elements, top, rows, dec_heading="Restore", stored_digits=
         name, is_fg, enc_val, enc_lbl, dec_val, dec_lbl, sto_pct = row
         if is_fg:
             elements.append(rect(MARGIN, y, WIDTH - 2 * MARGIN, pitch - 5, "row-fg", 6))
-        cy = y + 20
-        bar_y = y + 10
-        bar_h = 10
+        cy = y + 19.5
+        bar_y = y + 10.5
+        bar_h = 8.0
         elements.append(text(x_name, cy, name, "row-hi" if is_fg else "row"))
 
         track_cls = "fg-track" if is_fg else "track"
-        bar_cls = "peer-bar"
-        enc_lbl_cls = "val-hi arc-text" if is_fg else "val peer-text"
-        dec_lbl_cls = "val-hi ful-text" if is_fg else "val peer-text"
-        sto_lbl_cls = "val-hi" if is_fg else "val peer-text"
 
-        enc_cls = "enc" if is_fg else bar_cls
-        elements.append(rect(x_enc, bar_y, bar_w_enc, bar_h, track_cls, 3))
-        ew = bar_w_enc * min(enc_val / enc_max, 1.0)
-        elements.append(rect(x_enc, bar_y, ew, bar_h, enc_cls, 3))
-        elements.append(text(x_enc + ew + 8, cy, enc_lbl, enc_lbl_cls))
+        # Encode
+        elements.append(rect(x_enc, bar_y, bar_enc, bar_h, track_cls, 4))
+        ew = max(bar_enc * min(enc_val / enc_max, 1.0), 3.0)
+        elements.append(rect(x_enc, bar_y, ew, bar_h, "enc" if is_fg else "peer-bar", 4))
+        elements.append(text(val_enc, cy, enc_lbl, "val-hi enc-text" if is_fg else "val peer-text", "end"))
 
-        dec_cls = "dec" if is_fg else bar_cls
-        elements.append(rect(x_dec, bar_y, bar_w_dec, bar_h, track_cls, 3))
-        dw = bar_w_dec * min(dec_val / dec_max, 1.0)
-        elements.append(rect(x_dec, bar_y, dw, bar_h, dec_cls, 3))
-        elements.append(text(x_dec + dw + 8, cy, dec_lbl, dec_lbl_cls))
+        # Restore / Decode
+        elements.append(rect(x_dec, bar_y, bar_dec, bar_h, track_cls, 4))
+        dw = max(bar_dec * min(dec_val / dec_max, 1.0), 3.0)
+        elements.append(rect(x_dec, bar_y, dw, bar_h, "dec" if is_fg else "peer-bar", 4))
+        elements.append(text(val_dec, cy, dec_lbl, "val-hi dec-text" if is_fg else "val peer-text", "end"))
 
-        sto_cls = "sto" if is_fg else bar_cls
-        elements.append(rect(x_sto, bar_y, bar_w_sto, bar_h, track_cls, 3))
-        sw = bar_w_sto * min(sto_pct / 100.0, 1.0)
-        elements.append(rect(x_sto, bar_y, sw, bar_h, sto_cls, 3))
-        elements.append(text(x_sto + sw + 8, cy, f"{sto_pct:.{stored_digits}f}%", sto_lbl_cls))
+        # Stored %
+        elements.append(rect(x_sto, bar_y, bar_sto, bar_h, track_cls, 4))
+        sw = max(bar_sto * min(sto_pct / 100.0, 1.0), 3.0)
+        elements.append(rect(x_sto, bar_y, sw, bar_h, "sto" if is_fg else "peer-bar", 4))
+        elements.append(text(val_sto, cy, f"{sto_pct:.{stored_digits}f}%", "val-hi" if is_fg else "val peer-text", "end"))
 
         y += pitch
     return y
@@ -295,12 +328,12 @@ COLD_CLI_ORDER = [
     ("auto-high", "Fulgur High (default)", True),
     ("auto-balanced", "Fulgur Balanced", True),
     ("auto-fast", "Fulgur Fast", True),
-    ("cpu-high", "Fulgur CPU High", True),
-    ("cuda-high", "Fulgur CUDA High", True),
-    ("zstd6-auto", "Zstd 6 (-T0)", False),
-    ("zstd3-auto", "Zstd 3 (-T0)", False),
-    ("zstd1-auto", "Zstd 1 (-T0)", False),
-    ("lz4-1-auto", "LZ4 1 (-T0)", False),
+    ("cpu-high", "Fulgur High (CPU)", True),
+    ("cuda-high", "Fulgur High (CUDA)", True),
+    ("zstd6-auto", "zstd -6 -T0", False),
+    ("zstd3-auto", "zstd -3 -T0", False),
+    ("zstd1-auto", "zstd -1 -T0", False),
+    ("lz4-1-auto", "lz4 -1 -T0", False),
 ]
 
 
@@ -333,23 +366,9 @@ def category_deltas():
         zs_out = sizes["zstd3-auto"][cat]
         raw = raw_by_cat[cat]
         diff = 100.0 * (fg_out / zs_out - 1.0)
-        rows.append((diff, LABELS.get(cat, cat), 100.0 * fg_out / raw, 100.0 * zs_out / raw, cat))
+        rows.append((diff, LABELS.get(cat, cat), 100.0 * fg_out / raw, 100.0 * zs_out / raw, cat, fg_out - zs_out))
     rows.sort(key=lambda item: (item[0], item[4]))
     return rows
-
-
-def losses_text():
-    deltas = category_deltas()
-    losses = [
-        SHORT_LABELS.get(cat, LABELS.get(cat, cat).lower())
-        for diff, _, _, _, cat in sorted(deltas, key=lambda item: (-item[0], item[4]))
-        if diff > 0
-    ]
-    return ", ".join(losses)
-
-
-def _row(rows, name):
-    return next(row for row in rows if row[0] == name)
 
 
 def draw_overview():
@@ -357,124 +376,109 @@ def draw_overview():
         subset={"fulgur-high", "fulgur-balanced", "fulgur-fast", "nvcomp-zstd-256k", "nvcomp-lz4"},
         compact_names=True,
     )
-    fg = _row(host, "Fulgur High")
-    peer_enc = _row(host, "nvCOMP LZ4")
-    peer_sto = _row(host, "nvCOMP Zstd 256k")
-    saving = 100.0 * (1.0 - fg[6] / peer_sto[6])
-    ratio = fg[2] / peer_enc[2]
-    title = f"Fulgur High: {saving:.0f}% smaller than nvCOMP Zstd-256k, {ratio:.1f}× host encode"
+    dev = device_rows(
+        subset={"fulgur-high", "fulgur-balanced", "fulgur-fast", "nvcomp-zstd-256k", "nvcomp-lz4"},
+        compact_names=True,
+    )
+    cli = cold_cli_rows(subset={"auto-high", "zstd6-auto", "zstd3-auto", "lz4-1-auto"})
 
+    title = "Throughput and archive size across GPU SDK and CLI workloads"
     elements = [
         text(MARGIN, 44, title, "title"),
-        text(MARGIN, 68, "Three panels, each on its own scale · direct labels at each bar end", "sub"),
+        text(MARGIN, 66, "Each section uses an independent throughput scale matched to its execution boundary", "sub"),
         rect(MARGIN, 80, WIDTH - 2 * MARGIN, 1, "grid"),
     ]
 
     def panel(y, heading, sub):
         elements.append(text(MARGIN, y, heading, "section"))
-        elements.append(text(MARGIN, y + 21, sub, "sub"))
+        elements.append(text(MARGIN, y + 19, sub, "sub"))
         return y + 40
 
-    y = panel(104, "GPU Host SDK", "15 real files · 3.54 GB · PCIe transfers included · vs nvCOMP 6.1")
-    y = draw_metric_table(elements, y, host, stored_digits=1)
+    y = panel(106, "GPU host buffers", "15 real files · 3.54 GB · PCIe transfers and synchronization included · vs nvCOMP 6.1")
+    y = draw_metric_table(elements, y, host, dec_heading="GPU restore", stored_digits=1)
 
-    y += 10
+    y += 12
     elements.append(rect(MARGIN, y, WIDTH - 2 * MARGIN, 1, "grid"))
-    dev = device_rows(
-        subset={"fulgur-high", "fulgur-balanced", "fulgur-fast", "nvcomp-zstd-256k", "nvcomp-lz4"},
-        compact_names=True,
-    )
-    y = panel(y + 26, "GPU Device Memory", "7 real samples · 734 MB · zero host copies · vs nvCOMP 6.1")
-    y = draw_metric_table(elements, y, dev, stored_digits=1)
+    y = panel(y + 28, "GPU device memory", "7 real samples · 734 MB · resident VRAM-to-VRAM, zero host copies · vs nvCOMP 6.1")
+    y = draw_metric_table(elements, y, dev, dec_heading="GPU restore", stored_digits=1)
 
-    y += 10
+    y += 12
     elements.append(rect(MARGIN, y, WIDTH - 2 * MARGIN, 1, "grid"))
-    cli = cold_cli_rows(subset={"auto-high", "zstd6-auto", "zstd3-auto", "lz4-1-auto"})
-    y = panel(y + 26, "Command Line", "33 files · 4.60 GB · fresh process per file · CPU restore")
-    y = draw_metric_table(elements, y, cli, stored_digits=1)
+    y = panel(y + 28, "Single-file CLI (33-file holdout)", "4.60 GB · fresh process per file · portable CPU restore · vs zstd and lz4")
+    y = draw_metric_table(elements, y, cli, dec_heading="CPU restore", stored_digits=1)
 
-    y = draw_footer(elements, y + 8, "Byte-verified runs. Each panel has one scale per metric; slower and larger is never hidden.")
+    y = draw_footer(elements, y + 10, "Decimal MB/s and GB/s of uncompressed input. Complete trials and hardware metadata in bench/public/.")
     write(
         "overview",
         int(y),
         title,
-        "Three-panel summary comparing Fulgur against nvCOMP on GPU host and device memory, and against Zstandard and LZ4 on the command line.",
+        "Summary of Fulgur throughput and stored percentage across GPU host buffers, VRAM-resident device memory, and the 33-file CLI holdout.",
         elements,
     )
 
 
 def draw_host():
     rows = host_rows()
-    fg = _row(rows, "Fulgur High")
-    peer_sto = _row(rows, "nvCOMP Zstd-256k")
-    peer_dec = max((row for row in rows if not row[1]), key=lambda row: row[4])
-    saving = 100.0 * (1.0 - fg[6] / peer_sto[6])
-    ratio = fg[4] / peer_dec[4]
-    title = f"Fulgur High: {saving:.0f}% smaller than nvCOMP Zstd-256k, {ratio:.1f}× faster restore"
+    title = "GPU host buffers (3.54 GB): throughput and archive size vs nvCOMP 6.1"
     elements = [
         text(MARGIN, 44, title, "title"),
-        text(MARGIN, 68, "15 real files · 3.54 GB · PCIe transfers included · RTX 4070 Ti SUPER", "sub"),
+        text(MARGIN, 66, "15 real files · reused encoders · PCIe transfers and synchronization included · median of 3 rotated runs", "sub"),
+        rect(MARGIN, 80, WIDTH - 2 * MARGIN, 1, "grid"),
     ]
-    y = draw_metric_table(elements, 94, rows, dec_heading="GPU restore", stored_digits=1)
+    y = draw_metric_table(elements, 104, rows, dec_heading="GPU restore", stored_digits=1)
     y = draw_footer(
-        elements, y + 8,
-        "Median of three rotated runs. Both directions include PCIe transfers and synchronization. Peer rows stay neutral grey.",
+        elements, y + 10,
+        "Context initialization is excluded from the timed interval. Rates use uncompressed input bytes.",
     )
     write(
         "host",
         int(y),
         title,
-        "Warm host-buffer comparison of Fulgur against nvCOMP on encode speed, GPU restore speed and archive size across 15 files.",
+        "Warm host-buffer comparison of Fulgur against nvCOMP 6.1 on encode throughput, GPU restore throughput, and stored size across 15 files.",
         elements,
     )
 
 
 def draw_device():
     rows = device_rows()
-    fast = _row(rows, "Fulgur Fast")
-    lz4 = _row(rows, "nvCOMP LZ4")
-    peer_dec = max((row for row in rows if not row[1]), key=lambda row: row[4])
-    ratio = fast[2] / lz4[2]
-    title = f"Fulgur Fast: {ratio:.1f}× nvCOMP LZ4 encode; {peer_dec[0]} leads restore"
+    title = "GPU device memory (734 MB): VRAM-to-VRAM throughput and archive size"
     elements = [
         text(MARGIN, 44, title, "title"),
-        text(MARGIN, 68, "7 real samples · 734 MB · zero host copies · RTX 4070 Ti SUPER", "sub"),
+        text(MARGIN, 66, "7 real samples (up to 128 MiB each) · zero host copies · vs nvCOMP 6.1", "sub"),
+        rect(MARGIN, 80, WIDTH - 2 * MARGIN, 1, "grid"),
     ]
-    y = draw_metric_table(elements, 94, rows, dec_heading="GPU restore", stored_digits=1)
+    y = draw_metric_table(elements, 104, rows, dec_heading="GPU restore", stored_digits=1)
     y = draw_footer(
-        elements, y + 8,
-        "Input and output stay in device memory. Restore uses the original byte count. The losing restore case is shown, not dropped.",
+        elements, y + 10,
+        "Input, archive, and restored buffer remain in VRAM. nvCOMP LZ4 and GDeflate 1 lead device-side decode.",
     )
     write(
         "device",
         int(y),
         title,
-        "Device-memory comparison of Fulgur against nvCOMP on encode speed, GPU restore speed and archive size with full restore timing.",
+        "VRAM-resident comparison of Fulgur against nvCOMP 6.1 on encode throughput, GPU restore throughput, and stored size.",
         elements,
     )
 
 
 def draw_holdout():
     rows = cold_cli_rows()
-    fg = _row(rows, "Fulgur High (default)")
-    zs = _row(rows, "Zstd 3 (-T0)")
-    saving = 100.0 * (1.0 - fg[6] / zs[6])
-    losses = losses_text()
-    title = f"High: {saving:.1f}% smaller than Zstd 3; loses on {losses}"
+    title = "Holdout-33 (4.60 GB): single-process CLI throughput and stored size"
     elements = [
         text(MARGIN, 44, title, "title"),
-        text(MARGIN, 68, "33 files · 4.60 GB · fresh process per file · CPU restore", "sub"),
+        text(MARGIN, 66, "33 unseen files in 14 categories · fresh process per file on tmpfs · portable CPU restore", "sub"),
+        rect(MARGIN, 80, WIDTH - 2 * MARGIN, 1, "grid"),
     ]
-    y = draw_metric_table(elements, 94, rows, dec_heading="Restore", stored_digits=2)
+    y = draw_metric_table(elements, 104, rows, dec_heading="CPU restore", stored_digits=2)
     y = draw_footer(
-        elements, y + 8,
-        "Rates use total input bytes and the sum of per-file median times. Each direction starts a fresh process.",
+        elements, y + 10,
+        "Rates divide total uncompressed bytes by the sum of per-file median wall times across three rounds.",
     )
     write(
         "holdout",
         int(y),
         title,
-        "Nine encoders compared on 33 frozen holdout files (4.60 GB) with one fresh process per file; losing categories are kept in the per-type chart.",
+        "Nine CLI configurations compared on 33 unseen holdout files (4.60 GB) with one fresh process per file.",
         elements,
     )
 
@@ -489,72 +493,158 @@ def draw_cli():
     total_zs = sum(sizes["zstd3-auto"].values())
     overall_diff = 100.0 * (1.0 - total_fg / total_zs)
     saved_mb = (total_zs - total_fg) / 1e6
-    wins = sum(1 for row in rows if row[0] < 0)
-    losses = sum(1 for row in rows if row[0] > 0)
-    losses_names = losses_text()
-    title = f"High: smaller in {wins} of {len(rows)} categories; {losses} losses in loss color"
+    wins = sum(1 for row in rows if row[0] < -0.05)
+    losses = sum(1 for row in rows if row[0] > 0.05)
+    ties = len(rows) - wins - losses
 
-    x_name = MARGIN + 10
-    x_fg = 310
-    x_zs = 410
-    x_axis = 740
+    title = f"Holdout-33 by category: default High vs zstd -3 ({wins} smaller, {ties} tied, {losses} larger)"
+    x_name = MARGIN + 12
+    x_fg = 316.0
+    x_zs = 408.0
+    x_axis = 776.0
     max_abs = max(abs(diff) for diff, *_ in rows)
-    scale = 240.0 / max_abs
+    scale = 236.0 / max_abs
 
     elements = [
         text(MARGIN, 44, title, "title"),
-        text(MARGIN, 68, "Default Fulgur High vs Zstd 3 (-T0) · 33 files · 4.60 GB · delta = (Fulgur / Zstd − 1) × 100", "sub"),
-        text(x_name, 104, "File type", "head"),
-        text(x_fg, 104, "Fulgur", "head", "end"),
-        text(x_zs, 104, "Zstd 3", "head", "end"),
-        text(x_axis - 18, 104, "← Fulgur smaller", "head-sub", "end"),
+        text(MARGIN, 66, "33 unseen files · 4.60 GB · relative size change = (Fulgur / zstd − 1) × 100", "sub"),
+        rect(MARGIN, 80, WIDTH - 2 * MARGIN, 1, "grid"),
+        text(x_name, 104, "CATEGORY", "head"),
+        text(x_fg, 104, "FULGUR", "head", "end"),
+        text(x_zs, 104, "ZSTD -3", "head", "end"),
+        text(x_axis - 16, 104, "← Fulgur smaller", "head-sub", "end"),
         text(x_axis, 104, "0%", "head", "middle"),
-        text(x_axis + 18, 104, "Zstd smaller →", "head-sub", "start"),
+        text(x_axis + 16, 104, "zstd smaller →", "head-sub", "start"),
         rect(MARGIN, 114, WIDTH - 2 * MARGIN, 1, "grid"),
     ]
 
-    top = 126
+    top = 124
     pitch = 33
     chart_h = len(rows) * pitch
-    elements.append(rect(x_axis, top - 6, 1.5, chart_h + 2, "axis"))
+    elements.append(rect(x_axis, top - 4, 1.5, chart_h + 2, "axis"))
 
-    for i, (diff, name, fg_pct, zs_pct, cat) in enumerate(rows):
+    for i, (diff, name, fg_pct, zs_pct, cat, delta_bytes) in enumerate(rows):
         y = top + i * pitch
         cy = y + 20
-        losing = diff > 0
-        name_cls = "row loss-text" if losing else "row"
+        is_loss = diff > 0.05
+        is_win = diff < -0.05
+        name_cls = "row-hi loss-text" if is_loss else "row"
         elements.append(text(x_name, cy, name, name_cls))
         elements.append(text(x_fg, cy, f"{fg_pct:.1f}%", "val-hi", "end"))
         elements.append(text(x_zs, cy, f"{zs_pct:.1f}%", "val peer-text", "end"))
-        bw = min(abs(diff) * scale, 240.0)
-        if diff < 0:
-            elements.append(rect(x_axis - bw, y + 9, bw, 12, "win", 3))
-            elements.append(text(x_axis - bw - 6, cy, f"{diff:+.1f}%".replace("-", "−"), "val-hi win-text", "end"))
-        elif diff > 0:
-            elements.append(rect(x_axis, y + 9, bw, 12, "loss", 3))
-            elements.append(text(x_axis + bw + 6, cy, f"{diff:+.1f}%", "val-hi loss-text", "start"))
+        bw = min(abs(diff) * scale, 236.0)
+        if is_win:
+            elements.append(rect(x_axis - bw, y + 10, max(bw, 3.0), 10, "win", 3))
+            elements.append(text(x_axis - bw - 8, cy, f"{diff:+.1f}%".replace("-", "−"), "val-hi win-text", "end"))
+        elif is_loss:
+            elements.append(rect(x_axis, y + 10, max(bw, 3.0), 10, "loss", 3))
+            elements.append(text(x_axis + bw + 8, cy, f"{diff:+.1f}%", "val-hi loss-text", "start"))
         else:
-            elements.append(text(x_axis + 6, cy, "0.0%", "tag", "start"))
+            elements.append(text(x_axis + 10, cy, f"{diff:+.2f}%", "tag", "start"))
 
     note = (
-        f"Overall Fulgur saved {overall_diff:.1f}% ({saved_mb:.1f} MB). "
-        f"Losing categories kept and drawn in loss color: {losses_names}."
+        f"Aggregate saving: {saved_mb:.1f} MB (−{overall_diff:.1f}%). "
+        "Documents differed by +2,132 bytes (+0.00%). With --backend cuda, High beat zstd -3 in all 14 categories."
     )
     y = draw_footer(elements, top + chart_h + 12, note)
     write(
         "cli",
         int(y),
         title,
-        "Diverging bar chart of all 14 holdout file categories comparing default Fulgur High against Zstandard 3; losing categories are never dropped.",
+        "Diverging bar chart of all 14 holdout file categories comparing default Fulgur High against zstd -3.",
+        elements,
+    )
+
+
+def draw_workloads_2026():
+    data = load("w26")["files"]
+    by_file = {}
+    for r in data:
+        by_file.setdefault(r["file"], {})[r["codec"]] = r
+
+    rows = []
+    for fname, label in W26_DISPLAY:
+        pair = by_file.get(fname)
+        if not pair or "cuda-high" not in pair or "zstd3-auto" not in pair:
+            continue
+        ch = pair["cuda-high"]
+        z3 = pair["zstd3-auto"]
+        fg_pct = 100.0 * ch["output"] / ch["input"]
+        zs_pct = 100.0 * z3["output"] / z3["input"]
+        rel = 100.0 * (ch["output"] / z3["output"] - 1.0)
+        rows.append((rel, label, fg_pct, zs_pct, ch["input"]))
+    rows.sort(key=lambda item: item[0])
+
+    # Totals across all 18 files
+    tot_in = sum(r["input"] for r in data if r["codec"] == "cuda-high")
+    tot_fg = sum(r["output"] for r in data if r["codec"] == "cuda-high")
+    tot_zs = sum(r["output"] for r in data if r["codec"] == "zstd3-auto")
+    saved_mb = (tot_zs - tot_fg) / 1e6
+
+    title = "Modern 2026 workloads: archive size vs zstd -3 (10.37 GB suite)"
+    x_name = MARGIN + 12
+    x_fg = 316.0
+    x_zs = 408.0
+    x_axis = 816.0
+    max_abs = max(abs(r[0]) for r in rows)
+    scale = 276.0 / max_abs
+
+    elements = [
+        text(MARGIN, 44, title, "title"),
+        text(MARGIN, 66, "Fulgur High (CUDA) vs zstd -3 -T0 · 14 representative files from the 18-file frozen suite", "sub"),
+        rect(MARGIN, 80, WIDTH - 2 * MARGIN, 1, "grid"),
+        text(x_name, 104, "WORKLOAD", "head"),
+        text(x_fg, 104, "FULGUR", "head", "end"),
+        text(x_zs, 104, "ZSTD -3", "head", "end"),
+        text(x_axis - 16, 104, "← Fulgur smaller", "head-sub", "end"),
+        text(x_axis, 104, "0%", "head", "middle"),
+        text(x_axis + 16, 104, "zstd smaller →", "head-sub", "start"),
+        rect(MARGIN, 114, WIDTH - 2 * MARGIN, 1, "grid"),
+    ]
+
+    top = 124
+    pitch = 33
+    chart_h = len(rows) * pitch
+    elements.append(rect(x_axis, top - 4, 1.5, chart_h + 2, "axis"))
+
+    for i, (rel, label, fg_pct, zs_pct, raw_b) in enumerate(rows):
+        y = top + i * pitch
+        cy = y + 20
+        is_loss = rel > 0.05
+        is_win = rel < -0.05
+        name_cls = "row-hi loss-text" if is_loss else "row"
+        elements.append(text(x_name, cy, label, name_cls))
+        elements.append(text(x_fg, cy, f"{fg_pct:.1f}%", "val-hi", "end"))
+        elements.append(text(x_zs, cy, f"{zs_pct:.1f}%", "val peer-text", "end"))
+        bw = min(abs(rel) * scale, 276.0)
+        if is_win:
+            elements.append(rect(x_axis - bw, y + 10, max(bw, 3.0), 10, "enc", 3))
+            elements.append(text(x_axis - bw - 8, cy, f"{rel:+.1f}%".replace("-", "−"), "val-hi enc-text", "end"))
+        elif is_loss:
+            elements.append(rect(x_axis, y + 10, max(bw, 3.0), 10, "loss", 3))
+            elements.append(text(x_axis + bw + 8, cy, f"{rel:+.1f}%", "val-hi loss-text", "start"))
+        else:
+            elements.append(text(x_axis + 10, cy, f"{rel:+.1f}%", "tag", "start"))
+
+    note = (
+        f"Across all 18 files ({tot_in / 1e9:.2f} GB): Fulgur High stored {100*tot_fg/tot_in:.2f}% "
+        f"vs zstd -3 {100*tot_zs/tot_in:.2f}% (−{saved_mb:.1f} MB) at 1,458 MB/s encode and 2,374 MB/s CPU restore."
+    )
+    y = draw_footer(elements, top + chart_h + 12, note)
+    write(
+        "workloads-2026",
+        int(y),
+        title,
+        "Relative archive size comparison of Fulgur High (CUDA) against zstd -3 across representative 2026 production workloads.",
         elements,
     )
 
 
 FRONTIER_LABELS = {
-    "Fulgur High (CUDA)": "High · CUDA",
-    "Fulgur High (CPU)": "High · CPU",
-    "Fulgur Extreme (CUDA)": "Extreme · CUDA",
-    "Fulgur Extreme (CPU)": "Extreme · CPU",
+    "Fulgur High (CUDA)": "High (CUDA) · 272 MB",
+    "Fulgur High (CPU)": "High (CPU) · 307 MB",
+    "Fulgur Extreme (CUDA)": "Extreme (CUDA) · 176 MB",
+    "Fulgur Extreme (CPU)": "Extreme (CPU) · 188 MB",
     "zstd -3": "zstd -3",
     "zstd -19": "zstd -19",
     "bzip2 -9": "bzip2 -9",
@@ -563,33 +653,60 @@ FRONTIER_LABELS = {
     "lz4 -1": "lz4 -1",
 }
 
+STRIP_LABELS = {
+    "Fulgur High (CUDA)": "Fulgur High (CUDA)",
+    "Fulgur High (CPU)": "Fulgur High (CPU)",
+    "Fulgur Extreme (CUDA)": "Fulgur Extreme (CUDA)",
+    "Fulgur Extreme (CPU)": "Fulgur Extreme (CPU)",
+    "zstd -3": "zstd -3",
+    "zstd -19": "zstd -19",
+    "bzip2 -9": "bzip2 -9",
+    "xz -6": "xz -6",
+    "gzip -6": "gzip -6",
+    "lz4 -1": "lz4 -1",
+}
+
+WIKI_CODEC_NAMES = {
+    "cuda-high": "Fulgur High (CUDA)",
+    "cpu-high": "Fulgur High (CPU)",
+    "cuda-extreme": "Fulgur Extreme (CUDA)",
+    "cpu-extreme": "Fulgur Extreme (CPU)",
+    "zstd3": "zstd -3",
+    "zstd19": "zstd -19",
+    "bzip2": "bzip2 -9",
+    "xz": "xz -6",
+    "gzip": "gzip -6",
+    "lz4": "lz4 -1",
+}
+
 FRONTIER_ANCHORS = {
-    "Fulgur High (CUDA)": (-12, -8, "end"),
-    "Fulgur High (CPU)": (10, 18, "start"),
-    "Fulgur Extreme (CUDA)": (10, 6, "start"),
-    "Fulgur Extreme (CPU)": (10, -8, "start"),
-    "zstd -3": (-10, -6, "end"),
-    "zstd -19": (10, -6, "start"),
-    "bzip2 -9": (-10, 4, "end"),
-    "xz -6": (10, -10, "start"),
-    "gzip -6": (10, -4, "start"),
-    "lz4 -1": (10, 4, "start"),
+    "Fulgur High (CUDA)": (8, 38, "end"),
+    "Fulgur High (CPU)": (-12, 4, "end"),
+    "Fulgur Extreme (CUDA)": (12, 16, "start"),
+    "Fulgur Extreme (CPU)": (12, 4, "start"),
+    "zstd -3": (-12, -8, "end"),
+    "zstd -19": (-10, 14, "end"),
+    "bzip2 -9": (-10, -4, "end"),
+    "xz -6": (10, 4, "start"),
+    "gzip -6": (10, 4, "start"),
+    "lz4 -1": (-12, 4, "end"),
 }
 
 
 def draw_frontier():
     data = load("ltcb")
-    raw = data["datasets"]["enwik9"]["results"]
-    results = [r for r in raw if "Max-Ratio" not in r["codec"]]
-    high = next(r for r in results if r["codec"] == "Fulgur High (CUDA)")
-    zstd3 = next(r for r in results if r["codec"] == "zstd -3")
-    saving = 100.0 * (1.0 - high["compressed_bytes"] / zstd3["compressed_bytes"])
-    ratio = high["decode_mb_s"] / zstd3["decode_mb_s"]
-    title = f"High: {saving:.0f}% smaller than zstd -3, {ratio:.1f}× faster CPU restore"
+    raw = data["datasets"]["enwik9"]["results"] if "datasets" in data else data["results"]
+    results = []
+    for item in raw:
+        row = dict(item)
+        row["codec"] = WIKI_CODEC_NAMES.get(row["codec"], row["codec"])
+        if "Max-Ratio" not in row["codec"] and "max-ratio" not in row["codec"]:
+            results.append(row)
 
-    L, R, T, B = 90.0, 1090.0, 124.0, 452.0
-    X_LO, X_HI = 15.0, 3000.0
-    Y_LO, Y_HI = 175.0, 525.0
+    title = "enwik9 (1.00 GB): archive size, encode speed, and CPU restore"
+    L, R, T, B = 88.0, WIDTH - MARGIN, 126.0, 444.0
+    X_LO, X_HI = 6.0, 3200.0
+    Y_LO, Y_HI = 145.0, 535.0
 
     def fx(v):
         return L + (math.log10(v) - math.log10(X_LO)) / (math.log10(X_HI) - math.log10(X_LO)) * (R - L)
@@ -599,24 +716,30 @@ def draw_frontier():
 
     elements = [
         text(MARGIN, 44, title, "title"),
-        text(MARGIN, 68, "enwik9 · 1.00 GB · archive bytes vs encode speed · 10 configurations · Max-ratio omitted", "sub"),
+        text(MARGIN, 66, "First billion bytes of English Wikipedia XML · fresh CLI process per direction on tmpfs", "sub"),
         rect(MARGIN, 80, WIDTH - 2 * MARGIN, 1, "grid"),
-        text(L, T - 16, "Archive size (MB, decimal)", "head"),
-        text(R, B + 42, "Encode speed (MB/s, log scale) →", "head", "end"),
+        # Clean plot legend aligned right above plot
+        circle(WIDTH - 342, 105, 5, "dot-enc"),
+        text(WIDTH - 332, 109, "Fulgur CUDA", "legend"),
+        circle(WIDTH - 224, 105, 5, "dot-cpu"),
+        text(WIDTH - 214, 109, "Fulgur CPU", "legend"),
+        circle(WIDTH - 118, 105, 4.5, "dot-peer"),
+        text(WIDTH - 108, 109, "Peer codec", "legend"),
+        text(L, T - 14, "ARCHIVE SIZE (MB, lower better)", "head"),
+        text(R, B + 38, "ENCODE SPEED (MB/s, log scale, higher better) →", "head", "end"),
+        rect(L, T, R - L, B - T, "plot-bg", 6),
     ]
 
-    x_ticks = [20, 50, 100, 200, 500, 1000, 2000]
+    x_ticks = [10, 20, 50, 100, 200, 500, 1000, 2000]
     for tick in x_ticks:
         tx = fx(tick)
         elements.append(rect(tx, T, 1, B - T, "grid"))
-        elements.append(text(tx, B + 18, f"{tick:,}", "tick", "middle"))
+        elements.append(text(tx, B + 17, f"{tick:,}", "tick", "middle"))
     y_ticks = [200, 250, 300, 350, 400, 450, 500]
     for tick in y_ticks:
         ty = fy(tick)
         elements.append(rect(L, ty, R - L, 1, "grid"))
         elements.append(text(L - 10, ty + 4, f"{tick}", "tick", "end"))
-    elements.append(rect(L, T, 1, B - T, "grid"))
-    elements.append(rect(L, B, R - L, 1, "grid"))
 
     for r in results:
         r["_x"] = fx(r["encode_mb_s"])
@@ -631,55 +754,59 @@ def draw_frontier():
 
     for r in results:
         if r["codec"].startswith("Fulgur"):
-            cls = "dot-arc" if "(CUDA)" in r["codec"] else "dot-cpu"
+            cls = "dot-enc" if "(CUDA)" in r["codec"] else "dot-cpu"
+            rad = 6.0
         else:
             cls = "dot-peer"
-        elements.append(circle(r["_x"], r["_y"], 5.5 if r["codec"].startswith("Fulgur") else 4.5, cls))
+            rad = 4.5
+        elements.append(circle(r["_x"], r["_y"], rad, cls))
 
     for r in results:
         dx, dy, anchor = FRONTIER_ANCHORS.get(r["codec"], (8, -8, "start"))
         if r["codec"].startswith("Fulgur"):
-            lbl_cls = "tick arc-text" if "(CUDA)" in r["codec"] else "tick ful-text"
+            lbl_cls = "anno enc-text" if "(CUDA)" in r["codec"] else "anno dec-text"
         else:
-            lbl_cls = "tick"
+            lbl_cls = "anno-peer"
         elements.append(
             text(r["_x"] + dx, r["_y"] + dy, FRONTIER_LABELS.get(r["codec"], r["codec"]), lbl_cls, anchor)
         )
 
-    strip_y = 516
+    strip_y = 502
     elements.append(rect(MARGIN, strip_y, WIDTH - 2 * MARGIN, 1, "grid"))
-    elements.append(text(MARGIN, strip_y + 28, "CPU restore speed · same configurations", "section"))
-    elements.append(text(MARGIN, strip_y + 46, "Decode MB/s, decimal · one scale · direct labels in monospace", "sub"))
+    elements.append(text(MARGIN, strip_y + 28, "Portable CPU restore throughput", "section"))
+    elements.append(text(MARGIN, strip_y + 47, "All Fulgur archives restored with the static CPU-only executable · decimal MB/s", "sub"))
 
     restore_rows = sorted(results, key=lambda r: -r["decode_mb_s"])
     dec_max = max(r["decode_mb_s"] for r in restore_rows)
-    x_name = MARGIN + 10
-    x_bar = 235.0
-    bar_w = 560.0
-    top = strip_y + 60
-    pitch = 24
+    x_name = MARGIN + 12
+    x_bar = 232.0
+    bar_w = 746.0
+    x_val = WIDTH - MARGIN - 12.0
+    top = strip_y + 62
+    pitch = 28
     for i, r in enumerate(restore_rows):
         y = top + i * pitch
-        cy = y + 15
+        cy = y + 17.5
         is_fg = r["codec"].startswith("Fulgur")
-        name_cls = "row-hi" if is_fg else "row"
-        elements.append(text(x_name, cy, FRONTIER_LABELS.get(r["codec"], r["codec"]), name_cls))
-        elements.append(rect(x_bar, y + 5, bar_w, 12, "fg-track" if is_fg else "track", 3))
-        bw = bar_w * min(r["decode_mb_s"] / dec_max, 1.0)
-        elements.append(rect(x_bar, y + 5, bw, 12, "dec" if is_fg else "peer-bar", 3))
-        lbl_cls = "val-hi ful-text" if is_fg else "val peer-text"
-        elements.append(text(x_bar + bw + 8, cy, f"{r['decode_mb_s']:,.0f} MB/s", lbl_cls))
+        if is_fg:
+            elements.append(rect(MARGIN, y, WIDTH - 2 * MARGIN, pitch - 4, "row-fg", 5))
+        elements.append(text(x_name, cy, STRIP_LABELS.get(r["codec"], r["codec"]), "row-hi" if is_fg else "row"))
+        elements.append(rect(x_bar, y + 8, bar_w, 8.5, "fg-track" if is_fg else "track", 4))
+        bw = max(bar_w * min(r["decode_mb_s"] / dec_max, 1.0), 3.0)
+        elements.append(rect(x_bar, y + 8, bw, 8.5, "dec" if is_fg else "peer-bar", 4))
+        lbl_cls = "val-hi dec-text" if is_fg else "val peer-text"
+        elements.append(text(x_val, cy, f"{r['decode_mb_s']:,.0f} MB/s", lbl_cls, "end"))
 
-    y = top + len(restore_rows) * pitch + 8
+    y = top + len(restore_rows) * pitch + 10
     y = draw_footer(
         elements, y,
-        "Frontier joins Fulgur CUDA configurations; CPU encode points use fulgurite. Max-ratio points are omitted because the preset is retired.",
+        "Archive bytes exclude the decompressor. zstd 1.6.0 and xz 5.8.5 use -T0; gzip 1.15 and bzip2 1.0.8 are single-threaded.",
     )
     write(
         "enwik9",
         int(y),
         title,
-        "Enwik9 frontier: log encode throughput against archive size for every configuration in beta8-ltcb.json, plus a CPU restore strip for the same configurations without Max-ratio.",
+        "enwik9 archive size against log encode throughput and portable CPU restore throughput for Fulgur and peer codecs.",
         elements,
     )
 
@@ -690,5 +817,6 @@ if __name__ == "__main__":
     draw_device()
     draw_holdout()
     draw_cli()
+    draw_workloads_2026()
     draw_frontier()
-    print("Generated all 6 performance SVGs.")
+    print("Generated all 7 performance SVGs.")

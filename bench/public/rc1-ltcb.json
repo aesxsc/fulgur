@@ -1,0 +1,289 @@
+{
+  "dataset": "enwik9",
+  "raw_bytes": 1000000000,
+  "md5": "e206c3450ac99950df65bf70ef61a12d",
+  "results": [
+    {
+      "codec": "cuda-high",
+      "compressed_bytes": 272070421,
+      "ratio_pct": 27.2070421,
+      "bpb": 2.176563368,
+      "encode_s": 0.478009013,
+      "decode_s": 0.409645291,
+      "encode_mb_s": 2092.0107629853414,
+      "decode_mb_s": 2441.1363244500226,
+      "verified_md5": true,
+      "runs": 3,
+      "command_template": "fulgur -f --backend cuda -l high -o archive.fg INPUT",
+      "decode_template": "fulgur -d -f -o restored archive.fg",
+      "trials": [
+        {
+          "encode_wall_s": 0.518979197,
+          "decode_wall_s": 0.402476267,
+          "verified_md5": true
+        },
+        {
+          "encode_wall_s": 0.450655144,
+          "decode_wall_s": 0.410565621,
+          "verified_md5": true
+        },
+        {
+          "encode_wall_s": 0.478009013,
+          "decode_wall_s": 0.409645291,
+          "verified_md5": true
+        }
+      ],
+      "encoder_sha256": "d17fa9e3ba2cd60e82857642c31f552aacfc797d4798d4575c8eaabd298fa1cb",
+      "decoder_sha256": "0d7ceddc101d3048ab9d00deba58b53c053de36aedf7af6641d2b85019cf9b7a",
+      "decode_backend": "cpu"
+    },
+    {
+      "codec": "cuda-extreme",
+      "compressed_bytes": 176222371,
+      "ratio_pct": 17.6222371,
+      "bpb": 1.409778968,
+      "encode_s": 5.416204532,
+      "decode_s": 5.593435616,
+      "encode_mb_s": 184.63113682133007,
+      "decode_mb_s": 178.7809977001441,
+      "verified_md5": true,
+      "runs": 1,
+      "command_template": "fulgur -f --backend cuda -l extreme -o archive.fg INPUT",
+      "decode_template": "fulgur -d -f -o restored archive.fg",
+      "trials": [
+        {
+          "encode_wall_s": 5.416204532,
+          "decode_wall_s": 5.593435616,
+          "verified_md5": true
+        }
+      ],
+      "encoder_sha256": "d17fa9e3ba2cd60e82857642c31f552aacfc797d4798d4575c8eaabd298fa1cb",
+      "decoder_sha256": "0d7ceddc101d3048ab9d00deba58b53c053de36aedf7af6641d2b85019cf9b7a",
+      "decode_backend": "cpu"
+    },
+    {
+      "codec": "cpu-high",
+      "compressed_bytes": 307010794,
+      "ratio_pct": 30.7010794,
+      "bpb": 2.456086352,
+      "encode_s": 1.261537425,
+      "decode_s": 0.57792029,
+      "encode_mb_s": 792.6835781348302,
+      "decode_mb_s": 1730.3424318256762,
+      "verified_md5": true,
+      "runs": 3,
+      "command_template": "fulgur -f --backend cpu -l high -o archive.fg INPUT",
+      "decode_template": "fulgur -d -f -o restored archive.fg",
+      "trials": [
+        {
+          "encode_wall_s": 1.343059837,
+          "decode_wall_s": 0.57792029,
+          "verified_md5": true
+        },
+        {
+          "encode_wall_s": 1.261537425,
+          "decode_wall_s": 0.575733313,
+          "verified_md5": true
+        },
+        {
+          "encode_wall_s": 1.260094711,
+          "decode_wall_s": 0.594266916,
+          "verified_md5": true
+        }
+      ],
+      "encoder_sha256": "0d7ceddc101d3048ab9d00deba58b53c053de36aedf7af6641d2b85019cf9b7a",
+      "decoder_sha256": "0d7ceddc101d3048ab9d00deba58b53c053de36aedf7af6641d2b85019cf9b7a",
+      "decode_backend": "cpu"
+    },
+    {
+      "codec": "cpu-extreme",
+      "compressed_bytes": 187754706,
+      "ratio_pct": 18.7754706,
+      "bpb": 1.502037648,
+      "encode_s": 120.492728724,
+      "decode_s": 7.354882061,
+      "encode_mb_s": 8.299255984903409,
+      "decode_mb_s": 135.96411087304858,
+      "verified_md5": true,
+      "runs": 1,
+      "command_template": "fulgur -f --backend cpu -l extreme -o archive.fg INPUT",
+      "decode_template": "fulgur -d -f -o restored archive.fg",
+      "trials": [
+        {
+          "encode_wall_s": 120.492728724,
+          "decode_wall_s": 7.354882061,
+          "verified_md5": true
+        }
+      ],
+      "encoder_sha256": "0d7ceddc101d3048ab9d00deba58b53c053de36aedf7af6641d2b85019cf9b7a",
+      "decoder_sha256": "0d7ceddc101d3048ab9d00deba58b53c053de36aedf7af6641d2b85019cf9b7a",
+      "decode_backend": "cpu"
+    },
+    {
+      "codec": "zstd3",
+      "compressed_bytes": 312109709,
+      "ratio_pct": 31.2109709,
+      "bpb": 2.496877672,
+      "encode_s": 0.512189949,
+      "decode_s": 0.72821869,
+      "encode_mb_s": 1952.4006707909841,
+      "decode_mb_s": 1373.2138624456345,
+      "verified_md5": true,
+      "runs": 3,
+      "command_template": "zstd -3 -T0 -f -o archive.fg INPUT",
+      "decode_template": "zstd -d -T0 -f -o restored archive.fg",
+      "trials": [
+        {
+          "encode_wall_s": 0.515518494,
+          "decode_wall_s": 0.731848751,
+          "verified_md5": true
+        },
+        {
+          "encode_wall_s": 0.499784792,
+          "decode_wall_s": 0.72821869,
+          "verified_md5": true
+        },
+        {
+          "encode_wall_s": 0.512189949,
+          "decode_wall_s": 0.72632959,
+          "verified_md5": true
+        }
+      ],
+      "encoder_sha256": "14c355711bc37df0fa78d850f1e4bca60abb326fe79fa454394413360de1f88e",
+      "decoder_sha256": "14c355711bc37df0fa78d850f1e4bca60abb326fe79fa454394413360de1f88e",
+      "decode_backend": "cpu"
+    },
+    {
+      "codec": "zstd19",
+      "compressed_bytes": 235328939,
+      "ratio_pct": 23.5328939,
+      "bpb": 1.882631512,
+      "encode_s": 42.005128034,
+      "decode_s": 0.71342659,
+      "encode_mb_s": 23.806617115666807,
+      "decode_mb_s": 1401.6859113703626,
+      "verified_md5": true,
+      "runs": 1,
+      "command_template": "zstd -19 -T0 -f -o archive.fg INPUT",
+      "decode_template": "zstd -d -T0 -f -o restored archive.fg",
+      "trials": [
+        {
+          "encode_wall_s": 42.005128034,
+          "decode_wall_s": 0.71342659,
+          "verified_md5": true
+        }
+      ],
+      "encoder_sha256": "14c355711bc37df0fa78d850f1e4bca60abb326fe79fa454394413360de1f88e",
+      "decoder_sha256": "14c355711bc37df0fa78d850f1e4bca60abb326fe79fa454394413360de1f88e",
+      "decode_backend": "cpu"
+    },
+    {
+      "codec": "xz",
+      "compressed_bytes": 233403104,
+      "ratio_pct": 23.3403104,
+      "bpb": 1.867224832,
+      "encode_s": 27.195831845,
+      "decode_s": 0.686199906,
+      "encode_mb_s": 36.77034060584735,
+      "decode_mb_s": 1457.30127803311,
+      "verified_md5": true,
+      "runs": 1,
+      "command_template": "xz -6 -T0 -f -c INPUT > archive.fg",
+      "decode_template": "xz -d -T0 -c archive.fg > restored",
+      "trials": [
+        {
+          "encode_wall_s": 27.195831845,
+          "decode_wall_s": 0.686199906,
+          "verified_md5": true
+        }
+      ],
+      "encoder_sha256": "85471a89ca5188ddb878ce545150ed0231f73910f89c21c51fb553301b8a8837",
+      "decoder_sha256": "85471a89ca5188ddb878ce545150ed0231f73910f89c21c51fb553301b8a8837",
+      "decode_backend": "cpu"
+    },
+    {
+      "codec": "bzip2",
+      "compressed_bytes": 253977891,
+      "ratio_pct": 25.3977891,
+      "bpb": 2.031823128,
+      "encode_s": 44.743482665,
+      "decode_s": 21.358414287,
+      "encode_mb_s": 22.349623686808734,
+      "decode_mb_s": 46.819955197173016,
+      "verified_md5": true,
+      "runs": 1,
+      "command_template": "bzip2 -9 -k -f -c INPUT > archive.fg",
+      "decode_template": "bzip2 -d -c archive.fg > restored",
+      "trials": [
+        {
+          "encode_wall_s": 44.743482665,
+          "decode_wall_s": 21.358414287,
+          "verified_md5": true
+        }
+      ],
+      "encoder_sha256": "f7a4fc551da5bca1a77026c9530273224daeedfca5492665bed1c383feb42096",
+      "decoder_sha256": "f7a4fc551da5bca1a77026c9530273224daeedfca5492665bed1c383feb42096",
+      "decode_backend": "cpu"
+    },
+    {
+      "codec": "gzip",
+      "compressed_bytes": 323742882,
+      "ratio_pct": 32.3742882,
+      "bpb": 2.589943056,
+      "encode_s": 25.333319378,
+      "decode_s": 2.551952387,
+      "encode_mb_s": 39.47370595534439,
+      "decode_mb_s": 391.8568407052337,
+      "verified_md5": true,
+      "runs": 1,
+      "command_template": "gzip -6 -c INPUT > archive.fg",
+      "decode_template": "gzip -d -c archive.fg > restored",
+      "trials": [
+        {
+          "encode_wall_s": 25.333319378,
+          "decode_wall_s": 2.551952387,
+          "verified_md5": true
+        }
+      ],
+      "encoder_sha256": "b1f9e749ee0809d6e90100218e6bc13cdf3f26f23c243d5f62aae39162297cb1",
+      "decoder_sha256": "b1f9e749ee0809d6e90100218e6bc13cdf3f26f23c243d5f62aae39162297cb1",
+      "decode_backend": "cpu"
+    },
+    {
+      "codec": "lz4",
+      "compressed_bytes": 506335921,
+      "ratio_pct": 50.6335921,
+      "bpb": 4.050687368,
+      "encode_s": 0.463539444,
+      "decode_s": 0.442369543,
+      "encode_mb_s": 2157.3137150330617,
+      "decode_mb_s": 2260.553457677804,
+      "verified_md5": true,
+      "runs": 3,
+      "command_template": "lz4 -1 -f INPUT archive.fg",
+      "decode_template": "lz4 -d -f archive.fg restored",
+      "trials": [
+        {
+          "encode_wall_s": 0.463539444,
+          "decode_wall_s": 0.442369543,
+          "verified_md5": true
+        },
+        {
+          "encode_wall_s": 0.464003169,
+          "decode_wall_s": 0.453420574,
+          "verified_md5": true
+        },
+        {
+          "encode_wall_s": 0.462711363,
+          "decode_wall_s": 0.442095347,
+          "verified_md5": true
+        }
+      ],
+      "encoder_sha256": "705798a2204ef4d061b4a8a61778def97f68306b082a86c25319d4162e845220",
+      "decoder_sha256": "705798a2204ef4d061b4a8a61778def97f68306b082a86c25319d4162e845220",
+      "decode_backend": "cpu"
+    }
+  ],
+  "boundary": "Fresh CLI processes and tmpfs files. MD5 and cmp outside timing.",
+  "statistics": "Separate medians of three pairs if both first times <5 s, else one."
+}

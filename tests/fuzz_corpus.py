@@ -57,9 +57,18 @@ def main():
         [writer, "-q", "--backend", "cpu", "-l", "extreme", "--no-stream-checksum", "-c", "-"],
         input=source, stdout=subprocess.PIPE, check=True,
     ).stdout
-    if not joint.startswith(b"FBW" + bytes((55, 21, 28))):
-        raise RuntimeError("The Extreme seed requires an FBW v55 writer")
-    verify_seed(writer, args.directory / "fbw-v55.fg", joint, source)
+    if not joint.startswith(b"FBW" + bytes((56, 21, 30))):
+        raise RuntimeError("The Extreme seed requires an FBW v56 writer")
+    verify_seed(writer, args.directory / "fbw-v56.fg", joint, source)
+
+    # A valid independent word table reaches the dictionary parser even
+    # on a small CPU-only fuzzing host.
+    raw = b"abc" * 32 + b"\xff"
+    payload = b"\x01\x00\x03abc" + b"\x80" * 32 + b"\xff\xff"
+    header = struct.pack("<6I", len(raw), zlib.adler32(raw), 77, len(payload),
+                         0xfffffffd, zlib.adler32(payload))
+    words = b"FBW" + bytes((56, 21, 30)) + header + payload + bytes(4)
+    verify_seed(writer, args.directory / "fbw-v56-words.fg", words, raw)
 
     # Each independently encoded 4 MiB segment starts with an unlinked record.
     segments = [line * (1 << 19) for line in (b"weather\n", b"station\n", b"reading\n")]

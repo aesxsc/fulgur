@@ -12,7 +12,7 @@
 #include <memory>
 
 namespace fg::extreme {
-// FBW54 and FBW55 member: original length, Adler32, filter, transformed length,
+// FBW54 through FBW56 member: original length, Adler32, filter, transformed length,
 // then the FBW record starting at its primary index or special tag.
 // Filter 0 is identity, 1 is LZP, 2..32 are byte-plane strides,
 // and 33 is the independent 4 KiB x86 branch transform from FULG17.
@@ -21,7 +21,11 @@ constexpr unsigned chunk = 1 << 20, escape = 242, minimum = 72, maximum = 4096;
 constexpr unsigned overhead = 24;
 
 inline bool valid(unsigned n, unsigned filter, unsigned size, unsigned version) {
-    if (version == 55) {
+    if (version == 56 && filter == word_table)
+        return size >= 6 && size < n && size <= transform_limit && n <= 32ull * (size - 5);
+    if (n > plain_limit) return false;
+    if (version == 56 && filter == short_striped) return size >= 10 && size < n;
+    if (version >= 55) {
         if (filter >= delta && filter < delta + 32) return size == n && n > filter - delta + 1;
         if (filter == lzp55 || filter == striped) return size >= 10 && size < n;
         if (filter >= arm && filter < pcm + 4) return size == n;
@@ -39,7 +43,7 @@ inline unsigned bucket(const byte *p) {
 // is explicit, while v54 always uses 242. A zero length quotes a literal.
 template<bool Modern, unsigned Region = region>
 inline bool restore_predictions(const byte *src, unsigned size, byte *dst, unsigned n, unsigned *table,
-                                unsigned marker) {
+                                unsigned marker, unsigned min_length) {
     constexpr unsigned chunk_size = Modern ? Region : chunk;
     constexpr unsigned order = Modern ? 5 : 4;
     const auto index = [](const byte *p) { return Modern ? context5(p) : bucket(p); };
@@ -57,7 +61,7 @@ inline bool restore_predictions(const byte *src, unsigned size, byte *dst, unsig
                 length = src[0] | unsigned(src[1]) << 8;
                 src += 2;
             }
-            if (length && (i < order || length < (Modern ? 32u : minimum) ||
+            if (length && (i < order || length < min_length ||
                            length > (Modern ? 65535u : maximum) || length > count - i))
                 return false;
             unsigned j = 0;
@@ -77,7 +81,8 @@ inline bool restore_predictions(const byte *src, unsigned size, byte *dst, unsig
 // reconstructing any bytes. Skip literal runs, including a final all-literal
 // tail, and consume the two length bytes only after a complete escape.
 template<bool Modern, unsigned Region = region>
-inline bool restore_chunks(const byte *src, unsigned size, byte *dst, unsigned n) {
+inline bool restore_chunks(const byte *src, unsigned size, byte *dst, unsigned n,
+                           unsigned min_length = Modern ? 32u : minimum) {
     constexpr unsigned limit = 16, chunk_size = Modern ? Region : chunk;
     constexpr unsigned entries = Modern ? slots : 32768;
     unsigned marker = escape;
@@ -91,7 +96,7 @@ inline bool restore_chunks(const byte *src, unsigned size, byte *dst, unsigned n
         std::clamp(available_threads(), 1u, std::min(chunks, limit));
     // Allocate on the calling thread so allocation failures retain FG_NO_MEMORY.
     std::unique_ptr<unsigned[]> tables(new unsigned[entries * workers]);
-    if (workers == 1) return restore_predictions<Modern, Region>(src, size, dst, n, tables.get(), marker);
+    if (workers == 1) return restore_predictions<Modern, Region>(src, size, dst, n, tables.get(), marker, min_length);
     std::array<unsigned, limit + 1> offsets{};
     unsigned cursor = 0;
     const auto boundary = [=](unsigned i) { return std::min(n, (i * chunks / workers) * chunk_size); };
@@ -121,11 +126,13 @@ inline bool restore_chunks(const byte *src, unsigned size, byte *dst, unsigned n
     return bwt::parallel_ranges<limit>(workers, workers, [&](unsigned first, unsigned last) {
         return restore_predictions<Modern, Region>(src + offsets[first], offsets[last] - offsets[first],
                                    dst + boundary(first), boundary(last) - boundary(first),
-                                   tables.get() + entries * first, marker);
+                                   tables.get() + entries * first, marker, min_length);
     });
 }
 
 inline bool restore(const byte *src, unsigned size, byte *dst, unsigned n, unsigned filter) {
+    if (filter == word_table) return restore_words(src, size, dst, n);
+    if (filter == short_striped) return restore_chunks<true, stripe>(src, size, dst, n, 16);
     if (filter == striped) return restore_chunks<true, stripe>(src, size, dst, n);
     if (filter == lzp55) return restore_chunks<true>(src, size, dst, n);
     if (filter >= arm) {
@@ -182,7 +189,7 @@ inline unsigned select_filter(const byte *src, unsigned n, Bytes &data) {
     const unsigned width = std::min(8192u, n / 5) & ~31u;
     Bytes sample(width * 5);
     for (unsigned k = 0; k < 5; ++k)
-        std::memcpy(sample.data() + k * width, src + ((n - width) * (2 * k + 1) / 10 & ~31u), width);
+        std::memcpy(sample.data() + k * width, src + (uint64_t(n - width) * (2 * k + 1) / 10 & ~31u), width);
     unsigned hist[256]{}, printable = 0, branches[4]{};
     const unsigned count = unsigned(sample.size());
     for (unsigned i = 0; i < count; ++i) {
@@ -193,9 +200,12 @@ inline unsigned select_filter(const byte *src, unsigned n, Bytes &data) {
     }
     const byte marker = byte(std::min_element(hist, hist + 256) - hist);
     if (printable > count * 3 / 4) {
-        if (predict55(src, n, marker, data)) return striped;
-        return 0;
+        const unsigned prediction = predict_stripes(src, n, marker, data);
+        if (prediction) return prediction;
+        if (n >= (16u << 20) && encode_words(src, n, data)) return word_table;
+        return n <= plain_limit ? 0u : split_member;
     }
+    if (n > plain_limit) return split_member;
     const unsigned step = layout(sample.data(), count);
     if (step == bcj) return bcj;
     if (branches[3] > count / 256 &&
@@ -228,6 +238,10 @@ inline unsigned select_filter(const byte *src, unsigned n, Bytes &data) {
         if (step >= 4) score(planes32);
         for (unsigned id = pcm; id < pcm + 4; ++id) score(id);
     }
+    // Keep unstructured binary blocks small enough for independent
+    // nested LZ restores to overlap. Wider sorting helps text and
+    // structured filters, but offers little on near-verbatim streams.
+    if (!chosen && n > plain_limit / 2) return split_member;
     return chosen;
 }
 
@@ -237,10 +251,11 @@ fg_status member(const byte *src, unsigned n, byte *dst, size_t capacity, unsign
     try {
         Bytes data;
         const unsigned filter = select_filter(src, n, data);
+        if (filter == split_member) return FG_UNSUPPORTED;
         if (filter == bcj) {
             data.assign(src, src + n);
             v16::bcj_x86_range(data.data(), n, 0, true);
-        } else if (filter && filter != striped) {
+        } else if (filter && data.empty()) {
             data.resize(n);
             permute(src, data.data(), n, filter, false);
         }

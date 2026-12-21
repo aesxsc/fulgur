@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.26)
 project(Fulgur VERSION 0.1.0 LANGUAGES C CXX)
 include(GNUInstallDirs)
 include(CMakeDependentOption)
-set(FULGUR_VERSION "${PROJECT_VERSION}-beta.9")
+set(FULGUR_VERSION "${PROJECT_VERSION}-rc.1")
 option(FULGUR_CUDA "Build the CUDA encoder and decoder alongside the software codec" OFF)
 cmake_dependent_option(FULGUR_CUDA_DEVICE_API "Build the CUDA device-buffer and GPU-decoder SDK"
     ON "FULGUR_CUDA" OFF)

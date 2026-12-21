@@ -38,7 +38,8 @@ describes the full utility.
 | 51 | FBW3 | Legacy | Block sort and learned mixing | Yes |
 | 53 | FBW5 | CPU/CUDA Max Ratio | Block sort and fixed mixing | Yes |
 | 54 | FBW6 | Legacy Extreme | Filtered block sort and adaptive mixing | Yes |
-| 55 | FBW7 | CPU/CUDA Extreme | Joint reverse rank and run coding | Yes |
+| 55 | FBW7 | Legacy Extreme | Joint reverse rank and run coding | Yes |
+| 56 | FBW8 | CPU/CUDA Extreme | Member dictionaries and short striped predictions | Yes |
 | 3 | FGIC | Optional integrity envelope | XXH3-128 | Yes |
 | 1 | FGAR | Directory archive | Compressed POSIX tar/PAX | Strip 8 bytes before library decode |
 
@@ -55,7 +56,7 @@ Concatenated frames are invalid. One frame can contain many data records.
 | Optional outer | FGAR | u32 1 | At 8, checked or bare stream | No extra bytes |
 | Optional checked | FGIC | u32 3 | At 8, bare stream | 16-byte digest |
 | Bare LZ | FULG | u32 version | At 8, records | 12 zero bytes |
-| Bare block sort | FBW + u8 version | u8 18 (21 for v55), u8 26 | At 6, members | 4 zero bytes |
+| Bare block sort | FBW + u8 version | u8 tile log, u8 block log (see below) | At 6, members | 4 zero bytes |
 
 EOF after an inner terminator means the end of that layer. For checked
 frames the digest follows immediately. At digest offsets 0 and 8 store
@@ -511,20 +512,24 @@ for literal index i ≥ 1 within a run and a predictor, first decode an
 exact-match bit keyed by min(i−1,3) and position modulo 4. One copies
 the prediction. On zero, force the last bit to differ if still matching.
 
-## FBW versions 51, 53, 54 and 55
+## FBW versions 51, 53, 54, 55 and 56
 
 The buffer and stream decoders accept the six-byte hexadecimal headers
 `46 42 57 33 12 1a` for version 51, `46 42 57 35 12 1a` for version 53
 (`max-ratio`), and `46 42 57 36 12 1a` for version 54 (`extreme`). All three
 use 256 KiB entropy tiles. Version 55 uses 2 MiB tiles and starts with
 `46 42 57 37 15 1c` for a 256 MiB limit. The earlier v55 header ending
-in `1a` and all previous versions limit blocks to 64 MiB. Other tile or block logs
+in `1a` and all previous versions limit blocks to 64 MiB. Version 56
+starts with `46 42 57 38 15 1e`. Only dictionary members may exceed
+512 MiB of original data. They may cover up to 1 GiB with at most
+640 MiB of transformed bytes. The 2 MiB tiles and checkpoint rule
+are unchanged from v55. Other tile or block logs
 are unsupported. Each block starts with a 32-bit raw size and member selector
-(or, for versions 54 and 55, raw size, whole-member original Adler-32, reversible filter
+(or, for versions 54 through 56, raw size, whole-member original Adler-32, reversible filter
 ID, transformed length, and member selector). A zero raw size ends the stream
 and must be followed immediately by EOF.
 
-| Member offset | v51 / v53 | v54 / v55 |
+| Member offset | v51 / v53 | v54 / v55 / v56 |
 | --- | --- | --- |
 | 0 | u32 original size R | u32 original size R |
 | 4 | u32 selector | u32 original Adler-32 |
@@ -536,12 +541,12 @@ and must be followed immediately by EOF.
 For the zero terminator read **only** the size word. Otherwise validate
 R ≤ 2 raised to the final header byte. In v51/53 set N=R. In v54 require N=R except for filter
 1, which requires R ≥ 77 and 8 ≤ N < R. Version 55 adds the two length-changing
-filters 35 and 43 described below. All selectors, tile and checkpoint
+filters 35 and 43. Version 56 also permits filters 76 and 77. All selectors, tile and checkpoint
 calculations, period bounds and inner checksums below operate on **N**
 bytes before inverse filtering. All body integers are u32. A nested frame
 of decoded size n must consume its entire declared length and return
 exactly n bytes. For selector 0xffffffff the length must be positive and
-at most n + max(34,20+12×ceil(n/8192)). In version 55 the complete member
+at most n + max(34,20+12×ceil(n/8192)). In versions 55 and 56 the complete member
 must fit in N+24 bytes, so the nested length is at most N.
 
 Selector `0xfffffffd` stores an Adler-32 word followed by verbatim raw bytes. Selector `0xffffffff` stores a 32-bit nested FULG payload length followed by that payload. Selector `0xfffffffe` stores a period, packed prefix length, Adler-32 of the expanded block, and either a raw prefix when both lengths match or a nested FULG prefix. Require 1 ≤ packed prefix length ≤ period ≤ min(65536,floor(N/2)). Repeat the decoded prefix to fill N, truncating the last copy as needed. Nested payloads must be FULG, not recursively nested FBW frames.
@@ -549,17 +554,19 @@ Selector `0xfffffffd` stores an Adler-32 word followed by verbatim raw bytes. Se
 In an unchecked stream intact FBW blocks can be removed or reordered while retaining valid checksums
 and a valid stream ending.
 
-Other selectors are a primary BWT row index. Blocks shorter than 16 bytes use selector zero and omit the inverse transform; larger blocks require an index from 1 through N. Sampled inverse checkpoints follow the primary index. The checkpoint stride starts at 256 KiB and doubles until `ceil(N / stride) <= 255`; `floor((N - 1) / stride)` additional indexes are stored. All checkpoint indexes must be in 1..N. Divide N bytes into consecutive 262144-byte tiles (2097152 for v55) with a possibly shorter last tile. Each tile then has a positive packed length at most its tile size, Adler-32 of its BWT output bytes XORed with the primary index, and its payload. A packed length equal to the tile's raw length selects verbatim bytes; otherwise the payload uses reverse-MTF range coding. Version 51 uses learned linear weights in the exponent model. Version 53 uses fixed weights of one half for the byte-local estimate and one quarter each for the magnitude and trend estimates. All three estimates continue adapting. Mantissa coding is unchanged. All lengths, checkpoint indexes, tile outputs, nested output sizes, checksums, and final stream boundaries are validated.
+Other selectors are a primary BWT row index. Blocks shorter than 16 bytes use selector zero and omit the inverse transform; larger blocks require an index from 1 through N. Sampled inverse checkpoints follow the primary index. The checkpoint stride starts at 256 KiB and doubles until `ceil(N / stride) <= 255`; `floor((N - 1) / stride)` additional indexes are stored. All checkpoint indexes must be in 1..N. Divide N bytes into consecutive 262144-byte tiles (2097152 for v55 and v56) with a possibly shorter last tile. Each tile then has a positive packed length at most its tile size, Adler-32 of its BWT output bytes XORed with the primary index, and its payload. A packed length equal to the tile's raw length selects verbatim bytes; otherwise the payload uses reverse-MTF range coding. Version 51 uses learned linear weights in the exponent model. Version 53 uses fixed weights of one half for the byte-local estimate and one quarter each for the magnitude and trend estimates. All three estimates continue adapting. Mantissa coding is unchanged. All lengths, checkpoint indexes, tile outputs, nested output sizes, checksums, and final stream boundaries are validated.
 
 Version 54 (`extreme`) extends version 53 with rank-conditioned adaptive
 exponent/run modeling and an optional per-member reversible prefilter: `0`
 (identity), `1` (1 MiB chunked LZP with 15-bit context hash, lengths 72–4096),
 `2..32` (byte-plane stride transposition), or `33` (4 KiB-parallel x86-64 BCJ).
-Nested FULG members in versions 54 and 55 are restricted to versions 7 and 49.
+Nested FULG members in versions 54 through 56 are restricted to versions 7 and 49.
 
-Both encoders write version 53 for `max-ratio` and version 55 for `extreme`.
+Both encoders write version 53 for `max-ratio` and version 56 for `extreme`.
 Software members currently consume up to 1 MiB each (`max-ratio`) or 64 MiB each (`extreme`). The optional CUDA encoder (`FULGUR_BWT=ON`) uses
-up to 64 MiB for max-ratio and 64, 128 or 256 MiB for extreme depending on free VRAM. FBW decoding is portable, multi-threaded on CPU, and uses
+up to 64 MiB for max-ratio and 64, 128, 256, 512 or 1024 MiB for extreme.
+The encoder samples free VRAM at creation and can retry an allocation
+failure with smaller members down to 64 MiB. FBW decoding is portable, multi-threaded on CPU, and uses
 the same `fg_decompress` and `fg_decompress_stream` APIs as FULG.
 
 ### Decoding a compressed tile in versions 51, 53 and 54
@@ -610,7 +617,7 @@ after the exponent. Clamp exponent bit probabilities to [32,4064].
   Read from table [min(final exponent,15), path if path<16 else 0],
   train with shift 6, then set path=2×path+bit including implicit zeros.
 
-### Decoding a compressed tile in version 55
+### Decoding a compressed tile in versions 55 and 56
 
 Use one range decoder per tile, with the same leading zero, exact byte
 consumption and final code zero as before. Decode the distinct front list
@@ -640,7 +647,7 @@ sorted byte at the current row then follow its link, exactly N times.
 Require nonzero rows before each emission, agreement with each sampled
 row at its stride boundary and final row zero.
 
-Undo the v54 or v55 filter before checking the original checksum.
+Undo the v54, v55 or v56 filter before checking the original checksum.
 
 - 0 copies bytes. For D=2..32 require D ≤ R. Consume input in order,
   filling output positions c,c+D,c+2D,... below R for columns c=0..D−1.
@@ -656,7 +663,7 @@ Undo the v54 or v55 filter before checking the original checksum.
   FULG uses the same procedure with linked-history offsets and keeps
   filtered bytes in match history until the chain is complete.
 
-Version 55 also allows the following IDs. Consume all N bytes and emit
+Versions 55 and 56 also allow the following IDs. Consume all N bytes and emit
 exactly R bytes. Except for 35 and 43 these filters preserve length.
 
 - 35 requires 10 ≤ N < R. Read the escape byte, then follow filter 1
@@ -677,6 +684,42 @@ exactly R bytes. Except for 35 and 43 these filters preserve length.
 - 43 uses the same predictor as 35 with 8 MiB chunks.
 - 44..75 add the decoded byte at distance ID−43 modulo 256. Use zero
   before the start of the member. Require R greater than the distance.
+
+Version 56 alone adds filter 76. It follows filter 43 exactly, including
+10 ≤ N < R, the explicit escape byte, 8 MiB resets and order-five hash.
+Accept nonzero lengths in 16..65535 instead of 32..65535. A match cannot
+cross a reset boundary or the end of the output.
+
+### Member dictionary (version 56, filter 77)
+
+Require 6 ≤ N < R, N ≤ 640 MiB and R ≤ 32 × (N − 5). Read a u16 count
+in 1..19760. Each entry consists of a u8 length in 2..32 followed by
+that many literal bytes. Index entries from zero in wire order.
+The remaining bytes are codes. Read the first byte C of each code.
+
+| C | Operation |
+| --- | --- |
+| 0..127 | Emit C |
+| 128..175 | Expand entry C − 128 |
+| 176..252 | Read byte B and expand entry 48 + 256 × (C − 176) + B |
+| 253 | Title-case modifier: read the next dictionary code (128..252), require its first byte to be in `a..z`, and emit it with the first byte uppercased |
+| 254 | Upper-case modifier: read the next dictionary code (128..252) and emit it with every ASCII `a..z` byte uppercased |
+| 255 | Read byte B in 128..255 and emit B |
+
+Reject truncated entries or codes, modifiers not followed by a dictionary code,
+invalid title-case targets, out-of-range indices and output overruns. Copy each
+referenced entry without interpreting its contents as further codes. Consume
+all N bytes and produce exactly R. No dictionary state survives a member boundary.
+
+The encoder samples up to 256 KiB from each of 64 word-aligned regions, counts
+case-folded ASCII letter runs (leaving spaces separate so the block sort
+preserves word boundaries), and ranks repeated tokens by estimated byte
+savings. It assigns the 48 highest-scoring words one-byte codes, up to 19,712
+further words (length ≥ 3) two-byte codes, and sorts each width in reverse
+lexicographical order so words sharing suffixes cluster in the block sort.
+The complete table goes through the block sort with the codes.
+Selection and training are encoder choices. A reader needs only the
+member bytes.
 
 ### Inverse x86 BCJ
 

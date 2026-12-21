@@ -279,6 +279,12 @@ with tempfile.TemporaryDirectory() as temporary:
     plain_hint = run(["-f", "--backend", "cpu", "-o", root / "copied2.fg", compressed])
     assert b"already a Fulgur archive" not in plain_hint.stderr
 
+    for header in (b"FBW7\x15\x1c", b"FBW8\x15\x1e"):
+        bare = root / "bare.bin"
+        bare.write_bytes(header + bytes(4))
+        result = run_pty(["-f", "--backend", "cpu", "-o", copied, bare], tty_err=True, tty_out=False)
+        assert result.returncode == 0 and b"hint: already a Fulgur archive" in result.stderr
+
     # max-ratio remains a hidden alias for extreme; the note appears once.
     extreme_out, alias_out = root / "extreme.fg", root / "alias.fg"
     run(["-q", "--backend", "cpu", "-l", "extreme", "-o", extreme_out, small])

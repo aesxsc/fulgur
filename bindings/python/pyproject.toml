@@ -4,7 +4,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "fulgur"
-version = "0.1.0b9"
+version = "0.1.0rc1"
 description = "Lossless compression for Python buffers and CUDA device arrays"
 readme = "README.md"
 requires-python = ">=3.9"

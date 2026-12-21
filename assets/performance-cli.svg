@@ -1,168 +1,174 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="654" viewBox="0 0 1120 654" role="img" aria-labelledby="title desc">
-<title id="title">High: smaller in 10 of 14 categories; 4 losses in loss color</title>
-<desc id="desc">Diverging bar chart of all 14 holdout file categories comparing default Fulgur High against Zstandard 3; losing categories are never dropped.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="655" viewBox="0 0 1120 655" role="img" aria-labelledby="title desc">
+<title id="title">Holdout-33 by category: default High vs zstd -3 (12 smaller, 1 tied, 1 larger)</title>
+<desc id="desc">Diverging bar chart of all 14 holdout file categories comparing default Fulgur High against zstd -3.</desc>
 <style>
-text { font-family: Inter, "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif; font-variant-numeric: tabular-nums; fill: #15161B }
-.mono, .val, .val-hi, .foot, .tick { font-family: "JetBrains Mono", "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-variant-numeric: tabular-nums }
-.title { font-size: 28px; font-weight: 700; letter-spacing: -0.01em; fill: #15161B }
-.section { font-size: 18px; font-weight: 600; fill: #15161B }
-.sub { font-size: 14px; font-weight: 400; fill: #5C5E66 }
-.head { font-size: 12px; font-weight: 600; fill: #5C5E66 }
-.head-sub { font-size: 12px; font-weight: 400; fill: #5C5E66 }
-.row { font-size: 14px; font-weight: 500; fill: #5C5E66 }
-.row-hi { font-size: 14px; font-weight: 700; fill: #15161B }
-.val { font-size: 13px; font-weight: 600; fill: #15161B }
-.val-hi { font-size: 13px; font-weight: 700; fill: #15161B }
-.tag { font-size: 12px; font-weight: 600; fill: #5C5E66 }
-.foot { font-size: 12px; font-weight: 400; fill: #5C5E66 }
-.foot-sans { font-size: 12px; font-weight: 400; fill: #5C5E66 }
-.tick { font-size: 12px; font-weight: 500; fill: #5C5E66 }
-.bg { fill: #F6F4EE; stroke: #E3DFD5; stroke-width: 1 }
-.panel { fill: #FFFFFF; stroke: #E3DFD5; stroke-width: 1 }
-.row-fg { fill: #C9BDFF; fill-opacity: 0.32 }
-.zebra { fill: #FFFFFF }
-.track { fill: #E3DFD5 }
-.fg-track { fill: #C9BDFF; fill-opacity: 0.5 }
-.grid { fill: #E3DFD5 }
-.axis { fill: #5C5E66 }
-.enc { fill: #5B3DF5 }
-.dec { fill: #B86E00 }
-.peer-bar { fill: #A9A6A0 }
-.sto { fill: #FFFFFF; stroke: #15161B; stroke-width: 1.25 }
-.win { fill: #1F8F5A }
+text { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; fill: #0F172A }
+.mono, .val, .val-hi, .foot, .tick, .anno { font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-variant-numeric: tabular-nums }
+.title { font-size: 22px; font-weight: 700; letter-spacing: -0.015em; fill: #0F172A }
+.section { font-size: 15px; font-weight: 700; letter-spacing: -0.005em; fill: #0F172A }
+.sub { font-size: 13px; font-weight: 400; fill: #475569 }
+.head { font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em; fill: #64748B }
+.head-sub { font-size: 11.5px; font-weight: 500; fill: #64748B }
+.row { font-size: 13.5px; font-weight: 500; fill: #475569 }
+.row-hi { font-size: 13.5px; font-weight: 650; fill: #0F172A }
+.val { font-size: 12.5px; font-weight: 500; fill: #475569 }
+.val-hi { font-size: 12.5px; font-weight: 650; fill: #0F172A }
+.tag { font-size: 12px; font-weight: 600; fill: #64748B }
+.foot { font-size: 11.5px; font-weight: 400; fill: #64748B }
+.foot-sans { font-size: 12px; font-weight: 400; fill: #475569 }
+.tick { font-size: 11.5px; font-weight: 500; fill: #64748B }
+.anno { font-size: 11.5px; font-weight: 600; fill: #0F172A; paint-order: stroke; stroke: #FFFFFF; stroke-width: 4px; stroke-linejoin: round }
+.anno-peer { font-size: 11.5px; font-weight: 500; fill: #475569; paint-order: stroke; stroke: #FFFFFF; stroke-width: 4px; stroke-linejoin: round }
+.legend { font-size: 12px; font-weight: 500; fill: #475569 }
+.bg { fill: #FFFFFF; stroke: #DCE3EE; stroke-width: 1 }
+.plot-bg { fill: #F8FAFC; stroke: #E6ECF4; stroke-width: 1 }
+.row-fg { fill: #EFF5FF }
+.track { fill: #EDF2F8 }
+.fg-track { fill: #DCE8FA }
+.grid { fill: #E6ECF4 }
+.axis { fill: #64748B }
+.enc { fill: #2563EB }
+.dec { fill: #0D9488 }
+.sto { fill: #334155 }
+.peer-bar { fill: #CBD5E1 }
+.win { fill: #0F766E }
 .loss { fill: #C2410C }
-.dot-arc { fill: #5B3DF5; stroke: #F6F4EE; stroke-width: 1.5 }
-.dot-cpu { fill: #B86E00; stroke: #F6F4EE; stroke-width: 1.5 }
-.dot-peer { fill: #A9A6A0; stroke: #F6F4EE; stroke-width: 1.2 }
-.frontier { fill: none; stroke: #5B3DF5; stroke-width: 2.2; stroke-linecap: round }
-.peer-text { fill: #5C5E66 }
-.arc-text { fill: #5B3DF5 }
-.ful-text { fill: #B86E00 }
-.win-text { fill: #1F8F5A }
+.dot-enc { fill: #2563EB; stroke: #FFFFFF; stroke-width: 1.75 }
+.dot-cpu { fill: #0D9488; stroke: #FFFFFF; stroke-width: 1.75 }
+.dot-peer { fill: #94A3B8; stroke: #FFFFFF; stroke-width: 1.4 }
+.frontier { fill: none; stroke: #2563EB; stroke-width: 2; stroke-dasharray: 5 4; stroke-linecap: round; opacity: 0.7 }
+.enc-text { fill: #2563EB }
+.dec-text { fill: #0D9488 }
+.sto-text { fill: #334155 }
+.peer-text { fill: #475569 }
+.win-text { fill: #0F766E }
 .loss-text { fill: #C2410C }
 @media (prefers-color-scheme: dark) {
-text { font-family: Inter, "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif; font-variant-numeric: tabular-nums; fill: #ECEAE4 }
-.mono, .val, .val-hi, .foot, .tick { font-family: "JetBrains Mono", "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-variant-numeric: tabular-nums }
-.title { font-size: 28px; font-weight: 700; letter-spacing: -0.01em; fill: #ECEAE4 }
-.section { font-size: 18px; font-weight: 600; fill: #ECEAE4 }
-.sub { font-size: 14px; font-weight: 400; fill: #9A9CA5 }
-.head { font-size: 12px; font-weight: 600; fill: #9A9CA5 }
-.head-sub { font-size: 12px; font-weight: 400; fill: #9A9CA5 }
-.row { font-size: 14px; font-weight: 500; fill: #9A9CA5 }
-.row-hi { font-size: 14px; font-weight: 700; fill: #ECEAE4 }
-.val { font-size: 13px; font-weight: 600; fill: #ECEAE4 }
-.val-hi { font-size: 13px; font-weight: 700; fill: #ECEAE4 }
-.tag { font-size: 12px; font-weight: 600; fill: #9A9CA5 }
-.foot { font-size: 12px; font-weight: 400; fill: #9A9CA5 }
-.foot-sans { font-size: 12px; font-weight: 400; fill: #9A9CA5 }
-.tick { font-size: 12px; font-weight: 500; fill: #9A9CA5 }
-.bg { fill: #0D0E12; stroke: #262932; stroke-width: 1 }
-.panel { fill: #16181E; stroke: #262932; stroke-width: 1 }
-.row-fg { fill: #3A2C8F; fill-opacity: 0.32 }
-.zebra { fill: #16181E }
-.track { fill: #262932 }
-.fg-track { fill: #3A2C8F; fill-opacity: 0.5 }
-.grid { fill: #262932 }
-.axis { fill: #9A9CA5 }
-.enc { fill: #9D85FF }
-.dec { fill: #F2A93B }
-.peer-bar { fill: #4A4D57 }
-.sto { fill: #16181E; stroke: #ECEAE4; stroke-width: 1.25 }
-.win { fill: #4ADE80 }
+text { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; fill: #E6EDF3 }
+.mono, .val, .val-hi, .foot, .tick, .anno { font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-variant-numeric: tabular-nums }
+.title { font-size: 22px; font-weight: 700; letter-spacing: -0.015em; fill: #E6EDF3 }
+.section { font-size: 15px; font-weight: 700; letter-spacing: -0.005em; fill: #E6EDF3 }
+.sub { font-size: 13px; font-weight: 400; fill: #9BA7B4 }
+.head { font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em; fill: #7D8794 }
+.head-sub { font-size: 11.5px; font-weight: 500; fill: #7D8794 }
+.row { font-size: 13.5px; font-weight: 500; fill: #9BA7B4 }
+.row-hi { font-size: 13.5px; font-weight: 650; fill: #E6EDF3 }
+.val { font-size: 12.5px; font-weight: 500; fill: #9BA7B4 }
+.val-hi { font-size: 12.5px; font-weight: 650; fill: #E6EDF3 }
+.tag { font-size: 12px; font-weight: 600; fill: #7D8794 }
+.foot { font-size: 11.5px; font-weight: 400; fill: #7D8794 }
+.foot-sans { font-size: 12px; font-weight: 400; fill: #9BA7B4 }
+.tick { font-size: 11.5px; font-weight: 500; fill: #7D8794 }
+.anno { font-size: 11.5px; font-weight: 600; fill: #E6EDF3; paint-order: stroke; stroke: #0D1117; stroke-width: 4px; stroke-linejoin: round }
+.anno-peer { font-size: 11.5px; font-weight: 500; fill: #9BA7B4; paint-order: stroke; stroke: #0D1117; stroke-width: 4px; stroke-linejoin: round }
+.legend { font-size: 12px; font-weight: 500; fill: #9BA7B4 }
+.bg { fill: #0D1117; stroke: #263143; stroke-width: 1 }
+.plot-bg { fill: #161B22; stroke: #212936; stroke-width: 1 }
+.row-fg { fill: #121D33 }
+.track { fill: #1A2230 }
+.fg-track { fill: #1C2C4A }
+.grid { fill: #212936 }
+.axis { fill: #7D8794 }
+.enc { fill: #58A6FF }
+.dec { fill: #2DD4BF }
+.sto { fill: #8FA6CE }
+.peer-bar { fill: #3B4659 }
+.win { fill: #2DD4BF }
 .loss { fill: #FB923C }
-.dot-arc { fill: #9D85FF; stroke: #0D0E12; stroke-width: 1.5 }
-.dot-cpu { fill: #F2A93B; stroke: #0D0E12; stroke-width: 1.5 }
-.dot-peer { fill: #4A4D57; stroke: #0D0E12; stroke-width: 1.2 }
-.frontier { fill: none; stroke: #9D85FF; stroke-width: 2.2; stroke-linecap: round }
-.peer-text { fill: #9A9CA5 }
-.arc-text { fill: #9D85FF }
-.ful-text { fill: #F2A93B }
-.win-text { fill: #4ADE80 }
+.dot-enc { fill: #58A6FF; stroke: #0D1117; stroke-width: 1.75 }
+.dot-cpu { fill: #2DD4BF; stroke: #0D1117; stroke-width: 1.75 }
+.dot-peer { fill: #6E7B91; stroke: #0D1117; stroke-width: 1.4 }
+.frontier { fill: none; stroke: #58A6FF; stroke-width: 2; stroke-dasharray: 5 4; stroke-linecap: round; opacity: 0.7 }
+.enc-text { fill: #58A6FF }
+.dec-text { fill: #2DD4BF }
+.sto-text { fill: #8FA6CE }
+.peer-text { fill: #9BA7B4 }
+.win-text { fill: #2DD4BF }
 .loss-text { fill: #FB923C }
 }
 </style>
-<rect x="0.5" y="0.5" width="1119.0" height="653.0" rx="14" class="bg"/>
-<text x="32.0" y="44.0" class="title" text-anchor="start">High: smaller in 10 of 14 categories; 4 losses in loss color</text>
-<text x="32.0" y="68.0" class="sub" text-anchor="start">Default Fulgur High vs Zstd 3 (-T0) · 33 files · 4.60 GB · delta = (Fulgur / Zstd − 1) × 100</text>
-<text x="42.0" y="104.0" class="head" text-anchor="start">File type</text>
-<text x="310.0" y="104.0" class="head" text-anchor="end">Fulgur</text>
-<text x="410.0" y="104.0" class="head" text-anchor="end">Zstd 3</text>
-<text x="722.0" y="104.0" class="head-sub" text-anchor="end">← Fulgur smaller</text>
-<text x="740.0" y="104.0" class="head" text-anchor="middle">0%</text>
-<text x="758.0" y="104.0" class="head-sub" text-anchor="start">Zstd smaller →</text>
+<rect x="0.5" y="0.5" width="1119.0" height="654.0" rx="12" class="bg"/>
+<text x="32.0" y="44.0" class="title" text-anchor="start">Holdout-33 by category: default High vs zstd -3 (12 smaller, 1 tied, 1 larger)</text>
+<text x="32.0" y="66.0" class="sub" text-anchor="start">33 unseen files · 4.60 GB · relative size change = (Fulgur / zstd − 1) × 100</text>
+<rect x="32.0" y="80.0" width="1056.0" height="1.0" class="grid"/>
+<text x="44.0" y="104.0" class="head" text-anchor="start">CATEGORY</text>
+<text x="316.0" y="104.0" class="head" text-anchor="end">FULGUR</text>
+<text x="408.0" y="104.0" class="head" text-anchor="end">ZSTD -3</text>
+<text x="760.0" y="104.0" class="head-sub" text-anchor="end">← Fulgur smaller</text>
+<text x="776.0" y="104.0" class="head" text-anchor="middle">0%</text>
+<text x="792.0" y="104.0" class="head-sub" text-anchor="start">zstd smaller →</text>
 <rect x="32.0" y="114.0" width="1056.0" height="1.0" class="grid"/>
-<rect x="740.0" y="120.0" width="1.5" height="464.0" class="axis"/>
-<text x="42.0" y="146.0" class="row" text-anchor="start">Audio (WAV)</text>
-<text x="310.0" y="146.0" class="val-hi" text-anchor="end">64.7%</text>
-<text x="410.0" y="146.0" class="val peer-text" text-anchor="end">82.1%</text>
-<rect x="500.0" y="135.0" width="240.0" height="12.0" rx="3" class="win"/>
-<text x="494.0" y="146.0" class="val-hi win-text" text-anchor="end">−21.1%</text>
-<text x="42.0" y="179.0" class="row" text-anchor="start">SQLite database</text>
-<text x="310.0" y="179.0" class="val-hi" text-anchor="end">42.9%</text>
-<text x="410.0" y="179.0" class="val peer-text" text-anchor="end">50.8%</text>
-<rect x="564.8" y="168.0" width="175.2" height="12.0" rx="3" class="win"/>
-<text x="558.8" y="179.0" class="val-hi win-text" text-anchor="end">−15.4%</text>
-<text x="42.0" y="212.0" class="row" text-anchor="start">Binary assets</text>
-<text x="310.0" y="212.0" class="val-hi" text-anchor="end">25.6%</text>
-<text x="410.0" y="212.0" class="val peer-text" text-anchor="end">29.3%</text>
-<rect x="595.4" y="201.0" width="144.6" height="12.0" rx="3" class="win"/>
-<text x="589.4" y="212.0" class="val-hi win-text" text-anchor="end">−12.7%</text>
-<text x="42.0" y="245.0" class="row" text-anchor="start">Numerical / SDR</text>
-<text x="310.0" y="245.0" class="val-hi" text-anchor="end">41.1%</text>
-<text x="410.0" y="245.0" class="val peer-text" text-anchor="end">47.0%</text>
-<rect x="598.9" y="234.0" width="141.1" height="12.0" rx="3" class="win"/>
-<text x="592.9" y="245.0" class="val-hi win-text" text-anchor="end">−12.4%</text>
-<text x="42.0" y="278.0" class="row" text-anchor="start">Structured (CSV)</text>
-<text x="310.0" y="278.0" class="val-hi" text-anchor="end">29.4%</text>
-<text x="410.0" y="278.0" class="val peer-text" text-anchor="end">31.0%</text>
-<rect x="680.4" y="267.0" width="59.6" height="12.0" rx="3" class="win"/>
-<text x="674.4" y="278.0" class="val-hi win-text" text-anchor="end">−5.3%</text>
-<text x="42.0" y="311.0" class="row" text-anchor="start">Small files</text>
-<text x="310.0" y="311.0" class="val-hi" text-anchor="end">24.4%</text>
-<text x="410.0" y="311.0" class="val peer-text" text-anchor="end">25.1%</text>
-<rect x="707.8" y="300.0" width="32.2" height="12.0" rx="3" class="win"/>
-<text x="701.8" y="311.0" class="val-hi win-text" text-anchor="end">−2.8%</text>
-<text x="42.0" y="344.0" class="row" text-anchor="start">Game assets</text>
-<text x="310.0" y="344.0" class="val-hi" text-anchor="end">80.3%</text>
-<text x="410.0" y="344.0" class="val peer-text" text-anchor="end">82.4%</text>
-<rect x="710.8" y="333.0" width="29.2" height="12.0" rx="3" class="win"/>
-<text x="704.8" y="344.0" class="val-hi win-text" text-anchor="end">−2.6%</text>
-<text x="42.0" y="377.0" class="row" text-anchor="start">Imagery (RAW/EXR/FITS)</text>
-<text x="310.0" y="377.0" class="val-hi" text-anchor="end">90.7%</text>
-<text x="410.0" y="377.0" class="val peer-text" text-anchor="end">91.2%</text>
-<rect x="732.6" y="366.0" width="7.4" height="12.0" rx="3" class="win"/>
-<text x="726.6" y="377.0" class="val-hi win-text" text-anchor="end">−0.7%</text>
-<text x="42.0" y="410.0" class="row" text-anchor="start">Already compressed</text>
-<text x="310.0" y="410.0" class="val-hi" text-anchor="end">99.8%</text>
-<text x="410.0" y="410.0" class="val peer-text" text-anchor="end">99.9%</text>
-<rect x="738.8" y="399.0" width="1.2" height="12.0" rx="3" class="win"/>
-<text x="732.8" y="410.0" class="val-hi win-text" text-anchor="end">−0.1%</text>
-<text x="42.0" y="443.0" class="row" text-anchor="start">Executables</text>
-<text x="310.0" y="443.0" class="val-hi" text-anchor="end">38.9%</text>
-<text x="410.0" y="443.0" class="val peer-text" text-anchor="end">38.9%</text>
-<rect x="738.8" y="432.0" width="1.2" height="12.0" rx="3" class="win"/>
-<text x="732.8" y="443.0" class="val-hi win-text" text-anchor="end">−0.1%</text>
-<text x="42.0" y="476.0" class="row loss-text" text-anchor="start">Documents (PDF/XLSX)</text>
-<text x="310.0" y="476.0" class="val-hi" text-anchor="end">98.1%</text>
-<text x="410.0" y="476.0" class="val peer-text" text-anchor="end">98.0%</text>
-<rect x="740.0" y="465.0" width="1.0" height="12.0" rx="3" class="loss"/>
-<text x="747.0" y="476.0" class="val-hi loss-text" text-anchor="start">+0.1%</text>
-<text x="42.0" y="509.0" class="row loss-text" text-anchor="start">Source archives</text>
-<text x="310.0" y="509.0" class="val-hi" text-anchor="end">16.7%</text>
-<text x="410.0" y="509.0" class="val peer-text" text-anchor="end">16.6%</text>
-<rect x="740.0" y="498.0" width="8.9" height="12.0" rx="3" class="loss"/>
-<text x="754.9" y="509.0" class="val-hi loss-text" text-anchor="start">+0.8%</text>
-<text x="42.0" y="542.0" class="row loss-text" text-anchor="start">Plain text</text>
-<text x="310.0" y="542.0" class="val-hi" text-anchor="end">38.6%</text>
-<text x="410.0" y="542.0" class="val peer-text" text-anchor="end">36.9%</text>
-<rect x="740.0" y="531.0" width="54.1" height="12.0" rx="3" class="loss"/>
-<text x="800.1" y="542.0" class="val-hi loss-text" text-anchor="start">+4.8%</text>
-<text x="42.0" y="575.0" class="row loss-text" text-anchor="start">System logs</text>
-<text x="310.0" y="575.0" class="val-hi" text-anchor="end">8.9%</text>
-<text x="410.0" y="575.0" class="val peer-text" text-anchor="end">7.8%</text>
-<rect x="740.0" y="564.0" width="165.7" height="12.0" rx="3" class="loss"/>
-<text x="911.7" y="575.0" class="val-hi loss-text" text-anchor="start">+14.6%</text>
-<rect x="32.0" y="600.0" width="1056.0" height="1.0" class="grid"/>
-<text x="32.0" y="622.0" class="foot-sans" text-anchor="start">Overall Fulgur saved 4.7% (131.3 MB). Losing categories kept and drawn in loss color: logs, plain text, source, documents.</text>
-<text x="32.0" y="640.0" class="foot" text-anchor="start">Fulgur 0.1.0-beta.8 · Ryzen 9 5900XT · RTX 4070 Ti SUPER · CUDA 13.5 · every byte verified · data: bench/public/beta8-*.json</text>
+<rect x="776.0" y="120.0" width="1.5" height="464.0" class="axis"/>
+<text x="44.0" y="144.0" class="row" text-anchor="start">Audio (WAV)</text>
+<text x="316.0" y="144.0" class="val-hi" text-anchor="end">64.7%</text>
+<text x="408.0" y="144.0" class="val peer-text" text-anchor="end">82.1%</text>
+<rect x="540.0" y="134.0" width="236.0" height="10.0" rx="3" class="win"/>
+<text x="532.0" y="144.0" class="val-hi win-text" text-anchor="end">−21.1%</text>
+<text x="44.0" y="177.0" class="row" text-anchor="start">SQLite database</text>
+<text x="316.0" y="177.0" class="val-hi" text-anchor="end">40.8%</text>
+<text x="408.0" y="177.0" class="val peer-text" text-anchor="end">50.8%</text>
+<rect x="556.6" y="167.0" width="219.4" height="10.0" rx="3" class="win"/>
+<text x="548.6" y="177.0" class="val-hi win-text" text-anchor="end">−19.7%</text>
+<text x="44.0" y="210.0" class="row" text-anchor="start">Binary assets</text>
+<text x="316.0" y="210.0" class="val-hi" text-anchor="end">24.8%</text>
+<text x="408.0" y="210.0" class="val peer-text" text-anchor="end">29.3%</text>
+<rect x="602.8" y="200.0" width="173.2" height="10.0" rx="3" class="win"/>
+<text x="594.8" y="210.0" class="val-hi win-text" text-anchor="end">−15.5%</text>
+<text x="44.0" y="243.0" class="row" text-anchor="start">Numerical / SDR</text>
+<text x="316.0" y="243.0" class="val-hi" text-anchor="end">41.1%</text>
+<text x="408.0" y="243.0" class="val peer-text" text-anchor="end">47.0%</text>
+<rect x="637.2" y="233.0" width="138.8" height="10.0" rx="3" class="win"/>
+<text x="629.2" y="243.0" class="val-hi win-text" text-anchor="end">−12.4%</text>
+<text x="44.0" y="276.0" class="row" text-anchor="start">Structured (CSV)</text>
+<text x="316.0" y="276.0" class="val-hi" text-anchor="end">28.8%</text>
+<text x="408.0" y="276.0" class="val peer-text" text-anchor="end">31.0%</text>
+<rect x="698.4" y="266.0" width="77.6" height="10.0" rx="3" class="win"/>
+<text x="690.4" y="276.0" class="val-hi win-text" text-anchor="end">−6.9%</text>
+<text x="44.0" y="309.0" class="row" text-anchor="start">System logs</text>
+<text x="316.0" y="309.0" class="val-hi" text-anchor="end">7.3%</text>
+<text x="408.0" y="309.0" class="val peer-text" text-anchor="end">7.8%</text>
+<rect x="711.3" y="299.0" width="64.7" height="10.0" rx="3" class="win"/>
+<text x="703.3" y="309.0" class="val-hi win-text" text-anchor="end">−5.8%</text>
+<text x="44.0" y="342.0" class="row" text-anchor="start">Small files</text>
+<text x="316.0" y="342.0" class="val-hi" text-anchor="end">24.1%</text>
+<text x="408.0" y="342.0" class="val peer-text" text-anchor="end">25.1%</text>
+<rect x="730.9" y="332.0" width="45.1" height="10.0" rx="3" class="win"/>
+<text x="722.9" y="342.0" class="val-hi win-text" text-anchor="end">−4.0%</text>
+<text x="44.0" y="375.0" class="row" text-anchor="start">Executables</text>
+<text x="316.0" y="375.0" class="val-hi" text-anchor="end">37.5%</text>
+<text x="408.0" y="375.0" class="val peer-text" text-anchor="end">38.9%</text>
+<rect x="736.0" y="365.0" width="40.0" height="10.0" rx="3" class="win"/>
+<text x="728.0" y="375.0" class="val-hi win-text" text-anchor="end">−3.6%</text>
+<text x="44.0" y="408.0" class="row" text-anchor="start">Game assets</text>
+<text x="316.0" y="408.0" class="val-hi" text-anchor="end">80.0%</text>
+<text x="408.0" y="408.0" class="val peer-text" text-anchor="end">82.4%</text>
+<rect x="742.8" y="398.0" width="33.2" height="10.0" rx="3" class="win"/>
+<text x="734.8" y="408.0" class="val-hi win-text" text-anchor="end">−3.0%</text>
+<text x="44.0" y="441.0" class="row" text-anchor="start">Source archives</text>
+<text x="316.0" y="441.0" class="val-hi" text-anchor="end">16.2%</text>
+<text x="408.0" y="441.0" class="val peer-text" text-anchor="end">16.6%</text>
+<rect x="746.0" y="431.0" width="30.0" height="10.0" rx="3" class="win"/>
+<text x="738.0" y="441.0" class="val-hi win-text" text-anchor="end">−2.7%</text>
+<text x="44.0" y="474.0" class="row" text-anchor="start">Imagery (RAW/EXR/FITS)</text>
+<text x="316.0" y="474.0" class="val-hi" text-anchor="end">90.6%</text>
+<text x="408.0" y="474.0" class="val peer-text" text-anchor="end">91.2%</text>
+<rect x="768.4" y="464.0" width="7.6" height="10.0" rx="3" class="win"/>
+<text x="760.4" y="474.0" class="val-hi win-text" text-anchor="end">−0.7%</text>
+<text x="44.0" y="507.0" class="row" text-anchor="start">Already compressed</text>
+<text x="316.0" y="507.0" class="val-hi" text-anchor="end">99.8%</text>
+<text x="408.0" y="507.0" class="val peer-text" text-anchor="end">99.9%</text>
+<rect x="774.6" y="497.0" width="3.0" height="10.0" rx="3" class="win"/>
+<text x="766.6" y="507.0" class="val-hi win-text" text-anchor="end">−0.1%</text>
+<text x="44.0" y="540.0" class="row" text-anchor="start">Documents (PDF/XLSX)</text>
+<text x="316.0" y="540.0" class="val-hi" text-anchor="end">98.0%</text>
+<text x="408.0" y="540.0" class="val peer-text" text-anchor="end">98.0%</text>
+<text x="786.0" y="540.0" class="tag" text-anchor="start">+0.00%</text>
+<text x="44.0" y="573.0" class="row-hi loss-text" text-anchor="start">Plain text</text>
+<text x="316.0" y="573.0" class="val-hi" text-anchor="end">38.0%</text>
+<text x="408.0" y="573.0" class="val peer-text" text-anchor="end">36.9%</text>
+<rect x="776.0" y="563.0" width="33.1" height="10.0" rx="3" class="loss"/>
+<text x="817.1" y="573.0" class="val-hi loss-text" text-anchor="start">+3.0%</text>
+<rect x="32.0" y="598.0" width="1056.0" height="1.0" class="grid"/>
+<text x="32.0" y="620.0" class="foot-sans" text-anchor="start">Aggregate saving: 166.6 MB (−5.9%). Documents differed by +2,132 bytes (+0.00%). With --backend cuda, High beat zstd -3 in all 14 categories.</text>
+<text x="32.0" y="639.0" class="foot" text-anchor="start">Fulgur 0.1.0-rc.1 · Ryzen 9 5900XT · RTX 4070 Ti SUPER · CUDA 13.5 · byte-verified · bench/public/rc1-*.json</text>
 </svg>

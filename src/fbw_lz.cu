@@ -1458,7 +1458,7 @@ fg_status compress(LzEncoder *encoder, const byte *src, size_t size, byte *dst,
                    size_t capacity, size_t *written) {
     *written = 0;
     constexpr size_t overhead = sizeof(nested_magic) + record;
-    if (!encoder || size > (256u << 20) || (!src && size) || (!dst && capacity))
+    if (!encoder || size > (512u << 20) || (!src && size) || (!dst && capacity))
         return FG_INVALID_ARGUMENT;
     if (capacity < overhead) return FG_NO_SPACE;
     unsigned packed = 0;

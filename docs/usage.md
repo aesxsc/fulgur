@@ -297,8 +297,13 @@ arguments. A handled interrupt returns 130. A handled SIGTERM on Linux returns
 | `balanced` | Trade some speed for smaller files than `fast` |
 | `extreme` | Spend more time on compression to reduce storage |
 
-`extreme` restores on the CPU and uses 256 MiB GPU block sorting, reversible
-filters, and adaptive joint coding (FBW v55). To measure the tradeoff on a
+`extreme` restores on the CPU and uses reversible filters and adaptive
+joint coding (FBW v56). On GPUs with enough free memory, a block can
+cover up to 1 GiB when a dictionary learned from that block reduces it
+to at most 640 MiB. Other blocks cover up to 512 MiB. Restoring a large
+block can require several GiB of RAM, including up to 2.5 GiB for inverse
+sort links. CPU encoding keeps the 64 MiB block limit.
+Older readers need an upgrade to decode v56. To measure the tradeoff on a
 representative archive, compare its size and time a restore.
 
 ```sh

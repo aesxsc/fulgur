@@ -16,7 +16,7 @@ def test_roundtrip(level, checked):
             info = fg.inspect(frame)
             assert info.checked == checked
             if level in ("max-ratio", "extreme"):
-                assert info.version == (54 if level == "extreme" else 53)
+                assert info.version == (56 if level == "extreme" else 53)
                 assert info.format == fg.FG_FORMAT_FBW and not info.size_known
             else:
                 assert info.format == fg.FG_FORMAT_FULG and info.size_known
@@ -75,7 +75,7 @@ def test_batch(checked):
     with pytest.raises(RuntimeError):
         enc.compress_batch([])
     extreme = fg.compress_batch(raw, level="extreme", backend="cpu", checked=checked)
-    assert all(fg.inspect(frame).version == 54 for frame in extreme)
+    assert all(fg.inspect(frame).version == 56 for frame in extreme)
     assert fg.decompress_batch(extreme) == raw
     frames[1] = fg.compress(raw[1], level="max-ratio", backend="cpu", checked=checked)
     assert fg.decompress_batch(frames) == raw

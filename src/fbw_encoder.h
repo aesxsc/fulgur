@@ -376,7 +376,11 @@ struct Encoder {
             std::future<fg_status> lz_result;
             // A sparse BWT of printable input rarely benefits from LZ.
             // Keep competing on binary streams, even with many zero runs.
-            if (extreme && raw >= (8u << 20)) {
+            // Only dictionary streams can exceed the LZ trial limit.
+            if (extreme && raw > (512u << 20)) {
+                lz_done = true;
+                lz_size = raw + 1;
+            } else if (extreme && raw >= (8u << 20)) {
                 unsigned changes = 0, printable = 0;
                 for (unsigned k = 0; k < 4096; ++k) {
                     const unsigned i = 1 + k * ((raw - 1) / 4096);

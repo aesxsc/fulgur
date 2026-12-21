@@ -1096,7 +1096,7 @@ static void extreme(fg_backend backend) {
         fg_frame_info info{};
         info.struct_size = sizeof(info);
         CHECK(fg_inspect(frame.data(), stored, &info) == FG_OK);
-        CHECK(info.format == FG_FORMAT_FBW && info.version == 55);
+        CHECK(info.format == FG_FORMAT_FBW && info.version == 56);
         CHECK(bool(info.flags & FG_FRAME_CHECKED) == checked);
         Bytes tight(stored, 0xff);
         size_t count = 0;
@@ -1126,9 +1126,9 @@ static void extreme(fg_backend backend) {
         using namespace fg::extreme;
         // Independent stored records exercise inverse filters even when a
         // different candidate would win on these small inputs.
-        const auto check55 = [](unsigned filter, const Bytes &payload, const Bytes &expected,
-                                bool good, bool joint = false) {
-            Bytes frame{'F', 'B', 'W', 55, 21, 26}, output(expected.size());
+        const auto check_member = [](unsigned filter, const Bytes &payload, const Bytes &expected,
+                                     bool good, bool joint = false, uint8_t version = 55) {
+            Bytes frame{'F', 'B', 'W', version, 21, uint8_t(version == 55 ? 26 : 30)}, output(expected.size());
             const auto sum = [](const Bytes &data) {
                 unsigned a = 1, b = 0;
                 for (auto v : data) {
@@ -1158,23 +1158,119 @@ static void extreme(fg_backend backend) {
             CHECK(good ? io.output == expected : io.output.empty());
         };
         Bytes run(15, 0), coded(7, 0);
-        check55(0, coded, run, true, true);
+        check_member(0, coded, run, true, true);
         coded.back() = 1;
-        check55(0, coded, run, false, true);
+        check_member(0, coded, run, false, true);
         coded.assign(8, 0);
-        check55(0, coded, run, false, true);
+        check_member(0, coded, run, false, true);
         coded.resize(6);
-        check55(0, coded, run, false, true);
+        check_member(0, coded, run, false, true);
         // A complete stored tile with valid contents would be larger
         // than a verbatim record. The v55 member budget forbids it.
-        check55(0, run, run, false, true);
+        check_member(0, run, run, false, true);
         Bytes prediction{255, 'a','a','a','a','a','a', 255, 71, 0};
-        check55(lzp55, prediction, Bytes(77, 'a'), true);
-        check55(striped, prediction, Bytes(77, 'a'), true);
+        check_member(lzp55, prediction, Bytes(77, 'a'), true);
+        check_member(striped, prediction, Bytes(77, 'a'), true);
+        // Version 56 alone allows filter 76 and its shorter matches.
+        // Supply a correct inner checksum even for damaged predictions.
+        Bytes brief = prediction;
+        brief[8] = 16;
+        const Bytes short_run(22, 'a');
+        check_member(short_striped, brief, short_run, false);
+        check_member(short_striped, brief, short_run, true, false, 56);
+        check_member(striped, brief, short_run, false, false, 56);
+        check_member(word_table + 1, brief, short_run, false, false, 56);
+        check_member(short_striped, brief, Bytes(21, 'a'), false, false, 56);
+        brief[8] = 15;
+        check_member(short_striped, brief, Bytes(21, 'a'), false, false, 56);
+        brief[8] = 16;
+        brief.push_back(0);
+        check_member(short_striped, brief, short_run, false, false, 56);
+        brief[1] = 'b'; // No prior position for the five-byte context.
+        brief.pop_back();
+        check_member(short_striped, brief, short_run, false, false, 56);
+        check_member(0, run, run, false, true, 56);
+        const Bytes expanded(18, 'q');
+        Bytes tokens{1, 0, 6, 'q', 'q', 'q', 'q', 'q', 'q', 128, 128, 128};
+        check_member(word_table, tokens, expanded, true, false, 56);
+        check_member(word_table, tokens, expanded, false);
+        check_member(word_table, tokens, Bytes(17, 'q'), false, false, 56);
+        check_member(word_table, tokens, Bytes(19, 'q'), false, false, 56);
+        const auto bad_words = [&](Bytes bytes) {
+            check_member(word_table, bytes, expanded, false, false, 56);
+        };
+        for (unsigned count : {0u, 4u, word_limit + 1, 65535u}) {
+            auto bad = tokens;
+            bad[0] = uint8_t(count);
+            bad[1] = uint8_t(count >> 8);
+            bad_words(bad);
+        }
+        for (uint8_t length : {0, 1, 10, 33, 255}) {
+            auto bad = tokens;
+            bad[2] = length;
+            bad_words(bad);
+        }
+        for (uint8_t code : {129, 176, 253, 254, 255}) {
+            auto bad = tokens;
+            bad.back() = code;
+            bad_words(bad);
+        }
+        // Valid and invalid case modifiers (253 = title, 254 = upper).
+        Bytes cased{1, 0, 6, 'q', 'u', 'a', 'r', 't', 'z', 128, 253, 128, 254, 128};
+        Bytes cased_out{'q','u','a','r','t','z','Q','u','a','r','t','z','Q','U','A','R','T','Z'};
+        check_member(word_table, cased, cased_out, true, false, 56);
+        {
+            Bytes bad_mod{1, 0, 6, 'Q', 'u', 'a', 'r', 't', 'z', 253, 128};
+            check_member(word_table, bad_mod, Bytes{'Q','u','a','r','t','z'}, false, false, 56);
+            Bytes bad_lit{1, 0, 6, 'q', 'u', 'a', 'r', 't', 'z', 253, 'a', 128};
+            check_member(word_table, bad_lit, Bytes{'a','q','u','a','r','t','z'}, false, false, 56);
+            Bytes bad_dbl{1, 0, 6, 'q', 'u', 'a', 'r', 't', 'z', 253, 254, 128};
+            check_member(word_table, bad_dbl, Bytes{'Q','U','A','R','T','Z'}, false, false, 56);
+        }
+        tokens.insert(tokens.end(), {255, 255, 0});
+        Bytes escaped = expanded;
+        escaped.insert(escaped.end(), {255, 0});
+        check_member(word_table, tokens, escaped, true, false, 56);
+        tokens[tokens.size() - 2] = 1;
+        escaped[18] = 1;
+        check_member(word_table, tokens, escaped, false, false, 56);
+
+        // Even with a full payload present, a nested record shorter
+        // than a FULG header must fail before allocating either buffer.
+        for (unsigned tag : {~0u, ~1u}) {
+            Bytes bad{'F', 'B', 'W', 56, 21, 30};
+            const auto append = [&](unsigned v) {
+                for (unsigned i = 0; i < 32; i += 8) bad.push_back(uint8_t(v >> i));
+            };
+            for (unsigned v : {1u << 30, 0u, word_table, transform_limit, tag}) append(v);
+            if (tag == ~1u) append(64);
+            append(1);
+            if (tag == ~1u) append(0);
+            bad.push_back(0);
+            append(0);
+            fg_frame_info info{};
+            info.struct_size = sizeof(info);
+            CHECK(fg_inspect(bad.data(), bad.size(), &info) == FG_BAD_DATA);
+            IO io{bad, {}};
+            CHECK(fg_decompress_stream(read_some, write_some, &io) == FG_BAD_DATA);
+            CHECK(io.output.empty());
+        }
+
+        // Cross the one-byte dictionary boundary, including high literals
+        // and words cut by a worker boundary, without a GiB test allocation.
+        Bytes source, dictionary;
+        for (unsigned i = 0; i < 8192; ++i) {
+            source.insert(source.end(), {'z', uint8_t('A' + i % 17), uint8_t('a' + i % 19),
+                                         'x', 'y', ' ', 255});
+        }
+        source.push_back(0);
+        CHECK(encode_words(source.data(), unsigned(source.size()), dictionary));
+        CHECK(dictionary[0] + 256u * dictionary[1] > single_codes);
+        check_member(word_table, dictionary, source, true, false, 56);
         prediction[8]++;
-        check55(lzp55, prediction, Bytes(77, 'a'), false);
+        check_member(lzp55, prediction, Bytes(77, 'a'), false);
         prediction.pop_back();
-        check55(lzp55, prediction, Bytes(77, 'a'), false);
+        check_member(lzp55, prediction, Bytes(77, 'a'), false);
         // Restore overlapping runs across four LZP resets. A distance
         // from the previous chunk may never seed the next one.
         Bytes predictions{0}, repeated;
@@ -1188,23 +1284,38 @@ static void extreme(fg_backend backend) {
                 left -= count;
             }
         }
-        check55(lzp55, predictions, repeated, true);
+        check_member(lzp55, predictions, repeated, true);
         predictions.erase(predictions.begin() + 1, predictions.begin() + 7);
-        check55(lzp55, predictions, repeated, false);
+        check_member(lzp55, predictions, repeated, false);
 
-        check55(34, prediction, Bytes(77, 'a'), false);
+        check_member(34, prediction, Bytes(77, 'a'), false);
         Bytes samples((1 << 18) + 37), transformed(samples.size());
         std::mt19937 noise(55);
         for (auto &v : samples) v = uint8_t(noise());
         for (unsigned id = arm; id < pcm + 4; ++id) {
             permute(samples.data(), transformed.data(), unsigned(samples.size()), id, false);
-            check55(id, transformed, samples, true);
+            // A round trip alone cannot detect a change to plane order.
+            if (id == planes16 || id == planes32) {
+                const unsigned width = id == planes16 ? 2 : 4;
+                const unsigned groups = unsigned(samples.size()) / (8 * width);
+                for (unsigned plane = 0; plane < 8 * width; ++plane) {
+                    for (unsigned i = 0; i < groups; ++i) {
+                        unsigned expected = 0;
+                        for (unsigned j = 0; j < 8; ++j) {
+                            const auto v = samples[(8 * i + j) * width + plane / 8];
+                            expected |= ((v >> (plane % 8)) & 1u) << j;
+                        }
+                        CHECK(transformed[plane * groups + i] == expected);
+                    }
+                }
+            }
+            check_member(id, transformed, samples, true);
         }
         for (unsigned id : {delta, delta + 15, delta + 31}) {
             permute(samples.data(), transformed.data(), unsigned(samples.size()), id, false);
-            check55(id, transformed, samples, true);
+            check_member(id, transformed, samples, true);
         }
-        check55(delta + 32, samples, samples, false);
+        check_member(delta + 32, samples, samples, false);
         // Wrap literal LZP tokens in a stored member with a valid inner
         // checksum so mutations reach the filter parser.
         const auto check_tokens = [](Bytes tokens, bool good) {
@@ -1256,6 +1367,18 @@ static void extreme(fg_backend backend) {
             IO io{bad, {}};
             CHECK(fg_decompress_stream(read_some, write_some, &io) != FG_OK);
         };
+        // Reject mismatched header pairs before reading any member.
+        for (auto log : {26, 28, 29, 32, 255}) {
+            auto bad = frame;
+            bad[5] = uint8_t(log);
+            reject(bad);
+        }
+        auto bad = frame;
+        bad[3] = 55;
+        reject(bad);
+        bad = frame;
+        bad[4] = 22;
+        reject(bad);
         // Oversized member, bad Adler, unknown filter, oversized transform and corrupt payload.
         for (size_t offset : {size_t(9), size_t(10), size_t(17), size_t(21), frame.size() - 5}) {
             frame[offset] ^= 0x80;
@@ -1312,7 +1435,7 @@ static void extreme(fg_backend backend) {
     large.input.back() = 'y';
     CHECK(fg_compress_stream_pipelined(encoder, read_some, write_some, &large) == FG_OK);
     CHECK(large.output.size() >= 10);
-    CHECK(large.output[3] == 55 && large.output[4] == 21 && large.output[5] == 28);
+    CHECK(large.output[3] == 56 && large.output[4] == 21 && large.output[5] == 30);
     unsigned first = 0;
     for (unsigned i = 0; i < 4; ++i) first |= unsigned(large.output[6 + i]) << (i * 8);
     if (backend == FG_BACKEND_CPU) CHECK(first == (64u << 20));

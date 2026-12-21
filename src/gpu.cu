@@ -864,8 +864,12 @@ fg_status fg::gpu_create(GpuEncoder **encoder, fg_preset preset, int device) {
                 gpu_destroy(ctx);
                 return status(result);
             }
-            if (free_bytes >= (2560ull << 20)) ctx->extreme_limit = 256u << 20;
-            else if (free_bytes >= (13ull << 30) / 10) ctx->extreme_limit = 128u << 20;
+            // libcubwt uses about 20.5 bytes per input byte. Leave room
+            // for the optional LZ trial and allocations by other clients.
+            if (free_bytes >= (14ull << 30)) ctx->extreme_limit = 1u << 30;
+            else if (free_bytes >= (12ull << 30)) ctx->extreme_limit = 512u << 20;
+            else if (free_bytes >= (6ull << 30)) ctx->extreme_limit = 256u << 20;
+            else if (free_bytes >= (3ull << 30)) ctx->extreme_limit = 128u << 20;
         }
         const auto created = fbw::create_encoder(&ctx->hybrid, device);
         if (created != FG_OK) {

@@ -114,7 +114,7 @@ def generated_checks(exe, cli, backend, rounds):
                 packed = run(cli, "--backend", backend, "-l", level, "-c", "-", data=raw)
                 assert packed.startswith(b"FGIC")
                 if level == "extreme":
-                    assert packed[8:12] == b"FBW7"
+                    assert packed[8:12] == b"FBW8"
                 elif backend == "cuda" and level == "high":
                     assert packed[8:16] == b"FULG" + struct.pack("<I", 19)
                 assert run(exe, "-", "-", data=packed) == raw
@@ -160,18 +160,19 @@ def stored_members(exe, cli):
 
 
 def sprint_members(exe, cli):
-    """Independent v55 fixtures for both stripe sizes and the larger limit."""
-    for log, kind, stripe in ((26, 35, 2 << 20), (28, 43, 8 << 20)):
-        raw = b"a" * stripe + b"b" * 77
+    """Check both stripe sizes, the v56 minimum and each member limit."""
+    for log, kind, stripe in ((26, 35, 2 << 20), (28, 43, 8 << 20), (30, 76, 8 << 20)):
+        tail = 22 if kind == 76 else 77
+        raw = b"a" * stripe + b"b" * tail
         payload = bytearray([0])
-        for value, length in ((b"a", stripe), (b"b", 77)):
+        for value, length in ((b"a", stripe), (b"b", tail)):
             payload.extend(value * 6)
             left = length - 6
             while left:
                 span = min(left, 65534)
                 payload.extend(struct.pack("<BH", 0, span))
                 left -= span
-        header = b"FBW7" + bytes([21, log])
+        header = (b"FBW8" if kind == 76 else b"FBW7") + bytes([21, log])
         frame = header + struct.pack("<6I", len(raw), zlib.adler32(raw), kind, len(payload),
                                      0xfffffffd, zlib.adler32(payload)) + payload + bytes(4)
         assert run(exe, "-", "-", data=frame) == raw

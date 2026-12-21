@@ -27,7 +27,7 @@ struct GroupSplit : SplitLz {
 
 constexpr unsigned hash_bits = 16;
 constexpr unsigned hash_slots = 1u << hash_bits;
-constexpr unsigned seed_history = 1u << 21u;
+constexpr unsigned seed_history = 1u << 20u;
 constexpr unsigned seed_near = 1u << 18u;
 constexpr unsigned history = group_size;
 
@@ -981,13 +981,13 @@ fg_status encode_parallel(const byte *input, unsigned size, byte *output, unsign
                                                          output + chunk.offset, chunk.capacity,
                                                          chunk.written, columns);
                 } else {
-                    // Share the full 8 MiB group history across all partitions while
-                    // keeping every partition independently encodable in parallel.
-                    const unsigned base = 0u;
-                    const unsigned begin = chunk.start;
+                    // Group four partitions (2 MiB) so later ones share prior history
+                    // while keeping four independent parallel decode chains per 8 MiB batch.
+                    const unsigned base = chunks[i & ~3u].start;
+                    const unsigned begin = chunk.start - base;
                     chunk.status = encode_records(input + base, begin, begin + chunk.size, 0u,
                                                   output + chunk.offset, chunk.capacity, chunk.written,
-                                                  reset_history);
+                                                  reset_history || base != 0u);
                 }
             } catch (const std::bad_alloc &) {
                 chunk.status = FG_NO_MEMORY;

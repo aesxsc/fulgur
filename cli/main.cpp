@@ -637,8 +637,8 @@ fg_status write_file(void *user, const void *src, size_t size) {
     }
     if (io.digest) io.digest->add(src, count);
     io.output_bytes += count;
-    if (!io.input && io.progress_label) {
-        emit_progress(io, true);
+    if (io.progress_label) {
+        emit_progress(io, !io.input);
     }
     return count == size ? FG_OK : FG_IO_ERROR;
 }
@@ -3017,7 +3017,7 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
     if (!opt.decode && !is_archive && !prepared && !opt.sfx && io.sniff_size >= 4) {
         const std::string_view sig(reinterpret_cast<const char *>(io.sniff.data()), 4);
         fg_input = sig == "FGIC" || sig == "FULG" || sig == "FGAR" ||
-                   sig == "FBW5" || sig == "FBW6";
+                   sig == "FBW3" || sig == "FBW5" || sig == "FBW6" || sig == "FBW7" || sig == "FBW8";
     }
 #ifdef FG_ARCHIVE
     report_success(opt, name, target, backend, input_bytes, io.output_bytes, seconds,

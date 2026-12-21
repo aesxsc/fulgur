@@ -14,11 +14,13 @@
 
 namespace fg {
 namespace {
-constexpr unsigned block_log = 28;
-constexpr unsigned block_size = 1u << block_log;
-constexpr unsigned tile_count = block_size / bwt::tile_size;
+constexpr unsigned block_size = extreme::transform_limit;
+// Legacy blocks use at most 64 MiB / 256 KiB. Modern blocks
+// use at most 640 MiB / 2 MiB. Avoid scaling stack space by eight.
+constexpr unsigned tile_count = block_size / bwt::joint_tile;
+static_assert(tile_count >= (64u << 20) / bwt::tile_size);
 constexpr unsigned index_stride = 256 << 10;
-constexpr unsigned index_count = block_size / index_stride;
+constexpr unsigned index_count = 255;
 constexpr unsigned max_period = 64 << 10;
 constexpr unsigned lz_member = ~0u;
 constexpr unsigned periodic_member = ~1u;
@@ -26,7 +28,9 @@ constexpr unsigned verbatim_member = ~2u;
 static_assert(bwt::tile_log == 18 && sizeof(fbw_magic) == 6);
 
 bool read_fbw_header(const byte *header) {
-    if (!std::memcmp(header, extreme_magic, 5) && (header[5] == 26 || header[5] == 28)) return true;
+    if (!std::memcmp(header, extreme_magic, sizeof(extreme_magic))) return true;
+    if (!std::memcmp(header, fbw_magic, 3) && header[3] == 55 && header[4] == 21)
+        return header[5] == 26 || header[5] == 28;
     return std::memcmp(header, fbw_magic, 3) == 0 &&
            (header[3] == 51 || header[3] == 54 || header[3] == fbw_magic[3]) &&
            header[4] == fbw_magic[4] && header[5] == fbw_magic[5];
@@ -51,7 +55,7 @@ void append_word(Buffer &buffer, unsigned value) {
 
 unsigned member_stride(unsigned raw) {
     unsigned stride = index_stride;
-    while ((raw + stride - 1) / stride > 255) stride *= 2;
+    while ((raw + stride - 1) / stride > index_count) stride *= 2;
     return stride;
 }
 
@@ -72,8 +76,23 @@ struct Tile {
     unsigned packed, raw, integrity;
 };
 
+// All three decode stages fully initialize their output before use.
+// Avoid touching pages for a declared length before decoding its bytes.
+struct Scratch {
+    std::unique_ptr<byte[]> bytes;
+    unsigned capacity = 0;
+
+    byte *prepare(unsigned size) {
+        if (size > capacity) {
+            bytes.reset(new byte[size]);
+            capacity = size;
+        }
+        return bytes.get();
+    }
+};
+
 struct Workspace {
-    Buffer transformed, filtered;
+    Scratch transformed, filtered;
     std::unique_ptr<unsigned[]> links;
     unsigned link_capacity = 0;
     std::array<Tile, tile_count> parts;
@@ -81,9 +100,15 @@ struct Workspace {
 
 fg_status decode_record(const byte *&input, const byte *end, unsigned raw, unsigned primary,
                         byte *output, Workspace &work, unsigned version, bool serial) {
+    // A filtered member can advertise hundreds of MiB. Check framing
+    // first, then materialize the inverse-filter input only on demand.
+    const auto target = [&] {
+        return output ? output : work.filtered.prepare(raw);
+    };
     if (primary == verbatim_member) {
         unsigned integrity;
         if (!read_word(input, end, integrity) || raw > size_t(end - input)) return FG_BAD_DATA;
+        output = target();
         std::memcpy(output, input, raw);
         if (adler32(output, raw) != integrity) return FG_BAD_DATA;
         input += raw;
@@ -94,8 +119,9 @@ fg_status decode_record(const byte *&input, const byte *end, unsigned raw, unsig
         if (!read_word(input, end, period) || !read_word(input, end, packed) ||
             !read_word(input, end, integrity) || !period ||
             period > std::min(max_period, raw / 2) || !packed || packed > period ||
-            (version == 55 && 8 + packed > raw) ||
+            (packed < period && packed < 8) || (version >= 55 && 8 + packed > raw) ||
             packed > size_t(end - input)) return FG_BAD_DATA;
+        output = target();
         if (packed == period) {
             std::memcpy(output, input, period);
         } else {
@@ -113,11 +139,11 @@ fg_status decode_record(const byte *&input, const byte *end, unsigned raw, unsig
     }
     if (primary == lz_member) {
         unsigned packed;
-        if (!read_word(input, end, packed) || !packed ||
-            (version == 55 ? packed > raw : size_t(packed) > fg_compress_bound(raw)) ||
+        if (!read_word(input, end, packed) || packed < 8 ||
+            (version >= 55 ? packed > raw : size_t(packed) > fg_compress_bound(raw)) ||
             packed > size_t(end - input))
             return FG_BAD_DATA;
-        const auto status = nested_fulgur(input, packed, output, raw, version);
+        const auto status = nested_fulgur(input, packed, target(), raw, version);
         if (status != FG_OK) return status;
         input += packed;
         return FG_OK;
@@ -132,9 +158,9 @@ fg_status decode_record(const byte *&input, const byte *end, unsigned raw, unsig
         if (!read_word(input, end, indexes[i]) || !indexes[i] || indexes[i] > raw)
             return FG_BAD_DATA;
 
-    const unsigned width = version == 55 ? bwt::joint_tile : bwt::tile_size;
+    const unsigned width = version >= 55 ? bwt::joint_tile : bwt::tile_size;
     const unsigned tiles = (raw + width - 1) / width;
-    // A v55 record, including indexes and tile headers, cannot exceed
+    // A v55 or later record, including indexes and tile headers, cannot exceed
     // the verbatim alternative. Four bytes remain for its checksum.
     unsigned body = 4 * checkpoints;
     unsigned coded = 0;
@@ -144,12 +170,12 @@ fg_status decode_record(const byte *&input, const byte *end, unsigned raw, unsig
         if (!read_word(input, end, packed) || !read_word(input, end, integrity) ||
             !packed || packed > count || packed > size_t(end - input)) return FG_BAD_DATA;
         body += 8 + packed;
-        if (version == 55 && body > raw + 4) return FG_BAD_DATA;
+        if (version >= 55 && body > raw + 4) return FG_BAD_DATA;
         coded += packed != count;
         work.parts[tile] = {input, packed, count, integrity ^ primary};
         input += packed;
     }
-    work.transformed.resize(raw);
+    byte *transformed = work.transformed.prepare(raw);
     // A software member can have four independent entropy tiles in 1 MiB.
     // Keep the previous per-MiB schedule for cheap stored tiles.
     unsigned workers = std::max(coded, 1 + (raw - 1) / (1u << 20));
@@ -159,7 +185,7 @@ fg_status decode_record(const byte *&input, const byte *end, unsigned raw, unsig
     // Estimate work by compressed bytes. Starting expensive range
     // streams first keeps a long tail from occupying just one core.
     std::array<unsigned, tile_count> order;
-    const bool prioritize = version == 55 && workers > 1 && tiles > workers;
+    const bool prioritize = version >= 55 && workers > 1 && tiles > workers;
     if (prioritize) {
         for (unsigned i = 0; i < tiles; ++i) order[i] = i;
         const auto cost = [&](unsigned i) {
@@ -171,16 +197,16 @@ fg_status decode_record(const byte *&input, const byte *end, unsigned raw, unsig
     }
     bwt::TileQueue queue;
     std::atomic<bool> exhausted{false};
-    const bool decoded = bwt::parallel_ranges<64>(tiles, version == 55 ? workers : std::min(workers, 16u),
+    const bool decoded = bwt::parallel_ranges<64>(tiles, version >= 55 ? workers : std::min(workers, 16u),
         [&](unsigned, unsigned) {
             std::unique_ptr<bwt::Joint> model;
             for (unsigned job = queue.take(); job < tiles; job = queue.take()) {
                 const unsigned tile = prioritize ? order[job] : job;
-                byte *dst = work.transformed.data() + tile * width;
+                byte *dst = transformed + tile * width;
                 const auto &part = work.parts[tile];
                 if (part.packed == part.raw) std::memcpy(dst, part.data, part.raw);
                 else {
-                    const bool valid = version == 55
+                    const bool valid = version >= 55
                         ? bwt::decode_joint(part.data, part.packed, dst, part.raw, exhausted, model)
                         : version == 54
                         ? bwt::decode_tile<false, true>(part.data, part.packed, dst, part.raw)
@@ -193,6 +219,7 @@ fg_status decode_record(const byte *&input, const byte *end, unsigned raw, unsig
             return true;
         });
     if (!decoded) return exhausted ? FG_NO_MEMORY : FG_BAD_DATA;
+    output = target();
     if (primary) {
         // The forward-link builder writes every entry before traversal.
         if (raw + 1 > work.link_capacity) {
@@ -200,10 +227,10 @@ fg_status decode_record(const byte *&input, const byte *end, unsigned raw, unsig
             work.links.reset(new unsigned[raw + 1]);
             work.link_capacity = raw + 1;
         }
-        if (!bwt::inverse_bwt_sampled(work.transformed.data(), output, raw, indexes.data(), stride,
+        if (!bwt::inverse_bwt_sampled(transformed, output, raw, indexes.data(), stride,
                                       work.links.get())) return FG_BAD_DATA;
     } else {
-        std::memcpy(output, work.transformed.data(), raw);
+        std::memcpy(output, transformed, raw);
     }
     return FG_OK;
 }
@@ -228,11 +255,16 @@ struct Member {
 
     fg_status decode(const byte *&input, const byte *end, byte *output, Workspace &work,
                      bool serial = false) const {
-        if (filter) work.filtered.resize(size);
-        auto status = decode_record(input, end, size, primary, filter ? work.filtered.data() : output,
+        auto status = decode_record(input, end, size, primary, filter ? nullptr : output,
                                     work, version, serial);
         if (status != FG_OK) return status;
-        if (filter && !extreme::restore(work.filtered.data(), size, output, raw, filter))
+        if (filter == extreme::word_table && size > extreme::plain_limit) {
+            // The link table can exceed 2 GiB on giant dictionary members. Release it
+            // before touching the larger expansion buffer, including on repeated members.
+            work.links.reset();
+            work.link_capacity = 0;
+        }
+        if (filter && !extreme::restore(work.filtered.bytes.get(), size, output, raw, filter))
             return FG_BAD_DATA;
         if (version >= 54 && adler32(output, raw) != integrity) return FG_BAD_DATA;
         return FG_OK;
@@ -309,7 +341,7 @@ fg_status stream_field(StreamInput &input, Buffer *buffer, unsigned &value) {
 }
 
 fg_status read_record(StreamInput &input, Buffer *buffer, unsigned raw, unsigned primary, unsigned version) {
-    const unsigned width = version == 55 ? bwt::joint_tile : bwt::tile_size;
+    const unsigned width = version >= 55 ? bwt::joint_tile : bwt::tile_size;
     if (buffer) buffer->clear();
     if (primary == verbatim_member) {
         unsigned integrity;
@@ -326,7 +358,7 @@ fg_status read_record(StreamInput &input, Buffer *buffer, unsigned raw, unsigned
         status = stream_field(input, buffer, integrity);
         if (status != FG_OK) return status;
         if (!period || period > std::min(max_period, raw / 2) || !packed || packed > period ||
-            (version == 55 && 8 + packed > raw))
+            (packed < period && packed < 8) || (version >= 55 && 8 + packed > raw))
             return FG_BAD_DATA;
         return input.payload(buffer, packed);
     }
@@ -334,7 +366,7 @@ fg_status read_record(StreamInput &input, Buffer *buffer, unsigned raw, unsigned
         unsigned packed;
         const auto status = stream_field(input, buffer, packed);
         if (status != FG_OK) return status;
-        if (!packed || (version == 55 ? packed > raw : size_t(packed) > fg_compress_bound(raw))) return FG_BAD_DATA;
+        if (packed < 8 || (version >= 55 ? packed > raw : size_t(packed) > fg_compress_bound(raw))) return FG_BAD_DATA;
         return input.payload(buffer, packed);
     }
     if (primary > raw || (raw < 16) != (primary == 0)) return FG_BAD_DATA;
@@ -354,7 +386,7 @@ fg_status read_record(StreamInput &input, Buffer *buffer, unsigned raw, unsigned
         if (status != FG_OK) return status;
         if (!packed || packed > std::min<unsigned>(width, raw - at)) return FG_BAD_DATA;
         body += 8 + packed;
-        if (version == 55 && body > raw + 4) return FG_BAD_DATA;
+        if (version >= 55 && body > raw + 4) return FG_BAD_DATA;
         status = input.payload(buffer, packed);
         if (status != FG_OK) return status;
     }
@@ -364,7 +396,8 @@ fg_status read_record(StreamInput &input, Buffer *buffer, unsigned raw, unsigned
 // Large transforms already have internal parallelism.
 struct StreamMember : Member {
     Workspace work;
-    Buffer record, restored;
+    Buffer record;
+    Scratch restored;
     fg_status status;
 
     void run() { status = restore(true); }
@@ -378,9 +411,8 @@ struct StreamMember : Member {
         } scope;
         if (serial) batch_worker = true;
         try {
-            restored.resize(raw);
             const byte *cursor = record.data(), *end = cursor + record.size();
-            const auto result = decode(cursor, end, restored.data(), work, serial);
+            const auto result = decode(cursor, end, restored.prepare(raw), work, serial);
             return result == FG_OK && cursor != end ? FG_BAD_DATA : result;
         } catch (const std::bad_alloc &) {
             return FG_NO_MEMORY;
@@ -459,7 +491,7 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
             if (entry.status != FG_OK) return entry.status;
             --count;
             head = (head + 1) % lz_limit;
-            return writer(user, entry.restored.data(), entry.raw);
+            return writer(user, entry.restored.bytes.get(), entry.raw);
         };
         const auto flush = [&]() -> fg_status {
             if (lz_batch) {
@@ -481,7 +513,7 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
             for (unsigned i = 0; i < count; ++i) {
                 auto &entry = batch[i];
                 if (entry.status != FG_OK) return entry.status;
-                const auto status = writer(user, entry.restored.data(), entry.raw);
+                const auto status = writer(user, entry.restored.bytes.get(), entry.raw);
                 if (status != FG_OK) return status;
             }
             count = 0;

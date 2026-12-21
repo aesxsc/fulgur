@@ -1,0 +1,249 @@
+{
+  "manifest_sha256": "4d6b97d28cb1e63b5ca65694ccedad07ba747a9c89351139e99ad60205a75217",
+  "input_bytes": 3544209877,
+  "configurations": {
+    "high": {
+      "executable": "fulgur",
+      "sha256": "d17fa9e3ba2cd60e82857642c31f552aacfc797d4798d4575c8eaabd298fa1cb",
+      "flags": [
+        "-q",
+        "-l",
+        "high",
+        "--stream-checksum"
+      ],
+      "decoder_sha256": "0d7ceddc101d3048ab9d00deba58b53c053de36aedf7af6641d2b85019cf9b7a"
+    },
+    "zstd3-auto": {
+      "executable": "zstd",
+      "sha256": "14c355711bc37df0fa78d850f1e4bca60abb326fe79fa454394413360de1f88e",
+      "flags": [
+        "-q",
+        "-3",
+        "--check",
+        "-T0"
+      ]
+    },
+    "zstd3-t32": {
+      "executable": "zstd",
+      "sha256": "14c355711bc37df0fa78d850f1e4bca60abb326fe79fa454394413360de1f88e",
+      "flags": [
+        "-q",
+        "-3",
+        "--check",
+        "-T32"
+      ]
+    }
+  },
+  "trials": [
+    {
+      "codec": "high",
+      "repeat": 0,
+      "stored_bytes": {
+        "censusdp1tract.sqlite": 320601506,
+        "alpine-extended-3.22.2-x86_64.iso": 1154423125,
+        "govdocs1-025-office.tar": 71356708,
+        "govdocs1-025-pdf.tar": 105310008,
+        "govdocs1-025-web.tar": 939997,
+        "govdocs1-025-small.tar": 800328,
+        "canon-eos-5d-mark-iv-983.cr2": 33416698,
+        "freedoom2-0.13.0.wad": 9794421,
+        "luxembourg-261210.osm.pbf": 48128561,
+        "yellow_tripdata_2025-01.parquet": 58836592,
+        "NotoSerifCJKsc-Regular.otf": 20307002,
+        "libllvm19-dbgsym-19.1.7-3+b1-amd64.tar": 74241533,
+        "arabidopsis-thaliana-tair10-r60.fa": 30499708,
+        "mawi-f-20080103-1400.pcap": 218461754,
+        "dwingeloo-crab-giantpulse.sigmf-data": 7034561
+      },
+      "encode_s": 1.8178887750000285,
+      "decode_s": 1.7114229470007558
+    },
+    {
+      "codec": "zstd3-auto",
+      "repeat": 0,
+      "stored_bytes": {
+        "censusdp1tract.sqlite": 486178336,
+        "alpine-extended-3.22.2-x86_64.iso": 1156406505,
+        "govdocs1-025-office.tar": 73892236,
+        "govdocs1-025-pdf.tar": 106031761,
+        "govdocs1-025-web.tar": 1096463,
+        "govdocs1-025-small.tar": 820927,
+        "canon-eos-5d-mark-iv-983.cr2": 33601752,
+        "freedoom2-0.13.0.wad": 10626120,
+        "luxembourg-261210.osm.pbf": 48127427,
+        "yellow_tripdata_2025-01.parquet": 58937134,
+        "NotoSerifCJKsc-Regular.otf": 20099637,
+        "libllvm19-dbgsym-19.1.7-3+b1-amd64.tar": 74802466,
+        "arabidopsis-thaliana-tair10-r60.fa": 37824682,
+        "mawi-f-20080103-1400.pcap": 267067188,
+        "dwingeloo-crab-giantpulse.sigmf-data": 8706263
+      },
+      "encode_s": 2.286399028998858,
+      "decode_s": 2.0669434939991334
+    },
+    {
+      "codec": "zstd3-t32",
+      "repeat": 0,
+      "stored_bytes": {
+        "censusdp1tract.sqlite": 486178336,
+        "alpine-extended-3.22.2-x86_64.iso": 1156406505,
+        "govdocs1-025-office.tar": 73892236,
+        "govdocs1-025-pdf.tar": 106031761,
+        "govdocs1-025-web.tar": 1096463,
+        "govdocs1-025-small.tar": 820927,
+        "canon-eos-5d-mark-iv-983.cr2": 33601752,
+        "freedoom2-0.13.0.wad": 10626120,
+        "luxembourg-261210.osm.pbf": 48127427,
+        "yellow_tripdata_2025-01.parquet": 58937134,
+        "NotoSerifCJKsc-Regular.otf": 20099637,
+        "libllvm19-dbgsym-19.1.7-3+b1-amd64.tar": 74802466,
+        "arabidopsis-thaliana-tair10-r60.fa": 37824682,
+        "mawi-f-20080103-1400.pcap": 267067188,
+        "dwingeloo-crab-giantpulse.sigmf-data": 8706263
+      },
+      "encode_s": 2.2896523939998588,
+      "decode_s": 2.0609086980002758
+    },
+    {
+      "codec": "zstd3-auto",
+      "repeat": 1,
+      "stored_bytes": {
+        "censusdp1tract.sqlite": 486178336,
+        "alpine-extended-3.22.2-x86_64.iso": 1156406505,
+        "govdocs1-025-office.tar": 73892236,
+        "govdocs1-025-pdf.tar": 106031761,
+        "govdocs1-025-web.tar": 1096463,
+        "govdocs1-025-small.tar": 820927,
+        "canon-eos-5d-mark-iv-983.cr2": 33601752,
+        "freedoom2-0.13.0.wad": 10626120,
+        "luxembourg-261210.osm.pbf": 48127427,
+        "yellow_tripdata_2025-01.parquet": 58937134,
+        "NotoSerifCJKsc-Regular.otf": 20099637,
+        "libllvm19-dbgsym-19.1.7-3+b1-amd64.tar": 74802466,
+        "arabidopsis-thaliana-tair10-r60.fa": 37824682,
+        "mawi-f-20080103-1400.pcap": 267067188,
+        "dwingeloo-crab-giantpulse.sigmf-data": 8706263
+      },
+      "encode_s": 2.288897051999811,
+      "decode_s": 2.061000117999356
+    },
+    {
+      "codec": "zstd3-t32",
+      "repeat": 1,
+      "stored_bytes": {
+        "censusdp1tract.sqlite": 486178336,
+        "alpine-extended-3.22.2-x86_64.iso": 1156406505,
+        "govdocs1-025-office.tar": 73892236,
+        "govdocs1-025-pdf.tar": 106031761,
+        "govdocs1-025-web.tar": 1096463,
+        "govdocs1-025-small.tar": 820927,
+        "canon-eos-5d-mark-iv-983.cr2": 33601752,
+        "freedoom2-0.13.0.wad": 10626120,
+        "luxembourg-261210.osm.pbf": 48127427,
+        "yellow_tripdata_2025-01.parquet": 58937134,
+        "NotoSerifCJKsc-Regular.otf": 20099637,
+        "libllvm19-dbgsym-19.1.7-3+b1-amd64.tar": 74802466,
+        "arabidopsis-thaliana-tair10-r60.fa": 37824682,
+        "mawi-f-20080103-1400.pcap": 267067188,
+        "dwingeloo-crab-giantpulse.sigmf-data": 8706263
+      },
+      "encode_s": 2.2775377629986906,
+      "decode_s": 2.0774317719988176
+    },
+    {
+      "codec": "high",
+      "repeat": 1,
+      "stored_bytes": {
+        "censusdp1tract.sqlite": 320601506,
+        "alpine-extended-3.22.2-x86_64.iso": 1154423125,
+        "govdocs1-025-office.tar": 71356708,
+        "govdocs1-025-pdf.tar": 105310008,
+        "govdocs1-025-web.tar": 939997,
+        "govdocs1-025-small.tar": 800328,
+        "canon-eos-5d-mark-iv-983.cr2": 33416698,
+        "freedoom2-0.13.0.wad": 9794421,
+        "luxembourg-261210.osm.pbf": 48128561,
+        "yellow_tripdata_2025-01.parquet": 58836592,
+        "NotoSerifCJKsc-Regular.otf": 20307002,
+        "libllvm19-dbgsym-19.1.7-3+b1-amd64.tar": 74241533,
+        "arabidopsis-thaliana-tair10-r60.fa": 30499708,
+        "mawi-f-20080103-1400.pcap": 218461754,
+        "dwingeloo-crab-giantpulse.sigmf-data": 7034561
+      },
+      "encode_s": 1.4936651850002818,
+      "decode_s": 1.6877398600008746
+    },
+    {
+      "codec": "zstd3-t32",
+      "repeat": 2,
+      "stored_bytes": {
+        "censusdp1tract.sqlite": 486178336,
+        "alpine-extended-3.22.2-x86_64.iso": 1156406505,
+        "govdocs1-025-office.tar": 73892236,
+        "govdocs1-025-pdf.tar": 106031761,
+        "govdocs1-025-web.tar": 1096463,
+        "govdocs1-025-small.tar": 820927,
+        "canon-eos-5d-mark-iv-983.cr2": 33601752,
+        "freedoom2-0.13.0.wad": 10626120,
+        "luxembourg-261210.osm.pbf": 48127427,
+        "yellow_tripdata_2025-01.parquet": 58937134,
+        "NotoSerifCJKsc-Regular.otf": 20099637,
+        "libllvm19-dbgsym-19.1.7-3+b1-amd64.tar": 74802466,
+        "arabidopsis-thaliana-tair10-r60.fa": 37824682,
+        "mawi-f-20080103-1400.pcap": 267067188,
+        "dwingeloo-crab-giantpulse.sigmf-data": 8706263
+      },
+      "encode_s": 2.304026021000027,
+      "decode_s": 2.0995249269999476
+    },
+    {
+      "codec": "high",
+      "repeat": 2,
+      "stored_bytes": {
+        "censusdp1tract.sqlite": 320601506,
+        "alpine-extended-3.22.2-x86_64.iso": 1154423125,
+        "govdocs1-025-office.tar": 71356708,
+        "govdocs1-025-pdf.tar": 105310008,
+        "govdocs1-025-web.tar": 939997,
+        "govdocs1-025-small.tar": 800328,
+        "canon-eos-5d-mark-iv-983.cr2": 33416698,
+        "freedoom2-0.13.0.wad": 9794421,
+        "luxembourg-261210.osm.pbf": 48128561,
+        "yellow_tripdata_2025-01.parquet": 58836592,
+        "NotoSerifCJKsc-Regular.otf": 20307002,
+        "libllvm19-dbgsym-19.1.7-3+b1-amd64.tar": 74241533,
+        "arabidopsis-thaliana-tair10-r60.fa": 30499708,
+        "mawi-f-20080103-1400.pcap": 218461754,
+        "dwingeloo-crab-giantpulse.sigmf-data": 7034561
+      },
+      "encode_s": 1.5006187809995026,
+      "decode_s": 1.7116255359997012
+    },
+    {
+      "codec": "zstd3-auto",
+      "repeat": 2,
+      "stored_bytes": {
+        "censusdp1tract.sqlite": 486178336,
+        "alpine-extended-3.22.2-x86_64.iso": 1156406505,
+        "govdocs1-025-office.tar": 73892236,
+        "govdocs1-025-pdf.tar": 106031761,
+        "govdocs1-025-web.tar": 1096463,
+        "govdocs1-025-small.tar": 820927,
+        "canon-eos-5d-mark-iv-983.cr2": 33601752,
+        "freedoom2-0.13.0.wad": 10626120,
+        "luxembourg-261210.osm.pbf": 48127427,
+        "yellow_tripdata_2025-01.parquet": 58937134,
+        "NotoSerifCJKsc-Regular.otf": 20099637,
+        "libllvm19-dbgsym-19.1.7-3+b1-amd64.tar": 74802466,
+        "arabidopsis-thaliana-tair10-r60.fa": 37824682,
+        "mawi-f-20080103-1400.pcap": 267067188,
+        "dwingeloo-crab-giantpulse.sigmf-data": 8706263
+      },
+      "encode_s": 2.3147632669988525,
+      "decode_s": 2.0551403000008577
+    }
+  ],
+  "encode_boundary": "batch-file-to-file",
+  "decode_boundary": "batch-file-to-file",
+  "scratch_root": "/dev/shm"
+}

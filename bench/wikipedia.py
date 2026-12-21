@@ -95,7 +95,7 @@ def benchmark(args, report):
     paths = {path for pair in binaries.values() for path in pair}
     if args.cpu in paths:
         help_text = subprocess.check_output([args.cpu.absolute(), '--help'])
-        if b'(CPU build)' not in help_text:
+        if b'(CPU build)' not in help_text and b'CPU build' not in help_text:
             raise ValueError('--cpu must be the CPU-only Fulgur executable')
     hashes = {exe: digest(exe, 'sha256') for exe in paths}
     with tempfile.TemporaryDirectory(dir='/dev/shm', prefix='fulgur-wiki-') as tmp:

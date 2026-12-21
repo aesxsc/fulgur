@@ -15,7 +15,7 @@ using Buffer = std::vector<Byte>;
 #define BWT_BLOCK_LOG 26
 #endif
 constexpr unsigned block_log = BWT_BLOCK_LOG;
-static_assert(block_log >= 25 && block_log <= 28);
+static_assert(block_log >= 25 && block_log <= 30);
 constexpr unsigned block_size = 1u << block_log;
 constexpr unsigned tile_count = block_size / bwt::tile_size;
 constexpr unsigned index_stride = 256 << 10;

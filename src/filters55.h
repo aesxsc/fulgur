@@ -4,11 +4,15 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <string>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace fg::extreme {
 using Bytes = std::vector<byte>;
 constexpr unsigned lzp55 = 35, arm = 36, planes16 = 37, planes32 = 38, pcm = 39, striped = 43, delta = 44;
+constexpr unsigned short_striped = 76;
 constexpr unsigned region = 2 << 20, stripe = 8 << 20, slots = 1 << 17;
 
 inline unsigned context5(const byte *p) {
@@ -39,7 +43,7 @@ inline void permute(const byte *src, byte *dst, unsigned n, unsigned kind, bool 
         unsigned channels = 1u << (kind - pcm);
         unsigned prev[8]{};
         for (unsigned i = 0; i < n / 2; ++i) {
-            auto &last = prev[i % channels];
+            auto &last = prev[i & (channels - 1)];
             if (i % (1 << 17) < channels) last = 0;
             if (inverse) {
                 last += src[i] + 256u * src[n / 2 + i];
@@ -58,31 +62,296 @@ inline void permute(const byte *src, byte *dst, unsigned n, unsigned kind, bool 
         unsigned groups = n / (8 * width);
         for (unsigned lane = 0; lane < width; ++lane)
             for (unsigned i = 0; i < groups; ++i) {
-                byte v[8]{};
-                for (unsigned j = 0; j < 8; ++j) {
-                    unsigned a = (i * 8 + j) * width + lane, b = (lane * 8 + j) * groups + i;
-                    unsigned x = src[inverse ? b : a];
-                    for (unsigned k = 0; k < 8; ++k) v[k] |= ((x >> k) & 1) << j;
-                }
+                const unsigned a = i * 8 * width + lane, b = lane * 8 * groups + i;
+                std::uint64_t bits = 0;
                 for (unsigned j = 0; j < 8; ++j)
-                    dst[inverse ? (i * 8 + j) * width + lane : (lane * 8 + j) * groups + i] = v[j];
+                    bits |= std::uint64_t(src[inverse ? b + j * groups : a + j * width]) << (8 * j);
+                // Transpose an 8x8 bit matrix by exchanging 1-, 2- and 4-bit
+                // fields across its diagonal. Explicit packing is endian independent.
+                const auto exchange = [&](unsigned shift, std::uint64_t mask) {
+                    const auto t = (bits ^ (bits >> shift)) & mask;
+                    bits ^= t ^ (t << shift);
+                };
+                exchange(7, 0x00aa00aa00aa00aaULL);
+                exchange(14, 0x0000cccc0000ccccULL);
+                exchange(28, 0x00000000f0f0f0f0ULL);
+                for (unsigned j = 0; j < 8; ++j)
+                    dst[inverse ? a + j * width : b + j * groups] = byte(bits >> (8 * j));
             }
         unsigned tail = groups * 8 * width;
         std::memcpy(dst + tail, src + tail, n - tail);
     }
 }
 
+constexpr unsigned word_table = 77, single_codes = 48, two_byte_prefixes = 77;
+constexpr unsigned word_limit = single_codes + two_byte_prefixes * 256;
+constexpr unsigned plain_limit = 512u << 20, transform_limit = 640u << 20;
+constexpr byte word_title = 253, word_upper = 254, word_escape = 255;
+
+// Entries point into the verified transform. Keep only the length prefix
+// and bytes on the wire, with no per-entry allocation or nested expansion.
+// Codes 128..175 are single-byte words; 176..252 precede a 0..255 low byte;
+// 253 title-cases the next dictionary word, 254 upper-cases it, and 255
+// quotes one literal byte >= 128.
+inline bool restore_words(const byte *src, unsigned size, byte *dst, unsigned n) {
+    if (size < 2) return false;
+    const byte *end = src + size;
+    const unsigned count = src[0] | unsigned(src[1]) << 8;
+    src += 2;
+    if (!count || count > word_limit || count > (size - 2) / 3) return false;
+    std::vector<const byte *> table(count);
+    for (auto &entry : table) {
+        if (src == end || *src < 2 || *src > 32 || end - src <= *src) return false;
+        entry = src;
+        src += 1 + *src;
+    }
+    while (src < end) {
+        if (!n) return false;
+        unsigned c = *src++;
+        if (c < 128 || c == word_escape) {
+            if (c == word_escape && (src == end || *src < 128)) return false;
+            *dst++ = c == word_escape ? *src++ : byte(c);
+            --n;
+            continue;
+        }
+        unsigned mod = 0;
+        if (c == word_title || c == word_upper) {
+            mod = c;
+            if (src == end) return false;
+            c = *src++;
+            if (c < 128 || c >= word_title) return false;
+        }
+        unsigned id = c - 128;
+        if (id >= single_codes) {
+            if (src == end) return false;
+            id = single_codes + (id - single_codes) * 256 + *src++;
+        }
+        if (id >= count) return false;
+        const byte *entry = table[id];
+        const unsigned len = *entry++;
+        if (len > n) return false;
+        if (!mod) {
+            std::memcpy(dst, entry, len);
+        } else if (mod == word_title) {
+            if (entry[0] < 'a' || entry[0] > 'z') return false;
+            dst[0] = byte(entry[0] - 32);
+            std::memcpy(dst + 1, entry + 1, len - 1);
+        } else {
+            for (unsigned t = 0; t < len; ++t) {
+                const byte v = entry[t];
+                dst[t] = (v >= 'a' && v <= 'z') ? byte(v - 32) : v;
+            }
+        }
+        dst += len;
+        n -= len;
+    }
+    return n == 0;
+}
+
 // Encoder helpers
-inline bool predict55(const byte *src, unsigned n, byte esc, Bytes &data) {
-    const auto pack = [&](const byte *p, unsigned size, Bytes &out) {
+// Learn case-folded alphabetic words (leaving spaces separate so BWT
+// preserves word-boundary contexts). Rank tier-1 (1-byte) and tier-2 (2-byte)
+// words by estimated net byte savings, then order each tier by reversed
+// spelling so morphologically related suffixes cluster in BWT.
+inline bool encode_words(const byte *src, unsigned n, Bytes &data) {
+    using Word = std::string_view;
+    constexpr unsigned stripes = 64, sample_bytes = 256u << 10;
+    const auto is_upper = [](byte c) { return c >= 'A' && c <= 'Z'; };
+    const auto is_alpha = [](byte c) { return (c | 32) >= 'a' && (c | 32) <= 'z'; };
+
+    unsigned bounds[stripes + 1];
+    bounds[0] = 0;
+    bounds[stripes] = n;
+    for (unsigned k = 1; k < stripes; ++k) {
+        unsigned p = unsigned(uint64_t(n) * k / stripes);
+        while (p < n && is_alpha(src[p])) ++p;
+        bounds[k] = p;
+    }
+
+    std::array<std::unordered_map<std::string, unsigned>, stripes> local_counts;
+    if (!bwt::parallel_ranges<32>(stripes, available_threads(), [&](unsigned first, unsigned last) {
+            try {
+                std::string tmp;
+                tmp.reserve(36);
+                for (unsigned k = first; k < last; ++k) {
+                    auto &mp = local_counts[k];
+                    const unsigned st = bounds[k];
+                    const unsigned en = std::min(bounds[k + 1], st + sample_bytes);
+                    for (unsigned i = st; i < en;) {
+                        if (!is_alpha(src[i])) { ++i; continue; }
+                        const unsigned j = i;
+                        while (i < en && is_alpha(src[i])) ++i;
+                        const unsigned wl = i - j;
+                        if (wl < 2 || wl > 32) continue;
+                        const bool fu = is_upper(src[j]);
+                        bool au = fu && wl >= 2, rl = true;
+                        for (unsigned t = 1; t < wl; ++t) {
+                            if (is_upper(src[j + t])) rl = false;
+                            else au = false;
+                        }
+                        tmp.clear();
+                        if ((fu && rl) || au) {
+                            for (unsigned t = 0; t < wl; ++t) tmp.push_back(char(src[j + t] | 32));
+                        } else {
+                            tmp.assign(reinterpret_cast<const char *>(src + j), wl);
+                        }
+                        ++mp[tmp];
+                    }
+                }
+                return true;
+            } catch (const std::bad_alloc &) {
+                return false;
+            }
+        })) throw std::bad_alloc();
+
+    std::unordered_map<std::string, unsigned> merged;
+    uint64_t sampled = 0;
+    for (unsigned k = 0; k < stripes; ++k) {
+        sampled += std::min<unsigned>(bounds[k + 1] - bounds[k], sample_bytes);
+        for (const auto &item : local_counts[k]) merged[item.first] += item.second;
+        local_counts[k].clear();
+    }
+    if (merged.empty() || !sampled) return false;
+    const double scale = double(n) / double(sampled);
+
+    std::vector<std::pair<uint64_t, std::string>> tier1, tier2;
+    for (const auto &item : merged) {
+        if (item.second < 2) continue;
+        const uint64_t est = uint64_t(item.second * scale);
+        const size_t wl = item.first.size();
+        if (wl >= 2 && est * (wl - 1) > wl + 4)
+            tier1.emplace_back(est * (wl - 1), item.first);
+    }
+    const size_t k1 = std::min<size_t>(tier1.size(), single_codes);
+    std::partial_sort(tier1.begin(), tier1.begin() + k1, tier1.end(),
+                      [](const auto &a, const auto &b) {
+                          return a.first != b.first ? a.first > b.first : a.second < b.second;
+                      });
+    std::vector<std::string> words;
+    words.reserve(word_limit);
+    std::unordered_map<Word, unsigned> chosen1;
+    chosen1.reserve(k1 * 2 + 16);
+    for (size_t i = 0; i < k1; ++i) {
+        words.push_back(std::move(tier1[i].second));
+        chosen1.emplace(Word(words.back()), unsigned(i));
+    }
+    for (const auto &item : merged) {
+        if (item.second < 2 || item.first.size() < 3 || chosen1.count(Word(item.first))) continue;
+        const uint64_t est = uint64_t(item.second * scale);
+        const size_t wl = item.first.size();
+        if (est * (wl - 2) > (wl + 8) * 2)
+            tier2.emplace_back(est * (wl - 2), item.first);
+    }
+    const size_t k2 = std::min<size_t>(tier2.size(), word_limit - single_codes);
+    std::partial_sort(tier2.begin(), tier2.begin() + k2, tier2.end(),
+                      [](const auto &a, const auto &b) {
+                          return a.first != b.first ? a.first > b.first : a.second < b.second;
+                      });
+    for (size_t i = 0; i < k2; ++i) words.push_back(std::move(tier2[i].second));
+    if (words.empty()) return false;
+
+    const auto rev_cmp = [](const std::string &a, const std::string &b) {
+        size_t ia = a.size(), ib = b.size();
+        while (ia && ib)
+            if (a[--ia] != b[--ib]) return a[ia] < b[ib];
+        return a.size() < b.size();
+    };
+    const size_t keep = words.size();
+    const size_t cut1 = std::min<size_t>(keep, single_codes);
+    std::sort(words.begin(), words.begin() + cut1, rev_cmp);
+    std::sort(words.begin() + cut1, words.end(), rev_cmp);
+
+    std::unordered_map<Word, unsigned> dictionary;
+    dictionary.reserve(keep * 2 + 16);
+    data = {byte(keep), byte(keep >> 8)};
+    for (unsigned id = 0; id < keep; ++id) {
+        const auto &w = words[id];
+        dictionary.emplace(Word(w), id);
+        data.push_back(byte(w.size()));
+        data.insert(data.end(), w.begin(), w.end());
+    }
+
+    std::array<Bytes, stripes> parts;
+    if (!bwt::parallel_ranges<32>(stripes, available_threads(), [&](unsigned first, unsigned last) {
+            try {
+                char lowbuf[36];
+                for (unsigned k = first; k < last; ++k) {
+                    auto &part = parts[k];
+                    const unsigned st = bounds[k], en = bounds[k + 1];
+                    part.reserve((en - st) * 3 / 4);
+                    const auto emit_lit = [&](byte c) {
+                        if (c >= 128) part.push_back(word_escape);
+                        part.push_back(c);
+                    };
+                    for (unsigned i = st; i < en;) {
+                        if (!is_alpha(src[i])) { emit_lit(src[i++]); continue; }
+                        const unsigned j = i;
+                        while (i < en && is_alpha(src[i])) ++i;
+                        const unsigned wl = i - j;
+                        if (wl >= 2 && wl <= 32) {
+                            const bool fu = is_upper(src[j]);
+                            bool au = fu && wl >= 2, rl = true;
+                            for (unsigned t = 1; t < wl; ++t) {
+                                if (is_upper(src[j + t])) rl = false;
+                                else au = false;
+                            }
+                            unsigned mod = 0;
+                            Word key;
+                            if (au) {
+                                mod = word_upper;
+                                for (unsigned t = 0; t < wl; ++t) lowbuf[t] = char(src[j + t] | 32);
+                                key = Word(lowbuf, wl);
+                            } else if (fu && rl) {
+                                mod = word_title;
+                                lowbuf[0] = char(src[j] | 32);
+                                std::memcpy(lowbuf + 1, src + j + 1, wl - 1);
+                                key = Word(lowbuf, wl);
+                            } else {
+                                key = Word(reinterpret_cast<const char *>(src + j), wl);
+                            }
+                            const auto it = dictionary.find(key);
+                            if (it != dictionary.end()) {
+                                if (mod) part.push_back(byte(mod));
+                                const unsigned id = it->second;
+                                if (id < single_codes) {
+                                    part.push_back(byte(128 + id));
+                                } else {
+                                    const unsigned suffix = id - single_codes;
+                                    part.push_back(byte(128 + single_codes + (suffix >> 8)));
+                                    part.push_back(byte(suffix));
+                                }
+                                continue;
+                            }
+                        }
+                        for (unsigned t = j; t < i; ++t) emit_lit(src[t]);
+                    }
+                }
+                return true;
+            } catch (const std::bad_alloc &) {
+                return false;
+            }
+        })) throw std::bad_alloc();
+    size_t total = data.size();
+    for (const auto &part : parts) total += part.size();
+    if (total > transform_limit || total > uint64_t(n) * 4 / 5) return false;
+    data.reserve(total);
+    for (const auto &part : parts) data.insert(data.end(), part.begin(), part.end());
+    return true;
+}
+
+// Internal result. No filter ID is written until a whole member fits.
+constexpr unsigned split_member = ~0u;
+
+inline unsigned predict_stripes(const byte *src, unsigned n, byte esc, Bytes &data) {
+    const auto pack = [&](const byte *p, unsigned size, Bytes &out, unsigned min_length) {
         out.reserve(size);
         std::vector<unsigned> table(slots);
         for (unsigned i = 0; i < size;) {
             unsigned len = 0;
             if (i >= 5) {
                 unsigned j = table[context5(p + i)];
-                if (j && size - i >= 32 && !std::memcmp(p + i, p + j, 32)) {
-                    len = 32;
+                if (j && size - i >= min_length && !std::memcmp(p + i, p + j, min_length)) {
+                    len = min_length;
                     while (len < std::min(65535u, size - i) && p[i + len] == p[j + len]) ++len;
                 }
             }
@@ -101,17 +370,29 @@ inline bool predict55(const byte *src, unsigned n, byte esc, Bytes &data) {
     Bytes probe;
     // A repetitive island must not force the whole member through LZP.
     // Require at least seven percent savings independently in every stratum.
+    bool dense = true;
     for (unsigned k = 0; k < 5; ++k) {
+        const auto *p = src + uint64_t(n - window) * (2 * k + 1) / 10;
         probe.clear();
-        pack(src + (n - window) * (2 * k + 1) / 10, window, probe);
-        if (probe.size() * 100 > 93 * window) return false;
+        pack(p, window, probe, 32);
+        if (probe.size() * 100 > 93 * window) return 0;
+        // Short predictions break BWT contexts. Reserve them for
+        // streams with consistently high local repetition.
+        if (dense) {
+            probe.clear();
+            pack(p, window, probe, 16);
+            dense = probe.size() * 2 < window;
+        }
     }
+    // Use smaller members for moderately repetitive text so the
+    // predictor and escape symbol can adapt to changes in the source.
+    if (n > plain_limit || (!dense && n > plain_limit / 2)) return split_member;
     unsigned count = 1 + (n - 1) / stripe;
     std::vector<Bytes> parts(count);
     if (!bwt::parallel_ranges<32>(count, available_threads(), [&](unsigned first, unsigned last) {
             try {
                 for (unsigned i = first; i < last; ++i)
-                    pack(src + i * stripe, std::min(n - i * stripe, stripe), parts[i]);
+                    pack(src + i * stripe, std::min(n - i * stripe, stripe), parts[i], dense ? 16u : 32u);
                 return true;
             } catch (const std::bad_alloc &) {
                 return false;
@@ -120,10 +401,10 @@ inline bool predict55(const byte *src, unsigned n, byte esc, Bytes &data) {
         throw std::bad_alloc();
     size_t total = 1;
     for (const auto &part : parts) total += part.size();
-    if (total >= n) return false;
+    if (total >= n) return 0;
     data.reserve(total);
     data.assign(1, esc);
     for (auto &part : parts) data.insert(data.end(), part.begin(), part.end());
-    return data.size() < n;
+    return dense ? short_striped : striped;
 }
 }

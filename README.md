@@ -1,45 +1,56 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/fulgur-masthead-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="assets/fulgur-masthead-light.svg">
-  <img alt="Fulgur — GPU in. Any CPU out." src="assets/fulgur-masthead.svg" width="100%">
-</picture>
+# ![Fulgur](assets/fulgur-masthead.svg)
 
-**Lightning-fast compression on NVIDIA GPUs. Restores on any CPU.**
+**Compress on an NVIDIA GPU. Restore on any CPU.** Fulgur is a lossless
+compressor for files, pipes, and CUDA buffers. An archive written by the GPU
+encoder is an ordinary `.fg` file; the static CPU executable restores it on
+machines with no NVIDIA driver.
 
-Fulgur turns a billion bytes of Wikipedia into a smaller archive than `zstd -3` in under half a second, and a laptop with no GPU unpacks it faster than zstd does.
+On the billion-byte Wikipedia benchmark `enwik9`, the default **High** preset
+compresses on the GPU in 0.48 s and stores 27.2% of the input (12.8% smaller
+than `zstd -3`), then restores on a CPU in 0.41 s (1.78× faster than `zstd -3`
+decompresses its own output). For archival storage, **Extreme** packs the same
+billion bytes into 17.6% of the original size (24.5% smaller than `xz -6` at
+5.0× the encode speed).
 
-```console
-$ fulgur enwik9
-✓ enwik9 → enwik9.fg    1.00 GB → 275 MB   27.5% · 3.64×   2.07 GB/s   high · cuda
-$ scp enwik9.fg laptop: && ssh laptop fulgur -d enwik9.fg     # no NVIDIA driver
-✓ enwik9.fg → enwik9    275 MB → 1.00 GB                   2.40 GB/s   cpu
-```
-
-## Why Fulgur
-
-- **GPU-native.** The encoder runs on the GPU: 4.8 GB/s from host memory, 5.4 GB/s on data already in VRAM, smaller than every nvCOMP setting tested.
-- **Portable restore.** One `.fg` format; the static CPU binary has zero dependencies.
-- **Built to last.** [Open wire spec](docs/format.md), [22 pinned fixtures](tests/fixtures/README.md), a 159 KB single-file [rescue decoder](rescue/README.md).
-
-## Try it in 60 seconds
+[Download](#download--linux-x86-64) · [Performance](#performance) ·
+[Usage](#usage) · [C & CUDA SDK](#c--cuda-sdk) ·
+[Format & recovery](#format--recovery) · [Build from source](docs/build.md)
 
 ```sh
-curl -LO https://github.com/aesxsc/fulgur/releases/latest/download/fulgur-linux-x86_64-static
-chmod +x fulgur-linux-x86_64-static && sudo mv fulgur-linux-x86_64-static /usr/local/bin/fulgur
-fulgur bench --compare zstd,lz4,xz ~/your-data/
+fulgur --verify dataset.csv                  # write dataset.csv.fg, read it back, then publish
+fulgur --info dataset.csv.fg                 # format version, checksum status, decoded size
+fulgur -d -o restored.csv dataset.csv.fg     # restore on any CPU
+fulgur bench --compare zstd,lz4,xz ./data/   # byte-verified benchmark on your own files
 ```
-
-Every row is byte-verified, and your own data decides.
 
 ## Performance
 
-Measured with Fulgur 0.1.0-beta.8 on a Ryzen 9 5900XT and RTX 4070 Ti SUPER; raw trials in `bench/public/`.
+Measured with Fulgur 0.1.0-rc.1 on Linux with a Ryzen 9 5900XT (16 cores) and
+an RTX 4070 Ti SUPER (CUDA 13.5). Every restored byte was verified outside the
+timed interval. Throughput uses decimal MB/s or GB/s of uncompressed input, and
+each section states its execution boundary. Raw trials live in
+[`bench/public/`](bench/public/).
 
-### A billion bytes of Wikipedia
+### `enwik9` (1,000,000,000 bytes)
 
-On `enwik9`, High stores 274,830,954 bytes at 2,071 MB/s on CUDA and restores at 2,396 MB/s on a CPU, beating `zstd -3` on size and both speeds. Extreme stores 190,843,307 bytes but restores at 144 MB/s, slower than `xz -6`, `zstd -19` and High, and CPU-only High encodes at 878 MB/s, slower than `zstd -3` and `lz4 -1`.
+Fresh CLI process per direction, files on tmpfs. All Fulgur archives were
+restored with the static CPU-only executable.
 
-[![Enwik9 archive size against encode throughput and CPU restore speed](assets/performance-enwik9.svg)](docs/performance.md#large-text-compression-benchmark)
+| Encoder | Archive bytes | Stored | Encode MB/s | CPU restore MB/s |
+| --- | ---: | ---: | ---: | ---: |
+| **Fulgur Extreme** (CUDA) | 176,222,371 | 17.6% | 185 | 179 |
+| `xz -6 -T0` | 233,403,104 | 23.3% | 37 | 1,457 |
+| `zstd -19 -T0` | 235,328,939 | 23.5% | 24 | 1,402 |
+| **Fulgur High** (CUDA) | 272,070,421 | 27.2% | 2,092 | 2,441 |
+| Fulgur High (CPU) | 307,010,794 | 30.7% | 793 | 1,730 |
+| `zstd -3 -T0` | 312,109,709 | 31.2% | 1,952 | 1,373 |
+| `lz4 -1` | 506,335,921 | 50.6% | 2,157 | 2,261 |
+
+Extreme trades restore speed (179 MB/s on CPU, slower than every peer here
+except `bzip2 -9`) for archival density. Runs over 5 s executed once; faster
+entries are medians of three runs.
+
+[![enwik9 archive size, encode throughput, and CPU restore speed](assets/performance-enwik9.svg)](docs/performance.md#large-text-compression-benchmark)
 
 <details>
 <summary>Reproduce</summary>
@@ -53,30 +64,68 @@ python3 bench/wikipedia.py enwik9 results.json \
 
 </details>
 
-### 33 real files from 2026
+### Real-world corpora
 
-Across 33 files in 14 categories, High stored 58.32% of the input, beating `zstd -3` in 10 of 14 categories and restoring faster overall. It lost on logs (+14.59%), plain text (+4.77%), source code (+0.78%) and documents (+0.09%).
+High compared against `zstd -3 -T0` across three frozen corpora on tmpfs, with
+every Fulgur archive restored by the static CPU executable.
+
+| Corpus | Boundary | Fulgur High | `zstd -3` | Throughput (enc / dec MB/s) |
+| --- | --- | ---: | ---: | --- |
+| 33 unseen files, 14 categories (4.60 GB) | process per file | **57.55%** (`auto`) | 61.17% | 1,088 / 1,686 vs 1,449 / 1,574 |
+| 18 production files (10.37 GB) | process per file | **36.43%** (`cuda`) | 40.71% | 1,458 / 2,374 vs 1,751 / 1,707 |
+| 15 files (3.54 GB) | one batch command | **60.78%** (`auto`) | 67.27% | 2,362 / 2,071 vs 1,548 / 1,720 |
+
+On the frozen 33-file holdout, default High (`--backend auto`) produced smaller
+archives than `zstd -3` in 12 of 14 categories, stayed within 0.01% on
+documents, and used more space on plain text (+2.96% relative to `zstd -3`).
+With `--backend cuda`, High stored 56.90% and beat `zstd -3` in all 14
+categories.
+
+The 18-file 2026 suite spans BF16/FP32/Q4 ML weights, observability logs,
+tabular CSV, an Ubuntu 24.04 OCI rootfs, Linux 6.12, firmware blobs, raw PCM
+and RGB media, and `enwik9`. High saved 443.5 MB over `zstd -3` while restoring
+1.39× faster on CPU; `zstd -3` stored slightly less on precompressed media and
+encoded faster in aggregate. On `HDFS.log` (1.58 GB), CUDA Extreme reached
+4.76% stored at 331 MB/s encode and 381 MB/s CPU restore.
 
 <details>
 <summary>Reproduce</summary>
 
 ```sh
-python3 bench/run.py results.json --suite fulgur \
-  --corpus real-general-v2-holdout \
+python3 bench/run.py holdout.json --suite fulgur \
+  --corpus real-general-v2-holdout --scratch-root /dev/shm \
   --fulgur ./fulgur-linux-x86_64-cuda --fulgur-decoder ./fulgur-linux-x86_64-static \
-  --fulgur-point auto-high --fulgur-point auto-balanced --fulgur-point auto-fast \
-  --fulgur-point cpu-high --fulgur-point cuda-high \
-  --cpu-configuration zstd1-auto --cpu-configuration zstd3-auto \
-  --cpu-configuration zstd6-auto --cpu-configuration lz4-1-auto
+  --fulgur-point auto-high --fulgur-point cuda-high --fulgur-point cpu-high \
+  --cpu-configuration zstd3-auto --cpu-configuration zstd6-auto --cpu-configuration lz4-1-auto
+
+python3 bench/run.py workloads-2026.json --suite fulgur \
+  --corpus real-workloads-2026 --runs 1 --scratch-root /dev/shm \
+  --fulgur ./fulgur-linux-x86_64-cuda --fulgur-decoder ./fulgur-linux-x86_64-static \
+  --fulgur-point auto-high --fulgur-point cuda-high --fulgur-point cpu-high \
+  --cpu-configuration zstd3-auto --cpu-configuration zstd6-auto --cpu-configuration lz4-1-auto
+
+python3 bench/batch_compare.py ./fulgur-linux-x86_64-cuda batch.json \
+  --corpus real-general-v1-dev --scratch-root /dev/shm \
+  --decoder ./fulgur-linux-x86_64-static --restore-file
 ```
 
 </details>
 
-### GPU SDK: host buffers and VRAM
+### CUDA SDK vs nvCOMP 6.1
 
-With reused host buffers, High reached 4,802 MB/s encoding and 9,666 MB/s decoding including PCIe transfers, smaller than every nvCOMP setting tested. On data already in VRAM, High reached 5,397 MB/s encode and 19,114 MB/s GPU decode, but nvCOMP LZ4 led device decode at 39,538 MB/s and GDeflate 1 reached 30,704 MB/s.
+Reused encoders, with context initialization excluded from the timed interval.
 
-[![CLI, host buffers and GPU memory compared](assets/performance-overview.svg)](docs/performance.md#reused-encoders-on-host-buffers)
+| Boundary | Fulgur High | Encode | GPU decode | Peer reference |
+| --- | ---: | ---: | ---: | --- |
+| Host buffers, PCIe included (15 files, 3.54 GB) | **60.78%** | 4.49 GB/s | 9.74 GB/s | nvCOMP Zstd-256k: 69.51% at 1.77 / 5.85 GB/s |
+| Resident VRAM, zero host copies (7 samples, 734 MB) | **52.85%** | 4.79 GB/s | 17.09 GB/s | nvCOMP LZ4: 77.43% at 5.12 / **39.22 GB/s** |
+
+From host memory, High and Balanced were smaller and faster in both directions
+than every nvCOMP 6.1 setting tested (one verbatim-heavy file decoded on CPU in
+the High host run). On data already in VRAM, nvCOMP LZ4 and GDeflate 1 decode
+faster than every Fulgur preset.
+
+[![Throughput and archive size across GPU SDK and CLI workloads](assets/performance-overview.svg)](docs/performance.md)
 
 <details>
 <summary>Reproduce</summary>
@@ -85,58 +134,60 @@ With reused host buffers, High reached 4,802 MB/s encoding and 9,666 MB/s decodi
 python3 bench/gpu_compare.py ./build/fg_bench host.json \
   --corpus real-general-v1-dev \
   --codec fulgur-high --codec fulgur-balanced --codec fulgur-fast \
-  --codec nvcomp-zstd-256k --codec nvcomp-zstd --codec nvcomp-gdeflate-1 --codec nvcomp-lz4
+  --codec nvcomp-lz4 --codec nvcomp-gdeflate-1 --codec nvcomp-zstd \
+  --codec nvcomp-zstd-256k --repeats 3 --sdk-decode
 
 python3 bench/gpu_resident_compare.py ./build/fg_device_bench ./build/fg_bench \
-  ~/fulgur-bench/general-v1 device.json --scratch-root /dev/shm \
+  ~/fulgur-bench/general-v1/real-general-v1-dev device.json --scratch-root /dev/shm \
   --codec nvcomp-lz4 --codec nvcomp-gdeflate-1 --codec nvcomp-zstd-256k
 ```
 
 </details>
 
-## Presets
+[Full performance tables, 2026 workloads, and losing cases](docs/performance.md) ·
+[Raw trials](bench/public/) · [Built-in benchmark](docs/benchmark.md)
 
-| Preset | Pick it when | enwik9 stored |
+## Usage
+
+| Preset | Intended workload | Restore path |
 | --- | --- | --- |
-| `fast` | throughput is everything | — |
-| `balanced` | you want smaller files at near-Fast speed | — |
-| **`high`** (default) | everyday files, pipes, backups | 27.5% |
-| `extreme` | long-term storage; slower encode, CPU restore | 19.1% |
-
-Figures come from the frozen runs only. Cells show “—” when no verified figure exists. See [compression choices](docs/usage.md#compression-choices).
-
-## Everyday commands
+| `fast` | Peak throughput over archive size | CPU or GPU |
+| `balanced` | Smaller output at near-Fast speed | CPU or GPU |
+| **`high`** (default) | General files, pipes, backups, ML weights | CPU or GPU |
+| `extreme` | Archival storage where size outweighs restore speed | CPU |
 
 ```sh
-fulgur --verify dataset.csv                     # verify round trip before publishing
-fulgur -l extreme archive.tar                   # write archive.tar.fg
-fulgur -a -o backup.tar.fg logs/                # pack a directory
-fulgur --list backup.tar.fg                     # verify and list the contents
-fulgur -x -o recovered backup.tar.fg            # extract to a new directory
-fulgur -a --sfx -o release.run ./app/           # checksummed self-extracting archive
-fulgur bench --compare zstd,lz4,xz ./dataset/   # compare against local codecs
-mkdir -p compressed && fulgur -r --output-dir-flat compressed data/
+fulgur -l extreme archive.tar                    # write archive.tar.fg
+fulgur -a -o backup.tar.fg logs/                 # pack a directory into a tar.fg archive
+fulgur --list backup.tar.fg                      # verify and list members
+fulgur -x -o recovered backup.tar.fg             # extract into a new directory
+fulgur -a --sfx -o release.run ./app/            # checksummed self-extracting archive
+fulgur -r --output-dir-flat compressed/ data/    # compress files individually in one batch
 ```
 
-## Install · Linux x86-64
+Source files are kept by default; `--rm` removes a source file only after
+`--verify` confirms a byte-exact readback through the portable CPU decoder.
+[CLI reference](docs/usage.md) · [Compression choices](docs/usage.md#compression-choices)
 
-CPU and CUDA editions share the `.fg` format. The static CPU executable has no
-shared-library dependencies. The CUDA executable requires glibc 2.34+ and a
-compatible NVIDIA driver for acceleration. It falls back to CPU when no GPU is present.
-[GPU compatibility](docs/performance.md#verified-gpu-architectures)
+## Download · Linux x86-64
+
+The CPU and CUDA editions share the `.fg` format. The static CPU executable has
+no shared-library dependencies. The CUDA executable requires glibc 2.34+ and a
+compatible NVIDIA driver for GPU acceleration, and falls back to CPU when no
+GPU is present. [Verified GPU architectures](docs/performance.md#verified-gpu-architectures)
 
 | Package | CPU | NVIDIA GPU |
 | --- | --- | --- |
-| **Standalone** | [**Static executable**](https://github.com/aesxsc/fulgur/releases/latest/download/fulgur-linux-x86_64-static) | [**CUDA executable**](https://github.com/aesxsc/fulgur/releases/latest/download/fulgur-linux-x86_64-cuda) |
-| Debian · Ubuntu | [CPU `.deb`](https://github.com/aesxsc/fulgur/releases/latest/download/fulgur_amd64.deb) | [CUDA `.deb`](https://github.com/aesxsc/fulgur/releases/latest/download/fulgur-cuda_amd64.deb) |
-| Fedora · Rocky | [CPU `.rpm`](https://github.com/aesxsc/fulgur/releases/latest/download/fulgur.x86_64.rpm) | [CUDA `.rpm`](https://github.com/aesxsc/fulgur/releases/latest/download/fulgur-cuda.x86_64.rpm) |
-| Arch Linux | [CPU package](https://github.com/aesxsc/fulgur/releases/latest/download/fulgur-x86_64.pkg.tar.zst) | [CUDA package](https://github.com/aesxsc/fulgur/releases/latest/download/fulgur-cuda-bin-x86_64.pkg.tar.zst) |
-| C SDK | [CPU SDK](https://github.com/aesxsc/fulgur/releases/latest/download/Fulgur-linux-x86_64-cpu-sdk.tar.gz) | [CUDA SDK](https://github.com/aesxsc/fulgur/releases/latest/download/Fulgur-linux-x86_64-cuda-sdk.tar.gz) |
+| **Standalone** | [**Static executable**](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.1/fulgur-linux-x86_64-static) | [**CUDA executable**](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.1/fulgur-linux-x86_64-cuda) |
+| Debian · Ubuntu | [CPU `.deb`](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.1/fulgur_0.1.0-rc.1-1_amd64.deb) | [CUDA `.deb`](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.1/fulgur-cuda_0.1.0-rc.1-1_amd64.deb) |
+| Fedora · Rocky | [CPU `.rpm`](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.1/fulgur-0.1.0-rc.1-1.x86_64.rpm) | [CUDA `.rpm`](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.1/fulgur-cuda-0.1.0-rc.1-1.x86_64.rpm) |
+| Arch Linux | [CPU package](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.1/fulgur-0.1.0rc.1-1-x86_64.pkg.tar.zst) | [CUDA package](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.1/fulgur-cuda-bin-0.1.0rc.1-1-x86_64.pkg.tar.zst) |
+| C SDK | [CPU SDK](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.1/Fulgur-0.1.0-rc.1-linux-x86_64-cpu-sdk.tar.gz) | [CUDA SDK](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.1/Fulgur-0.1.0-rc.1-linux-x86_64-cuda-sdk.tar.gz) |
 
 [Install and verify](docs/install.md#standalone-executables) ·
-[SHA256SUMS](https://github.com/aesxsc/fulgur/releases/latest/download/SHA256SUMS) ·
-[Notices](https://github.com/aesxsc/fulgur/releases/latest/download/Fulgur-linux-NOTICES.txt) ·
-[All downloads](https://github.com/aesxsc/fulgur/releases/latest) ·
+[SHA256SUMS](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.1/SHA256SUMS) ·
+[Notices](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.1/Fulgur-0.1.0-rc.1-linux-NOTICES.txt) ·
+[All downloads](https://github.com/aesxsc/fulgur/releases/tag/v0.1.0-rc.1) ·
 [Build from source](docs/build.md)
 
 ## C & CUDA SDK
@@ -149,71 +200,58 @@ find_package(Fulgur CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE Fulgur::fulgur)
 ```
 
-- **Host buffers & batches** ([`fulgur.h`](include/fulgur.h)) — Single-buffer,
-  batched (`fg_compress_batch`, `fg_decompress_batch`), checked, and
+- **Host buffers and batches** ([`fulgur.h`](include/fulgur.h)) — Single-buffer,
+  batched (`fg_compress_batch`, `fg_decompress_batch`), checked mode, and
   allocation-free inspection (`fg_inspect`, `fg_inspect_stream`).
 - **Streaming I/O** ([`fulgur.h`](include/fulgur.h)) — Synchronous read/write
-  callbacks with pipelined CPU/CUDA execution and bounded memory.
+  callbacks with pipelined CPU or CUDA execution and bounded memory.
 - **CUDA device buffers** ([`fulgur_cuda.h`](include/fulgur_cuda.h)) —
-  Zero-copy VRAM compression and decompression on a caller-provided
-  `cudaStream_t`, plus workspace trimming (`fg_cuda_encoder_trim`,
+  VRAM-to-VRAM compression and decompression on a caller-provided
+  `cudaStream_t`, with workspace trimming (`fg_cuda_encoder_trim`,
   `fg_cuda_decoder_trim`).
-
-[C SDK quick start](docs/build.md#sdk-quick-start) ·
-[pkg-config](docs/build.md#build-with-pkg-config) ·
-[Format specification](docs/format.md)
 
 ### Python
 
-From the unpacked source tree, build the CPU extension with Python 3.9+,
-Python development headers and C11 and C++17 compilers.
+Build from an unpacked source tree with Python 3.9+, Python development
+headers, and C11/C++17 compilers. CUDA builds accept CuPy arrays and PyTorch
+tensors directly on Fast, Balanced, and High.
 
 ```sh
-python3 -m venv .venv
-. .venv/bin/activate
 python -m pip install ./bindings/python
 ```
 
 ```python
 import fulgur as fg
 
-data = b"Fulgur" * 1000
-packed = fg.compress(data, level="extreme", checked=True)
+packed = fg.compress(data, level="high", checked=True)
 assert fg.decompress(packed) == data
 ```
 
-For GPU tensors, [build with CUDA](bindings/python/README.md#install)
-and try the [CuPy and PyTorch examples](bindings/python/README.md#cuda-arrays).
-Fast, Balanced and High support device buffers. GPU compression with the
-archival presets uses the host API and a CUDA build with libcubwt.
+[C SDK quick start](docs/build.md#sdk-quick-start) ·
+[pkg-config](docs/build.md#build-with-pkg-config) ·
+[Python guide](bindings/python/README.md) ·
+[CUDA arrays](bindings/python/README.md#cuda-arrays)
 
-## Built to last
+## Format & recovery
 
-Every `.fg` and `FBW` archive is designed for independent long-term recovery:
+- **Wire specification** ([`docs/format.md`](docs/format.md)) — Complete
+  version matrix, byte layouts, coding stages, checksum trailers, and recovery
+  rules.
+- **Compatibility fixtures** ([`tests/fixtures/`](tests/fixtures/README.md)) —
+  24 SHA-256-pinned archives spanning `FULG` 1–19 and `FBW` 51–55 across CPU,
+  CUDA, checked, unchecked, streaming, and tar-archive paths. Newer readers
+  decode every earlier format.
+- **Standalone rescue decoder** ([`rescue/`](rescue/README.md)) — One C++20
+  source file and two bundled headers, requiring no CMake, CUDA, or external
+  libraries. Recovers files, pipes, and raw `.tar` streams with `--info` and
+  `--test`:
 
-- **Zero-dependency rescue decoder** ([`rescue/`](rescue/README.md)) — Build a
-  standalone ~159 KB C++20 reader in one command with no CMake, CUDA, or
-  external libraries (`g++ -std=c++20 -O2 -pthread fulgur_rescue.cpp -o fulgur-rescue`).
-  Recovers files, pipes, and raw `.tar` streams with `--info` and `--test`.
-- **Complete wire specification** ([`docs/format.md`](docs/format.md)) — Full
-  version matrix, byte layouts, coding algorithms, checksum trailers, and
-  recovery instructions.
-- **Permanent compatibility fixtures** ([`tests/fixtures/`](tests/fixtures/README.md)) —
-  22 SHA-256-pinned archives spanning CPU, CUDA, SPPE, WPPE, Extreme, checked,
-  unchecked, streaming, and tar-archive paths.
-- **Independent verification & safe deletion** — Pass `--verify` for
-  bounded-memory byte-exact comparison against the source through the portable
-  CPU decoder; compressing with `--rm` requires successful verification before
-  removing the source.
+```sh
+g++ -std=c++20 -O2 -pthread fulgur_rescue.cpp -o fulgur-rescue
+```
 
-Newer Fulgur readers decode earlier `.fg` formats. Run `fulgur --info archive.fg`
-to inspect the version, inner archive format, checksum status and decoded size
-without extracting the file.
-
-[CLI reference](docs/usage.md) · [Performance](docs/performance.md) ·
-[Built-in benchmark](docs/benchmark.md) · [Format](docs/format.md) ·
 [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) ·
-[Security](SECURITY.md) · [License](LICENSE) ·
+[Security](SECURITY.md) · [BSD 3-Clause](LICENSE) ·
 [Third-party notices](licenses/third-party.md)
 
 ## Credits

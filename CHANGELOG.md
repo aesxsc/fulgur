@@ -1,7 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-rc.1
 
+Public release candidate for Fulgur 0.1.0.
+
+- **GPU High (`FULG v19`, default preset):** Zero-VRAM stratified pilot
+  conditional entropy reparse and chain-safe `SUB-rep0` literal prediction,
+  plus improved GPU `Fast` lazy-12 matching.
+- **CPU High (`FULG v10`):** Expanded 64K hash index and 1 MiB seeded lookback
+  across 2 MiB parallel decode chains (zero wire changes).
+- **Extreme Archival (`FBW v55`):** Up to 256 MiB CUDA BWT members, single-pass
+  sampled reversible filtering (parallel 8 MiB LZP, x86 BCJ, ARM64 branch,
+  BF16/FP16/FP32 bit-plane, PCM16 multi-channel delta, periodic delta),
+  SSE2-accelerated joint rank/run coding, and bounded-RSS 64 MiB CPU sorting.
 - CLI presentation overhaul: terminal progress bars with throughput and ETA,
   aligned completion summaries, aligned `--info` on terminals, member/verified
   footer for `--list`, and error diagnostics with did-you-mean suggestions.
@@ -12,8 +23,9 @@
   The C ABI `FG_MAX_RATIO` and Python `level="max-ratio"` keep their deprecated
   FBW v53 semantics, and archives written by the preset decode forever.
 - Python emits a `DeprecationWarning` for `level="max-ratio"`.
-- New Fulgurite brand identity SVGs, shared chart language and an enwik9
-  frontier chart; README and documentation refreshed for the four presets.
+- Updated light/dark performance charts, `enwik9` frontier chart, frozen
+  18-file 2026 production workload manifest, and 24 permanent SHA-256-pinned
+  compatibility fixtures.
 
 ## 0.1.0-beta.9
 
@@ -35,5 +47,5 @@ Linux x86-64 beta candidate. The archive format and C API are unchanged.
 - Recover files with the standalone C++20 reader and inspect the format
   using the wire specification and compatibility fixtures.
 
-See the [release notes](release/notes/v0.1.0-beta.9.md) for package choices
+See the [release notes](release/notes/v0.1.0-rc.1.md) for package choices
 and platform requirements.

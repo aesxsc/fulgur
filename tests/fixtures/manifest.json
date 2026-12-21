@@ -242,6 +242,28 @@
       "version": 18,
       "checked": true,
       "is_tar": false
+    },
+    {
+      "file": "cuda-high-v19.fg",
+      "flags": "--backend cuda -l high --stream-checksum -c -",
+      "raw_bytes": 65536,
+      "raw_sha256": "ea4967e2e87dec37cf1ec8a866637e1428708e85a5d8af61555cfbd9428d4cfe",
+      "archive_sha256": "4e86a3c05662b1afca418f54554894e17c92478b072ea5ca64a3facb4b4c9836",
+      "magic": "FULG",
+      "version": 19,
+      "checked": true,
+      "is_tar": false
+    },
+    {
+      "file": "cuda-extreme-v55.fg",
+      "flags": "--backend cuda -l extreme --stream-checksum -c -",
+      "raw_bytes": 64361,
+      "raw_sha256": "61beffa6d20b96f0a7e80ca51708029bfa7dcef9a9256160da3a63a5b2689db3",
+      "archive_sha256": "11f4cfea5dbf34c7fcc3b4d63a91ecfb8d84a8349f7e21141875a821b6beb78d",
+      "magic": "FBW",
+      "version": 55,
+      "checked": true,
+      "is_tar": false
     }
   ]
 }

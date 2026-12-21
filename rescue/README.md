@@ -31,7 +31,8 @@ XXH3-128 checksum. Bare streams can lose or reorder intact records undetected.
 Compare the SHA-256 with a trusted original digest when available. Checksums
 cannot authenticate data. Limit available output space on untrusted inputs.
 Memory depends on block size, even for small compressed files. Allow several
-hundred MiB for a large block-sort member.
+GiB for a large Extreme member. A v56 block may expand to 1 GiB and
+use up to 2.5 GiB for inverse sort links.
 
 ## Directory archives
 
