@@ -223,41 +223,41 @@ text { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system
 <rect x="32.0" y="700.0" width="1056.0" height="29.0" rx="6" class="row-fg"/>
 <text x="44.0" y="719.5" class="row-hi" text-anchor="start">Fulgur High (default)</text>
 <rect x="232.0" y="710.5" width="172.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="232.0" y="710.5" width="103.1" height="8.0" rx="4" class="enc"/>
-<text x="488.0" y="719.5" class="val-hi enc-text" text-anchor="end">1,088 MB/s</text>
+<rect x="232.0" y="710.5" width="102.5" height="8.0" rx="4" class="enc"/>
+<text x="488.0" y="719.5" class="val-hi enc-text" text-anchor="end">1,115 MB/s</text>
 <rect x="524.0" y="710.5" width="172.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="524.0" y="710.5" width="131.4" height="8.0" rx="4" class="dec"/>
-<text x="780.0" y="719.5" class="val-hi dec-text" text-anchor="end">1,686 MB/s</text>
+<rect x="524.0" y="710.5" width="152.3" height="8.0" rx="4" class="dec"/>
+<text x="780.0" y="719.5" class="val-hi dec-text" text-anchor="end">1,992 MB/s</text>
 <rect x="816.0" y="710.5" width="186.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="816.0" y="710.5" width="107.0" height="8.0" rx="4" class="sto"/>
-<text x="1076.0" y="719.5" class="val-hi" text-anchor="end">57.5%</text>
+<rect x="816.0" y="710.5" width="107.3" height="8.0" rx="4" class="sto"/>
+<text x="1076.0" y="719.5" class="val-hi" text-anchor="end">57.7%</text>
 <text x="44.0" y="753.5" class="row" text-anchor="start">zstd -6 -T0</text>
 <rect x="232.0" y="744.5" width="172.0" height="8.0" rx="4" class="track"/>
-<rect x="232.0" y="744.5" width="90.7" height="8.0" rx="4" class="peer-bar"/>
-<text x="488.0" y="753.5" class="val peer-text" text-anchor="end">958 MB/s</text>
+<rect x="232.0" y="744.5" width="90.3" height="8.0" rx="4" class="peer-bar"/>
+<text x="488.0" y="753.5" class="val peer-text" text-anchor="end">982 MB/s</text>
 <rect x="524.0" y="744.5" width="172.0" height="8.0" rx="4" class="track"/>
-<rect x="524.0" y="744.5" width="128.1" height="8.0" rx="4" class="peer-bar"/>
-<text x="780.0" y="753.5" class="val peer-text" text-anchor="end">1,644 MB/s</text>
+<rect x="524.0" y="744.5" width="127.4" height="8.0" rx="4" class="peer-bar"/>
+<text x="780.0" y="753.5" class="val peer-text" text-anchor="end">1,666 MB/s</text>
 <rect x="816.0" y="744.5" width="186.0" height="8.0" rx="4" class="track"/>
 <rect x="816.0" y="744.5" width="111.0" height="8.0" rx="4" class="peer-bar"/>
 <text x="1076.0" y="753.5" class="val peer-text" text-anchor="end">59.7%</text>
 <text x="44.0" y="787.5" class="row" text-anchor="start">zstd -3 -T0</text>
 <rect x="232.0" y="778.5" width="172.0" height="8.0" rx="4" class="track"/>
-<rect x="232.0" y="778.5" width="137.2" height="8.0" rx="4" class="peer-bar"/>
-<text x="488.0" y="787.5" class="val peer-text" text-anchor="end">1,449 MB/s</text>
+<rect x="232.0" y="778.5" width="135.4" height="8.0" rx="4" class="peer-bar"/>
+<text x="488.0" y="787.5" class="val peer-text" text-anchor="end">1,472 MB/s</text>
 <rect x="524.0" y="778.5" width="172.0" height="8.0" rx="4" class="track"/>
-<rect x="524.0" y="778.5" width="122.6" height="8.0" rx="4" class="peer-bar"/>
-<text x="780.0" y="787.5" class="val peer-text" text-anchor="end">1,574 MB/s</text>
+<rect x="524.0" y="778.5" width="121.6" height="8.0" rx="4" class="peer-bar"/>
+<text x="780.0" y="787.5" class="val peer-text" text-anchor="end">1,591 MB/s</text>
 <rect x="816.0" y="778.5" width="186.0" height="8.0" rx="4" class="track"/>
 <rect x="816.0" y="778.5" width="113.8" height="8.0" rx="4" class="peer-bar"/>
 <text x="1076.0" y="787.5" class="val peer-text" text-anchor="end">61.2%</text>
 <text x="44.0" y="821.5" class="row" text-anchor="start">lz4 -1 -T0</text>
 <rect x="232.0" y="812.5" width="172.0" height="8.0" rx="4" class="track"/>
 <rect x="232.0" y="812.5" width="172.0" height="8.0" rx="4" class="peer-bar"/>
-<text x="488.0" y="821.5" class="val peer-text" text-anchor="end">1,816 MB/s</text>
+<text x="488.0" y="821.5" class="val peer-text" text-anchor="end">1,871 MB/s</text>
 <rect x="524.0" y="812.5" width="172.0" height="8.0" rx="4" class="track"/>
 <rect x="524.0" y="812.5" width="172.0" height="8.0" rx="4" class="peer-bar"/>
-<text x="780.0" y="821.5" class="val peer-text" text-anchor="end">2,208 MB/s</text>
+<text x="780.0" y="821.5" class="val peer-text" text-anchor="end">2,249 MB/s</text>
 <rect x="816.0" y="812.5" width="186.0" height="8.0" rx="4" class="track"/>
 <rect x="816.0" y="812.5" width="134.1" height="8.0" rx="4" class="peer-bar"/>
 <text x="1076.0" y="821.5" class="val peer-text" text-anchor="end">72.1%</text>

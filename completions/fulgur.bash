@@ -28,9 +28,9 @@ _fulgur_complete() {
         -d --decompress -t --test --info
         -a --archive -x --extract --list --strip-components -O --to-stdout --symlinks -L --dereference
         -c --stdout -o --output --output-dir-flat -f --force -k --keep --rm --verify --sfx --sfx-stub --color -r --recursive --include --exclude
-        -l --level --preset --backend --device --stream-checksum --no-stream-checksum
+        -l --level --preset --backend --device --daemon --no-daemon --stream-checksum --no-stream-checksum
         --json -q --quiet -v --verbose -h --help -V --version
-        -b --benchmark bench
+        -b --benchmark bench daemon
     "
 
     local i is_bench=false end_opts=false archive_input=false

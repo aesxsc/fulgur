@@ -365,4 +365,34 @@ member at a time.
 Set `FULGUR_AUTO_LIMIT_MIB` to override the
 regular-file software cutoff in MiB for automation and tuning.
 
+### Resident CUDA worker (Linux)
+
+Cold CUDA process initialization is dominated by NVIDIA driver and primary
+context setup (~130–200 ms per fresh process). On Linux CUDA builds, Fulgur
+includes a per-user resident GPU worker that keeps one initialized primary
+CUDA context warm across independent CLI invocations:
+
+```sh
+fulgur daemon start                 # start per-user worker (trim 5 s, idle exit 300 s)
+fulgur daemon status                # inspect PID, device, state, and timers
+fulgur daemon stop                  # shut down cleanly
+```
+
+The worker listens on a private `0600` UNIX domain socket inside a `0700`
+`$XDG_RUNTIME_DIR/fulgur/` directory, verifies peer credentials (`SO_PEERCRED`)
+and binary/CUDA environment compatibility, and receives open file descriptors
+via `SCM_RIGHTS`. All path validation, staging files, `--verify`, atomic
+publication, and `--rm` remain inside the invoking CLI process.
+
+- Plain `fulgur` connects to an already-running compatible worker automatically
+  without ever spawning one in the background.
+- Pass `--daemon` (or set `FULGUR_DAEMON=1`) to auto-start the worker on demand
+  with a 60 s idle timeout (`FULGUR_DAEMON_IDLE_SECONDS`, `FULGUR_DAEMON_TRIM_SECONDS`).
+- Pass `--no-daemon` (or set `FULGUR_DAEMON=0`) to bypass any running worker.
+- When a warm worker is running, `--backend auto` lowers regular-file GPU
+  cutoffs to 16 / 32 / 128 MiB (`high` / `balanced` / `fast`) on 16+ threads
+  and 4 / 8 / 32 MiB on fewer threads, unless `FULGUR_AUTO_LIMIT_MIB` is set.
+- Idle GPU workspaces are trimmed after 5 seconds (and immediately after
+  `extreme` jobs) while keeping the CUDA context warm.
+
 See the [format guide](format.md) for stream and directory archive details.

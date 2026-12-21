@@ -53,16 +53,18 @@ with tempfile.TemporaryDirectory() as directory:
     assert archive.read_bytes() == b"existing archive"
     assert not list(root.glob(".fulgur-*.tmp"))
 
-    # Count a sparse second input toward the batch size. Its occupied destination
-    # stops the CLI before it reads up to 1 GiB of padding.
+    # Verify explicit FULGUR_AUTO_LIMIT_MIB override respects batch totals even with
+    # a sparse second input whose occupied destination fails preflight before reading.
     first = root / "first"
     first.write_bytes(b"x")
     first_archive = first.with_suffix(".fg")
 
-    def within_limit(preset, total):
+    def within_limit(preset, total, limit_mib):
         with source.open("wb") as stream:
             stream.truncate(total - 1)
-        result = call("-v", "-l", preset, first, source, check=False)
+        env = os.environ.copy()
+        env["FULGUR_AUTO_LIMIT_MIB"] = str(limit_mib)
+        result = call("-v", "-l", preset, first, source, check=False, env=env)
         assert result.returncode == 1 and b"output input.fg exists" in result.stderr, result.stderr
         assert call("-dc", first_archive).stdout == b"x"
         first_archive.unlink()
@@ -72,16 +74,9 @@ with tempfile.TemporaryDirectory() as directory:
                 b"auto backend: cpu (CUDA unavailable" in result.stderr), result.stderr
         return False
 
-    if sys.platform == "linux" and hasattr(os, "sched_getaffinity"):
-        wide = len(os.sched_getaffinity(0)) >= 16
-    else:
-        # Python and C++ can report different thread counts across processor groups.
-        wide = within_limit("high", (4 << 20) + 1)
-    for preset, limit_mib in (("fast", 1024 if wide else 64),
-                              ("balanced", 256 if wide else 32),
-                              ("high", 256 if wide else 4)):
-        assert within_limit(preset, limit_mib << 20), preset
-        assert not within_limit(preset, (limit_mib << 20) + 1), preset
+    for preset, limit_mib in (("fast", 16), ("balanced", 8), ("high", 4)):
+        assert within_limit(preset, limit_mib << 20, limit_mib), preset
+        assert not within_limit(preset, (limit_mib << 20) + 1, limit_mib), preset
 
     expected = bytes(2 << 20)
     source.write_bytes(expected)
@@ -104,7 +99,9 @@ with tempfile.TemporaryDirectory() as directory:
         assert default.stdout == forced.stdout
         info = json.loads(call("--info", "--json", "-", data=default.stdout).stdout)
         assert info["checked"] and info["version"] == 19, info
-        check_stream(call("-v", "-l", "high", "-c", "-", data=expected), b"cuda", expected)
+        # Small stdin streams complete on CPU without cold-booting CUDA unless overridden.
+        check_stream(call("-v", "--no-daemon", "-l", "high", "-c", "-", data=expected), b"cpu", expected)
+        check_stream(call("-v", "-l", "high", "-c", "-", data=expected, env=auto_env), b"cuda", expected)
         source.write_bytes(expected + b"b")
         selected = call("-v", "-l", "high", "-c", source, env=auto_env)
         check_stream(selected, b"cuda", expected + b"b")
@@ -119,14 +116,24 @@ with tempfile.TemporaryDirectory() as directory:
                          b"cpu", suffix)
 
         if hasattr(os, "sched_setaffinity"):
-            # A restricted process must use the narrow cutoffs even on wide hosts.
+            # A narrow CPU affinity adapts dynamically: small inputs finish on CPU,
+            # while larger non-trivial inputs engage hybrid GPU offload without fixed cutoffs.
             allowed = os.sched_getaffinity(0)
             try:
-                os.sched_setaffinity(0, sorted(allowed)[:2])
-                for extra, backend in ((0, b"cpu"), (1, b"cuda")):
-                    pinned = bytes((4 << 20) + extra)
-                    source.write_bytes(pinned)
-                    check_stream(call("-v", "-l", "high", "-c", source), backend, pinned)
+                os.sched_setaffinity(0, sorted(allowed)[:1])
+                small_narrow = bytes(4 << 20)
+                source.write_bytes(small_narrow)
+                check_stream(call("-v", "--no-daemon", "-l", "high", "-c", source), b"cpu", small_narrow)
+                # Build 48 MiB with realistic mixed entropy (~55% ratio) so 1 CPU thread
+                # takes > 350 ms and the adaptive router legitimately hands off to CUDA.
+                import random
+                rng = random.Random(1337)
+                vocab = [rng.randbytes(8) for _ in range(4096)]
+                unit = b"".join(vocab[rng.randrange(4096)] for _ in range(32768))  # 256 KiB
+                large_narrow = b"".join(rng.randbytes(65536) + unit[65536:]
+                                        for _ in range(192))  # 48 MiB
+                source.write_bytes(large_narrow)
+                check_stream(call("-v", "--no-daemon", "-l", "high", "-c", source), b"cuda", large_narrow)
             finally:
                 os.sched_setaffinity(0, allowed)
 

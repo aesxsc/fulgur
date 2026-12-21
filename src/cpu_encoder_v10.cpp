@@ -1048,4 +1048,34 @@ fg_status cpu_compress_v10(const byte *src, unsigned size, byte *dst, size_t cap
     *written = unsigned(packed);
     return FG_OK;
 }
+
+bool cpu_try_structured_compress(const byte *src, unsigned size, byte *dst, size_t capacity,
+                                 unsigned *written, fg_status &status_out) {
+    *written = 0;
+    status_out = FG_OK;
+    if (!size || size > batch) return false;
+    const unsigned period = verified_period(src, size);
+    const ColumnConfig columns = period ? ColumnConfig{} : prefer_column_models(src, size);
+    if (!period && !columns) return false;
+    const unsigned partitions = std::min(max_partitions, size / min_partition);
+    const size_t raw_records = size + ((size + max_tile - 1u) / max_tile) * record;
+    size_t packed = 0;
+    try {
+        std::unique_ptr<byte[]> staging;
+        if (!period && raw_records > capacity) staging.reset(new byte[raw_records]);
+        auto *output = staging ? staging.get() : dst;
+        const size_t available = staging ? raw_records : capacity;
+        status_out = !period && partitions > 1u
+            ? encode_parallel(src, size, output, partitions, packed, true, columns)
+            : encode_records(src, 0, size, period, output, available, packed, true);
+        if (status_out != FG_OK) return true;
+        if (packed > capacity) { status_out = FG_NO_SPACE; return true; }
+        if (staging) std::memcpy(dst, output, packed);
+    } catch (const std::bad_alloc &) {
+        status_out = FG_NO_MEMORY;
+        return true;
+    }
+    *written = unsigned(packed);
+    return true;
+}
 }

@@ -27,8 +27,8 @@ binary stdin/stdout. Inputs are synthetic. In Python notation they are
 - `cuda-high-v19` uses 65,536 bytes structured in 48-byte records (36-byte
   repeating header `(k*13+7)&255` followed by 12 slowly incrementing counter
   bytes `(rec*(k+1)+k*29)&255`) encoded with CUDA `high` (`FULG v19`).
-- `cuda-extreme-v55` uses the preset-comparison lines input encoded with
-  CUDA `extreme` (`FBW v55`).
+- `cuda-extreme-v55` and `cuda-extreme-v56` use the preset-comparison lines
+  input encoded with CUDA `extreme` (`FBW v55` and `FBW v56`).
 
 Hand-built examples have generation notes in the flags field. The v12 and
 v64 two-record shared groups follow `append_v12_shared_group` in

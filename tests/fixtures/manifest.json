@@ -264,6 +264,17 @@
       "version": 55,
       "checked": true,
       "is_tar": false
+    },
+    {
+      "file": "cuda-extreme-v56.fg",
+      "flags": "--backend cuda -l extreme --stream-checksum -c -",
+      "raw_bytes": 64361,
+      "raw_sha256": "61beffa6d20b96f0a7e80ca51708029bfa7dcef9a9256160da3a63a5b2689db3",
+      "archive_sha256": "750aab6a6793967c371088e7c36715382361f102ed627590ef2cfa7e62abdc6d",
+      "magic": "FBW",
+      "version": 56,
+      "checked": true,
+      "is_tar": false
     }
   ]
 }

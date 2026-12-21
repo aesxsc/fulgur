@@ -7,10 +7,10 @@ machines with no NVIDIA driver.
 
 On the billion-byte Wikipedia benchmark `enwik9`, the default **High** preset
 compresses on the GPU in 0.48 s and stores 27.2% of the input (12.8% smaller
-than `zstd -3`), then restores on a CPU in 0.41 s (1.78× faster than `zstd -3`
+than `zstd -3`), then restores on a CPU in 0.41 s (1.80× faster than `zstd -3`
 decompresses its own output). For archival storage, **Extreme** packs the same
-billion bytes into 17.6% of the original size (24.5% smaller than `xz -6` at
-5.0× the encode speed).
+billion bytes into **16.4%** of the original size (29.7% smaller than `xz -6`
+at 5.2× the encode speed).
 
 [Download](#download--linux-x86-64) · [Performance](#performance) ·
 [Usage](#usage) · [C & CUDA SDK](#c--cuda-sdk) ·
@@ -38,15 +38,15 @@ restored with the static CPU-only executable.
 
 | Encoder | Archive bytes | Stored | Encode MB/s | CPU restore MB/s |
 | --- | ---: | ---: | ---: | ---: |
-| **Fulgur Extreme** (CUDA) | 176,222,371 | 17.6% | 185 | 179 |
-| `xz -6 -T0` | 233,403,104 | 23.3% | 37 | 1,457 |
-| `zstd -19 -T0` | 235,328,939 | 23.5% | 24 | 1,402 |
-| **Fulgur High** (CUDA) | 272,070,421 | 27.2% | 2,092 | 2,441 |
-| Fulgur High (CPU) | 307,010,794 | 30.7% | 793 | 1,730 |
-| `zstd -3 -T0` | 312,109,709 | 31.2% | 1,952 | 1,373 |
-| `lz4 -1` | 506,335,921 | 50.6% | 2,157 | 2,261 |
+| **Fulgur Extreme** (CUDA) | 164,034,776 | 16.4% | 189 | 171 |
+| `xz -6 -T0` | 233,403,104 | 23.3% | 36 | 1,514 |
+| `zstd -19 -T0` | 235,328,939 | 23.5% | 24 | 1,407 |
+| **Fulgur High** (CUDA) | 272,070,421 | 27.2% | 2,082 | 2,449 |
+| Fulgur High (CPU) | 309,150,001 | 30.9% | 819 | 2,507 |
+| `zstd -3 -T0` | 312,109,709 | 31.2% | 1,965 | 1,360 |
+| `lz4 -1` | 506,335,921 | 50.6% | 2,163 | 2,263 |
 
-Extreme trades restore speed (179 MB/s on CPU, slower than every peer here
+Extreme trades restore speed (171 MB/s on CPU, slower than every peer here
 except `bzip2 -9`) for archival density. Runs over 5 s executed once; faster
 entries are medians of three runs.
 
@@ -71,22 +71,22 @@ every Fulgur archive restored by the static CPU executable.
 
 | Corpus | Boundary | Fulgur High | `zstd -3` | Throughput (enc / dec MB/s) |
 | --- | --- | ---: | ---: | --- |
-| 33 unseen files, 14 categories (4.60 GB) | process per file | **57.55%** (`auto`) | 61.17% | 1,088 / 1,686 vs 1,449 / 1,574 |
-| 18 production files (10.37 GB) | process per file | **36.43%** (`cuda`) | 40.71% | 1,458 / 2,374 vs 1,751 / 1,707 |
+| 33 unseen files, 14 categories (4.60 GB) | process per file | **57.67%** (`auto`) | 61.17% | 1,115 / 1,992 vs 1,472 / 1,591 |
+| 18 production files (10.37 GB) | process per file | **36.43%** (`cuda`) | 40.71% | 1,611 / 2,313 vs 1,883 / 1,703 |
 | 15 files (3.54 GB) | one batch command | **60.78%** (`auto`) | 67.27% | 2,362 / 2,071 vs 1,548 / 1,720 |
 
 On the frozen 33-file holdout, default High (`--backend auto`) produced smaller
-archives than `zstd -3` in 12 of 14 categories, stayed within 0.01% on
-documents, and used more space on plain text (+2.96% relative to `zstd -3`).
-With `--backend cuda`, High stored 56.90% and beat `zstd -3` in all 14
-categories.
+archives than `zstd -3` in 11 of 14 categories, stayed within 0.05% on
+documents (+0.04% relative), and used more space on logs (+4.20%) and plain
+text (+4.29%). With `--backend cuda`, High stored 56.90% and beat `zstd -3` in
+all 14 categories.
 
 The 18-file 2026 suite spans BF16/FP32/Q4 ML weights, observability logs,
 tabular CSV, an Ubuntu 24.04 OCI rootfs, Linux 6.12, firmware blobs, raw PCM
 and RGB media, and `enwik9`. High saved 443.5 MB over `zstd -3` while restoring
-1.39× faster on CPU; `zstd -3` stored slightly less on precompressed media and
+1.36× faster on CPU; `zstd -3` stored slightly less on precompressed media and
 encoded faster in aggregate. On `HDFS.log` (1.58 GB), CUDA Extreme reached
-4.76% stored at 331 MB/s encode and 381 MB/s CPU restore.
+3.98% stored at 428 MB/s encode and 524 MB/s CPU restore.
 
 <details>
 <summary>Reproduce</summary>
@@ -238,7 +238,7 @@ assert fg.decompress(packed) == data
   version matrix, byte layouts, coding stages, checksum trailers, and recovery
   rules.
 - **Compatibility fixtures** ([`tests/fixtures/`](tests/fixtures/README.md)) —
-  24 SHA-256-pinned archives spanning `FULG` 1–19 and `FBW` 51–55 across CPU,
+  25 SHA-256-pinned archives spanning `FULG` 1–19 and `FBW` 51–56 across CPU,
   CUDA, checked, unchecked, streaming, and tar-archive paths. Newer readers
   decode every earlier format.
 - **Standalone rescue decoder** ([`rescue/`](rescue/README.md)) — One C++20

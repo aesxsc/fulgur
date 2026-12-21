@@ -323,6 +323,9 @@ GpuEncoder *gpu_create_buffer_peer(GpuEncoder &encoder);
 unsigned gpu_extreme_limit(const GpuEncoder &encoder);
 byte *gpu_allocate_upload_slab(const GpuEncoder &encoder, size_t bytes, bool &registered);
 void gpu_free_upload_slab(const GpuEncoder &encoder, byte *buffer, bool registered);
+void gpu_trim(GpuEncoder *encoder);
+void gpu_device_reset(int device);
+void encoder_trim(fg_encoder *encoder);
 void gpu_destroy(GpuEncoder *encoder);
 fg_status gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
                        byte *dst, size_t capacity, unsigned *written, const byte **borrowed = nullptr,
@@ -2150,6 +2153,7 @@ public:
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstring>
 #include <exception>

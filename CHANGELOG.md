@@ -9,10 +9,13 @@ Public release candidate for Fulgur 0.1.0.
   plus improved GPU `Fast` lazy-12 matching.
 - **CPU High (`FULG v10`):** Expanded 64K hash index and 1 MiB seeded lookback
   across 2 MiB parallel decode chains (zero wire changes).
-- **Extreme Archival (`FBW v55`):** Up to 256 MiB CUDA BWT members, single-pass
-  sampled reversible filtering (parallel 8 MiB LZP, x86 BCJ, ARM64 branch,
-  BF16/FP16/FP32 bit-plane, PCM16 multi-channel delta, periodic delta),
-  SSE2-accelerated joint rank/run coding, and bounded-RSS 64 MiB CPU sorting.
+- **Extreme Archival (`FBW v56`):** Up to 1 GiB dictionary-filtered GPU block
+  sorting with member-trained reverse-lex case-folded word tables (filter 77)
+  and bounded VRAM OOM retries, short 16-byte striped predictions (filter 76),
+  single-pass sampled reversible filtering (parallel 8 MiB LZP, x86 BCJ, ARM64
+  branch, SWAR BF16/FP16/FP32 bit-plane transpose, PCM16 multi-channel delta,
+  periodic delta), SSE2-accelerated joint rank/run coding, and bounded-RSS
+  64 MiB CPU sorting.
 - CLI presentation overhaul: terminal progress bars with throughput and ETA,
   aligned completion summaries, aligned `--info` on terminals, member/verified
   footer for `--list`, and error diagnostics with did-you-mean suggestions.
@@ -24,7 +27,7 @@ Public release candidate for Fulgur 0.1.0.
   FBW v53 semantics, and archives written by the preset decode forever.
 - Python emits a `DeprecationWarning` for `level="max-ratio"`.
 - Updated light/dark performance charts, `enwik9` frontier chart, frozen
-  18-file 2026 production workload manifest, and 24 permanent SHA-256-pinned
+  18-file 2026 production workload manifest, and 25 permanent SHA-256-pinned
   compatibility fixtures.
 
 ## 0.1.0-beta.9

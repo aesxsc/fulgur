@@ -542,9 +542,14 @@ def draw_cli():
         else:
             elements.append(text(x_axis + 10, cy, f"{diff:+.2f}%", "tag", "start"))
 
+    doc_row = next((r for r in rows if r[4] == "documents"), None)
+    doc_note = (
+        f"Documents differed by {doc_row[5]:+,d} bytes ({doc_row[0]:+.2f}%). "
+        if doc_row is not None else ""
+    )
     note = (
         f"Aggregate saving: {saved_mb:.1f} MB (−{overall_diff:.1f}%). "
-        "Documents differed by +2,132 bytes (+0.00%). With --backend cuda, High beat zstd -3 in all 14 categories."
+        f"{doc_note}With --backend cuda, High beat zstd -3 in all 14 categories."
     )
     y = draw_footer(elements, top + chart_h + 12, note)
     write(
@@ -626,9 +631,11 @@ def draw_workloads_2026():
         else:
             elements.append(text(x_axis + 10, cy, f"{rel:+.1f}%", "tag", "start"))
 
+    ch_items = [r for r in data if r["codec"] == "cuda-high"]
+    _, ch_enc, ch_dec = measure(ch_items)
     note = (
         f"Across all 18 files ({tot_in / 1e9:.2f} GB): Fulgur High stored {100*tot_fg/tot_in:.2f}% "
-        f"vs zstd -3 {100*tot_zs/tot_in:.2f}% (−{saved_mb:.1f} MB) at 1,458 MB/s encode and 2,374 MB/s CPU restore."
+        f"vs zstd -3 {100*tot_zs/tot_in:.2f}% (−{saved_mb:.1f} MB) at {ch_enc:,.0f} MB/s encode and {ch_dec:,.0f} MB/s CPU restore."
     )
     y = draw_footer(elements, top + chart_h + 12, note)
     write(
@@ -640,11 +647,11 @@ def draw_workloads_2026():
     )
 
 
-FRONTIER_LABELS = {
-    "Fulgur High (CUDA)": "High (CUDA) · 272 MB",
-    "Fulgur High (CPU)": "High (CPU) · 307 MB",
-    "Fulgur Extreme (CUDA)": "Extreme (CUDA) · 176 MB",
-    "Fulgur Extreme (CPU)": "Extreme (CPU) · 188 MB",
+FRONTIER_SHORT = {
+    "Fulgur High (CUDA)": "High (CUDA)",
+    "Fulgur High (CPU)": "High (CPU)",
+    "Fulgur Extreme (CUDA)": "Extreme (CUDA)",
+    "Fulgur Extreme (CPU)": "Extreme (CPU)",
     "zstd -3": "zstd -3",
     "zstd -19": "zstd -19",
     "bzip2 -9": "bzip2 -9",
@@ -682,7 +689,7 @@ WIKI_CODEC_NAMES = {
 FRONTIER_ANCHORS = {
     "Fulgur High (CUDA)": (8, 38, "end"),
     "Fulgur High (CPU)": (-12, 4, "end"),
-    "Fulgur Extreme (CUDA)": (12, 16, "start"),
+    "Fulgur Extreme (CUDA)": (12, 12, "start"),
     "Fulgur Extreme (CPU)": (12, 4, "start"),
     "zstd -3": (-12, -8, "end"),
     "zstd -19": (-10, 14, "end"),
@@ -706,7 +713,7 @@ def draw_frontier():
     title = "enwik9 (1.00 GB): archive size, encode speed, and CPU restore"
     L, R, T, B = 88.0, WIDTH - MARGIN, 126.0, 444.0
     X_LO, X_HI = 6.0, 3200.0
-    Y_LO, Y_HI = 145.0, 535.0
+    Y_LO, Y_HI = 135.0, 535.0
 
     def fx(v):
         return L + (math.log10(v) - math.log10(X_LO)) / (math.log10(X_HI) - math.log10(X_LO)) * (R - L)
@@ -765,10 +772,12 @@ def draw_frontier():
         dx, dy, anchor = FRONTIER_ANCHORS.get(r["codec"], (8, -8, "start"))
         if r["codec"].startswith("Fulgur"):
             lbl_cls = "anno enc-text" if "(CUDA)" in r["codec"] else "anno dec-text"
+            lbl = f"{FRONTIER_SHORT[r['codec']]} · {r['compressed_bytes'] / 1e6:.0f} MB"
         else:
             lbl_cls = "anno-peer"
+            lbl = FRONTIER_SHORT.get(r["codec"], r["codec"])
         elements.append(
-            text(r["_x"] + dx, r["_y"] + dy, FRONTIER_LABELS.get(r["codec"], r["codec"]), lbl_cls, anchor)
+            text(r["_x"] + dx, r["_y"] + dy, lbl, lbl_cls, anchor)
         )
 
     strip_y = 502

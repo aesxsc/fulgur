@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "hybrid.h"
 #include "parallelism.h"
 #include "adaptive.h"
 #include "cpu_encoder.h"
@@ -9,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstring>
 #include <exception>
@@ -2001,6 +2003,20 @@ fg_backend fg_encoder_backend(const fg_encoder *encoder) {
     return encoder->cpu ? FG_BACKEND_CPU : FG_BACKEND_CUDA;
 }
 
+#ifdef FG_CUDA
+void fg::encoder_trim(fg_encoder *encoder) {
+    if (!encoder) return;
+    encoder->buffer_pool.reset();
+    for (auto &peer : encoder->buffer_peers) peer.reset();
+    if (encoder->stream_upload && encoder->gpu) {
+        gpu_free_upload_slab(*encoder->gpu, encoder->stream_upload, encoder->stream_registered);
+        encoder->stream_upload = nullptr;
+        encoder->stream_registered = false;
+    }
+    if (encoder->gpu) gpu_trim(encoder->gpu);
+}
+#endif
+
 void fg_encoder_destroy(fg_encoder *encoder) {
     if (!encoder) return;
 #ifdef FG_CUDA
@@ -2931,26 +2947,17 @@ static fg_status compress_gpu_stream(fg_encoder &context, fg_read_fn reader,
     };
     if (first.size < chunk_size) return serial();
 
-    // Keep the upload slab across regular-file calls. A first
-    // partial batch still avoids allocating it, and pageable input is valid.
-    if (reusable && !pinned) {
-        const unsigned slots = gpu_ranked ? 3 : 2;
-        pinned = context.stream_upload = gpu_allocate_upload_slab(
-            *encoder, slots * shared_stride, context.stream_registered);
-        if (pinned) {
-            std::memcpy(pinned, first.input, first.size);
-            first.input = pinned;
-            first.shared_staging = pinned;
-            first.owned_input.reset();
-        }
-    }
+    // Reuse an existing pinned upload slab immediately on warm encoders.
+    // On cold encoders, defer allocating the 24 MiB slab until the stream
+    // actually continues past two full batches (16 MiB) so short files skip
+    // page-locking overhead while keeping two-queue overlap.
     bool transient_registered = false;
     const auto free_upload = [encoder, &transient_registered](byte *buffer) {
         gpu_free_upload_slab(*encoder, buffer, transient_registered);
     };
     std::unique_ptr<byte, decltype(free_upload)> transient(nullptr, free_upload);
     std::optional<StreamBuffer> second(std::in_place, chunk_size, borrow,
-                                       pinned ? pinned + shared_stride : nullptr, reusable);
+                                       pinned ? pinned + shared_stride : nullptr, reusable && pinned);
     std::optional<StreamBuffer> third;
     std::optional<StreamWorker> worker;
     if (!second->ready(borrow) || !start_stream_worker(worker, encoder)) {
@@ -2964,20 +2971,16 @@ static fg_status compress_gpu_stream(fg_encoder &context, fg_read_fn reader,
         auto *current_worker = &*worker, *ahead_worker = &*worker;
         worker->submit(*current);
         bool checked_peer = false;
+        unsigned full_batches = 1u;
         for (;;) {
             ahead->size = 0;
             if (current->size == chunk_size) {
                 status = fill(reader, user, ahead->input, chunk_size, ahead->size);
                 if (status != FG_OK) return status;
+                if (ahead->size == chunk_size) ++full_batches;
             }
             if (!fbw && !checked_peer && ahead->size == chunk_size) {
                 checked_peer = true;
-                // For ordinary High callbacks, wait for two full batches.
-                // Switch each slot after its current encode finishes.
-                if (borrow && !extra_read_ahead) {
-                    transient.reset(gpu_allocate_upload_slab(*encoder, 2 * batch, transient_registered));
-                    pinned = transient.get();
-                }
                 GpuEncoder *context = nullptr;
                 const bool share_staging = reusable && pinned;
                 if (gpu_create_peer(&context, *encoder, share_staging) == FG_OK) {
@@ -2991,11 +2994,67 @@ static fg_status compress_gpu_stream(fg_encoder &context, fg_read_fn reader,
                     }
                 }
             }
+            if (!fbw && !pinned && peer_worker && full_batches >= 3u && ahead->size == chunk_size) {
+                if (reusable) {
+                    const unsigned slots = gpu_ranked ? 3 : 2;
+                    pinned = context.stream_upload = gpu_allocate_upload_slab(
+                        *encoder, slots * shared_stride, context.stream_registered);
+                } else if (borrow) {
+                    transient.reset(gpu_allocate_upload_slab(*encoder, 2 * batch, transient_registered));
+                    pinned = transient.get();
+                }
+                if (pinned && reusable && gpu_ranked) {
+                    std::memcpy(pinned + shared_stride, ahead->input, ahead->size);
+                    ahead->input = pinned + shared_stride;
+                    ahead->shared_staging = pinned + shared_stride;
+                    ahead->owned_input.reset();
+                    // Finish current (on its old pageable buffer), emit it, and hand off
+                    // into the three-slot pinned pipeline with ahead as slot 1 and a new batch.
+                    ahead_worker->submit(*ahead);
+                    current_worker->wait();
+                    if (current->status != FG_OK) return current->status;
+                    status = writer(user, current->output, current->packed);
+                    if (status != FG_OK) return status;
+                    current->input = pinned;
+                    current->shared_staging = pinned;
+                    current->owned_input.reset();
+                    status = fill(reader, user, current->input, chunk_size, current->size);
+                    if (status != FG_OK) {
+                        ahead_worker->wait();
+                        return status;
+                    }
+                    if (!current->size) {
+                        ahead_worker->wait();
+                        if (ahead->status != FG_OK) return ahead->status;
+                        status = writer(user, ahead->output, ahead->packed);
+                        return status == FG_OK ? writer(user, end, end_size) : status;
+                    }
+                    if (current->size < chunk_size) {
+                        current_worker->submit(*current);
+                        ahead_worker->wait();
+                        if (ahead->status != FG_OK) {
+                            current_worker->wait();
+                            return ahead->status;
+                        }
+                        status = writer(user, ahead->output, ahead->packed);
+                        current_worker->wait();
+                        if (status != FG_OK) return status;
+                        if (current->status != FG_OK) return current->status;
+                        status = writer(user, current->output, current->packed);
+                        return status == FG_OK ? writer(user, end, end_size) : status;
+                    }
+                    third.emplace(chunk_size, borrow, pinned + 2 * shared_stride, true);
+                    return compress_three_pinned_slots(*ahead, *current, *third, *ahead_worker,
+                                                       *current_worker, reader, writer, user);
+                }
+            }
             if (ahead->size && ahead_worker != current_worker) ahead_worker->submit(*ahead);
             current_worker->wait();
             if (current->status != FG_OK) return current->status;
             if (pinned && current->owned_input) {
-                current->input = pinned + (current == &first ? 0 : batch);
+                const size_t slot_stride = reusable ? shared_stride : batch;
+                current->input = pinned + (current == &first ? 0 : slot_stride);
+                if (reusable) current->shared_staging = current->input;
                 current->owned_input.reset();
             }
             const bool same_worker = ahead->size && ahead_worker == current_worker;
@@ -3572,3 +3631,701 @@ fg_status fg_decompress_stream(fg_read_fn reader, fg_write_fn writer, void *user
 fg_status fg_decompress_stream_pipelined(fg_read_fn reader, fg_write_fn writer, void *user) {
     return decompress_stream(reader, writer, user, true);
 }
+
+#ifdef FG_CUDA
+namespace fg {
+
+struct HybridSession {
+    fg_preset preset = FG_HIGH;
+    int device = -1;
+    std::atomic<bool> attempted{false};
+    std::atomic<bool> ready{false};
+    std::atomic<bool> failed{false};
+    std::atomic<bool> tearing_down{false};
+    fg_encoder *gpu_enc = nullptr;
+    CpuV19Encoder *cpu_v19 = nullptr;
+    std::thread init_thread;
+    std::thread teardown_thread;
+    std::mutex mu;
+
+    HybridSession(fg_preset p, int d) : preset(p), device(d) {}
+
+    ~HybridSession() {
+        if (init_thread.joinable()) init_thread.join();
+        if (teardown_thread.joinable()) teardown_thread.join();
+        if (gpu_enc) {
+            fg_encoder_destroy(gpu_enc);
+            gpu_enc = nullptr;
+        }
+        if (cpu_v19) {
+            cpu_v19_destroy(cpu_v19);
+            cpu_v19 = nullptr;
+        }
+    }
+};
+
+HybridSession *hybrid_session_create(fg_preset preset, int device) {
+    return new (std::nothrow) HybridSession(preset, device);
+}
+
+void hybrid_session_start_gpu(HybridSession *session) {
+    if (!session || is_fbw(session->preset)) return;
+    bool expected = false;
+    if (!session->attempted.compare_exchange_strong(expected, true, std::memory_order_acq_rel))
+        return;
+    std::lock_guard<std::mutex> lock(session->mu);
+    if (session->tearing_down.load(std::memory_order_relaxed)) {
+        session->failed.store(true, std::memory_order_release);
+        return;
+    }
+    try {
+        session->init_thread = std::thread([session]() {
+            fg_encoder *enc = nullptr;
+            const auto st = fg_encoder_create_with_backend(&enc, session->preset, FG_BACKEND_CUDA,
+                                                           session->device);
+            if (st == FG_OK && enc) {
+                session->gpu_enc = enc;
+                session->ready.store(true, std::memory_order_release);
+            } else {
+                session->failed.store(true, std::memory_order_release);
+            }
+        });
+    } catch (...) {
+        session->failed.store(true, std::memory_order_release);
+    }
+}
+
+bool hybrid_session_gpu_attempted(const HybridSession *session) {
+    return session && session->attempted.load(std::memory_order_acquire);
+}
+
+bool hybrid_session_gpu_ready(const HybridSession *session) {
+    return session && session->ready.load(std::memory_order_acquire) &&
+           !session->tearing_down.load(std::memory_order_acquire);
+}
+
+bool hybrid_session_gpu_failed(const HybridSession *session) {
+    return session && session->failed.load(std::memory_order_acquire);
+}
+
+fg_encoder *hybrid_session_gpu_encoder(HybridSession *session) {
+    if (!hybrid_session_gpu_ready(session)) return nullptr;
+    return session->gpu_enc;
+}
+
+fg_encoder *hybrid_session_wait_gpu(HybridSession *session) {
+    if (!session) return nullptr;
+    if (!session->attempted.load(std::memory_order_acquire))
+        hybrid_session_start_gpu(session);
+    {
+        std::lock_guard<std::mutex> lock(session->mu);
+        if (session->init_thread.joinable()) session->init_thread.join();
+    }
+    return hybrid_session_gpu_encoder(session);
+}
+
+void hybrid_session_begin_teardown(HybridSession *session, bool device_reset) {
+    if (!session) return;
+    bool expected = false;
+    if (!session->tearing_down.compare_exchange_strong(expected, true, std::memory_order_acq_rel))
+        return;
+    session->ready.store(false, std::memory_order_release);
+    std::lock_guard<std::mutex> lock(session->mu);
+    if (!session->attempted.load(std::memory_order_acquire)) return;
+    const int dev = session->device;
+    std::thread init_to_join = std::move(session->init_thread);
+    auto run_teardown = [session, dev, device_reset, init = std::move(init_to_join)]() mutable {
+        if (init.joinable()) init.join();
+        const bool had_gpu = session->gpu_enc != nullptr;
+        if (session->gpu_enc) {
+            fg_encoder_destroy(session->gpu_enc);
+            session->gpu_enc = nullptr;
+        }
+        if (device_reset && had_gpu) {
+            gpu_device_reset(dev);
+        }
+    };
+    try {
+        session->teardown_thread = std::thread(std::move(run_teardown));
+    } catch (...) {
+        run_teardown();
+    }
+}
+
+void hybrid_session_destroy(HybridSession *session) {
+    delete session;
+}
+
+namespace {
+double gpu_rate_prior_mbps(fg_preset preset) {
+    if (preset == FG_FAST) return 5000.0;
+    if (preset == FG_BALANCED) return 3400.0;
+    return 2800.0;
+}
+
+double cpu_rate_prior_mbps(fg_preset preset) {
+    const double eff_threads = double(std::min<unsigned>(16u, std::max<unsigned>(1u, available_threads())));
+    if (preset == FG_FAST) return std::min(2200.0, 145.0 * eff_threads);
+    if (preset == FG_BALANCED) return std::min(1400.0, 90.0 * eff_threads);
+    return std::min(900.0, 58.0 * eff_threads);
+}
+} // namespace
+
+bool hybrid_should_start_gpu(fg_preset preset, uint64_t remaining_bytes, double live_cpu_mbps) {
+    if (is_fbw(preset) || remaining_bytes == 0) return false;
+    const double r_gpu = gpu_rate_prior_mbps(preset);
+    const double c_rate = live_cpu_mbps > 1.0 ? live_cpu_mbps : cpu_rate_prior_mbps(preset);
+    if (c_rate >= r_gpu * 0.85) return false;
+    // Measured cold driver + primary context init (~150 ms) + exposed teardown (~20 ms after overlap).
+    constexpr double init_sec = 0.150;
+    constexpr double tear_sec = 0.020;
+    const double b_mb = double(remaining_bytes) / 1e6;
+    const double t_cpu = b_mb / c_rate;
+    if (t_cpu <= init_sec) return false;
+    const double after_init = std::max(0.0, b_mb - c_rate * init_sec);
+    // Require meaningful GPU work after init finishes so we never pay cold driver
+    // init + teardown for a stream that finishes on CPU before CUDA is ready.
+    if (after_init < 24.0) return false;
+    const double t_hybrid = init_sec + after_init / r_gpu + tear_sec;
+    // High gains ~3% compression density from GPU v19; prefer GPU when wall time is tied or better.
+    const double factor = (preset == FG_HIGH) ? 1.05 : 0.96;
+    return t_hybrid <= t_cpu * factor;
+}
+
+static fg_status hybrid_compress_stream_inner(HybridSession *session, const HybridOptions &opt,
+                                              fg_read_fn reader, fg_write_fn writer, void *user,
+                                              HybridReport *report) {
+    HybridReport local_report{};
+    if (!report) report = &local_report;
+    *report = {};
+    if (!session || !reader || !writer || is_fbw(opt.preset)) return FG_INVALID_ARGUMENT;
+
+    const unsigned chunk_size = batch; // 8 MiB
+    constexpr unsigned shared_stride = batch + (batch / min_tile) * record;
+    const size_t out_cap = fg_compress_bound(chunk_size);
+    const bool gpu_ranked = (opt.preset == FG_HIGH || opt.preset == FG_BALANCED);
+
+    std::unique_ptr<byte[]> buf_in0(new (std::nothrow) byte[chunk_size]);
+    std::unique_ptr<byte[]> buf_out0(new (std::nothrow) byte[out_cap]);
+    if (!buf_in0 || !buf_out0) return FG_NO_MEMORY;
+
+    // Early predictive GPU launch from known size or folder hint BEFORE reading Batch 0.
+    const uint64_t early_est = opt.known_size ? opt.known_size : opt.remaining_hint;
+    if (!opt.force_no_gpu && !hybrid_session_gpu_attempted(session) && early_est > 0 &&
+        hybrid_should_start_gpu(opt.preset, early_est, 0.0)) {
+        hybrid_session_start_gpu(session);
+    }
+    report->gpu_attempted = hybrid_session_gpu_attempted(session);
+
+    size_t cur_size = 0;
+    auto status = fill(reader, user, buf_in0.get(), chunk_size, cur_size);
+    if (status != FG_OK) return status;
+    uint64_t bytes_read = cur_size;
+
+    const bool eof_after_first = (cur_size < chunk_size);
+    const bool gpu_ready_now = !opt.force_no_gpu && hybrid_session_gpu_ready(session);
+
+    // Choose stream header version once Batch 0 is read (zero wasted bytes on small files!).
+    // Any multi-batch stream (>= 8 MiB) uses a GPU-compatible container (v19/v17/v7) so
+    // live CPU throughput measurements can trigger mid-stream GPU handoff without arbitrary limits.
+    bool use_v19_stream = false;
+    const byte *header = magic;
+    if (opt.preset == FG_HIGH) {
+        const bool may_use_gpu = !opt.force_no_gpu && !hybrid_session_gpu_failed(session) &&
+            (gpu_ready_now || hybrid_session_gpu_attempted(session) || !eof_after_first);
+        if (may_use_gpu) {
+            use_v19_stream = true;
+            header = v16::magic_v19;
+        } else {
+            header = magic_v10;
+        }
+    } else if (opt.preset == FG_BALANCED) {
+        const bool may_use_gpu = !opt.force_no_gpu && !hybrid_session_gpu_failed(session) &&
+            (gpu_ready_now || hybrid_session_gpu_attempted(session) || !eof_after_first);
+        header = may_use_gpu ? v16::magic_v17 : magic;
+    }
+
+    status = writer(user, header, sizeof(magic));
+    if (status != FG_OK) return status;
+    if (cur_size == 0) return writer(user, end, record);
+
+    // Lazy CPU encoder handle (reused across batches & files in session).
+    std::unique_ptr<CpuEncoder, decltype(&cpu_destroy)> cpu_enc(nullptr, cpu_destroy);
+    auto encode_cpu_batch = [&](const byte *in, unsigned sz, byte *out, size_t cap,
+                                unsigned &packed, bool reset_hist) -> fg_status {
+        if (opt.preset == FG_HIGH && use_v19_stream) {
+            if (!session->cpu_v19) {
+                const auto cs = cpu_v19_create(&session->cpu_v19);
+                if (cs != FG_OK) return cs;
+            }
+            return cpu_v19_compress(session->cpu_v19, in, sz, out, cap, &packed);
+        }
+        if (!cpu_enc) {
+            CpuEncoder *raw = nullptr;
+            const auto cs = cpu_create(&raw, opt.preset);
+            if (cs != FG_OK) return cs;
+            cpu_enc.reset(raw);
+        }
+        return cpu_compress(cpu_enc.get(), in, sz, out, cap, &packed, reset_hist);
+    };
+
+    double live_cpu_mbps = 0.0;
+    double cpu_busy_ms = 0.0;
+    uint64_t committed_bytes = 0;
+    bool gpu_disabled_midstream = opt.force_no_gpu;
+    bool teardown_started = false;
+    bool reset_hist = false;
+
+    auto should_begin_tail_teardown = [&](uint64_t next_batch_bytes) -> bool {
+        if (!opt.allow_device_reset || teardown_started || opt.known_size == 0) return false;
+        if (report->gpu_bytes < (32ULL << 20)) return false;
+        const uint64_t unread = opt.known_size > bytes_read ? opt.known_size - bytes_read : 0;
+        const uint64_t rem_total = unread + next_batch_bytes;
+        const double c_est = live_cpu_mbps > 50.0 ? live_cpu_mbps : cpu_rate_prior_mbps(opt.preset);
+        const uint64_t tail_budget = std::clamp<uint64_t>(
+            static_cast<uint64_t>(c_est * 1e6 * 0.024), 8ULL << 20, 24ULL << 20);
+        return rem_total <= tail_budget;
+    };
+
+    // Pre-allocate pinned 3-slot loop when GPU takes over a multi-batch stream so
+    // fill() + writer() never stall the two concurrent GPU queues!
+    auto run_gpu_handoff = [&](fg_encoder *genc, size_t &in_size, bool &entered_tail) -> fg_status {
+        auto *gpu = genc->gpu;
+        // Fast synchronous single-batch GPU path (zero worker thread / extra slab overhead).
+        if (in_size < chunk_size) {
+            unsigned packed = 0;
+            const byte *out_ptr = nullptr;
+            const auto gs = gpu_compress(gpu, buf_in0.get(), unsigned(in_size), nullptr,
+                                         shared_stride, &packed, &out_ptr, nullptr);
+            if (gs == FG_OK && out_ptr) {
+                report->gpu_used = true;
+                report->gpu_bytes += in_size;
+                committed_bytes += in_size;
+                const auto ws = writer(user, out_ptr, packed);
+                in_size = 0;
+                return ws;
+            }
+            gpu_disabled_midstream = true;
+            return FG_OK;
+        }
+
+        // Check if enough stream remains to justify a 3-slot pinned pipeline immediately.
+        const uint64_t est_rem = opt.known_size > committed_bytes
+            ? (opt.known_size - committed_bytes)
+            : (opt.remaining_hint > committed_bytes ? opt.remaining_hint - committed_bytes : 0);
+        const bool want_pinned = genc->stream_upload != nullptr || est_rem >= (48ULL << 20);
+        if (want_pinned && !genc->stream_upload) {
+            genc->stream_upload = gpu_allocate_upload_slab(
+                *gpu, 3u * shared_stride, genc->stream_registered);
+        }
+        byte *pinned = genc->stream_upload;
+        const bool use_three_slots = pinned != nullptr && gpu_ranked;
+
+        if (use_three_slots) {
+            // 3-slot pinned pipeline with 2 GPU queues (matches compress_three_pinned_slots!).
+            std::optional<StreamBuffer> s0(std::in_place, chunk_size, false, pinned, true);
+            std::optional<StreamBuffer> s1(std::in_place, chunk_size, false, pinned + shared_stride, true);
+            std::optional<StreamBuffer> s2(std::in_place, chunk_size, false, pinned + 2u * shared_stride, true);
+            std::optional<StreamWorker> w0, w1;
+            std::unique_ptr<GpuEncoder, decltype(&gpu_destroy)> peer(nullptr, gpu_destroy);
+            GpuEncoder *pctx = nullptr;
+            if (s0->ready(false) && s1->ready(false) && s2->ready(false) &&
+                start_stream_worker(w0, gpu) &&
+                gpu_create_peer(&pctx, *gpu, true) == FG_OK) {
+                peer.reset(pctx);
+                if (start_stream_worker(w1, pctx)) {
+                    std::memcpy(s0->input, buf_in0.get(), in_size);
+                    s0->size = in_size;
+                    in_size = 0;
+                    w0->submit(*s0);
+
+                    auto read_next = [&](StreamBuffer &dst, bool &hit_tail, bool &hit_eof) -> fg_status {
+                        dst.size = 0;
+                        if (hit_eof || hit_tail) return FG_OK;
+                        const auto rs = fill(reader, user, dst.input, chunk_size, dst.size);
+                        if (rs != FG_OK) return rs;
+                        bytes_read += dst.size;
+                        if (dst.size < chunk_size) hit_eof = true;
+                        if (dst.size > 0 && should_begin_tail_teardown(dst.size)) {
+                            std::memcpy(buf_in0.get(), dst.input, dst.size);
+                            in_size = dst.size;
+                            dst.size = 0;
+                            hit_tail = true;
+                        }
+                        return FG_OK;
+                    };
+
+                    bool hit_eof = (s0->size < chunk_size);
+                    bool hit_tail = false;
+                    fg_status st = read_next(*s1, hit_tail, hit_eof);
+                    if (st != FG_OK) { w0->wait(); return st; }
+                    if (s1->size) w1->submit(*s1);
+                    st = read_next(*s2, hit_tail, hit_eof);
+                    if (st != FG_OK) {
+                        w0->wait();
+                        if (s1->size) w1->wait();
+                        return st;
+                    }
+
+                    StreamBuffer *slots[3] = {&*s0, &*s1, &*s2};
+                    StreamWorker *workers[3] = {&*w0, s1->size ? &*w1 : nullptr, nullptr};
+                    for (unsigned slot = 0; ; slot = (slot + 1u) % 3u) {
+                        auto &buf = *slots[slot];
+                        if (!buf.size) break;
+                        auto &owner = *workers[slot];
+                        owner.wait();
+                        workers[slot] = nullptr;
+                        if (buf.status != FG_OK) {
+                            for (unsigned k = 0; k < 3; ++k)
+                                if (workers[k]) { workers[k]->wait(); workers[k] = nullptr; }
+                            // Fall back this failed batch to CPU cleanly.
+                            gpu_disabled_midstream = true;
+                            unsigned packed = 0;
+                            st = encode_cpu_batch(buf.input, unsigned(buf.size),
+                                                  buf_out0.get(), out_cap, packed, true);
+                            if (st != FG_OK) return st;
+                            st = writer(user, buf_out0.get(), packed);
+                            if (st != FG_OK) return st;
+                            report->cpu_bytes += buf.size;
+                            committed_bytes += buf.size;
+                            // Any subsequent pre-read slots must also be drained via CPU.
+                            for (unsigned step = 1; step <= 2; ++step) {
+                                auto &nxt = *slots[(slot + step) % 3u];
+                                if (!nxt.size) continue;
+                                st = encode_cpu_batch(nxt.input, unsigned(nxt.size),
+                                                      buf_out0.get(), out_cap, packed, true);
+                                if (st != FG_OK) return st;
+                                st = writer(user, buf_out0.get(), packed);
+                                if (st != FG_OK) return st;
+                                report->cpu_bytes += nxt.size;
+                                committed_bytes += nxt.size;
+                            }
+                            if (!hit_eof && !hit_tail) {
+                                st = fill(reader, user, buf_in0.get(), chunk_size, in_size);
+                                if (st != FG_OK) return st;
+                                bytes_read += in_size;
+                            }
+                            w1.reset(); peer.reset(); w0.reset();
+                            return FG_OK;
+                        }
+
+                        const unsigned ready_slot = (slot + 2u) % 3u;
+                        if (slots[ready_slot]->size && !workers[ready_slot]) {
+                            workers[ready_slot] = &owner;
+                            owner.submit(*slots[ready_slot]);
+                        }
+                        report->gpu_used = true;
+                        report->gpu_bytes += buf.size;
+                        committed_bytes += buf.size;
+                        st = writer(user, buf.output, buf.packed);
+                        if (st != FG_OK) {
+                            for (unsigned k = 0; k < 3; ++k)
+                                if (workers[k]) { workers[k]->wait(); workers[k] = nullptr; }
+                            return st;
+                        }
+                        st = read_next(buf, hit_tail, hit_eof);
+                        if (st != FG_OK) {
+                            for (unsigned k = 0; k < 3; ++k)
+                                if (workers[k]) { workers[k]->wait(); workers[k] = nullptr; }
+                            return st;
+                        }
+                    }
+
+                    w1.reset();
+                    peer.reset();
+                    w0.reset();
+                    s2.reset();
+                    s1.reset();
+                    s0.reset();
+                    entered_tail = hit_tail;
+                    return FG_OK;
+                }
+                peer.reset();
+            }
+        }
+
+        // Fallback 2-slot loop (for Fast preset or low-VRAM/no-pinned systems).
+        const bool borrow = true;
+        std::optional<StreamBuffer> slot0(std::in_place, chunk_size, borrow,
+                                          pinned ? pinned : nullptr, pinned != nullptr);
+        std::optional<StreamBuffer> slot1(std::in_place, chunk_size, borrow,
+                                          pinned ? pinned + shared_stride : nullptr,
+                                          pinned != nullptr);
+        std::optional<StreamWorker> w0;
+        if (!slot0->ready(borrow) || !slot1->ready(borrow) || !start_stream_worker(w0, gpu)) {
+            gpu_disabled_midstream = true;
+            return FG_OK;
+        }
+        std::memcpy(slot0->input, buf_in0.get(), in_size);
+        slot0->size = in_size;
+        in_size = 0;
+
+        std::unique_ptr<GpuEncoder, decltype(&gpu_destroy)> peer(nullptr, gpu_destroy);
+        std::optional<StreamWorker> w1;
+        StreamBuffer *cur = &*slot0, *ahead = &*slot1;
+        StreamWorker *cur_w = &*w0, *ahead_w = &*w0;
+        cur_w->submit(*cur);
+        bool checked_peer = false;
+
+        for (;;) {
+            ahead->size = 0;
+            const bool hit_eof = (cur->size < chunk_size);
+            bool next_is_tail = false;
+            if (!hit_eof) {
+                const auto rs = fill(reader, user, ahead->input, chunk_size, ahead->size);
+                if (rs != FG_OK) {
+                    cur_w->wait();
+                    return rs;
+                }
+                bytes_read += ahead->size;
+                if (ahead->size > 0 && should_begin_tail_teardown(ahead->size))
+                    next_is_tail = true;
+            }
+            if (!next_is_tail && !checked_peer && ahead->size == chunk_size) {
+                checked_peer = true;
+                GpuEncoder *pctx = nullptr;
+                if (gpu_create_peer(&pctx, *gpu, pinned != nullptr) == FG_OK) {
+                    peer.reset(pctx);
+                    if (start_stream_worker(w1, pctx)) ahead_w = &*w1;
+                    else peer.reset();
+                }
+            }
+            if (!next_is_tail && ahead->size && ahead_w != cur_w) ahead_w->submit(*ahead);
+            cur_w->wait();
+            if (cur->status != FG_OK) {
+                if (ahead->size && ahead_w != cur_w && !next_is_tail) ahead_w->wait();
+                gpu_disabled_midstream = true;
+                unsigned packed = 0;
+                auto st = encode_cpu_batch(cur->input, unsigned(cur->size),
+                                           buf_out0.get(), out_cap, packed, true);
+                if (st != FG_OK) return st;
+                st = writer(user, buf_out0.get(), packed);
+                if (st != FG_OK) return st;
+                report->cpu_bytes += cur->size;
+                committed_bytes += cur->size;
+                if (ahead->size) {
+                    std::memcpy(buf_in0.get(), ahead->input, ahead->size);
+                    in_size = ahead->size;
+                }
+                break;
+            }
+            report->gpu_used = true;
+            report->gpu_bytes += cur->size;
+            committed_bytes += cur->size;
+            const auto ws = writer(user, cur->output, cur->packed);
+            if (ws != FG_OK) {
+                if (ahead->size && ahead_w != cur_w && !next_is_tail) ahead_w->wait();
+                return ws;
+            }
+            if (next_is_tail) {
+                std::memcpy(buf_in0.get(), ahead->input, ahead->size);
+                in_size = ahead->size;
+                entered_tail = true;
+                break;
+            }
+            if (!ahead->size) {
+                in_size = 0;
+                break;
+            }
+            if (ahead_w == cur_w) ahead_w->submit(*ahead);
+            std::swap(cur, ahead);
+            std::swap(cur_w, ahead_w);
+        }
+        w1.reset();
+        peer.reset();
+        w0.reset();
+        slot1.reset();
+        slot0.reset();
+        return FG_OK;
+    };
+
+    // Optional second CPU input/output buffer for overlapped I/O + encoding on multi-batch streams.
+    std::unique_ptr<byte[]> buf_in1;
+    std::unique_ptr<byte[]> buf_out1;
+    bool prev_valid = false;
+    size_t prev_packed = 0;
+
+    while (cur_size > 0) {
+        // Flush any completed previous CPU batch before handing off to GPU.
+        if (!gpu_disabled_midstream && !teardown_started &&
+            (use_v19_stream || opt.preset != FG_HIGH) &&
+            hybrid_session_gpu_ready(session) &&
+            !should_begin_tail_teardown(cur_size)) {
+            if (prev_valid) {
+                status = writer(user, buf_out1.get(), prev_packed);
+                if (status != FG_OK) return status;
+                prev_valid = false;
+            }
+            fg_encoder *genc = hybrid_session_gpu_encoder(session);
+            if (genc && genc->gpu) {
+                bool entered_tail = false;
+                status = run_gpu_handoff(genc, cur_size, entered_tail);
+                if (status != FG_OK) return status;
+                if (entered_tail) {
+                    teardown_started = true;
+                    hybrid_session_begin_teardown(session, /*device_reset=*/true);
+                    continue;
+                }
+                if (cur_size == 0) break;
+                continue;
+            }
+        }
+
+        // Productive CPU batch encode: overlap write(prev_out) + fill(next_in) with current CPU encode!
+        const bool want_overlap = (cur_size == chunk_size);
+        if (want_overlap && (!buf_in1 || !buf_out1)) {
+            buf_in1.reset(new (std::nothrow) byte[chunk_size]);
+            buf_out1.reset(new (std::nothrow) byte[out_cap]);
+        }
+
+        const auto t_cpu0 = std::chrono::steady_clock::now();
+        unsigned packed = 0;
+        fg_status enc_status = FG_OK;
+        size_t next_size = 0;
+        fg_status io_status = FG_OK;
+
+        if (want_overlap && buf_in1 && buf_out1) {
+            std::thread io_thread;
+            bool io_spawned = false;
+            try {
+                io_thread = std::thread([&]() {
+                    if (prev_valid) {
+                        io_status = writer(user, buf_out1.get(), prev_packed);
+                        if (io_status != FG_OK) return;
+                    }
+                    io_status = fill(reader, user, buf_in1.get(), chunk_size, next_size);
+                });
+                io_spawned = true;
+            } catch (...) {
+                io_spawned = false;
+            }
+            enc_status = encode_cpu_batch(buf_in0.get(), unsigned(cur_size),
+                                          buf_out0.get(), out_cap, packed, reset_hist);
+            if (io_spawned) {
+                io_thread.join();
+            } else {
+                if (prev_valid) {
+                    io_status = writer(user, buf_out1.get(), prev_packed);
+                    prev_valid = false;
+                }
+                if (io_status == FG_OK)
+                    io_status = fill(reader, user, buf_in1.get(), chunk_size, next_size);
+            }
+            const double batch_ms = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - t_cpu0).count();
+            if (io_status != FG_OK) return io_status;
+            if (enc_status != FG_OK) return enc_status;
+            reset_hist = true;
+            if (batch_ms > 0.05) {
+                const double inst_mbps = (double(cur_size) / 1e6) / (batch_ms / 1e3);
+                live_cpu_mbps = live_cpu_mbps > 0.0 ? (0.5 * live_cpu_mbps + 0.5 * inst_mbps) : inst_mbps;
+            }
+            cpu_busy_ms += batch_ms;
+            report->cpu_bytes += cur_size;
+            committed_bytes += cur_size;
+            bytes_read += next_size;
+
+            std::swap(buf_out0, buf_out1);
+            prev_packed = packed;
+            prev_valid = true;
+            std::swap(buf_in0, buf_in1);
+            cur_size = next_size;
+        } else {
+            if (prev_valid) {
+                status = writer(user, buf_out1.get(), prev_packed);
+                if (status != FG_OK) return status;
+                prev_valid = false;
+            }
+            enc_status = encode_cpu_batch(buf_in0.get(), unsigned(cur_size),
+                                          buf_out0.get(), out_cap, packed, reset_hist);
+            const double batch_ms = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - t_cpu0).count();
+            if (enc_status != FG_OK) return enc_status;
+            reset_hist = true;
+            if (batch_ms > 0.05) {
+                const double inst_mbps = (double(cur_size) / 1e6) / (batch_ms / 1e3);
+                live_cpu_mbps = live_cpu_mbps > 0.0 ? (0.5 * live_cpu_mbps + 0.5 * inst_mbps) : inst_mbps;
+            }
+            cpu_busy_ms += batch_ms;
+            report->cpu_bytes += cur_size;
+            committed_bytes += cur_size;
+
+            status = writer(user, buf_out0.get(), packed);
+            if (status != FG_OK) return status;
+            if (cur_size < chunk_size) {
+                cur_size = 0;
+                break;
+            }
+            status = fill(reader, user, buf_in0.get(), chunk_size, cur_size);
+            if (status != FG_OK) return status;
+            bytes_read += cur_size;
+        }
+
+        if (cur_size == 0) break;
+
+        // Live hardware-aware predictive router: recalibrate after each CPU batch if GPU not yet launched.
+        if (!gpu_disabled_midstream && !teardown_started &&
+            (use_v19_stream || opt.preset != FG_HIGH) &&
+            !hybrid_session_gpu_attempted(session)) {
+            bool trigger = false;
+            if (opt.known_size > 0) {
+                if (opt.known_size > committed_bytes)
+                    trigger = hybrid_should_start_gpu(opt.preset, opt.known_size - committed_bytes, live_cpu_mbps);
+            } else if (opt.remaining_hint > 0) {
+                if (opt.remaining_hint > committed_bytes)
+                    trigger = hybrid_should_start_gpu(opt.preset, opt.remaining_hint - committed_bytes, live_cpu_mbps);
+            } else if (committed_bytes >= (32ULL << 20) && cpu_busy_ms >= 35.0 &&
+                       live_cpu_mbps < gpu_rate_prior_mbps(opt.preset) * 0.65) {
+                trigger = true;
+            }
+            if (trigger) {
+                hybrid_session_start_gpu(session);
+                report->gpu_attempted = true;
+            }
+        }
+    }
+
+    if (prev_valid) {
+        status = writer(user, buf_out1.get(), prev_packed);
+        if (status != FG_OK) return status;
+        prev_valid = false;
+    }
+
+    report->gpu_attempted = hybrid_session_gpu_attempted(session);
+    report->gpu_init_failed = hybrid_session_gpu_failed(session);
+    return writer(user, end, record);
+}
+
+fg_status hybrid_compress_stream(HybridSession *session, const HybridOptions &opt,
+                                 fg_read_fn reader, fg_write_fn writer, void *user,
+                                 HybridReport *report) {
+    if (!opt.checked) {
+        return hybrid_compress_stream_inner(session, opt, reader, writer, user, report);
+    }
+    struct CheckedCtx {
+        fg_read_fn read;
+        fg_write_fn write;
+        void *user;
+        fg_checksum::Digest digest;
+    } ctx{reader, writer, user, {}};
+    auto status = ctx.digest.start();
+    if (status != FG_OK) return status;
+    status = writer(user, fg_checksum::header, sizeof(fg_checksum::header));
+    if (status != FG_OK) return status;
+    auto checked_read = [](void *opaque, void *data, size_t capacity, size_t *count) -> fg_status {
+        auto &c = *static_cast<CheckedCtx *>(opaque);
+        return c.read(c.user, data, capacity, count);
+    };
+    auto checked_write = [](void *opaque, const void *data, size_t size) -> fg_status {
+        auto &c = *static_cast<CheckedCtx *>(opaque);
+        const auto r = c.digest.add(data, size);
+        return r == FG_OK ? c.write(c.user, data, size) : r;
+    };
+    status = hybrid_compress_stream_inner(session, opt, checked_read, checked_write, &ctx, report);
+    if (status != FG_OK) return status;
+    const auto footer = ctx.digest.finish();
+    return writer(user, footer.digest, fg_checksum::footer_size);
+}
+
+} // namespace fg
+#endif

@@ -55,6 +55,8 @@ complete -c fulgur -n __fulgur_not_bench -l exclude -x -d 'Exclude only matching
 complete -c fulgur -n __fulgur_not_bench -s l -l level -l preset -x -a "$__fulgur_presets" -d 'Compression preset'
 complete -c fulgur -n __fulgur_not_bench -l backend -x -a "$__fulgur_backends" -d 'Select encoder backend'
 complete -c fulgur -n __fulgur_not_bench -l device -x -a "$__fulgur_devices" -d 'Require CUDA on selected device'
+complete -c fulgur -n __fulgur_not_bench -l daemon -d 'Use or start the per-user resident CUDA worker'
+complete -c fulgur -n __fulgur_not_bench -l no-daemon -d 'Disable the resident CUDA worker for this invocation'
 complete -c fulgur -n __fulgur_not_bench -l stream-checksum -d 'Verify record order with whole-stream checksum'
 complete -c fulgur -n __fulgur_not_bench -l no-stream-checksum -d 'Write without whole-stream checksum'
 complete -c fulgur -n __fulgur_not_bench -l json -d 'Emit JSON summary'

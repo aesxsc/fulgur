@@ -3504,9 +3504,82 @@ public:
                          batch.is_v16 && !batch.stripes.empty());
     }
 
+    struct ArenaBuilder {
+        size_t bytes = 0;
+
+        static size_t align_up(size_t value, size_t alignment) {
+            return (value + alignment - 1u) & ~(alignment - 1u);
+        }
+
+        template<class T>
+        bool add(size_t count, size_t &offset, size_t alignment = 256u) {
+            const size_t align = std::max(alignment, alignof(T));
+            if (count > SIZE_MAX / sizeof(T)) return false;
+            const size_t span = count * sizeof(T);
+            const size_t start = align_up(bytes, align);
+            if (start < bytes || span > SIZE_MAX - start) return false;
+            offset = start;
+            bytes = start + span;
+            return true;
+        }
+    };
+
+    static byte *alloc_host_pages(size_t bytes) {
+#ifndef _WIN32
+        void *pages = nullptr;
+        if (posix_memalign(&pages, 4096, bytes) == 0) return static_cast<byte *>(pages);
+        return nullptr;
+#else
+        return static_cast<byte *>(std::malloc(bytes));
+#endif
+    }
+
+    static void free_host_arena(byte *&ptr, size_t &cap, bool &pinned, bool &registered) {
+        if (!ptr) return;
+        if (registered) {
+            if (cudaHostUnregister(ptr) == cudaSuccess) std::free(ptr);
+            else cudaGetLastError();
+        } else if (pinned) {
+            cudaFreeHost(ptr);
+        } else {
+            std::free(ptr);
+        }
+        ptr = nullptr;
+        cap = 0;
+        pinned = false;
+        registered = false;
+    }
+
+    static bool try_pin_host_arena(byte *&ptr, size_t cap, bool &pinned, bool &registered,
+                                   bool allow_relocate) {
+        if (!ptr || pinned || registered) return true;
+#ifndef _WIN32
+        (void)allow_relocate;
+        if (cudaHostRegister(ptr, cap, cudaHostRegisterDefault) == cudaSuccess) {
+            registered = true;
+            return true;
+        }
+        cudaGetLastError();
+        return false;
+#else
+        if (!allow_relocate) return false;
+        byte *fresh = nullptr;
+        if (cudaMallocHost(&fresh, cap) == cudaSuccess) {
+            std::free(ptr);
+            ptr = fresh;
+            pinned = true;
+            return true;
+        }
+        cudaGetLastError();
+        return false;
+#endif
+    }
+
     struct Slot {
         unsigned width = 0;
         cudaStream_t stream{};
+        byte *d_meta_arena{};
+        size_t d_meta_bytes = 0;
         byte *d_data{}, *d_output{};
         unsigned *d_edges{}, *d_tables{}, *d_active[2]{}, *d_active_cnt{}, *d_error{}, *d_sticky_error{};
         DeviceScanPlan *d_plan{};
@@ -3517,7 +3590,16 @@ public:
         VerifySpan *d_verify{};
         BatchCounts *d_counts{};
 
-        // Pinned host staging for true async H2D/D2H overlap.
+        // Host metadata and payload arenas: pageable initially to avoid cold
+        // page-locking overhead, promoted lazily to pinned on sustained work.
+        byte *h_meta_arena{};
+        size_t h_meta_bytes = 0;
+        bool h_meta_pinned = false;
+        bool h_meta_registered = false;
+        byte *h_payload_arena{};
+        size_t h_payload_bytes = 0;
+        bool h_payload_pinned = false;
+        bool h_payload_registered = false;
         byte *h_data{}, *h_output{};
         Stripe *h_stripes{}, *h_v7{}, *h_raw{}, *h_direct{}, *h_struct{};
         Group *h_groups{};
@@ -3546,6 +3628,7 @@ public:
 
         void release(bool keep_stream = false) {
             if (stream) drain();
+            cudaFree(d_meta_arena); d_meta_arena = nullptr; d_meta_bytes = 0;
             cudaFree(d_data); d_data = nullptr;
             cudaFree(d_output); d_output = nullptr;
             cudaFree(d_edges); d_edges = nullptr;
@@ -3553,31 +3636,33 @@ public:
             cudaFree(d_active[0]); d_active[0] = nullptr;
             cudaFree(d_active[1]); d_active[1] = nullptr;
             cudaFree(d_active_cnt); d_active_cnt = nullptr;
-            cudaFree(d_error); d_error = nullptr;
-            cudaFree(d_sticky_error); d_sticky_error = nullptr;
-            cudaFree(d_plan); d_plan = nullptr;
+            d_error = nullptr;
+            d_sticky_error = nullptr;
+            d_plan = nullptr;
             cudaFree(d_seqs); d_seqs = nullptr;
             cudaFree(d_v16_sbs); d_v16_sbs = nullptr;
-            cudaFree(d_stripes); d_stripes = nullptr;
-            cudaFree(d_v7); d_v7 = nullptr;
-            cudaFree(d_raw); d_raw = nullptr;
-            cudaFree(d_direct); d_direct = nullptr;
-            cudaFree(d_struct); d_struct = nullptr;
-            cudaFree(d_groups); d_groups = nullptr;
-            cudaFree(d_verify); d_verify = nullptr;
-            cudaFree(d_counts); d_counts = nullptr;
-            cudaFreeHost(h_data); h_data = nullptr;
-            cudaFreeHost(h_output); h_output = nullptr;
-            cudaFreeHost(h_stripes); h_stripes = nullptr;
-            cudaFreeHost(h_v7); h_v7 = nullptr;
-            cudaFreeHost(h_raw); h_raw = nullptr;
-            cudaFreeHost(h_direct); h_direct = nullptr;
-            cudaFreeHost(h_struct); h_struct = nullptr;
-            cudaFreeHost(h_groups); h_groups = nullptr;
-            cudaFreeHost(h_verify); h_verify = nullptr;
-            cudaFreeHost(h_counts); h_counts = nullptr;
-            cudaFreeHost(h_error); h_error = nullptr;
-            cudaFreeHost(h_plan); h_plan = nullptr;
+            d_stripes = nullptr;
+            d_v7 = nullptr;
+            d_raw = nullptr;
+            d_direct = nullptr;
+            d_struct = nullptr;
+            d_groups = nullptr;
+            d_verify = nullptr;
+            d_counts = nullptr;
+            free_host_arena(h_meta_arena, h_meta_bytes, h_meta_pinned, h_meta_registered);
+            free_host_arena(h_payload_arena, h_payload_bytes, h_payload_pinned, h_payload_registered);
+            h_data = nullptr;
+            h_output = nullptr;
+            h_stripes = nullptr;
+            h_v7 = nullptr;
+            h_raw = nullptr;
+            h_direct = nullptr;
+            h_struct = nullptr;
+            h_groups = nullptr;
+            h_verify = nullptr;
+            h_counts = nullptr;
+            h_error = nullptr;
+            h_plan = nullptr;
             if (!keep_stream && ev_sync) { cudaEventDestroy(ev_sync); ev_sync = nullptr; }
             if (!keep_stream && stream) { cudaStreamDestroy(stream); stream = nullptr; }
             width = 0;
@@ -3587,43 +3672,87 @@ public:
         size_t device_bytes() const {
             if (!width) return 0;
             const size_t w = width;
-            return (d_data ? w * data_stride : 0u) + (d_output ? w * batch_bytes : 0u) +
+            return d_meta_bytes + (d_data ? w * data_stride : 0u) +
+                   (d_output ? w * batch_bytes : 0u) +
                    (d_edges ? w * batch_bytes * sizeof(unsigned) : 0u) +
                    (d_tables ? w * max_groups * table_words * sizeof(unsigned) : 0u) +
                    (d_seqs ? w * max_seqs_per_batch * sizeof(uint32_t) : 0u) +
                    (d_v16_sbs ? w * max_v16_sbs * sizeof(V16SBInfo) : 0u) +
                    (d_active[0] ? w * warps_per_batch * sizeof(unsigned) : 0u) +
                    (d_active[1] ? w * warps_per_batch * sizeof(unsigned) : 0u) +
-                   (d_active_cnt ? 2u * sizeof(unsigned) : 0u) +
-                   2u * sizeof(unsigned) + sizeof(DeviceScanPlan) +
-                   w * (max_stripes + max_v7_recs + max_raw_recs + max_direct_recs + max_struct_recs) * sizeof(Stripe) +
-                   w * max_groups * sizeof(Group) + w * max_verify_recs * sizeof(VerifySpan) +
-                   w * sizeof(BatchCounts);
+                   (d_active_cnt ? 2u * sizeof(unsigned) : 0u);
+        }
+
+        struct MetaLayout {
+            size_t err{}, sticky{}, plan{}, counts{}, stripes{}, v7{}, raw{}, direct{},
+                   struct_off{}, groups{}, verify{}, total{};
+        };
+
+        static bool compute_meta_layout(unsigned w, MetaLayout &out, size_t align) {
+            ArenaBuilder b;
+            const size_t ws = w;
+            if (!b.add<unsigned>(1u, out.err, align) ||
+                !b.add<unsigned>(1u, out.sticky, align) ||
+                !b.add<DeviceScanPlan>(1u, out.plan, align) ||
+                !b.add<BatchCounts>(ws, out.counts, align) ||
+                !b.add<Stripe>(ws * max_stripes, out.stripes, align) ||
+                !b.add<Stripe>(ws * max_v7_recs, out.v7, align) ||
+                !b.add<Stripe>(ws * max_raw_recs, out.raw, align) ||
+                !b.add<Stripe>(ws * max_direct_recs, out.direct, align) ||
+                !b.add<Stripe>(ws * max_struct_recs, out.struct_off, align) ||
+                !b.add<Group>(ws * max_groups, out.groups, align) ||
+                !b.add<VerifySpan>(ws * max_verify_recs, out.verify, align))
+                return false;
+            out.total = b.bytes;
+            return true;
+        }
+
+        void bind_host_meta(const MetaLayout &hl) {
+            h_error = reinterpret_cast<unsigned *>(h_meta_arena + hl.err);
+            h_plan = reinterpret_cast<DeviceScanPlan *>(h_meta_arena + hl.plan);
+            h_counts = reinterpret_cast<BatchCounts *>(h_meta_arena + hl.counts);
+            h_stripes = reinterpret_cast<Stripe *>(h_meta_arena + hl.stripes);
+            h_v7 = reinterpret_cast<Stripe *>(h_meta_arena + hl.v7);
+            h_raw = reinterpret_cast<Stripe *>(h_meta_arena + hl.raw);
+            h_direct = reinterpret_cast<Stripe *>(h_meta_arena + hl.direct);
+            h_struct = reinterpret_cast<Stripe *>(h_meta_arena + hl.struct_off);
+            h_groups = reinterpret_cast<Group *>(h_meta_arena + hl.groups);
+            h_verify = reinterpret_cast<VerifySpan *>(h_meta_arena + hl.verify);
         }
 
         cudaError_t init(unsigned w) {
             release(true);
             if (failed) return cudaErrorUnknown;
+            MetaLayout dl{}, hl{};
+            if (!compute_meta_layout(w, dl, 256u) || !compute_meta_layout(w, hl, 64u))
+                return cudaErrorMemoryAllocation;
             width = w;
             cudaError_t e;
             if ((!stream && (e = cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking)) != cudaSuccess) ||
-                (e = cudaMalloc(&d_error, sizeof(unsigned))) != cudaSuccess ||
-                (e = cudaMalloc(&d_sticky_error, sizeof(unsigned))) != cudaSuccess ||
-                (e = cudaMalloc(&d_plan, sizeof(DeviceScanPlan))) != cudaSuccess ||
-                (e = cudaMalloc(&d_stripes, size_t(w) * max_stripes * sizeof(Stripe))) != cudaSuccess ||
-                (e = cudaMalloc(&d_v7, size_t(w) * max_v7_recs * sizeof(Stripe))) != cudaSuccess ||
-                (e = cudaMalloc(&d_raw, size_t(w) * max_raw_recs * sizeof(Stripe))) != cudaSuccess ||
-                (e = cudaMalloc(&d_direct, size_t(w) * max_direct_recs * sizeof(Stripe))) != cudaSuccess ||
-                (e = cudaMalloc(&d_struct, size_t(w) * max_struct_recs * sizeof(Stripe))) != cudaSuccess ||
-                (e = cudaMalloc(&d_groups, size_t(w) * max_groups * sizeof(Group))) != cudaSuccess ||
-                (e = cudaMalloc(&d_verify, size_t(w) * max_verify_recs * sizeof(VerifySpan))) != cudaSuccess ||
-                (e = cudaMalloc(&d_counts, size_t(w) * sizeof(BatchCounts))) != cudaSuccess ||
-                (e = cudaMallocHost(&h_error, sizeof(unsigned))) != cudaSuccess ||
-                (e = cudaMallocHost(&h_plan, sizeof(DeviceScanPlan))) != cudaSuccess ||
+                (e = cudaMalloc(&d_meta_arena, dl.total)) != cudaSuccess ||
                 (!ev_sync && (e = cudaEventCreateWithFlags(&ev_sync, cudaEventDisableTiming)) != cudaSuccess)) {
                 release();
                 return e;
             }
+            h_meta_arena = alloc_host_pages(hl.total);
+            if (!h_meta_arena) {
+                release();
+                return cudaErrorMemoryAllocation;
+            }
+            d_meta_bytes = dl.total;
+            h_meta_bytes = hl.total;
+            d_error = reinterpret_cast<unsigned *>(d_meta_arena + dl.err);
+            d_sticky_error = reinterpret_cast<unsigned *>(d_meta_arena + dl.sticky);
+            d_plan = reinterpret_cast<DeviceScanPlan *>(d_meta_arena + dl.plan);
+            d_counts = reinterpret_cast<BatchCounts *>(d_meta_arena + dl.counts);
+            d_stripes = reinterpret_cast<Stripe *>(d_meta_arena + dl.stripes);
+            d_v7 = reinterpret_cast<Stripe *>(d_meta_arena + dl.v7);
+            d_raw = reinterpret_cast<Stripe *>(d_meta_arena + dl.raw);
+            d_direct = reinterpret_cast<Stripe *>(d_meta_arena + dl.direct);
+            d_struct = reinterpret_cast<Stripe *>(d_meta_arena + dl.struct_off);
+            d_groups = reinterpret_cast<Group *>(d_meta_arena + dl.groups);
+            d_verify = reinterpret_cast<VerifySpan *>(d_meta_arena + dl.verify);
+            bind_host_meta(hl);
             return cudaSuccess;
         }
 
@@ -3656,51 +3785,43 @@ public:
             return e;
         }
 
-        template<class T>
-        static cudaError_t allocate_pinned(T *&ptr, size_t count) {
-            if (ptr) return cudaSuccess;
-            T *fresh = nullptr;
-            const auto e = cudaMallocHost(&fresh, count * sizeof(T));
-            if (e == cudaSuccess) ptr = fresh;
-            return e;
-        }
-
-        // The resident scanner produces descriptors directly on the device.
-        cudaError_t ensure_index_staging() {
-            const size_t w = width;
-            cudaError_t e;
-            if ((e = allocate_pinned(h_counts, w)) != cudaSuccess ||
-                (e = allocate_pinned(h_stripes, w * max_stripes)) != cudaSuccess ||
-                (e = allocate_pinned(h_v7, w * max_v7_recs)) != cudaSuccess ||
-                (e = allocate_pinned(h_raw, w * max_raw_recs)) != cudaSuccess ||
-                (e = allocate_pinned(h_direct, w * max_direct_recs)) != cudaSuccess ||
-                (e = allocate_pinned(h_struct, w * max_struct_recs)) != cudaSuccess ||
-                (e = allocate_pinned(h_groups, w * max_groups)) != cudaSuccess ||
-                (e = allocate_pinned(h_verify, w * max_verify_recs)) != cudaSuccess)
-                return e;
-            return cudaSuccess;
+        // Metadata host arena is already allocated in init(); optionally promote to pinned.
+        cudaError_t ensure_index_staging(bool want_pinned = false) {
+            if (want_pinned && h_meta_arena && !h_meta_pinned && !h_meta_registered) {
+                MetaLayout hl{};
+                if (compute_meta_layout(width, hl, 64u) &&
+                    try_pin_host_arena(h_meta_arena, h_meta_bytes, h_meta_pinned, h_meta_registered, true)) {
+                    bind_host_meta(hl);
+                }
+            }
+            return h_meta_arena ? cudaSuccess : cudaErrorMemoryAllocation;
         }
 
         // Allocate upload and download staging on the first host submission.
-        cudaError_t ensure_staging() {
-            if (h_data) return cudaSuccess;
-            auto e = ensure_index_staging();
+        cudaError_t ensure_staging(bool want_pinned = false, bool allow_relocate = true) {
+            auto e = ensure_index_staging(want_pinned);
             if (e != cudaSuccess) return e;
-            const size_t payload_bytes = size_t(width) * data_stride;
-            byte *device_data = nullptr;
-            e = cudaMalloc(&device_data, payload_bytes);
-            if (e != cudaSuccess) return e;
-            byte *host_data = nullptr;
-            e = cudaMallocHost(&host_data, payload_bytes);
-            if (e == cudaSuccess)
-                e = cudaMallocHost(&h_output, size_t(width) * batch_bytes);
-            if (e != cudaSuccess) {
-                cudaFreeHost(host_data);
-                cudaFree(device_data);
-                return e;
+            const size_t payload_in = size_t(width) * data_stride;
+            const size_t payload_out = size_t(width) * batch_bytes;
+            const size_t total_host = payload_in + payload_out;
+            if (!d_data) {
+                e = cudaMalloc(&d_data, payload_in);
+                if (e != cudaSuccess) return e;
             }
-            d_data = device_data;
-            h_data = host_data;
+            if (!h_payload_arena) {
+                h_payload_arena = alloc_host_pages(total_host);
+                if (!h_payload_arena) return cudaErrorMemoryAllocation;
+                h_payload_bytes = total_host;
+                h_data = h_payload_arena;
+                h_output = h_payload_arena + payload_in;
+            }
+            if (want_pinned && !h_payload_pinned && !h_payload_registered) {
+                if (try_pin_host_arena(h_payload_arena, h_payload_bytes, h_payload_pinned,
+                                       h_payload_registered, allow_relocate)) {
+                    h_data = h_payload_arena;
+                    h_output = h_payload_arena + payload_in;
+                }
+            }
             return cudaSuccess;
         }
 
@@ -3878,15 +3999,27 @@ public:
         }
 
         fg_status submit_host(const std::vector<IndexedBatch> &batches, const size_t *batch_indices,
-                              size_t start_idx, unsigned height, HostCopyPool *pool = nullptr) {
+                              size_t start_idx, unsigned height, HostCopyPool *pool = nullptr,
+                              bool want_pinned = false, bool allow_direct_src = false) {
             if (failed || pending) return FG_GPU_ERROR;
-            const auto staging = ensure_staging();
+            bool aliases_h_data = false;
+            if (h_data) {
+                for (unsigned y = 0u; y < height; ++y) {
+                    const size_t bi = batch_indices ? batch_indices[start_idx + y] : (start_idx + y);
+                    if (batches[bi].data_base == h_data + size_t(y) * data_stride) {
+                        aliases_h_data = true;
+                        break;
+                    }
+                }
+            }
+            const auto staging = ensure_staging(want_pinned, !aliases_h_data);
             if (staging != cudaSuccess) return from_cuda(staging);
             active_height = height;
             unsigned max_ns = 0, max_ng = 0, max_nv7 = 0, max_nraw = 0;
             unsigned max_ndir = 0, max_nstr = 0, max_nver = 0, max_raw_bytes = 0;
             bool any_indep = false, any_dep = false, any_v12 = false, any_v16 = false, any_v18 = false, any_v19 = false, any_v7_ent = false;
 
+            const bool use_direct_src = allow_direct_src && !(h_payload_pinned || h_payload_registered);
             // Stage compressed payloads into pinned h_data in parallel across CPU threads.
             HostCopyPool::Job copy_jobs[16];
             unsigned copy_cnt = 0u;
@@ -3896,18 +4029,20 @@ public:
                 const size_t bi = batch_indices ? batch_indices[start_idx + y] : (start_idx + y);
                 const auto &b = batches[bi];
                 needs = std::max(needs, workspace(b));
-                if (b.data_bytes && b.data_base != h_data + size_t(y) * data_stride) {
+                if (!use_direct_src && b.data_bytes && b.data_base != h_data + size_t(y) * data_stride) {
                     copy_jobs[copy_cnt++] = {h_data + size_t(y) * data_stride, b.data_base, b.data_bytes};
                     total_in_bytes += b.data_bytes;
                 }
             }
             auto e = ensure_workspace(needs);
             if (e != cudaSuccess) return from_cuda(e);
-            if (pool) {
-                pool->run(copy_jobs, copy_cnt, total_in_bytes, true);
-            } else {
-                for (unsigned i = 0u; i < copy_cnt; ++i)
-                    std::memcpy(copy_jobs[i].dst, copy_jobs[i].src, copy_jobs[i].len);
+            if (copy_cnt) {
+                if (pool) {
+                    pool->run(copy_jobs, copy_cnt, total_in_bytes, true);
+                } else {
+                    for (unsigned i = 0u; i < copy_cnt; ++i)
+                        std::memcpy(copy_jobs[i].dst, copy_jobs[i].src, copy_jobs[i].len);
+                }
             }
 
             // finish_host owns the drain only after every enqueue succeeds.
@@ -3987,8 +4122,9 @@ public:
                         return from_cuda(e);
                 }
                 if (b.data_bytes) {
+                    const byte *src_ptr = use_direct_src ? b.data_base : (h_data + size_t(y) * data_stride);
                     if ((e = cudaMemcpyAsync(d_data + size_t(y) * data_stride,
-                                             h_data + size_t(y) * data_stride,
+                                             src_ptr,
                                              b.data_bytes, cudaMemcpyHostToDevice, stream)) != cudaSuccess)
                         return from_cuda(e);
                 }
@@ -4063,11 +4199,16 @@ public:
     // Host buffers overlap upload, decode and download. Only allocate the
     // third slot for buffers large enough to keep all three stages busy.
     static constexpr unsigned host_width = 2u;
+    static constexpr size_t host_pin_promote_bytes = 64u << 20;
     Slot slots[num_slots + 1u];
     HostCopyPool copy_pool;
     int device = -1;
     unsigned slot_width = default_width;
+    unsigned initialized_slots = 0u;
+    size_t completed_host_bytes = 0u;
+    unsigned completed_host_calls = 0u;
     bool initialized = false;
+    bool smem_configured = false;
 
     HighDecoder() {
         if (cudaGetDevice(&device) != cudaSuccess) device = -1;
@@ -4077,6 +4218,9 @@ public:
 
     fg_status trim() {
         initialized = false;
+        initialized_slots = 0u;
+        completed_host_bytes = 0u;
+        completed_host_calls = 0u;
         for (auto &slot : slots) {
             slot.release(true);
             if (slot.failed) return FG_GPU_ERROR;
@@ -4089,25 +4233,35 @@ public:
         return cudaGetDevice(&current) == cudaSuccess && current == device;
     }
 
-    fg_status ensure_init(unsigned width = default_width, bool reuse_wider = false) {
+    fg_status ensure_init(unsigned width = default_width, bool reuse_wider = false,
+                          unsigned needed_slots = num_slots) {
         // Streams and host buffers can reuse wider resident slots without
         // changing the configured device-to-device launch width.
         if (!on_device()) return FG_GPU_ERROR;
         for (const auto &slot : slots)
             if (slot.failed) return FG_GPU_ERROR;
-        if (initialized) {
+        const unsigned req_slots = std::min(needed_slots, num_slots);
+        if (initialized && initialized_slots >= req_slots) {
             if (slots[0].width == width || (reuse_wider && slots[0].width > width)) return FG_OK;
         }
-        if (!reuse_wider) slot_width = width;
-        for (unsigned i = 0u; i < num_slots; ++i) {
-            const auto e = slots[i].init(width);
+        const bool compatible_width = initialized &&
+            (slots[0].width == width || (reuse_wider && slots[0].width > width));
+        const unsigned target_width = compatible_width ? slots[0].width : width;
+        if (!reuse_wider) slot_width = target_width;
+        const unsigned start_slot = compatible_width ? initialized_slots : 0u;
+        if (!compatible_width) {
+            for (unsigned i = req_slots; i < num_slots + 1u; ++i) slots[i].release(true);
+        }
+        for (unsigned i = start_slot; i < req_slots; ++i) {
+            const auto e = slots[i].init(target_width);
             if (e != cudaSuccess) {
                 for (auto &s : slots) s.release();
                 initialized = false;
+                initialized_slots = 0u;
                 return from_cuda(e);
             }
         }
-        if (!initialized) {
+        if (!smem_configured) {
             const auto prefer_smem = [](const void *kernel) {
                 if (cudaFuncSetAttribute(kernel, cudaFuncAttributePreferredSharedMemoryCarveout,
                                          cudaSharedmemCarveoutMaxShared) != cudaSuccess)
@@ -4116,8 +4270,10 @@ public:
             prefer_smem(reinterpret_cast<const void *>(decode_models_kernel<HighControls, false>));
             prefer_smem(reinterpret_cast<const void *>(decode_models_kernel<HighControls, true>));
             prefer_smem(reinterpret_cast<const void *>(decode_models_kernel<BalancedControls, false>));
+            smem_configured = true;
         }
         initialized = true;
+        initialized_slots = compatible_width ? std::max(initialized_slots, req_slots) : req_slots;
         return FG_OK;
     }
 
@@ -4210,14 +4366,18 @@ public:
 
         const size_t total_gpu = gpu_indices.size();
         const unsigned width = total_gpu == 1 ? 1u : host_width;
-        auto st = ensure_init(width, true);
+        const unsigned needed_slots = total_gpu <= width ? 1u : num_slots;
+        const bool want_pinned = completed_host_bytes >= host_pin_promote_bytes ||
+                                 completed_host_calls >= 2u ||
+                                 idx.total_raw > (64u << 20);
+        auto st = ensure_init(width, true, needed_slots);
         if (st != FG_OK) return st;
 
-        unsigned depth = num_slots;
+        unsigned depth = needed_slots;
         if (total_gpu > num_slots * width) {
             // Reserve the required staging before trying the optional slot.
             for (unsigned i = 0; i < num_slots; ++i) {
-                const auto e = slots[i].ensure_staging();
+                const auto e = slots[i].ensure_staging(want_pinned);
                 if (e != cudaSuccess) return from_cuda(e);
             }
             Workspace needs = Workspace::Direct;
@@ -4231,7 +4391,7 @@ public:
             }
             auto &extra = slots[num_slots];
             auto e = extra.width ? cudaSuccess : extra.init(width);
-            if (e == cudaSuccess) e = extra.ensure_staging();
+            if (e == cudaSuccess) e = extra.ensure_staging(want_pinned);
             if (e == cudaSuccess) e = extra.ensure_workspace(needs);
             if (e != cudaSuccess) {
                 extra.release();
@@ -4257,7 +4417,8 @@ public:
             }
             if (result == FG_OK) result = slot.finish_host(dst, &copy_pool);
             if (result != FG_OK) break;
-            result = slot.submit_host(idx.batches, gpu_indices.data(), start, h, &copy_pool);
+            result = slot.submit_host(idx.batches, gpu_indices.data(), start, h, &copy_pool,
+                                      want_pinned, true);
             if (result != FG_OK) break;
         }
         if (result == FG_OK && raw_cursor < raw_indices.size()) {
@@ -4274,7 +4435,11 @@ public:
         if (result == FG_OK && raw_cursor < raw_indices.size()) {
             result = run_raw_slice(raw_cursor, raw_indices.size());
         }
-        if (result == FG_OK) *written = idx.total_raw;
+        if (result == FG_OK) {
+            completed_host_bytes += idx.total_raw;
+            if (idx.total_raw >= (1u << 20)) ++completed_host_calls;
+            *written = idx.total_raw;
+        }
         return result;
     }
 
@@ -4292,10 +4457,14 @@ public:
         } catch (const std::bad_alloc &) {
             return FG_NO_MEMORY;
         }
-        auto st = ensure_init(1u, true);
+        auto st = ensure_init(1u, true, slot_idx + 1u);
         if (st != FG_OK) return st;
-        st = slots[slot_idx].submit_host(single, nullptr, 0u, 1u, &copy_pool);
-        if (st == FG_OK) accepted = true;
+        const bool want_pinned = completed_host_bytes >= host_pin_promote_bytes;
+        st = slots[slot_idx].submit_host(single, nullptr, 0u, 1u, &copy_pool, want_pinned, false);
+        if (st == FG_OK) {
+            accepted = true;
+            completed_host_bytes += raw;
+        }
         return st;
     }
 

@@ -1,7 +1,10 @@
 #include "benchmark.h"
+#include "gpu_worker.h"
 #include "json_text.h"
 #include "path_glob.h"
 #include "term.h"
+#include "../src/hybrid.h"
+#include "../src/internal.h"
 #include "../src/parallelism.h"
 #include "fulgur.h"
 #ifdef FG_CUDA_DEVICE_API
@@ -168,6 +171,7 @@ struct Options {
 #endif
     bool archive = false, extract = false, list = false, test = false, info = false;
     std::optional<bool> stream_checksum;
+    std::optional<bool> daemon;
     bool verify = false, json = false, remove_source = false, keep_source = false;
     bool recursive = false, to_stdout = false, symlinks = false, dereference = false;
     unsigned strip_components = 0;
@@ -339,6 +343,8 @@ struct FileIO {
     // Optional checksum envelope followed by stream header and first raw length.
     std::array<unsigned char, 8 + 8 + 4> prefix{};
     size_t prefix_offset = 0, prefix_size = 0;
+    const unsigned char *prefetch = nullptr;
+    size_t prefetch_offset = 0, prefetch_size = 0;
     const char *progress_label = nullptr;
     std::string progress_name;
     std::array<unsigned char, 5> sniff{};
@@ -598,6 +604,23 @@ fg_status read_file(void *user, void *dst, size_t capacity, size_t *count) {
         io.prefix_offset += *count;
         return FG_OK;
     }
+    if (io.prefetch_offset < io.prefetch_size && !interrupted) {
+        const size_t avail = static_cast<size_t>(std::min<uint64_t>(
+            std::min(capacity, io.prefetch_size - io.prefetch_offset), io.limit - io.input_bytes));
+        const uint64_t before = io.input_bytes;
+        std::memcpy(dst, io.prefetch + io.prefetch_offset, avail);
+        io.prefetch_offset += avail;
+        if (before < io.sniff.size() && avail) {
+            const size_t take = static_cast<size_t>(std::min<uint64_t>(
+                io.sniff.size() - before, avail));
+            std::memcpy(io.sniff.data() + before, dst, take);
+            io.sniff_size = std::max(io.sniff_size, static_cast<size_t>(before) + take);
+        }
+        io.input_bytes += avail;
+        *count = avail;
+        if (io.progress_label) emit_progress(io, false);
+        return interrupted ? FG_IO_ERROR : FG_OK;
+    }
     return read_input(io, dst, capacity, count);
 }
 
@@ -684,25 +707,89 @@ void prefer_short_cuda_queue() {
 }
 #endif
 
+fs::path executable_path();
+
+fg_worker::DaemonPolicy worker_policy(const Options &opt) {
+#if defined(FG_CLI_RETRY_TEST) || !defined(__linux__) || !defined(FG_CUDA)
+    (void)opt;
+    return fg_worker::DaemonPolicy::Disabled;
+#else
+    if (opt.daemon.has_value())
+        return *opt.daemon ? fg_worker::DaemonPolicy::AutoSpawn
+                           : fg_worker::DaemonPolicy::Disabled;
+    if (const char *env = std::getenv("FULGUR_DAEMON"); env && *env) {
+        if (!std::strcmp(env, "1") || !std::strcmp(env, "true") || !std::strcmp(env, "on"))
+            return fg_worker::DaemonPolicy::AutoSpawn;
+        if (!std::strcmp(env, "0") || !std::strcmp(env, "false") || !std::strcmp(env, "off"))
+            return fg_worker::DaemonPolicy::Disabled;
+    }
+    return fg_worker::DaemonPolicy::DiscoverOnly;
+#endif
+}
+
+std::optional<uintmax_t> explicit_auto_limit_bytes() {
+    const char *override = std::getenv("FULGUR_AUTO_LIMIT_MIB");
+    if (!override || !*override) return std::nullopt;
+    uintmax_t mib = 0;
+    for (const char *p = override; *p; ++p) {
+        if (*p < '0' || *p > '9') return std::nullopt;
+        mib = mib * 10u + uintmax_t(*p - '0');
+        if (mib > (1u << 20)) return std::nullopt;
+    }
+    return mib << 20;
+}
+
+uint64_t quick_dir_size_hint(const std::vector<fs::path> &inputs) {
+    constexpr size_t max_entries = 32768;
+    constexpr uint64_t cap_bytes = 512ULL << 20;
+    uint64_t total = 0;
+    size_t entries = 0;
+    std::error_code ec;
+    for (const auto &root : inputs) {
+        const auto st = fs::symlink_status(root, ec);
+        if (ec) continue;
+        if (fs::is_regular_file(st)) {
+            const auto sz = fs::file_size(root, ec);
+            if (!ec) total += sz;
+            if (total >= cap_bytes) return cap_bytes;
+            continue;
+        }
+        if (!fs::is_directory(st)) continue;
+        fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec);
+        fs::recursive_directory_iterator end;
+        for (; !ec && it != end && entries < max_entries && total < cap_bytes; it.increment(ec)) {
+            ++entries;
+            std::error_code fec;
+            if (it->is_regular_file(fec)) {
+                const auto sz = it->file_size(fec);
+                if (!fec) total += sz;
+            }
+        }
+        if (total >= cap_bytes || entries >= max_entries) break;
+    }
+    return std::min(total, cap_bytes);
+}
+
 fg_backend compression_backend(const Options &opt) {
 #ifdef FG_CUDA
     if (opt.backend == FG_BACKEND_AUTO && !opt.archive && opt.preset < FG_MAX_RATIO) {
         // Cold CUDA startup takes more input to amortize at Fast on wide CPUs.
+        // When a compatible resident GPU worker is already warm, the startup cost
+        // drops to a few milliseconds and GPU wins much earlier.
         const bool wide = fg::available_threads() >= 16;
-        uintmax_t remaining = (wide ? 256u : 32u) << 20;
-        if (opt.preset == FG_FAST) remaining = (wide ? 1024u : 64u) << 20;
-        if (opt.preset == FG_HIGH && !wide) remaining = 4u << 20;
-        if (const char *override = std::getenv("FULGUR_AUTO_LIMIT_MIB");
-            override && *override) {
-            uintmax_t mib = 0;
-            bool valid = true;
-            for (const char *p = override; *p; ++p) {
-                if (*p < '0' || *p > '9') { valid = false; break; }
-                mib = mib * 10u + uintmax_t(*p - '0');
-                if (mib > (1u << 20)) { valid = false; break; }
-            }
-            if (valid) remaining = mib << 20;
+        const bool warm_worker = worker_policy(opt) != fg_worker::DaemonPolicy::Disabled &&
+                                 fg_worker::is_running(executable_path(), opt.device);
+        uintmax_t remaining;
+        if (warm_worker) {
+            remaining = (wide ? 32u : 8u) << 20;
+            if (opt.preset == FG_FAST) remaining = (wide ? 128u : 32u) << 20;
+            if (opt.preset == FG_HIGH) remaining = (wide ? 16u : 4u) << 20;
+        } else {
+            remaining = (wide ? 256u : 32u) << 20;
+            if (opt.preset == FG_FAST) remaining = (wide ? 1024u : 64u) << 20;
+            if (opt.preset == FG_HIGH && !wide) remaining = 4u << 20;
         }
+        if (const auto limit = explicit_auto_limit_bytes()) remaining = *limit;
         for (const auto &input : opt.inputs) {
             const auto size = regular_input_size(input);
             if (!size || *size > remaining) return FG_BACKEND_AUTO;
@@ -1095,6 +1182,8 @@ struct Sfx {
 #ifdef FG_CUDA
 void reset_attempt(FileIO &io) {
     io.prefix_offset = io.prefix_size = 0;
+    io.prefetch_offset = io.prefetch_size = 0;
+    io.prefetch = nullptr;
     io.input_bytes = io.output_bytes = 0;
     io.read_error.clear();
     io.write_error.clear();
@@ -1204,6 +1293,9 @@ void print_help() {
 #endif
     std::puts("  cmd | fulgur | cmd                Stream stdin to stdout (-d to restore)");
     std::puts("  fulgur bench [PATH...]            Verified benchmark (fulgur bench --help)");
+#if defined(__linux__) && defined(FG_CUDA)
+    std::puts("  fulgur daemon start|status|stop   Manage the per-user resident CUDA worker");
+#endif
     std::printf("\n%sPresets (-l, --level)%s\n", s.accent, s.reset);
     auto preset = [&](const char *name, const char *description) {
         std::printf("  %s%s%s", s.accent, name, s.reset);
@@ -1259,6 +1351,10 @@ void print_help() {
 #ifdef FG_CUDA
     std::puts("      --backend NAME         auto (default), cpu or cuda");
     std::puts("      --device N             Require CUDA device N");
+#ifdef __linux__
+    std::puts("      --daemon               Use or start the per-user resident CUDA worker");
+    std::puts("      --no-daemon            Disable the resident CUDA worker");
+#endif
 #else
     std::puts("      --backend NAME         auto (default) or cpu");
 #endif
@@ -1301,12 +1397,12 @@ int usage_error_hint(const std::string &message, const std::string &hint) {
     return 2;
 }
 
-constexpr std::array<const char *, 34> cli_long_options = {
+constexpr std::array<const char *, 36> cli_long_options = {
     "decompress", "test", "info", "archive", "extract", "list", "strip-components",
     "to-stdout", "symlinks", "dereference", "stdout", "output", "output-dir-flat",
     "force", "keep", "recursive", "include", "exclude", "sfx", "sfx-stub", "verify",
     "stream-checksum", "no-stream-checksum", "rm", "json", "level", "preset",
-    "backend", "device", "color", "quiet", "verbose", "help", "version"};
+    "backend", "device", "daemon", "no-daemon", "color", "quiet", "verbose", "help", "version"};
 constexpr std::array<const char *, 4> cli_presets = {"fast", "balanced", "high", "extreme"};
 
 int unknown_option_error(const std::string &argument) {
@@ -1656,7 +1752,41 @@ bool inspect_or_extract(const Options &opt, const std::string &name,
         , cuda_decoder
 #endif
     };
-    decoder.prepare();
+    bool handled_by_worker = false;
+    fg_status worker_test_status = FG_OK;
+#if defined(__linux__) && defined(FG_CUDA) && defined(FG_CUDA_DEVICE_API) && !defined(FG_CLI_RETRY_TEST)
+    if (opt.test && !opt.list && !opt.extract && !opt.sfx && !from_stdin && input_position >= 0) {
+        const auto policy = worker_policy(opt);
+        const bool want_cuda = (opt.backend == FG_BACKEND_CUDA || opt.device >= 0 ||
+            (opt.backend == FG_BACKEND_AUTO && io.total_input_bytes >= FG_CLI_AUTO_DECODE_MIN_BYTES));
+        if (policy != fg_worker::DaemonPolicy::Disabled && want_cuda) {
+            unsigned char magic4[4]{};
+            const ssize_t got4 = ::pread(fileno(io.input), magic4, 4, static_cast<off_t>(input_position));
+            const bool is_fgar = got4 == 4 && !std::memcmp(magic4, "FGAR", 4);
+            if (!is_fgar) {
+                fg_worker::JobRequest jreq{};
+                jreq.decode = true;
+                jreq.test_only = true;
+                jreq.device = opt.device;
+                jreq.in_fd = fileno(io.input);
+                jreq.out_fd = -1;
+                jreq.input_offset = static_cast<uint64_t>(input_position);
+                jreq.input_size = io.total_input_bytes;
+                const auto jres = fg_worker::run_job(executable_path(), policy, jreq, interrupted);
+                if (jres.outcome == fg_worker::Outcome::Completed) {
+                    handled_by_worker = true;
+                    io.input_bytes = static_cast<size_t>(jres.input_bytes);
+                    io.output_bytes = static_cast<size_t>(jres.output_bytes);
+                    if (jres.read_error) io.read_error = jres.io_error;
+                    decoder.used_backend = jres.backend;
+                    decoder.cuda_status = jres.status;
+                    worker_test_status = jres.status;
+                }
+            }
+        }
+    }
+#endif
+    if (!handled_by_worker) decoder.prepare();
     const fg_write_fn discard = [](void *, const void *, size_t) {
         return interrupted ? FG_IO_ERROR : FG_OK;
     };
@@ -1712,7 +1842,7 @@ bool inspect_or_extract(const Options &opt, const std::string &name,
 #else
     const auto restore = [&] { return decoder.run(read_file, discard, &io); };
 #endif
-    auto status = restore();
+    auto status = handled_by_worker ? worker_test_status : restore();
 #ifdef FG_CUDA_DEVICE_API
 #ifdef FG_ARCHIVE
     // An incomplete TAR stream is a consequence of the failed CUDA decode.
@@ -1859,11 +1989,39 @@ bool inspect_or_extract(const Options &opt, const std::string &name,
 
 using Encoder = std::unique_ptr<fg_encoder, decltype(&fg_encoder_destroy)>;
 
+struct HybridRuntime {
+#ifdef FG_CUDA
+    std::unique_ptr<fg::HybridSession, decltype(&fg::hybrid_session_destroy)> session{
+        nullptr, fg::hybrid_session_destroy};
+    Encoder cpu_encoder{nullptr, fg_encoder_destroy};
+    uint64_t total_remaining_bytes = 0;
+    double live_cpu_mbps = 0.0;
+    bool reported_verbose = false;
+
+    bool active() const { return bool(session); }
+    void note_processed(uint64_t bytes) {
+        total_remaining_bytes = bytes >= total_remaining_bytes ? 0 : total_remaining_bytes - bytes;
+    }
+    void report_verbose_once(const Options &opt, bool gpu_used, bool gpu_failed) {
+        if (reported_verbose || opt.backend != FG_BACKEND_AUTO || opt.quiet || opt.json) return;
+        const bool fallback = gpu_failed && !gpu_used;
+        if (!opt.verbose && !(fallback && interactive_stderr())) return;
+        reported_verbose = true;
+        const char *reason = gpu_used
+            ? "adaptive hybrid"
+            : (gpu_failed ? "CUDA unavailable, using the software encoder"
+                          : "completed on CPU before GPU crossover");
+        std::fprintf(stderr, "fulgur: auto backend: %s (%s)\n", gpu_used ? "cuda" : "cpu", reason);
+    }
+#else
+    bool active() const { return false; }
+#endif
+};
+
 fg_status initialize_encoder(const Options &opt, Encoder &encoder, bool small_archive = false) {
     const auto backend = small_archive ? FG_BACKEND_CPU : compression_backend(opt);
 #ifdef FG_CUDA
-    if (backend != FG_BACKEND_CPU && opt.preset < FG_MAX_RATIO && opt.inputs.size() < 4)
-        prefer_short_cuda_queue();
+    if (backend != FG_BACKEND_CPU) prefer_short_cuda_queue();
 #endif
     fg_encoder *raw = nullptr;
     const auto status = fg_encoder_create_with_backend(&raw, opt.preset, backend, opt.device);
@@ -2181,6 +2339,7 @@ struct SmallBatch {
     // Stop at the first ineligible input. The ordinary stream path handles
     // errors, archive recognition, unknown sizes and explicit CUDA restores.
     void prepare(const Options &opt, size_t begin, Encoder &encoder,
+                 HybridRuntime *hybrid,
                  const std::set<FileIdentity> &batch_inputs,
                  const std::vector<fs::path> &flat_targets,
                  const std::set<FileIdentity> &flat_outputs) {
@@ -2264,10 +2423,62 @@ struct SmallBatch {
         if (opt.decode) {
             fg_decompress_batch(srcs, sizes, dsts, capacities, written, statuses, count);
         } else {
-            if (!encoder && initialize_encoder(opt, encoder) != FG_OK) return;
-            backend = fg_encoder_backend(encoder.get());
-            fg_compress_batch(encoder.get(), srcs, sizes, dsts, capacities, written, statuses,
-                              count, checked);
+            fg_encoder *active_enc = nullptr;
+#ifdef FG_CUDA
+            if (hybrid && hybrid->active()) {
+                uint64_t chunk_raw = 0;
+                for (size_t i = 0; i < count; ++i) chunk_raw += sizes[i];
+                // Very small standalone files (< 128 KiB avg) compress faster and denser
+                // on multi-core CPU v10 than per-file GPU v19 kernel launches.
+                const bool chunk_gpu_worthy = count > 0 && (chunk_raw / count) >= (128ULL << 10);
+                active_enc = chunk_gpu_worthy
+                    ? fg::hybrid_session_gpu_encoder(hybrid->session.get())
+                    : nullptr;
+                if (active_enc) {
+                    backend = FG_BACKEND_CUDA;
+                    fg_compress_batch(active_enc, srcs, sizes, dsts, capacities, written, statuses,
+                                      count, checked);
+                    hybrid->note_processed(chunk_raw);
+                    hybrid->report_verbose_once(opt, true, false);
+                } else {
+                    if (!hybrid->cpu_encoder) {
+                        fg_encoder *raw_cpu = nullptr;
+                        if (fg_encoder_create_with_backend(&raw_cpu, opt.preset, FG_BACKEND_CPU, -1) != FG_OK)
+                            return;
+                        hybrid->cpu_encoder.reset(raw_cpu);
+                    }
+                    active_enc = hybrid->cpu_encoder.get();
+                    backend = FG_BACKEND_CPU;
+                    const auto t_cpu0 = std::chrono::steady_clock::now();
+                    fg_compress_batch(active_enc, srcs, sizes, dsts, capacities, written, statuses,
+                                      count, checked);
+                    const double cpu_sec = std::chrono::duration<double>(
+                        std::chrono::steady_clock::now() - t_cpu0).count();
+                    if (cpu_sec > 0.0005 && chunk_raw > 0) {
+                        const double inst = (double(chunk_raw) / 1e6) / cpu_sec;
+                        hybrid->live_cpu_mbps = hybrid->live_cpu_mbps > 0.0
+                            ? (0.5 * hybrid->live_cpu_mbps + 0.5 * inst) : inst;
+                    }
+                    if (chunk_gpu_worthy) hybrid->note_processed(chunk_raw);
+                    if (chunk_gpu_worthy &&
+                        !fg::hybrid_session_gpu_attempted(hybrid->session.get()) &&
+                        hybrid->total_remaining_bytes > 0 &&
+                        fg::hybrid_should_start_gpu(opt.preset, hybrid->total_remaining_bytes,
+                                                    hybrid->live_cpu_mbps)) {
+                        prefer_short_cuda_queue();
+                        fg::hybrid_session_start_gpu(hybrid->session.get());
+                    }
+                }
+            }
+#else
+            (void)hybrid;
+#endif
+            if (!active_enc) {
+                if (!encoder && initialize_encoder(opt, encoder) != FG_OK) return;
+                backend = fg_encoder_backend(encoder.get());
+                fg_compress_batch(encoder.get(), srcs, sizes, dsts, capacities, written, statuses,
+                                  count, checked);
+            }
         }
         per_file = (std::chrono::steady_clock::now() - start) / static_cast<int>(count);
         for (size_t i = 0; i < count; ++i) {
@@ -2577,10 +2788,11 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
 #ifdef FG_CUDA_DEVICE_API
              CudaDecoder &cuda_decoder,
 #endif
+             HybridRuntime *hybrid,
              bool &backend_failed, const std::set<FileIdentity> &batch_inputs,
              const fs::path &flat_target, std::set<FileIdentity> &flat_outputs,
-             std::string &json_out, PreparedFile *prepared,
-             std::chrono::steady_clock::duration batch_time) {
+             std::string &json_out, PreparedFile *prepared, fg_backend prepared_backend,
+             std::chrono::steady_clock::duration batch_time, bool is_last_input) {
     if (opt.info) return inspect_stream_info(opt, name, json_out);
     if (opt.test) {
         return inspect_or_extract(opt, name,
@@ -2794,13 +3006,106 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
     };
     std::string detail;
     fg_status status = interrupted ? FG_IO_ERROR : FG_OK;
+    bool handled_by_worker = false;
+    fg_backend worker_backend = FG_BACKEND_NONE;
+#if defined(__linux__) && defined(FG_CUDA) && !defined(FG_CLI_RETRY_TEST)
+    if (status == FG_OK && !interrupted && !is_archive && !opt.sfx && !prepared &&
+        regular_input && !from_stdin && !encoder && io.input && !(to_stdout && stdout_pipe)) {
+        const auto policy = worker_policy(opt);
+        if (policy != fg_worker::DaemonPolicy::Disabled) {
+            const bool want_encode = !opt.decode && compression_backend(opt) != FG_BACKEND_CPU;
+            const bool want_decode = opt.decode && (opt.backend == FG_BACKEND_CUDA || opt.device >= 0 ||
+                (opt.backend == FG_BACKEND_AUTO && io.total_input_bytes >= FG_CLI_AUTO_DECODE_MIN_BYTES));
+            if (want_encode || want_decode) {
+                fg_worker::JobRequest jreq{};
+                jreq.decode = opt.decode;
+                jreq.test_only = false;
+                jreq.checked = opt.stream_checksum.value_or(true);
+                jreq.pipelined = pipelined || (io.total_input_bytes >= (16ULL << 20) &&
+                                               opt.preset < FG_MAX_RATIO);
+                if (opt.inputs.size() == 1 && io.total_input_bytes < (16ULL << 20))
+                    jreq.pipelined = false;
+                jreq.preset = opt.preset;
+                jreq.device = opt.device;
+                jreq.in_fd = fileno(io.input);
+                if (io.output) std::fflush(io.output);
+                jreq.out_fd = io.output ? fileno(io.output) : -1;
+                jreq.input_offset = static_cast<uint64_t>(input_position);
+                jreq.input_size = io.total_input_bytes;
+                if (!opt.decode) {
+                    const ssize_t sn = ::pread(jreq.in_fd, io.sniff.data(), io.sniff.size(),
+                                               static_cast<off_t>(jreq.input_offset));
+                    if (sn > 0) io.sniff_size = static_cast<size_t>(sn);
+                }
+                const auto jres = fg_worker::run_job(executable_path(), policy, jreq, interrupted);
+                if (jres.outcome == fg_worker::Outcome::Completed) {
+                    handled_by_worker = true;
+                    status = jres.status;
+                    worker_backend = jres.backend;
+                    io.prefix_offset = io.prefix_size = 0;
+                    io.input_bytes = static_cast<size_t>(jres.input_bytes);
+                    io.output_bytes = static_cast<size_t>(jres.output_bytes);
+                    if (jres.read_error) io.read_error = jres.io_error;
+                    if (jres.write_error) io.write_error = jres.io_error;
+                }
+            }
+        }
+    }
+#endif
+    const bool use_hybrid =
+#if defined(FG_CUDA) && !defined(FG_CLI_RETRY_TEST)
+        status == FG_OK && !handled_by_worker && !opt.decode && !opt.sfx && !prepared &&
+        !encoder && hybrid && hybrid->active();
+#else
+        false;
+#endif
+    bool hybrid_used = false;
+#ifdef FG_CUDA
+    fg::HybridReport hybrid_report{};
+#endif
     size_t archive_software_limit = 0;
 #if defined(FG_ARCHIVE) && defined(FG_CUDA)
-    if (is_archive && !encoder) archive_software_limit = archive_software_probe_limit(opt, archive_inputs);
+    if (is_archive && !encoder && !use_hybrid)
+        archive_software_limit = archive_software_probe_limit(opt, archive_inputs);
 #endif
-    if (status == FG_OK && !opt.decode && !encoder && !archive_software_limit) {
-        status = initialize_encoder(opt, encoder);
-        backend_failed = status != FG_OK;
+    std::unique_ptr<unsigned char[]> prefetch_storage;
+    if (status == FG_OK && !handled_by_worker && !use_hybrid && !opt.decode && !encoder &&
+        !archive_software_limit) {
+#ifdef FG_CUDA
+        const auto target_backend = compression_backend(opt);
+        const bool overlap_init = target_backend != FG_BACKEND_CPU && !is_archive &&
+                                  regular_input && !from_stdin && io.input &&
+                                  io.total_input_bytes >= (1ULL << 20);
+        if (overlap_init) {
+            prefer_short_cuda_queue();
+            fg_status init_status = FG_OK;
+            std::thread init_thread([&]() {
+                init_status = initialize_encoder(opt, encoder);
+            });
+            const size_t want = static_cast<size_t>(std::min<uint64_t>(io.total_input_bytes, 8ULL << 20));
+            prefetch_storage.reset(new (std::nothrow) unsigned char[want]);
+            if (prefetch_storage) {
+                io.prefetch = prefetch_storage.get();
+                while (io.prefetch_size < want && !interrupted) {
+                    const size_t got = std::fread(prefetch_storage.get() + io.prefetch_size, 1,
+                                                  want - io.prefetch_size, io.input);
+                    io.prefetch_size += got;
+                    if (got == 0) {
+                        if (std::ferror(io.input)) io.read_error = stdio_error();
+                        break;
+                    }
+                }
+            }
+            init_thread.join();
+            status = init_status;
+            if (status == FG_OK && io.read_error) status = FG_IO_ERROR;
+            backend_failed = init_status != FG_OK;
+        } else
+#endif
+        {
+            status = initialize_encoder(opt, encoder);
+            backend_failed = status != FG_OK;
+        }
     }
     uint64_t archive_input_bytes = 0;
     [[maybe_unused]] bool archive_codec_failed = false;
@@ -2810,6 +3115,71 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
     Sfx sfx;
     auto compress = [&]() -> fg_status {
         if (opt.sfx && !sfx.begin(io, opt, source, is_archive)) return FG_IO_ERROR;
+#if defined(FG_CUDA) && !defined(FG_CLI_RETRY_TEST)
+        if (use_hybrid && !encoder) {
+            hybrid_used = true;
+            prefer_short_cuda_queue();
+            auto hybrid_stream_fn = [&](fg_read_fn reader, fg_write_fn writer, void *user,
+                                        uint64_t known_size, uint64_t rem_hint) -> fg_status {
+#ifdef FG_ARCHIVE
+                TarStream stream{reader, writer, user, tar};
+                if (opt.verify && is_archive) {
+                    tar.reset();
+                    reader = TarStream::pull;
+                    writer = TarStream::push;
+                    user = &stream;
+                }
+#endif
+                fg::HybridOptions hopt{};
+                hopt.preset = opt.preset;
+                hopt.device = opt.device;
+                hopt.checked = opt.stream_checksum.value_or(true);
+                hopt.known_size = known_size;
+                hopt.remaining_hint = rem_hint;
+                hopt.force_no_gpu = false;
+                hopt.allow_device_reset = is_last_input;
+                return fg::hybrid_compress_stream(hybrid->session.get(), hopt, reader, writer,
+                                                  user, &hybrid_report);
+            };
+#ifdef FG_ARCHIVE
+            if (is_archive) {
+                try {
+                    const uint64_t dir_hint = quick_dir_size_hint(archive_inputs);
+                    struct HybridArchiveCtx {
+                        decltype(hybrid_stream_fn) &fn;
+                        uint64_t hint;
+                    } hctx{hybrid_stream_fn, dir_hint};
+                    const fg_archive::Compression compression{
+                        [](void *, bool, fg_encoder *&enc) -> fg_status {
+                            if (interrupted) return FG_IO_ERROR;
+                            enc = nullptr;
+                            return FG_OK;
+                        },
+                        nullptr,
+                        0,
+                        [](void *context, fg_encoder *, fg_read_fn reader,
+                           fg_write_fn writer, void *user) -> fg_status {
+                            auto &c = *static_cast<HybridArchiveCtx *>(context);
+                            return c.fn(reader, writer, user, 0, c.hint);
+                        },
+                        &hctx};
+                    const auto arch_opt = make_archive_options(opt);
+                    return fg_archive::create(archive_inputs, compression, write_file, &io,
+                                              archive_input_bytes, detail, archive_codec_failed,
+                                              arch_opt, &archive_stats);
+                } catch (const std::bad_alloc &) {
+                    return FG_NO_MEMORY;
+                } catch (const std::exception &e) {
+                    detail = e.what();
+                    return FG_IO_ERROR;
+                }
+            }
+#endif
+            return hybrid_stream_fn(read_file, write_file, &io,
+                                    regular_input ? io.total_input_bytes : 0,
+                                    hybrid->total_remaining_bytes);
+        }
+#endif
 #ifdef FG_ARCHIVE
         if (is_archive) {
             try {
@@ -2841,7 +3211,7 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
         , cuda_decoder
 #endif
     };
-    if (status == FG_OK && !interrupted) {
+    if (status == FG_OK && !handled_by_worker && !interrupted) {
         if (prepared) {
             io.input_bytes = prepared->initial.size();
             status = write_file(&io, prepared->data, prepared->written);
@@ -2873,10 +3243,13 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
 #endif
     if (recoverable_cuda_failure(status) && !interrupted && !opt.decode &&
         (regular_input || archive_codec_failed) && !to_stdout &&
-        opt.backend == FG_BACKEND_AUTO && fg_encoder_backend(encoder.get()) == FG_BACKEND_CUDA) {
+        opt.backend == FG_BACKEND_AUTO &&
+        ((handled_by_worker && worker_backend == FG_BACKEND_CUDA) ||
+         fg_encoder_backend(encoder.get()) == FG_BACKEND_CUDA)) {
         announce_cpu_retry(opt, name, io, status);
         status = restart_io(regular_input);
         if (status == FG_OK && !interrupted) {
+            handled_by_worker = false;
             encoder.reset();
             fg_encoder *cpu = nullptr;
             status = fg_encoder_create_with_backend(&cpu, opt.preset, FG_BACKEND_CPU, -1);
@@ -2903,6 +3276,34 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
         }
     }
     if (status == FG_OK && opt.sfx && !sfx.finish(io, opt)) status = FG_IO_ERROR;
+    fg_backend teardown_backend = FG_BACKEND_NONE;
+    struct TeardownGuard {
+        std::thread thread;
+        ~TeardownGuard() { if (thread.joinable()) thread.join(); }
+    } gpu_teardown;
+#ifdef FG_CUDA
+    if (hybrid_used && hybrid && hybrid->active()) {
+        hybrid->note_processed(is_archive ? archive_input_bytes : uint64_t(io.input_bytes));
+        hybrid->report_verbose_once(opt, hybrid_report.gpu_used, hybrid_report.gpu_init_failed);
+        if (is_last_input && fg::hybrid_session_gpu_attempted(hybrid->session.get())) {
+            fg::hybrid_session_begin_teardown(hybrid->session.get(), /*device_reset=*/true);
+        }
+    } else if (status == FG_OK && !interrupted && !opt.decode && !handled_by_worker &&
+               is_last_input && encoder && fg_encoder_backend(encoder.get()) == FG_BACKEND_CUDA) {
+        teardown_backend = FG_BACKEND_CUDA;
+        fg_encoder *raw_enc = encoder.release();
+        const int reset_dev = opt.device;
+        try {
+            gpu_teardown.thread = std::thread([raw_enc, reset_dev]() {
+                fg_encoder_destroy(raw_enc);
+                fg::gpu_device_reset(reset_dev);
+            });
+        } catch (...) {
+            fg_encoder_destroy(raw_enc);
+            fg::gpu_device_reset(reset_dev);
+        }
+    }
+#endif
     const bool remove_source = opt.remove_source;
     const auto sync_error = remove_source && status == FG_OK && !interrupted
         ? sync_staged_output(output.get()) : std::error_code{};
@@ -3010,7 +3411,17 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
     const auto elapsed = std::chrono::steady_clock::now() - start + batch_time;
     const double seconds = std::chrono::duration<double>(elapsed).count();
     const auto input_bytes = is_archive ? archive_input_bytes : uint64_t(io.input_bytes);
-    const char *backend = opt.decode
+    const char *backend = handled_by_worker
+        ? (worker_backend == FG_BACKEND_CUDA ? "cuda" : "cpu")
+        : prepared
+        ? (prepared_backend == FG_BACKEND_CUDA ? "cuda" : "cpu")
+#ifdef FG_CUDA
+        : hybrid_used
+        ? (hybrid_report.gpu_used ? "cuda" : "cpu")
+#endif
+        : teardown_backend != FG_BACKEND_NONE
+        ? (teardown_backend == FG_BACKEND_CUDA ? "cuda" : "cpu")
+        : opt.decode
         ? (decoder.used_backend == FG_BACKEND_CUDA ? "cuda" : "cpu")
         : (fg_encoder_backend(encoder.get()) == FG_BACKEND_CUDA ? "cuda" : "cpu");
     bool fg_input = false;
@@ -3292,6 +3703,9 @@ int run_sfx(const std::vector<std::string> &args, OpenFile input, Sfx &sfx) {
 }
 
 int run(const std::vector<std::string> &args) {
+    if (args.size() > 1 && args[1] == "--internal-gpu-worker") {
+        return fg_worker::run_worker_main(args);
+    }
     if (OpenFile self{open_input(executable_path())}) {
         Sfx sfx;
         uint64_t length;
@@ -3301,6 +3715,9 @@ int run(const std::vector<std::string> &args) {
             return 1;
         }
         if (kind == Sfx::Kind::embedded) return run_sfx(args, std::move(self), sfx);
+    }
+    if (args.size() > 1 && args[1] == "daemon") {
+        return fg_worker::run_daemon_command(executable_path(), args);
     }
     if (args.size() > 1 && (args[1] == "bench" || args[1] == "-b" || args[1] == "--benchmark")) {
         Options signals;
@@ -3423,6 +3840,11 @@ int run(const std::vector<std::string> &args) {
             if (opt.stream_checksum && *opt.stream_checksum != enabled)
                 return usage_error("--stream-checksum conflicts with --no-stream-checksum");
             opt.stream_checksum = enabled;
+        } else if (a == "--daemon" || a == "--no-daemon") {
+            const bool enabled = a == "--daemon";
+            if (opt.daemon && *opt.daemon != enabled)
+                return usage_error("--daemon conflicts with --no-daemon");
+            opt.daemon = enabled;
         }
 #ifdef FG_ARCHIVE
         else if (a == "--list") opt.list = true;
@@ -3657,6 +4079,44 @@ int run(const std::vector<std::string> &args) {
 #ifdef FG_CUDA_DEVICE_API
     CudaDecoder cuda_decoder(nullptr, fg_cuda_decoder_destroy);
 #endif
+    HybridRuntime hybrid;
+#if defined(FG_CUDA) && !defined(FG_CLI_RETRY_TEST)
+    {
+        const bool explicit_limit = explicit_auto_limit_bytes().has_value();
+        const bool daemon_active =
+            worker_policy(opt) == fg_worker::DaemonPolicy::AutoSpawn ||
+            (worker_policy(opt) == fg_worker::DaemonPolicy::DiscoverOnly &&
+             fg_worker::is_running(executable_path(), opt.device));
+        const bool is_compress_auto = !opt.decode && !opt.info && !opt.test &&
+            !opt.list && !opt.extract && !opt.sfx &&
+            opt.backend == FG_BACKEND_AUTO && opt.preset < FG_MAX_RATIO && !explicit_limit;
+        std::error_code dir_ec;
+        const bool single_dir_archive = opt.archive ||
+            (opt.inputs.size() == 1 && opt.inputs[0] != "-" &&
+             fs::is_directory(argument_path(opt.inputs[0]), dir_ec));
+        if (is_compress_auto && (!daemon_active || single_dir_archive)) {
+            hybrid.session.reset(fg::hybrid_session_create(opt.preset, opt.device));
+            if (hybrid.active()) {
+                uint64_t total_known = 0;
+                if (!single_dir_archive) {
+                    const bool multi = opt.inputs.size() > 1;
+                    for (const auto &in : opt.inputs) {
+                        if (const auto sz = regular_input_size(in)) {
+                            // For per-file folder batches, only files >= 128 KiB benefit from GPU.
+                            if (!multi || *sz >= (128ULL << 10)) total_known += *sz;
+                        }
+                    }
+                }
+                hybrid.total_remaining_bytes = total_known;
+                if (!daemon_active && opt.inputs.size() > 1 &&
+                    fg::hybrid_should_start_gpu(opt.preset, total_known, 0.0)) {
+                    prefer_short_cuda_queue();
+                    fg::hybrid_session_start_gpu(hybrid.session.get());
+                }
+            }
+        }
+    }
+#endif
     std::set<FileIdentity> batch_inputs;
     if (opt.force && opt.inputs.size() > 1 && !binary_stdout &&
         !opt.archive && !opt.test && !opt.list && !opt.extract && !opt.info) {
@@ -3684,10 +4144,17 @@ int run(const std::vector<std::string> &args) {
         if (use_batch) {
             if (i >= batch.first + batch.count) {
                 try {
-                    batch.prepare(opt, i, encoder, batch_inputs, flat_targets, flat_outputs);
+                    batch.prepare(opt, i, encoder, &hybrid, batch_inputs, flat_targets, flat_outputs);
                 } catch (const std::bad_alloc &) {
                     batch = SmallBatch{};
                 }
+#ifdef FG_CUDA
+                if (!interrupted && hybrid.active() && batch.count > 0 &&
+                    i + batch.count == opt.inputs.size() &&
+                    fg::hybrid_session_gpu_attempted(hybrid.session.get())) {
+                    fg::hybrid_session_begin_teardown(hybrid.session.get(), /*device_reset=*/true);
+                }
+#endif
                 if (!interrupted && publish_chunk(batch, opt, batch_inputs, flat_outputs,
                                                    !flat_targets.empty(), json_records, success)) {
                     i += batch.count - 1;
@@ -3698,7 +4165,8 @@ int run(const std::vector<std::string> &args) {
             if (i < batch.first + batch.count) {
                 auto &file = batch.files[i - batch.first];
                 fg_cli::SourceFileInfo current;
-                if (file.data && (opt.decode || batch.backend == fg_encoder_backend(encoder.get())) &&
+                if (file.data && (opt.decode || hybrid.active() ||
+                                  batch.backend == fg_encoder_backend(encoder.get())) &&
                     input_matches_file(file.input.get(), argument_path(in)) &&
                     !current.query(input_handle(file.input.get())) && current.matches(file.initial))
                     prepared = &file;
@@ -3706,12 +4174,16 @@ int run(const std::vector<std::string> &args) {
                     file.input.reset();
             }
         }
+        const bool is_last_input = opt.archive || i + 1 == opt.inputs.size();
         if (!process(opt, in, encoder,
 #ifdef FG_CUDA_DEVICE_API
                      cuda_decoder,
 #endif
+                     &hybrid,
                      backend_failed, batch_inputs, flat_target, flat_outputs, json_item, prepared,
-                     prepared ? batch.per_file : std::chrono::steady_clock::duration{})) {
+                     prepared ? batch.backend : FG_BACKEND_NONE,
+                     prepared ? batch.per_file : std::chrono::steady_clock::duration{},
+                     is_last_input)) {
             success = false;
             batch_totals.failed += 1;
             if (stream_output) break;

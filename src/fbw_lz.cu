@@ -22,7 +22,8 @@ struct PreparedMatches {
 struct LzEncoder {
     int device = 0;
     cudaStream_t stream = nullptr;
-    byte *input = nullptr, *host = nullptr;
+    byte *misc_arena = nullptr;
+    byte *input = nullptr;
     byte *flags = nullptr;
     unsigned *lengths = nullptr, *offsets = nullptr, *tokens = nullptr;
     byte *arena[2]{};
@@ -31,16 +32,16 @@ struct LzEncoder {
     unsigned tiles = 0;
 
     void release_buffers() {
-        cudaFree(input); input = nullptr;
-        cudaFree(flags); flags = nullptr;
-        cudaFree(lengths); lengths = nullptr;
-        cudaFree(offsets); offsets = nullptr;
-        cudaFree(tokens); tokens = nullptr;
+        cudaFree(misc_arena); misc_arena = nullptr;
+        input = nullptr;
+        flags = nullptr;
+        lengths = nullptr;
+        offsets = nullptr;
+        tokens = nullptr;
+        scan = nullptr;
         for (auto &data : arena) { cudaFree(data); data = nullptr; }
-        cudaFree(scan); scan = nullptr;
         cudaFree(sort); sort = nullptr;
-        if (host) cudaFreeHost(host);
-        host = nullptr;
+        scan_size = sort_size = 0;
         tiles = 0;
     }
 };
@@ -1323,21 +1324,31 @@ cudaError_t reserve(LzEncoder &enc, unsigned count) {
     if (count <= enc.tiles) return cudaSuccess;
     enc.release_buffers();
     const unsigned input = count * max_tile;
-    const unsigned output = input + count * record;
+    auto align256 = [](size_t v) { return (v + 255u) & ~size_t(255u); };
     cudaError_t err;
-    if ((err = cudaMalloc(&enc.input, input)) != cudaSuccess ||
-        (err = cudaMalloc(&enc.flags, count)) != cudaSuccess ||
-        (err = reserve_sort(enc, input)) != cudaSuccess ||
-        (err = cudaMalloc(&enc.tokens, count * sizeof(unsigned))) != cudaSuccess ||
-        (err = cudaMalloc(&enc.lengths, (count + 1) * sizeof(unsigned))) != cudaSuccess ||
-        (err = cudaMalloc(&enc.offsets, (count + 1) * sizeof(unsigned))) != cudaSuccess ||
-        (err = cub::DeviceScan::ExclusiveSum(nullptr, enc.scan_size, enc.lengths,
-                                            enc.offsets, count + 1, enc.stream)) != cudaSuccess ||
-        (err = cudaMalloc(&enc.scan, enc.scan_size)) != cudaSuccess ||
-        (err = cudaMallocHost(&enc.host, output)) != cudaSuccess) {
+    if ((err = reserve_sort(enc, input)) != cudaSuccess ||
+        (err = cub::DeviceScan::ExclusiveSum(nullptr, enc.scan_size, static_cast<unsigned *>(nullptr),
+                                            static_cast<unsigned *>(nullptr), count + 1, enc.stream)) != cudaSuccess) {
         enc.release_buffers();
         return err;
     }
+    const size_t off_in = 0;
+    const size_t off_flags = align256(off_in + input);
+    const size_t off_tokens = align256(off_flags + count);
+    const size_t off_lengths = align256(off_tokens + size_t(count) * sizeof(unsigned));
+    const size_t off_offsets = align256(off_lengths + size_t(count + 1) * sizeof(unsigned));
+    const size_t off_scan = align256(off_offsets + size_t(count + 1) * sizeof(unsigned));
+    const size_t total = off_scan + enc.scan_size;
+    if ((err = cudaMalloc(&enc.misc_arena, total)) != cudaSuccess) {
+        enc.release_buffers();
+        return err;
+    }
+    enc.input = enc.misc_arena + off_in;
+    enc.flags = enc.misc_arena + off_flags;
+    enc.tokens = reinterpret_cast<unsigned *>(enc.misc_arena + off_tokens);
+    enc.lengths = reinterpret_cast<unsigned *>(enc.misc_arena + off_lengths);
+    enc.offsets = reinterpret_cast<unsigned *>(enc.misc_arena + off_offsets);
+    enc.scan = enc.misc_arena + off_scan;
     enc.tiles = count;
     return cudaSuccess;
 }
@@ -1411,18 +1422,16 @@ static fg_status encode_batch(LzEncoder &enc, const byte *src, unsigned size,
                                        enc.lengths, enc.offsets, packed, entropy,
                                        adaptive, enc.flags, true);
     if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
-    if ((err = cudaMemcpyAsync(enc.host, enc.offsets + count, sizeof(unsigned),
+    unsigned total = 0;
+    if ((err = cudaMemcpyAsync(&total, enc.offsets + count, sizeof(unsigned),
                                cudaMemcpyDeviceToHost, enc.stream)) != cudaSuccess)
         return fail(err);
     if ((err = cudaStreamSynchronize(enc.stream)) != cudaSuccess) return fail(err);
-    unsigned total;
-    std::memcpy(&total, enc.host, sizeof(total));
     if (total > capacity) return FG_NO_SPACE;
-    if ((err = cudaMemcpyAsync(enc.host, packed, total, cudaMemcpyDeviceToHost,
+    if ((err = cudaMemcpyAsync(dst, packed, total, cudaMemcpyDeviceToHost,
                                enc.stream)) != cudaSuccess)
         return fail(err);
     if ((err = cudaStreamSynchronize(enc.stream)) != cudaSuccess) return fail(err);
-    std::memcpy(dst, enc.host, total);
     *written = total;
     return FG_OK;
 }

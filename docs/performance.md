@@ -2,9 +2,9 @@
 
 | Workload | Fulgur result | Reference |
 | --- | --- | --- |
-| [`enwik9` (1.00 GB)](#enwik9) | High: 27.2% stored at 2,092 / 2,441 MB/s; Extreme: 17.6% at 185 / 179 MB/s | `zstd -3`: 31.2% at 1,952 / 1,373 MB/s; `xz -6`: 23.3% at 37 / 1,457 MB/s |
-| [33-file holdout (4.60 GB)](#one-process-per-file) | Default High: 57.55% stored at 1,088 / 1,686 MB/s | `zstd -3`: 61.17% at 1,449 / 1,574 MB/s (12 of 14 categories smaller) |
-| [18 production files (10.37 GB)](#18-production-files-2026) | CUDA High: 36.43% stored at 1,458 / 2,374 MB/s | `zstd -3`: 40.71% at 1,751 / 1,707 MB/s (−443.5 MB) |
+| [`enwik9` (1.00 GB)](#enwik9) | High: 27.2% stored at 2,082 / 2,449 MB/s; Extreme: 16.4% at 189 / 171 MB/s | `zstd -3`: 31.2% at 1,965 / 1,360 MB/s; `xz -6`: 23.3% at 36 / 1,514 MB/s |
+| [33-file holdout (4.60 GB)](#one-process-per-file) | Default High: 57.67% stored at 1,115 / 1,992 MB/s | `zstd -3`: 61.17% at 1,472 / 1,591 MB/s (11 of 14 categories smaller) |
+| [18 production files (10.37 GB)](#18-production-files-2026) | CUDA High: 36.43% stored at 1,611 / 2,313 MB/s | `zstd -3`: 40.71% at 1,883 / 1,703 MB/s (−443.5 MB) |
 | [GPU host buffers (3.54 GB)](#reused-encoders-on-host-buffers) | High: 60.78% stored at 4,492 / 9,743 MB/s (PCIe included) | nvCOMP Zstd-256k: 69.51% at 1,772 / 5,855 MB/s |
 | [GPU device memory (734 MB)](#data-already-on-the-gpu) | High: 52.85% stored at 4,792 / 17,087 MB/s (VRAM only) | nvCOMP LZ4: 77.43% at 5,119 / 39,221 MB/s |
 
@@ -38,27 +38,29 @@ eight times the stored fraction. Rows are ordered by archive size.
 
 | Encoder | Archive bytes | Stored | Bits/byte | Encode s | Encode MB/s | CPU decode s | CPU decode MB/s | Runs |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Fulgur Extreme (CUDA)** | 176,222,371 | 17.622% | 1.4098 | 5.4162 | 184.63 | 5.5934 | 178.78 | 1 |
-| **Fulgur Extreme (CPU)** | 187,754,706 | 18.775% | 1.5020 | 120.4927 | 8.30 | 7.3549 | 135.96 | 1 |
-| `xz -6` | 233,403,104 | 23.340% | 1.8672 | 27.1958 | 36.77 | 0.6862 | 1,457.30 | 1 |
-| `zstd -19` | 235,328,939 | 23.533% | 1.8826 | 42.0051 | 23.81 | 0.7134 | 1,401.69 | 1 |
-| `bzip2 -9` | 253,977,891 | 25.398% | 2.0318 | 44.7435 | 22.35 | 21.3584 | 46.82 | 1 |
-| **Fulgur High (CUDA)** | 272,070,421 | 27.207% | 2.1766 | 0.4780 | 2,092.01 | 0.4096 | 2,441.14 | 3 |
-| **Fulgur High (CPU)** | 307,010,794 | 30.701% | 2.4561 | 1.2615 | 792.68 | 0.5779 | 1,730.34 | 3 |
-| `zstd -3` | 312,109,709 | 31.211% | 2.4969 | 0.5122 | 1,952.40 | 0.7282 | 1,373.21 | 3 |
-| `gzip -6` | 323,742,882 | 32.374% | 2.5899 | 25.3333 | 39.47 | 2.5520 | 391.86 | 1 |
-| `lz4 -1` | 506,335,921 | 50.634% | 4.0507 | 0.4635 | 2,157.31 | 0.4424 | 2,260.55 | 3 |
+| **Fulgur Extreme (CUDA)** | 164,034,776 | 16.403% | 1.3123 | 5.2981 | 188.75 | 5.8573 | 170.73 | 1 |
+| **Fulgur Extreme (CPU)** | 186,281,303 | 18.628% | 1.4902 | 97.5525 | 10.25 | 9.7318 | 102.76 | 1 |
+| `xz -6` | 233,403,104 | 23.340% | 1.8672 | 27.7156 | 36.08 | 0.6606 | 1,513.89 | 1 |
+| `zstd -19` | 235,328,939 | 23.533% | 1.8826 | 42.2665 | 23.66 | 0.7107 | 1,406.97 | 1 |
+| `bzip2 -9` | 253,977,891 | 25.398% | 2.0318 | 44.6461 | 22.40 | 21.0857 | 47.43 | 1 |
+| **Fulgur High (CUDA)** | 272,070,421 | 27.207% | 2.1766 | 0.4803 | 2,081.99 | 0.4084 | 2,448.62 | 3 |
+| **Fulgur High (CPU)** | 309,150,001 | 30.915% | 2.4732 | 1.2205 | 819.37 | 0.3990 | 2,506.57 | 3 |
+| `zstd -3` | 312,109,709 | 31.211% | 2.4969 | 0.5088 | 1,965.31 | 0.7352 | 1,360.20 | 3 |
+| `gzip -6` | 323,742,882 | 32.374% | 2.5899 | 25.2197 | 39.65 | 2.5580 | 390.94 | 1 |
+| `lz4 -1` | 506,335,921 | 50.634% | 4.0507 | 0.4624 | 2,162.83 | 0.4419 | 2,263.12 | 3 |
 
 ![enwik9 archive size, encode throughput, and CPU restore speed](../assets/performance-enwik9.svg)
 
 ### Choosing a preset for text
 
-On `enwik9`, CUDA Extreme (`FBW v55`, 256 MiB members) stored 95,848,050 fewer
-bytes than CUDA High (176,222,371 versus 272,070,421 bytes, 35.2% smaller),
-encoding at 184.6 MB/s and restoring on a CPU at 178.8 MB/s. CUDA High encoded
-at 2,092 MB/s and restored on a CPU at 2,441 MB/s (faster CPU restore than
-`lz4 -1`). CPU High (`FULG v10`) stored 307,010,794 bytes — 5.10 MB smaller
-than `zstd -3` — and CPU Extreme stored 187,754,706 bytes in bounded memory.
+On `enwik9`, CUDA Extreme (`FBW v56`, member-trained reverse-lexicographical
+word dictionary and 1 GiB GPU block sort) stored 108,035,645 fewer bytes than
+CUDA High (164,034,776 versus 272,070,421 bytes, 39.7% smaller), encoding at
+188.8 MB/s and restoring on a CPU at 170.7 MB/s. CUDA High encoded at
+2,082 MB/s and restored on a CPU at 2,449 MB/s (faster CPU restore than
+`lz4 -1`). CPU High (`FULG v10`) stored 309,150,001 bytes — 2.96 MB smaller
+than `zstd -3` — and restored at 2,507 MB/s, while CPU Extreme stored
+186,281,303 bytes in bounded memory.
 
 ### How to read the text results
 
@@ -76,11 +78,11 @@ counts automatically. `gzip` 1.15 and `bzip2` 1.0.8 run single-threaded.
 
 ### Losing cases
 
-Extreme restores on the CPU at 179 MB/s (CUDA archive) or 136 MB/s (CPU
+Extreme restores on the CPU at 171 MB/s (CUDA archive) or 103 MB/s (CPU
 archive), slower than every peer except `bzip2 -9`. CPU-only Extreme encodes
-at 8.3 MB/s (serial 64 MiB sorting to stay under 800 MiB RSS), slower than
-every peer. CPU-only High encodes at 793 MB/s, slower than `zstd -3` (1,952 MB/s)
-and `lz4 -1` (2,157 MB/s).
+at 10.3 MB/s (serial 64 MiB sorting to stay under 800 MiB RSS), slower than
+every peer. CPU-only High encodes at 819 MB/s, slower than `zstd -3` (1,965 MB/s)
+and `lz4 -1` (2,163 MB/s).
 
 ### Reproduce
 
@@ -111,12 +113,12 @@ runs in a fresh process on tmpfs with portable CPU restoration.
 
 | Encoder | Archive bytes | Stored | Encode MB/s | CPU decode MB/s |
 | --- | ---: | ---: | ---: | ---: |
-| **Fulgur High (CUDA)** | 3,777,240,998 | 36.43% | 1,458 | 2,374 |
-| **Fulgur High (auto)** | 3,788,523,484 | 36.54% | 1,482 | 2,334 |
-| **Fulgur High (CPU)** | 3,972,897,053 | 38.32% | 955 | 2,081 |
-| `zstd -6 -T0` | 4,078,785,422 | 39.34% | 1,268 | 1,778 |
-| `zstd -3 -T0` | 4,220,734,624 | 40.71% | 1,751 | 1,707 |
-| `lz4 -1 -T0` | 5,467,165,463 | 52.73% | 1,385 | 2,478 |
+| **Fulgur High (CUDA)** | 3,777,240,998 | 36.43% | 1,611 | 2,313 |
+| **Fulgur High (auto)** | 3,789,909,061 | 36.55% | 1,708 | 2,341 |
+| **Fulgur High (CPU)** | 4,054,676,703 | 39.10% | 1,026 | 2,441 |
+| `zstd -6 -T0` | 4,078,785,422 | 39.34% | 1,364 | 1,767 |
+| `zstd -3 -T0` | 4,220,734,624 | 40.71% | 1,883 | 1,703 |
+| `lz4 -1 -T0` | 5,467,165,463 | 52.73% | 2,033 | 2,380 |
 
 ![Modern 2026 workloads: archive size compared with zstd -3](../assets/performance-workloads-2026.svg)
 
@@ -124,18 +126,18 @@ runs in a fresh process on tmpfs with portable CPU restoration.
 
 | Workload | Category | Size | CUDA High | `zstd -3` | CUDA Extreme (enc / dec MB/s) |
 | --- | --- | ---: | ---: | ---: | ---: |
-| `enwik9` | Knowledge text | 1.00 GB | 27.2% | 31.2% | **17.6%** (185 / 179) |
-| `smollm2-135m-bf16.safetensors` | ML weights (BF16) | 269 MB | **67.1%** | 78.2% | 67.5% (46 / 74) |
-| `bert-base-uncased.safetensors` | ML weights (FP32) | 440 MB | **83.4%** | 92.5% | 84.1% (38 / 27) |
-| `whisper-tiny.safetensors` | ML weights (FP32) | 151 MB | 42.7% | 58.4% | **42.6%** (65 / 94) |
+| `enwik9` | Knowledge text | 1.00 GB | 27.2% | 31.2% | **16.4%** (189 / 171) |
+| `smollm2-135m-bf16.safetensors` | ML weights (BF16) | 269 MB | **67.1%** | 78.2% | 67.5% (52 / 87) |
+| `bert-base-uncased.safetensors` | ML weights (FP32) | 440 MB | **83.4%** | 92.5% | 84.1% (42 / 27) |
+| `whisper-tiny.safetensors` | ML weights (FP32) | 151 MB | 42.7% | 58.4% | **42.7%** (70 / 106) |
 | `qwen2.5-0.5b-instruct-q4_k_m.gguf` | ML weights (Q4) | 491 MB | **95.2%** | 97.2% | — |
-| `HDFS.log` | Observability logs | 1.58 GB | 7.6% | 9.6% | **4.8%** (331 / 381) |
+| `HDFS.log` | Observability logs | 1.58 GB | 7.6% | 9.6% | **4.0%** (428 / 524) |
 | `ghcn-2020.csv` | Tabular CSV | 1.33 GB | **10.7%** | 14.1% | — |
-| `ubuntu-24.04-oci-amd64-root.tar` | OCI container rootfs | 84 MB | 28.0% | 31.8% | **24.8%** (68 / 84) |
-| `go-1.25.1-linux.tar` | Toolchain | 217 MB | 21.9% | 25.7% | **18.4%** (104 / 116) |
+| `ubuntu-24.04-oci-amd64-root.tar` | OCI container rootfs | 84 MB | 28.0% | 31.8% | **24.8%** (70 / 84) |
+| `go-1.25.1-linux.tar` | Toolchain | 217 MB | 21.9% | 25.7% | **18.4%** (114 / 118) |
 | `linux-6.12.tar` | Source tree | 1.55 GB | **12.0%** | 14.3% | — |
-| `librispeech-dev.s16le` | Raw PCM16 audio | 621 MB | 65.7% | 80.4% | **59.7%** (53 / 74) |
-| `kodak-rgb.tar` | Raw RGB images | 28 MB | 54.5% | 66.4% | **46.8%** (39 / 60) |
+| `librispeech-dev.s16le` | Raw PCM16 audio | 621 MB | 65.7% | 80.4% | **59.5%** (59 / 81) |
+| `kodak-rgb.tar` | Raw RGB images | 28 MB | 54.5% | 66.4% | **46.8%** (36 / 68) |
 | `nyc-yellow-2025-01.parquet` | Columnar Parquet | 59 MB | 99.5% | 99.6% | — |
 | `librispeech-dev.flac` | Precompressed audio | 359 MB | 94.0% | **93.8%** | — |
 
@@ -143,12 +145,12 @@ runs in a fresh process on tmpfs with portable CPU restoration.
 
 On floating-point safetensors checkpoints (`smollm2-135m-bf16.safetensors` and
 `bert-base-uncased.safetensors`), CUDA High is both smaller and substantially
-faster than CUDA Extreme (19–37× faster encode and 29–80× faster restore);
-use `high` for floating-point model weights. On precompressed media
-(`librispeech-dev.flac`, `big-buck-bunny.ogv`), `zstd -3` stored 0.02–0.20%
-fewer relative bytes and encoded faster. Across all 18 files, `zstd -3 -T0` led
-aggregate encode speed (1,751 versus 1,482 MB/s for `auto-high`), and `lz4 -1`
-led aggregate restore (2,478 versus 2,374 MB/s).
+faster than CUDA Extreme; use `high` for floating-point model weights. On
+precompressed media (`librispeech-dev.flac`, `big-buck-bunny.ogv`), `zstd -3`
+stored 0.02–0.20% fewer relative bytes and encoded faster. Across all 18 files,
+`lz4 -1` (2,033 MB/s) and `zstd -3 -T0` (1,883 MB/s) led aggregate encode
+speed versus `auto-high` (1,708 MB/s), while Fulgur CPU High led aggregate
+restore (2,441 MB/s versus `lz4 -1` at 2,380 MB/s).
 
 [All 18-file High/CPU/peer trials](../bench/public/rc1-workloads-2026.json) ·
 [Extreme 2026 trials](../bench/public/rc1-workloads-2026-extreme.json) ·
@@ -170,15 +172,15 @@ stored fractions and geometric means for rates (MB/s).
 
 | Encoder | Stored | Encode | Decode | Category mean stored | Category encode | Category decode |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Fulgur High (auto) | 57.55% | 1,088 | 1,686 | 48.66% | 477 | 718 |
-| Fulgur Balanced (auto) | 61.94% | 1,379 | 1,962 | 58.51% | 615 | 852 |
-| Fulgur Fast (auto) | 73.44% | 1,554 | 2,059 | 66.12% | 723 | 998 |
-| Fulgur High (CPU) | 59.44% | 742 | 1,389 | 49.13% | 439 | 681 |
-| Fulgur High (CUDA) | 56.90% | 613 | 1,815 | 47.17% | 118 | 789 |
-| LZ4 1 | 72.12% | 1,816 | 2,208 | 65.58% | 1,101 | 1,179 |
-| Zstandard 1 | 64.63% | 1,719 | 1,770 | 53.91% | 923 | 1,097 |
-| Zstandard 3 | 61.17% | 1,449 | 1,574 | 51.89% | 655 | 1,000 |
-| Zstandard 6 | 59.67% | 958 | 1,644 | 50.36% | 394 | 1,039 |
+| Fulgur High (auto) | 57.67% | 1,115 | 1,992 | 48.81% | 501 | 939 |
+| Fulgur Balanced (auto) | 61.94% | 1,397 | 2,060 | 58.51% | 614 | 883 |
+| Fulgur Fast (auto) | 73.44% | 1,557 | 2,184 | 66.12% | 719 | 1,033 |
+| Fulgur High (CPU) | 59.88% | 808 | 1,946 | 49.36% | 467 | 924 |
+| Fulgur High (CUDA) | 56.90% | 619 | 1,875 | 47.17% | 119 | 803 |
+| LZ4 1 | 72.12% | 1,871 | 2,249 | 65.58% | 1,106 | 1,191 |
+| Zstandard 1 | 64.63% | 1,773 | 1,805 | 53.91% | 925 | 1,111 |
+| Zstandard 3 | 61.17% | 1,472 | 1,591 | 51.89% | 656 | 1,018 |
+| Zstandard 6 | 59.67% | 982 | 1,666 | 50.36% | 402 | 1,054 |
 
 ![Single-file CLI throughput and archive sizes](../assets/performance-holdout.svg)
 
@@ -186,16 +188,16 @@ stored fractions and geometric means for rates (MB/s).
 
 All percentages below are relative archive-size differences,
 `(Fulgur / zstd - 1) * 100`. Default High (`auto-high`) produced smaller
-archives than `zstd -3 -T0` in **12 of 14 categories**, saving **166.6 MB**
-(5.93% smaller overall) while restoring faster, and beat `zstd -6 -T0` by
-**97.5 MB** at 1.14× the encode speed. With `--backend cuda`, High stored
+archives than `zstd -3 -T0` in **11 of 14 categories**, saving **161.2 MB**
+(5.73% smaller overall) while restoring 1.25× faster, and beat `zstd -6 -T0`
+by **92.0 MB** at 1.14× the encode speed. With `--backend cuda`, High stored
 56.90% and beat `zstd -3 -T0` in all **14 of 14 categories**.
 
 The largest default reductions versus `zstd -3 -T0` were in audio (−21.14%),
-databases (−19.66%), binary assets (−15.52%), numerical data (−12.43%),
-structured CSV (−6.95%), and logs (−5.80%). Default High stayed within 0.01%
-on documents (+2,132 bytes, +0.00%) and used more space on plain text (+2.96%
-relative to `zstd -3`, or +1.09 percentage points pooled).
+databases (−19.65%), binary assets (−15.65%), numerical data (−12.43%),
+structured CSV (−6.74%), and small files (−4.04%). Default High stayed within
+0.05% on documents (+39,944 bytes, +0.04%) and used more space on logs
+(+4.20% relative) and plain text (+4.29% relative).
 
 ![Archive size differences between High and Zstandard 3 by category](../assets/performance-cli.svg)
 
@@ -205,12 +207,12 @@ relative to `zstd -3`, or +1.09 percentage points pooled).
 ### Losing cases
 
 Default High (`auto-high`) lost on size to `zstd -3 -T0` for plain text
-(+2.96% relative) and was 2,132 bytes larger on documents (+0.00%).
-`zstd -3 -T0` encoded faster in aggregate (1,449 versus 1,088 MB/s) and in
-category-weighted means (655 versus 477 MB/s). `LZ4 1` led both throughputs
-(1,816 / 2,208 MB/s) while storing 72.12% of the input. Forced `--backend cuda`
-encoded slower than CPU High (613 versus 742 MB/s) on this many-small-file
-workload because of CUDA context initialization per process.
+(+4.29% relative) and logs (+4.20% relative), and was 39,944 bytes larger on
+documents (+0.04%). `zstd -3 -T0` encoded faster in aggregate (1,472 versus
+1,115 MB/s) and in category-weighted means (656 versus 501 MB/s). `LZ4 1` led
+both throughputs (1,871 / 2,249 MB/s) while storing 72.12% of the input. Forced
+`--backend cuda` encoded slower than CPU High (619 versus 808 MB/s) on this
+many-small-file workload because of CUDA context initialization per process.
 
 ### Reproduce
 

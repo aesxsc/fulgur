@@ -9,7 +9,7 @@
         "--backend",
         "auto"
       ],
-      "sha256": "d17fa9e3ba2cd60e82857642c31f552aacfc797d4798d4575c8eaabd298fa1cb",
+      "sha256": "3fedf36d1f4e6325a86557c66ec054fb1ea2b5a06bce3be608ae07b4d9f8365d",
       "decoder": {
         "executable": "fulgur",
         "flags": [
@@ -17,7 +17,7 @@
           "-d",
           "-o"
         ],
-        "sha256": "0d7ceddc101d3048ab9d00deba58b53c053de36aedf7af6641d2b85019cf9b7a"
+        "sha256": "a085d11cbdb0b6694331d9fa4c1ca239cae81589293bdade6f6ef6f1cefddf56"
       }
     },
     "cuda-high": {
@@ -29,7 +29,7 @@
         "--backend",
         "cuda"
       ],
-      "sha256": "d17fa9e3ba2cd60e82857642c31f552aacfc797d4798d4575c8eaabd298fa1cb",
+      "sha256": "3fedf36d1f4e6325a86557c66ec054fb1ea2b5a06bce3be608ae07b4d9f8365d",
       "decoder": {
         "executable": "fulgur",
         "flags": [
@@ -37,7 +37,7 @@
           "-d",
           "-o"
         ],
-        "sha256": "0d7ceddc101d3048ab9d00deba58b53c053de36aedf7af6641d2b85019cf9b7a"
+        "sha256": "a085d11cbdb0b6694331d9fa4c1ca239cae81589293bdade6f6ef6f1cefddf56"
       }
     },
     "cpu-high": {
@@ -49,7 +49,7 @@
         "--backend",
         "cpu"
       ],
-      "sha256": "d17fa9e3ba2cd60e82857642c31f552aacfc797d4798d4575c8eaabd298fa1cb",
+      "sha256": "3fedf36d1f4e6325a86557c66ec054fb1ea2b5a06bce3be608ae07b4d9f8365d",
       "decoder": {
         "executable": "fulgur",
         "flags": [
@@ -57,7 +57,7 @@
           "-d",
           "-o"
         ],
-        "sha256": "0d7ceddc101d3048ab9d00deba58b53c053de36aedf7af6641d2b85019cf9b7a"
+        "sha256": "a085d11cbdb0b6694331d9fa4c1ca239cae81589293bdade6f6ef6f1cefddf56"
       }
     },
     "zstd3-auto": {
@@ -102,8 +102,8 @@
       "category": "knowledge_text",
       "input": 1000000000,
       "output": 272070421,
-      "compress_s": 0.5033810929999163,
-      "decompress_s": 0.4127096839984006
+      "compress_s": 0.49659556499682367,
+      "decompress_s": 0.4075612020023982
     },
     {
       "codec": "auto-high",
@@ -111,8 +111,8 @@
       "category": "ml_weights_bf16",
       "input": 269060552,
       "output": 180439480,
-      "compress_s": 0.26225958299983176,
-      "decompress_s": 0.12535980400025437
+      "compress_s": 0.279598333996546,
+      "decompress_s": 0.12456977200054098
     },
     {
       "codec": "auto-high",
@@ -120,8 +120,8 @@
       "category": "ml_weights_fp32",
       "input": 440449768,
       "output": 367157474,
-      "compress_s": 0.3624882879994402,
-      "decompress_s": 0.20741683500091312
+      "compress_s": 0.35368949000258,
+      "decompress_s": 0.21328885899856687
     },
     {
       "codec": "auto-high",
@@ -129,8 +129,8 @@
       "category": "ml_weights_fp32",
       "input": 151061672,
       "output": 64565129,
-      "compress_s": 0.0894398620002903,
-      "decompress_s": 0.07544559400048456
+      "compress_s": 0.09039465000387281,
+      "decompress_s": 0.07414685600087978
     },
     {
       "codec": "auto-high",
@@ -138,8 +138,8 @@
       "category": "ml_weights_quantized",
       "input": 491400032,
       "output": 467719926,
-      "compress_s": 0.3680688269996608,
-      "decompress_s": 0.2773522089992184
+      "compress_s": 0.36798825499863597,
+      "decompress_s": 0.2939966269987053
     },
     {
       "codec": "auto-high",
@@ -147,8 +147,8 @@
       "category": "observability_logs",
       "input": 1577982906,
       "output": 119469232,
-      "compress_s": 0.6206095260004076,
-      "decompress_s": 0.5063017219999892
+      "compress_s": 0.6528751650039339,
+      "decompress_s": 0.5300753240007907
     },
     {
       "codec": "auto-high",
@@ -156,35 +156,35 @@
       "category": "tabular_csv",
       "input": 1333195832,
       "output": 143099911,
-      "compress_s": 1.0319052350005222,
-      "decompress_s": 0.4557237400003942
+      "compress_s": 0.5974583890056238,
+      "decompress_s": 0.4538922499996261
     },
     {
       "codec": "auto-high",
       "file": "openalex-sources-2026-02-09.jsonl",
       "category": "structured_jsonl",
       "input": 9253712,
-      "output": 426357,
-      "compress_s": 0.012634234000870492,
-      "decompress_s": 0.011383527000361937
+      "output": 434199,
+      "compress_s": 0.012018166999041568,
+      "decompress_s": 0.007734591999906115
     },
     {
       "codec": "auto-high",
       "file": "ubuntu-24.04-oci-amd64-root.tar",
       "category": "container_rootfs",
       "input": 84244480,
-      "output": 25995553,
-      "compress_s": 0.1150144060011371,
-      "decompress_s": 0.06938972900024964
+      "output": 26493136,
+      "compress_s": 0.10804387999814935,
+      "decompress_s": 0.042331368997110985
     },
     {
       "codec": "auto-high",
       "file": "go-1.25.1-linux.tar",
       "category": "toolchains",
       "input": 217456128,
-      "output": 54050475,
-      "compress_s": 0.2533173190004163,
-      "decompress_s": 0.12785293700108014
+      "output": 54922541,
+      "compress_s": 0.2534954399961862,
+      "decompress_s": 0.08896779500355478
     },
     {
       "codec": "auto-high",
@@ -192,8 +192,8 @@
       "category": "source_trees",
       "input": 1546106880,
       "output": 186275247,
-      "compress_s": 0.6354780539986677,
-      "decompress_s": 0.5174948599997151
+      "compress_s": 0.6544886980045703,
+      "decompress_s": 0.5365514590012026
     },
     {
       "codec": "auto-high",
@@ -201,8 +201,8 @@
       "category": "firmware_blobs",
       "input": 1762621440,
       "output": 668092875,
-      "compress_s": 1.2581266859997413,
-      "decompress_s": 0.7485797499994078
+      "compress_s": 0.789440155000193,
+      "decompress_s": 0.7330962580017513
     },
     {
       "codec": "auto-high",
@@ -210,8 +210,8 @@
       "category": "scientific_arrays",
       "input": 320757967,
       "output": 319165073,
-      "compress_s": 0.48296589399978984,
-      "decompress_s": 0.15442565900048066
+      "compress_s": 0.3834296870045364,
+      "decompress_s": 0.1681161889937357
     },
     {
       "codec": "auto-high",
@@ -219,8 +219,8 @@
       "category": "raw_audio_pcm",
       "input": 620675864,
       "output": 407762164,
-      "compress_s": 0.39363038100054837,
-      "decompress_s": 0.45055250500081456
+      "compress_s": 0.40879495900298934,
+      "decompress_s": 0.4433524580017547
     },
     {
       "codec": "auto-high",
@@ -228,17 +228,17 @@
       "category": "raw_images_rgb",
       "input": 28344320,
       "output": 17856529,
-      "compress_s": 0.026912719000392826,
-      "decompress_s": 0.01997959400068794
+      "compress_s": 0.026038096002594102,
+      "decompress_s": 0.02094088699959684
     },
     {
       "codec": "auto-high",
       "file": "nyc-yellow-2025-01.parquet",
       "category": "columnar_parquet",
       "input": 59158238,
-      "output": 59133603,
-      "compress_s": 0.10316378399875248,
-      "decompress_s": 0.03829107599995041
+      "output": 59137666,
+      "compress_s": 0.09217073200125014,
+      "decompress_s": 0.03953756800183328
     },
     {
       "codec": "auto-high",
@@ -246,17 +246,17 @@
       "category": "precompressed_media",
       "input": 359034309,
       "output": 337533473,
-      "compress_s": 0.3165191650004999,
-      "decompress_s": 0.1712112969998998
+      "compress_s": 0.352118075999897,
+      "decompress_s": 0.18331163499533432
     },
     {
       "codec": "auto-high",
       "file": "big-buck-bunny.ogv",
       "category": "precompressed_media",
       "input": 98231849,
-      "output": 97710562,
-      "compress_s": 0.15871647200037842,
-      "decompress_s": 0.07351326400021208
+      "output": 97714585,
+      "compress_s": 0.15304674300568877,
+      "decompress_s": 0.06707272799394559
     },
     {
       "codec": "cuda-high",
@@ -264,8 +264,8 @@
       "category": "knowledge_text",
       "input": 1000000000,
       "output": 272070421,
-      "compress_s": 0.47297498300031293,
-      "decompress_s": 0.39373109999905864
+      "compress_s": 0.4465313350010547,
+      "decompress_s": 0.40557729200372705
     },
     {
       "codec": "cuda-high",
@@ -273,8 +273,8 @@
       "category": "ml_weights_bf16",
       "input": 269060552,
       "output": 180439480,
-      "compress_s": 0.3094296919989574,
-      "decompress_s": 0.12787822599966603
+      "compress_s": 0.32057374699797947,
+      "decompress_s": 0.12420623600337422
     },
     {
       "codec": "cuda-high",
@@ -282,8 +282,8 @@
       "category": "ml_weights_fp32",
       "input": 440449768,
       "output": 367157474,
-      "compress_s": 0.31650158500087855,
-      "decompress_s": 0.20570006399975682
+      "compress_s": 0.3324086270004045,
+      "decompress_s": 0.21062302599602845
     },
     {
       "codec": "cuda-high",
@@ -291,8 +291,8 @@
       "category": "ml_weights_fp32",
       "input": 151061672,
       "output": 64476478,
-      "compress_s": 0.2227479699995456,
-      "decompress_s": 0.07318510799996147
+      "compress_s": 0.22344845599582186,
+      "decompress_s": 0.07760448999761138
     },
     {
       "codec": "cuda-high",
@@ -300,8 +300,8 @@
       "category": "ml_weights_quantized",
       "input": 491400032,
       "output": 467719926,
-      "compress_s": 0.3592201440005738,
-      "decompress_s": 0.277856384000188
+      "compress_s": 0.3558256979958969,
+      "decompress_s": 0.2897338809998473
     },
     {
       "codec": "cuda-high",
@@ -309,8 +309,8 @@
       "category": "observability_logs",
       "input": 1577982906,
       "output": 119469232,
-      "compress_s": 0.5704020880002645,
-      "decompress_s": 0.5190460739995615
+      "compress_s": 0.5722525659948587,
+      "decompress_s": 0.5281826540012844
     },
     {
       "codec": "cuda-high",
@@ -318,8 +318,8 @@
       "category": "tabular_csv",
       "input": 1333195832,
       "output": 143099911,
-      "compress_s": 0.557582867999372,
-      "decompress_s": 0.44085742000061146
+      "compress_s": 0.5234380929978215,
+      "decompress_s": 0.4581947560000117
     },
     {
       "codec": "cuda-high",
@@ -327,8 +327,8 @@
       "category": "structured_jsonl",
       "input": 9253712,
       "output": 360877,
-      "compress_s": 0.220145028000843,
-      "decompress_s": 0.009212851000484079
+      "compress_s": 0.2353208150016144,
+      "decompress_s": 0.009997808003390674
     },
     {
       "codec": "cuda-high",
@@ -336,8 +336,8 @@
       "category": "container_rootfs",
       "input": 84244480,
       "output": 23629794,
-      "compress_s": 0.20024775300043984,
-      "decompress_s": 0.05706295300115016
+      "compress_s": 0.2006997170028626,
+      "decompress_s": 0.05899157999374438
     },
     {
       "codec": "cuda-high",
@@ -345,8 +345,8 @@
       "category": "toolchains",
       "input": 217456128,
       "output": 47514412,
-      "compress_s": 0.2601690339997731,
-      "decompress_s": 0.0986437030005618
+      "compress_s": 0.2588642350019654,
+      "decompress_s": 0.1079983000017819
     },
     {
       "codec": "cuda-high",
@@ -354,8 +354,8 @@
       "category": "source_trees",
       "input": 1546106880,
       "output": 186275247,
-      "compress_s": 0.6314973869993992,
-      "decompress_s": 0.517118345000199
+      "compress_s": 0.5845886199967936,
+      "decompress_s": 0.5323470310031553
     },
     {
       "codec": "cuda-high",
@@ -363,8 +363,8 @@
       "category": "firmware_blobs",
       "input": 1762621440,
       "output": 668092875,
-      "compress_s": 1.0783781009995437,
-      "decompress_s": 0.7502522819995647
+      "compress_s": 0.7337049130001105,
+      "decompress_s": 0.739762311000959
     },
     {
       "codec": "cuda-high",
@@ -372,8 +372,8 @@
       "category": "scientific_arrays",
       "input": 320757967,
       "output": 319165073,
-      "compress_s": 0.309141304998775,
-      "decompress_s": 0.15523374099939247
+      "compress_s": 0.3220066930007306,
+      "decompress_s": 0.1680216399981873
     },
     {
       "codec": "cuda-high",
@@ -381,8 +381,8 @@
       "category": "raw_audio_pcm",
       "input": 620675864,
       "output": 407762164,
-      "compress_s": 0.6916054369994526,
-      "decompress_s": 0.42969294099930266
+      "compress_s": 0.3858697219984606,
+      "decompress_s": 0.43939230799878715
     },
     {
       "codec": "cuda-high",
@@ -390,8 +390,8 @@
       "category": "raw_images_rgb",
       "input": 28344320,
       "output": 15447673,
-      "compress_s": 0.17771616699974402,
-      "decompress_s": 0.04718630900060816
+      "compress_s": 0.1920763550006086,
+      "decompress_s": 0.04743863699695794
     },
     {
       "codec": "cuda-high",
@@ -399,8 +399,8 @@
       "category": "columnar_parquet",
       "input": 59158238,
       "output": 58836592,
-      "compress_s": 0.19678940999983752,
-      "decompress_s": 0.03629932800140523
+      "compress_s": 0.20599616300023627,
+      "decompress_s": 0.03938596900115954
     },
     {
       "codec": "cuda-high",
@@ -408,8 +408,8 @@
       "category": "precompressed_media",
       "input": 359034309,
       "output": 337533473,
-      "compress_s": 0.3118915850009216,
-      "decompress_s": 0.1747106700004224
+      "compress_s": 0.326332379001542,
+      "decompress_s": 0.18701620700448984
     },
     {
       "codec": "cuda-high",
@@ -417,17 +417,17 @@
       "category": "precompressed_media",
       "input": 98231849,
       "output": 98189896,
-      "compress_s": 0.22387979699851712,
-      "decompress_s": 0.05430101199999626
+      "compress_s": 0.21534701799828326,
+      "decompress_s": 0.05885214100271696
     },
     {
       "codec": "cpu-high",
       "file": "enwik9",
       "category": "knowledge_text",
       "input": 1000000000,
-      "output": 307010794,
-      "compress_s": 1.2887339360004262,
-      "decompress_s": 0.5438531449999573
+      "output": 309150001,
+      "compress_s": 1.2196063860028517,
+      "decompress_s": 0.4022615459980443
     },
     {
       "codec": "cpu-high",
@@ -435,8 +435,8 @@
       "category": "ml_weights_bf16",
       "input": 269060552,
       "output": 181097463,
-      "compress_s": 0.15650321700013592,
-      "decompress_s": 0.13753583200013964
+      "compress_s": 0.16380912200111197,
+      "decompress_s": 0.14194269500148948
     },
     {
       "codec": "cpu-high",
@@ -444,8 +444,8 @@
       "category": "ml_weights_fp32",
       "input": 440449768,
       "output": 368718698,
-      "compress_s": 0.33771185600016906,
-      "decompress_s": 0.24281810200045584
+      "compress_s": 0.29066308100300375,
+      "decompress_s": 0.19840461100102402
     },
     {
       "codec": "cpu-high",
@@ -453,98 +453,98 @@
       "category": "ml_weights_fp32",
       "input": 151061672,
       "output": 64565129,
-      "compress_s": 0.090169204000631,
-      "decompress_s": 0.07835210200028087
+      "compress_s": 0.0919628140036366,
+      "decompress_s": 0.0753364039992448
     },
     {
       "codec": "cpu-high",
       "file": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
       "category": "ml_weights_quantized",
       "input": 491400032,
-      "output": 482827972,
-      "compress_s": 0.8509930229993188,
-      "decompress_s": 0.28096869999899354
+      "output": 482839421,
+      "compress_s": 0.8135029699988081,
+      "decompress_s": 0.2499451260009664
     },
     {
       "codec": "cpu-high",
       "file": "HDFS.log",
       "category": "observability_logs",
       "input": 1577982906,
-      "output": 139639079,
-      "compress_s": 1.0329919120013074,
-      "decompress_s": 0.4832993609998084
+      "output": 141336961,
+      "compress_s": 0.9712358739998308,
+      "decompress_s": 0.48193457500019576
     },
     {
       "codec": "cpu-high",
       "file": "ghcn-2020.csv",
       "category": "tabular_csv",
       "input": 1333195832,
-      "output": 172608118,
-      "compress_s": 1.180067720999432,
-      "decompress_s": 0.5228281029994832
+      "output": 172179882,
+      "compress_s": 1.1409878170015872,
+      "decompress_s": 0.40928653399896575
     },
     {
       "codec": "cpu-high",
       "file": "openalex-sources-2026-02-09.jsonl",
       "category": "structured_jsonl",
       "input": 9253712,
-      "output": 426357,
-      "compress_s": 0.012464794999687001,
-      "decompress_s": 0.010671344998627319
+      "output": 434199,
+      "compress_s": 0.012622531001397874,
+      "decompress_s": 0.007442415000696201
     },
     {
       "codec": "cpu-high",
       "file": "ubuntu-24.04-oci-amd64-root.tar",
       "category": "container_rootfs",
       "input": 84244480,
-      "output": 25995553,
-      "compress_s": 0.13011805200039817,
-      "decompress_s": 0.06927737000114575
+      "output": 26493136,
+      "compress_s": 0.10892494099971373,
+      "decompress_s": 0.045987012003024574
     },
     {
       "codec": "cpu-high",
       "file": "go-1.25.1-linux.tar",
       "category": "toolchains",
       "input": 217456128,
-      "output": 54050475,
-      "compress_s": 0.25601443000050494,
-      "decompress_s": 0.12595678699835844
+      "output": 54922541,
+      "compress_s": 0.25268602799769724,
+      "decompress_s": 0.08743025999865495
     },
     {
       "codec": "cpu-high",
       "file": "linux-6.12.tar",
       "category": "source_trees",
       "input": 1546106880,
-      "output": 215183633,
-      "compress_s": 1.2137439170001016,
-      "decompress_s": 0.5947730240004603
+      "output": 219972981,
+      "compress_s": 1.1795867740001995,
+      "decompress_s": 0.48290599399479106
     },
     {
       "codec": "cpu-high",
       "file": "linux-firmware.tar",
       "category": "firmware_blobs",
       "input": 1762621440,
-      "output": 719139834,
-      "compress_s": 2.541331632000947,
-      "decompress_s": 1.0307846070008964
+      "output": 791223277,
+      "compress_s": 2.162076792999869,
+      "decompress_s": 0.7974795530026313
     },
     {
       "codec": "cpu-high",
       "file": "ncep-air-2023.nc",
       "category": "scientific_arrays",
       "input": 320757967,
-      "output": 317890860,
-      "compress_s": 0.4241250310005853,
-      "decompress_s": 0.16787629400096193
+      "output": 317985507,
+      "compress_s": 0.4307349759983481,
+      "decompress_s": 0.17748476400447544
     },
     {
       "codec": "cpu-high",
       "file": "librispeech-dev.s16le",
       "category": "raw_audio_pcm",
       "input": 620675864,
-      "output": 412116844,
-      "compress_s": 0.3775090560011449,
-      "decompress_s": 0.3879137029998674
+      "output": 412109161,
+      "compress_s": 0.3881629489987972,
+      "decompress_s": 0.374957332998747
     },
     {
       "codec": "cpu-high",
@@ -552,35 +552,35 @@
       "category": "raw_images_rgb",
       "input": 28344320,
       "output": 17856529,
-      "compress_s": 0.044607386998904985,
-      "decompress_s": 0.019976764000602998
+      "compress_s": 0.026647728998796083,
+      "decompress_s": 0.021084205000079237
     },
     {
       "codec": "cpu-high",
       "file": "nyc-yellow-2025-01.parquet",
       "category": "columnar_parquet",
       "input": 59158238,
-      "output": 59133603,
-      "compress_s": 0.11939434799933224,
-      "decompress_s": 0.042280202000256395
+      "output": 59137666,
+      "compress_s": 0.11608509899815544,
+      "decompress_s": 0.04033178900135681
     },
     {
       "codec": "cpu-high",
       "file": "librispeech-dev.flac",
       "category": "precompressed_media",
       "input": 359034309,
-      "output": 336925550,
-      "compress_s": 0.603466649999973,
-      "decompress_s": 0.1703543970015744
+      "output": 336939566,
+      "compress_s": 0.5956869170040591,
+      "decompress_s": 0.18310644700250123
     },
     {
       "codec": "cpu-high",
       "file": "big-buck-bunny.ogv",
       "category": "precompressed_media",
       "input": 98231849,
-      "output": 97710562,
-      "compress_s": 0.20282238599975244,
-      "decompress_s": 0.07263932400019257
+      "output": 97714585,
+      "compress_s": 0.1429468449932756,
+      "decompress_s": 0.06967328100290615
     },
     {
       "codec": "zstd3-auto",
@@ -588,8 +588,8 @@
       "category": "knowledge_text",
       "input": 1000000000,
       "output": 312109709,
-      "compress_s": 0.5141623759991489,
-      "decompress_s": 0.73616430400034
+      "compress_s": 0.5090903380041709,
+      "decompress_s": 0.7344633050015545
     },
     {
       "codec": "zstd3-auto",
@@ -597,8 +597,8 @@
       "category": "ml_weights_bf16",
       "input": 269060552,
       "output": 210438270,
-      "compress_s": 0.17248990400003095,
-      "decompress_s": 0.21932913700038625
+      "compress_s": 0.17654510399734136,
+      "decompress_s": 0.21638579799764557
     },
     {
       "codec": "zstd3-auto",
@@ -606,8 +606,8 @@
       "category": "ml_weights_fp32",
       "input": 440449768,
       "output": 407376725,
-      "compress_s": 0.2951899859999685,
-      "decompress_s": 0.3333381330012344
+      "compress_s": 0.2974348230054602,
+      "decompress_s": 0.3339962899990496
     },
     {
       "codec": "zstd3-auto",
@@ -615,8 +615,8 @@
       "category": "ml_weights_fp32",
       "input": 151061672,
       "output": 88181839,
-      "compress_s": 0.19440084599955298,
-      "decompress_s": 0.14928654499999539
+      "compress_s": 0.13219064499571687,
+      "decompress_s": 0.1470935230026953
     },
     {
       "codec": "zstd3-auto",
@@ -624,8 +624,8 @@
       "category": "ml_weights_quantized",
       "input": 491400032,
       "output": 477420582,
-      "compress_s": 0.3286928329998773,
-      "decompress_s": 0.2189409610000439
+      "compress_s": 0.332402945998183,
+      "decompress_s": 0.23693832899880363
     },
     {
       "codec": "zstd3-auto",
@@ -633,8 +633,8 @@
       "category": "observability_logs",
       "input": 1577982906,
       "output": 151862060,
-      "compress_s": 0.6579440709992923,
-      "decompress_s": 0.6890262049982994
+      "compress_s": 0.6320359969977289,
+      "decompress_s": 0.6759355400063214
     },
     {
       "codec": "zstd3-auto",
@@ -642,8 +642,8 @@
       "category": "tabular_csv",
       "input": 1333195832,
       "output": 187853588,
-      "compress_s": 0.5269744679990254,
-      "decompress_s": 0.9577536369997688
+      "compress_s": 0.5429326540033799,
+      "decompress_s": 0.9592751460004365
     },
     {
       "codec": "zstd3-auto",
@@ -651,8 +651,8 @@
       "category": "structured_jsonl",
       "input": 9253712,
       "output": 417781,
-      "compress_s": 0.01160233500013419,
-      "decompress_s": 0.005221772998993401
+      "compress_s": 0.011808600000222214,
+      "decompress_s": 0.005729361997509841
     },
     {
       "codec": "zstd3-auto",
@@ -660,8 +660,8 @@
       "category": "container_rootfs",
       "input": 84244480,
       "output": 26770546,
-      "compress_s": 0.0638715389995923,
-      "decompress_s": 0.060274077999565634
+      "compress_s": 0.06568757200147957,
+      "decompress_s": 0.06278902100166306
     },
     {
       "codec": "zstd3-auto",
@@ -669,8 +669,8 @@
       "category": "toolchains",
       "input": 217456128,
       "output": 55976097,
-      "compress_s": 0.18094815100084816,
-      "decompress_s": 0.14004931500130624
+      "compress_s": 0.1243196950017591,
+      "decompress_s": 0.14183632600179408
     },
     {
       "codec": "zstd3-auto",
@@ -678,8 +678,8 @@
       "category": "source_trees",
       "input": 1546106880,
       "output": 220343333,
-      "compress_s": 0.6973388539990992,
-      "decompress_s": 0.7719738870000583
+      "compress_s": 0.6839467890022206,
+      "decompress_s": 0.77140168799815
     },
     {
       "codec": "zstd3-auto",
@@ -687,8 +687,8 @@
       "category": "firmware_blobs",
       "input": 1762621440,
       "output": 750941705,
-      "compress_s": 1.171401715000684,
-      "decompress_s": 0.904659850999451
+      "compress_s": 0.8859008630024618,
+      "decompress_s": 0.9042966359993443
     },
     {
       "codec": "zstd3-auto",
@@ -696,8 +696,8 @@
       "category": "scientific_arrays",
       "input": 320757967,
       "output": 319395550,
-      "compress_s": 0.23365353199915262,
-      "decompress_s": 0.11018400699867925
+      "compress_s": 0.22586966100061545,
+      "decompress_s": 0.11765935300354613
     },
     {
       "codec": "zstd3-auto",
@@ -705,8 +705,8 @@
       "category": "raw_audio_pcm",
       "input": 620675864,
       "output": 498856033,
-      "compress_s": 0.42153352899913443,
-      "decompress_s": 0.5701210909992369
+      "compress_s": 0.4348470429977169,
+      "decompress_s": 0.5641469979964313
     },
     {
       "codec": "zstd3-auto",
@@ -714,8 +714,8 @@
       "category": "raw_images_rgb",
       "input": 28344320,
       "output": 18808706,
-      "compress_s": 0.06175549199906527,
-      "decompress_s": 0.029918385998826125
+      "compress_s": 0.06289284000376938,
+      "decompress_s": 0.029351580997172277
     },
     {
       "codec": "zstd3-auto",
@@ -723,8 +723,8 @@
       "category": "columnar_parquet",
       "input": 59158238,
       "output": 58937134,
-      "compress_s": 0.06219692699960433,
-      "decompress_s": 0.022580106000532396
+      "compress_s": 0.058478854996792506,
+      "decompress_s": 0.024501939995388966
     },
     {
       "codec": "zstd3-auto",
@@ -732,8 +732,8 @@
       "category": "precompressed_media",
       "input": 359034309,
       "output": 336873645,
-      "compress_s": 0.24818134500128508,
-      "decompress_s": 0.12014477099910437
+      "compress_s": 0.2565629680029815,
+      "decompress_s": 0.1268827890016837
     },
     {
       "codec": "zstd3-auto",
@@ -741,8 +741,8 @@
       "category": "precompressed_media",
       "input": 98231849,
       "output": 98171321,
-      "compress_s": 0.07852879100028076,
-      "decompress_s": 0.03726308600016637
+      "compress_s": 0.07493113799864659,
+      "decompress_s": 0.03546830900450004
     },
     {
       "codec": "zstd6-auto",
@@ -750,8 +750,8 @@
       "category": "knowledge_text",
       "input": 1000000000,
       "output": 286433467,
-      "compress_s": 0.8593357520003337,
-      "decompress_s": 0.7350647969997226
+      "compress_s": 0.89881320099812,
+      "decompress_s": 0.7493313829982071
     },
     {
       "codec": "zstd6-auto",
@@ -759,8 +759,8 @@
       "category": "ml_weights_bf16",
       "input": 269060552,
       "output": 210075346,
-      "compress_s": 0.3028887320015201,
-      "decompress_s": 0.24651524300134042
+      "compress_s": 0.30512311500206124,
+      "decompress_s": 0.24784002699743723
     },
     {
       "codec": "zstd6-auto",
@@ -768,8 +768,8 @@
       "category": "ml_weights_fp32",
       "input": 440449768,
       "output": 407036969,
-      "compress_s": 0.29699225700096576,
-      "decompress_s": 0.32567755699892587
+      "compress_s": 0.2939884770021308,
+      "decompress_s": 0.3222700699989218
     },
     {
       "codec": "zstd6-auto",
@@ -777,8 +777,8 @@
       "category": "ml_weights_fp32",
       "input": 151061672,
       "output": 82173669,
-      "compress_s": 0.255315526999766,
-      "decompress_s": 0.16184767900085717
+      "compress_s": 0.25105846500082407,
+      "decompress_s": 0.17293445900577353
     },
     {
       "codec": "zstd6-auto",
@@ -786,8 +786,8 @@
       "category": "ml_weights_quantized",
       "input": 491400032,
       "output": 477024812,
-      "compress_s": 0.3826671400001942,
-      "decompress_s": 0.2217228810004599
+      "compress_s": 0.34582615100225667,
+      "decompress_s": 0.2368325499992352
     },
     {
       "codec": "zstd6-auto",
@@ -795,8 +795,8 @@
       "category": "observability_logs",
       "input": 1577982906,
       "output": 132981505,
-      "compress_s": 0.874143761000596,
-      "decompress_s": 0.5894954320010584
+      "compress_s": 0.8984494249962154,
+      "decompress_s": 0.584218244002841
     },
     {
       "codec": "zstd6-auto",
@@ -804,8 +804,8 @@
       "category": "tabular_csv",
       "input": 1333195832,
       "output": 163640086,
-      "compress_s": 0.8073574540012487,
-      "decompress_s": 0.8080382570005895
+      "compress_s": 0.8013282640022226,
+      "decompress_s": 0.8100636349990964
     },
     {
       "codec": "zstd6-auto",
@@ -813,8 +813,8 @@
       "category": "structured_jsonl",
       "input": 9253712,
       "output": 388548,
-      "compress_s": 0.026973408999765525,
-      "decompress_s": 0.006644768000114709
+      "compress_s": 0.029591747996164486,
+      "decompress_s": 0.007830180999008007
     },
     {
       "codec": "zstd6-auto",
@@ -822,8 +822,8 @@
       "category": "container_rootfs",
       "input": 84244480,
       "output": 25249277,
-      "compress_s": 0.10801995199835801,
-      "decompress_s": 0.061099059001207934
+      "compress_s": 0.1105847239959985,
+      "decompress_s": 0.06060639299539616
     },
     {
       "codec": "zstd6-auto",
@@ -831,8 +831,8 @@
       "category": "toolchains",
       "input": 217456128,
       "output": 51971286,
-      "compress_s": 0.22657863900167285,
-      "decompress_s": 0.1372411459997238
+      "compress_s": 0.21503523200226482,
+      "decompress_s": 0.14553237899963278
     },
     {
       "codec": "zstd6-auto",
@@ -840,8 +840,8 @@
       "category": "source_trees",
       "input": 1546106880,
       "output": 192789920,
-      "compress_s": 1.2748614060001273,
-      "decompress_s": 0.7499840450000193
+      "compress_s": 0.9180736849957611,
+      "decompress_s": 0.742993148000096
     },
     {
       "codec": "zstd6-auto",
@@ -849,8 +849,8 @@
       "category": "firmware_blobs",
       "input": 1762621440,
       "output": 727252961,
-      "compress_s": 1.3440383569995902,
-      "decompress_s": 0.8925295930002903
+      "compress_s": 1.1328628590053995,
+      "decompress_s": 0.8861579610020272
     },
     {
       "codec": "zstd6-auto",
@@ -858,8 +858,8 @@
       "category": "scientific_arrays",
       "input": 320757967,
       "output": 319264544,
-      "compress_s": 0.23755761000029452,
-      "decompress_s": 0.11290962800012494
+      "compress_s": 0.2314488749980228,
+      "decompress_s": 0.11172074299975066
     },
     {
       "codec": "zstd6-auto",
@@ -867,8 +867,8 @@
       "category": "raw_audio_pcm",
       "input": 620675864,
       "output": 490452879,
-      "compress_s": 0.5283841719992779,
-      "decompress_s": 0.5760121179991984
+      "compress_s": 0.5449315630030469,
+      "decompress_s": 0.5748762889998034
     },
     {
       "codec": "zstd6-auto",
@@ -876,8 +876,8 @@
       "category": "raw_images_rgb",
       "input": 28344320,
       "output": 17811958,
-      "compress_s": 0.10329672199986817,
-      "decompress_s": 0.030740316999072093
+      "compress_s": 0.10734450699965237,
+      "decompress_s": 0.031070354001712985
     },
     {
       "codec": "zstd6-auto",
@@ -885,8 +885,8 @@
       "category": "columnar_parquet",
       "input": 59158238,
       "output": 59030656,
-      "compress_s": 0.045689545999266556,
-      "decompress_s": 0.02236741799970332
+      "compress_s": 0.046036980995268095,
+      "decompress_s": 0.023239072994329035
     },
     {
       "codec": "zstd6-auto",
@@ -894,8 +894,8 @@
       "category": "precompressed_media",
       "input": 359034309,
       "output": 337102805,
-      "compress_s": 0.400125959999059,
-      "decompress_s": 0.11957562600036908
+      "compress_s": 0.3667126880027354,
+      "decompress_s": 0.1238077600064571
     },
     {
       "codec": "zstd6-auto",
@@ -903,8 +903,8 @@
       "category": "precompressed_media",
       "input": 98231849,
       "output": 98104734,
-      "compress_s": 0.10323725300077058,
-      "decompress_s": 0.03362147599909804
+      "compress_s": 0.10360675599804381,
+      "decompress_s": 0.03520098200533539
     },
     {
       "codec": "lz4-1-auto",
@@ -912,8 +912,8 @@
       "category": "knowledge_text",
       "input": 1000000000,
       "output": 506335929,
-      "compress_s": 0.4753846759995213,
-      "decompress_s": 0.4472305309991498
+      "compress_s": 0.4794575609994354,
+      "decompress_s": 0.4511345089995302
     },
     {
       "codec": "lz4-1-auto",
@@ -921,8 +921,8 @@
       "category": "ml_weights_bf16",
       "input": 269060552,
       "output": 269041645,
-      "compress_s": 0.16478070700031822,
-      "decompress_s": 0.10318410399850109
+      "compress_s": 0.16454667500511277,
+      "decompress_s": 0.0958728740006336
     },
     {
       "codec": "lz4-1-auto",
@@ -930,8 +930,8 @@
       "category": "ml_weights_fp32",
       "input": 440449768,
       "output": 440447209,
-      "compress_s": 0.2656591449995176,
-      "decompress_s": 0.15952824400119425
+      "compress_s": 0.25773610699980054,
+      "decompress_s": 0.16372655300074257
     },
     {
       "codec": "lz4-1-auto",
@@ -939,8 +939,8 @@
       "category": "ml_weights_fp32",
       "input": 151061672,
       "output": 142140712,
-      "compress_s": 0.10435798000071372,
-      "decompress_s": 0.07270742400032759
+      "compress_s": 0.10915850799938198,
+      "decompress_s": 0.07781889800389763
     },
     {
       "codec": "lz4-1-auto",
@@ -948,8 +948,8 @@
       "category": "ml_weights_quantized",
       "input": 491400032,
       "output": 485344735,
-      "compress_s": 0.28770998700019845,
-      "decompress_s": 0.1707750120003766
+      "compress_s": 0.2927053009989322,
+      "decompress_s": 0.18140043300081743
     },
     {
       "codec": "lz4-1-auto",
@@ -957,8 +957,8 @@
       "category": "observability_logs",
       "input": 1577982906,
       "output": 276808129,
-      "compress_s": 1.7845983410006738,
-      "decompress_s": 0.6060771520005801
+      "compress_s": 0.578293634003785,
+      "decompress_s": 0.6168512410004041
     },
     {
       "codec": "lz4-1-auto",
@@ -966,8 +966,8 @@
       "category": "tabular_csv",
       "input": 1333195832,
       "output": 340407307,
-      "compress_s": 0.513203117001467,
-      "decompress_s": 0.587885118999111
+      "compress_s": 0.5175593129970366,
+      "decompress_s": 0.6208137609937694
     },
     {
       "codec": "lz4-1-auto",
@@ -975,8 +975,8 @@
       "category": "structured_jsonl",
       "input": 9253712,
       "output": 696026,
-      "compress_s": 0.00495998600126768,
-      "decompress_s": 0.007250061000377173
+      "compress_s": 0.004753131004690658,
+      "decompress_s": 0.007534024000051431
     },
     {
       "codec": "lz4-1-auto",
@@ -984,8 +984,8 @@
       "category": "container_rootfs",
       "input": 84244480,
       "output": 40951087,
-      "compress_s": 0.03988138800013985,
-      "decompress_s": 0.051784470000711735
+      "compress_s": 0.04282556399994064,
+      "decompress_s": 0.046836374000122305
     },
     {
       "codec": "lz4-1-auto",
@@ -993,8 +993,8 @@
       "category": "toolchains",
       "input": 217456128,
       "output": 86847358,
-      "compress_s": 0.10622667099960381,
-      "decompress_s": 0.0989760690008552
+      "compress_s": 0.10924627799977316,
+      "decompress_s": 0.11730151599476812
     },
     {
       "codec": "lz4-1-auto",
@@ -1002,8 +1002,8 @@
       "category": "source_trees",
       "input": 1546106880,
       "output": 401065861,
-      "compress_s": 0.6022224939988519,
-      "decompress_s": 0.6270190859995637
+      "compress_s": 0.6231863370048814,
+      "decompress_s": 0.630538602003071
     },
     {
       "codec": "lz4-1-auto",
@@ -1011,8 +1011,8 @@
       "category": "firmware_blobs",
       "input": 1762621440,
       "output": 1033578004,
-      "compress_s": 2.1068242429992097,
-      "decompress_s": 0.6982367049986351
+      "compress_s": 0.9261003130013705,
+      "decompress_s": 0.7817011439983617
     },
     {
       "codec": "lz4-1-auto",
@@ -1020,8 +1020,8 @@
       "category": "scientific_arrays",
       "input": 320757967,
       "output": 320612932,
-      "compress_s": 0.19992367700069735,
-      "decompress_s": 0.11547722100112878
+      "compress_s": 0.2032732110019424,
+      "decompress_s": 0.12013978700269945
     },
     {
       "codec": "lz4-1-auto",
@@ -1029,8 +1029,8 @@
       "category": "raw_audio_pcm",
       "input": 620675864,
       "output": 603135063,
-      "compress_s": 0.3691616360010812,
-      "decompress_s": 0.21910782900158665
+      "compress_s": 0.38566558500315296,
+      "decompress_s": 0.22170021399506368
     },
     {
       "codec": "lz4-1-auto",
@@ -1038,8 +1038,8 @@
       "category": "raw_images_rgb",
       "input": 28344320,
       "output": 24004817,
-      "compress_s": 0.023490616000344744,
-      "decompress_s": 0.019984574000773137
+      "compress_s": 0.02523649299837416,
+      "decompress_s": 0.020820847996219527
     },
     {
       "codec": "lz4-1-auto",
@@ -1047,8 +1047,8 @@
       "category": "columnar_parquet",
       "input": 59158238,
       "output": 59157659,
-      "compress_s": 0.04485887500050012,
-      "decompress_s": 0.028245474000868853
+      "compress_s": 0.04687077300332021,
+      "decompress_s": 0.030865246000757907
     },
     {
       "codec": "lz4-1-auto",
@@ -1056,8 +1056,8 @@
       "category": "precompressed_media",
       "input": 359034309,
       "output": 338394972,
-      "compress_s": 0.21513423199940007,
-      "decompress_s": 0.12974907599891594
+      "compress_s": 0.2200261500038323,
+      "decompress_s": 0.12822560500353575
     },
     {
       "codec": "lz4-1-auto",
@@ -1065,8 +1065,8 @@
       "category": "precompressed_media",
       "input": 98231849,
       "output": 98196018,
-      "compress_s": 0.17759896800089336,
-      "decompress_s": 0.04166436899868131
+      "compress_s": 0.11463494300551247,
+      "decompress_s": 0.04418972999701509
     }
   ],
   "trials": [
@@ -1076,8 +1076,8 @@
       "codec": "auto-high",
       "input": 1000000000,
       "output": 272070421,
-      "compress_s": 0.5033810929999163,
-      "decompress_s": 0.4127096839984006,
+      "compress_s": 0.49659556499682367,
+      "decompress_s": 0.4075612020023982,
       "settings": null,
       "repeat": 0
     },
@@ -1087,8 +1087,8 @@
       "codec": "cuda-high",
       "input": 1000000000,
       "output": 272070421,
-      "compress_s": 0.47297498300031293,
-      "decompress_s": 0.39373109999905864,
+      "compress_s": 0.4465313350010547,
+      "decompress_s": 0.40557729200372705,
       "settings": null,
       "repeat": 0
     },
@@ -1097,9 +1097,9 @@
       "category": "knowledge_text",
       "codec": "cpu-high",
       "input": 1000000000,
-      "output": 307010794,
-      "compress_s": 1.2887339360004262,
-      "decompress_s": 0.5438531449999573,
+      "output": 309150001,
+      "compress_s": 1.2196063860028517,
+      "decompress_s": 0.4022615459980443,
       "settings": null,
       "repeat": 0
     },
@@ -1109,8 +1109,8 @@
       "codec": "zstd3-auto",
       "input": 1000000000,
       "output": 312109709,
-      "compress_s": 0.5141623759991489,
-      "decompress_s": 0.73616430400034,
+      "compress_s": 0.5090903380041709,
+      "decompress_s": 0.7344633050015545,
       "settings": null,
       "repeat": 0
     },
@@ -1120,8 +1120,8 @@
       "codec": "zstd6-auto",
       "input": 1000000000,
       "output": 286433467,
-      "compress_s": 0.8593357520003337,
-      "decompress_s": 0.7350647969997226,
+      "compress_s": 0.89881320099812,
+      "decompress_s": 0.7493313829982071,
       "settings": null,
       "repeat": 0
     },
@@ -1131,8 +1131,8 @@
       "codec": "lz4-1-auto",
       "input": 1000000000,
       "output": 506335929,
-      "compress_s": 0.4753846759995213,
-      "decompress_s": 0.4472305309991498,
+      "compress_s": 0.4794575609994354,
+      "decompress_s": 0.4511345089995302,
       "settings": null,
       "repeat": 0
     },
@@ -1142,8 +1142,8 @@
       "codec": "cuda-high",
       "input": 269060552,
       "output": 180439480,
-      "compress_s": 0.3094296919989574,
-      "decompress_s": 0.12787822599966603,
+      "compress_s": 0.32057374699797947,
+      "decompress_s": 0.12420623600337422,
       "settings": null,
       "repeat": 0
     },
@@ -1153,8 +1153,8 @@
       "codec": "cpu-high",
       "input": 269060552,
       "output": 181097463,
-      "compress_s": 0.15650321700013592,
-      "decompress_s": 0.13753583200013964,
+      "compress_s": 0.16380912200111197,
+      "decompress_s": 0.14194269500148948,
       "settings": null,
       "repeat": 0
     },
@@ -1164,8 +1164,8 @@
       "codec": "zstd3-auto",
       "input": 269060552,
       "output": 210438270,
-      "compress_s": 0.17248990400003095,
-      "decompress_s": 0.21932913700038625,
+      "compress_s": 0.17654510399734136,
+      "decompress_s": 0.21638579799764557,
       "settings": null,
       "repeat": 0
     },
@@ -1175,8 +1175,8 @@
       "codec": "zstd6-auto",
       "input": 269060552,
       "output": 210075346,
-      "compress_s": 0.3028887320015201,
-      "decompress_s": 0.24651524300134042,
+      "compress_s": 0.30512311500206124,
+      "decompress_s": 0.24784002699743723,
       "settings": null,
       "repeat": 0
     },
@@ -1186,8 +1186,8 @@
       "codec": "lz4-1-auto",
       "input": 269060552,
       "output": 269041645,
-      "compress_s": 0.16478070700031822,
-      "decompress_s": 0.10318410399850109,
+      "compress_s": 0.16454667500511277,
+      "decompress_s": 0.0958728740006336,
       "settings": null,
       "repeat": 0
     },
@@ -1197,8 +1197,8 @@
       "codec": "auto-high",
       "input": 269060552,
       "output": 180439480,
-      "compress_s": 0.26225958299983176,
-      "decompress_s": 0.12535980400025437,
+      "compress_s": 0.279598333996546,
+      "decompress_s": 0.12456977200054098,
       "settings": null,
       "repeat": 0
     },
@@ -1208,8 +1208,8 @@
       "codec": "cpu-high",
       "input": 440449768,
       "output": 368718698,
-      "compress_s": 0.33771185600016906,
-      "decompress_s": 0.24281810200045584,
+      "compress_s": 0.29066308100300375,
+      "decompress_s": 0.19840461100102402,
       "settings": null,
       "repeat": 0
     },
@@ -1219,8 +1219,8 @@
       "codec": "zstd3-auto",
       "input": 440449768,
       "output": 407376725,
-      "compress_s": 0.2951899859999685,
-      "decompress_s": 0.3333381330012344,
+      "compress_s": 0.2974348230054602,
+      "decompress_s": 0.3339962899990496,
       "settings": null,
       "repeat": 0
     },
@@ -1230,8 +1230,8 @@
       "codec": "zstd6-auto",
       "input": 440449768,
       "output": 407036969,
-      "compress_s": 0.29699225700096576,
-      "decompress_s": 0.32567755699892587,
+      "compress_s": 0.2939884770021308,
+      "decompress_s": 0.3222700699989218,
       "settings": null,
       "repeat": 0
     },
@@ -1241,8 +1241,8 @@
       "codec": "lz4-1-auto",
       "input": 440449768,
       "output": 440447209,
-      "compress_s": 0.2656591449995176,
-      "decompress_s": 0.15952824400119425,
+      "compress_s": 0.25773610699980054,
+      "decompress_s": 0.16372655300074257,
       "settings": null,
       "repeat": 0
     },
@@ -1252,8 +1252,8 @@
       "codec": "auto-high",
       "input": 440449768,
       "output": 367157474,
-      "compress_s": 0.3624882879994402,
-      "decompress_s": 0.20741683500091312,
+      "compress_s": 0.35368949000258,
+      "decompress_s": 0.21328885899856687,
       "settings": null,
       "repeat": 0
     },
@@ -1263,8 +1263,8 @@
       "codec": "cuda-high",
       "input": 440449768,
       "output": 367157474,
-      "compress_s": 0.31650158500087855,
-      "decompress_s": 0.20570006399975682,
+      "compress_s": 0.3324086270004045,
+      "decompress_s": 0.21062302599602845,
       "settings": null,
       "repeat": 0
     },
@@ -1274,8 +1274,8 @@
       "codec": "zstd3-auto",
       "input": 151061672,
       "output": 88181839,
-      "compress_s": 0.19440084599955298,
-      "decompress_s": 0.14928654499999539,
+      "compress_s": 0.13219064499571687,
+      "decompress_s": 0.1470935230026953,
       "settings": null,
       "repeat": 0
     },
@@ -1285,8 +1285,8 @@
       "codec": "zstd6-auto",
       "input": 151061672,
       "output": 82173669,
-      "compress_s": 0.255315526999766,
-      "decompress_s": 0.16184767900085717,
+      "compress_s": 0.25105846500082407,
+      "decompress_s": 0.17293445900577353,
       "settings": null,
       "repeat": 0
     },
@@ -1296,8 +1296,8 @@
       "codec": "lz4-1-auto",
       "input": 151061672,
       "output": 142140712,
-      "compress_s": 0.10435798000071372,
-      "decompress_s": 0.07270742400032759,
+      "compress_s": 0.10915850799938198,
+      "decompress_s": 0.07781889800389763,
       "settings": null,
       "repeat": 0
     },
@@ -1307,8 +1307,8 @@
       "codec": "auto-high",
       "input": 151061672,
       "output": 64565129,
-      "compress_s": 0.0894398620002903,
-      "decompress_s": 0.07544559400048456,
+      "compress_s": 0.09039465000387281,
+      "decompress_s": 0.07414685600087978,
       "settings": null,
       "repeat": 0
     },
@@ -1318,8 +1318,8 @@
       "codec": "cuda-high",
       "input": 151061672,
       "output": 64476478,
-      "compress_s": 0.2227479699995456,
-      "decompress_s": 0.07318510799996147,
+      "compress_s": 0.22344845599582186,
+      "decompress_s": 0.07760448999761138,
       "settings": null,
       "repeat": 0
     },
@@ -1329,8 +1329,8 @@
       "codec": "cpu-high",
       "input": 151061672,
       "output": 64565129,
-      "compress_s": 0.090169204000631,
-      "decompress_s": 0.07835210200028087,
+      "compress_s": 0.0919628140036366,
+      "decompress_s": 0.0753364039992448,
       "settings": null,
       "repeat": 0
     },
@@ -1340,8 +1340,8 @@
       "codec": "zstd6-auto",
       "input": 491400032,
       "output": 477024812,
-      "compress_s": 0.3826671400001942,
-      "decompress_s": 0.2217228810004599,
+      "compress_s": 0.34582615100225667,
+      "decompress_s": 0.2368325499992352,
       "settings": null,
       "repeat": 0
     },
@@ -1351,8 +1351,8 @@
       "codec": "lz4-1-auto",
       "input": 491400032,
       "output": 485344735,
-      "compress_s": 0.28770998700019845,
-      "decompress_s": 0.1707750120003766,
+      "compress_s": 0.2927053009989322,
+      "decompress_s": 0.18140043300081743,
       "settings": null,
       "repeat": 0
     },
@@ -1362,8 +1362,8 @@
       "codec": "auto-high",
       "input": 491400032,
       "output": 467719926,
-      "compress_s": 0.3680688269996608,
-      "decompress_s": 0.2773522089992184,
+      "compress_s": 0.36798825499863597,
+      "decompress_s": 0.2939966269987053,
       "settings": null,
       "repeat": 0
     },
@@ -1373,8 +1373,8 @@
       "codec": "cuda-high",
       "input": 491400032,
       "output": 467719926,
-      "compress_s": 0.3592201440005738,
-      "decompress_s": 0.277856384000188,
+      "compress_s": 0.3558256979958969,
+      "decompress_s": 0.2897338809998473,
       "settings": null,
       "repeat": 0
     },
@@ -1383,9 +1383,9 @@
       "category": "ml_weights_quantized",
       "codec": "cpu-high",
       "input": 491400032,
-      "output": 482827972,
-      "compress_s": 0.8509930229993188,
-      "decompress_s": 0.28096869999899354,
+      "output": 482839421,
+      "compress_s": 0.8135029699988081,
+      "decompress_s": 0.2499451260009664,
       "settings": null,
       "repeat": 0
     },
@@ -1395,8 +1395,8 @@
       "codec": "zstd3-auto",
       "input": 491400032,
       "output": 477420582,
-      "compress_s": 0.3286928329998773,
-      "decompress_s": 0.2189409610000439,
+      "compress_s": 0.332402945998183,
+      "decompress_s": 0.23693832899880363,
       "settings": null,
       "repeat": 0
     },
@@ -1406,8 +1406,8 @@
       "codec": "lz4-1-auto",
       "input": 1577982906,
       "output": 276808129,
-      "compress_s": 1.7845983410006738,
-      "decompress_s": 0.6060771520005801,
+      "compress_s": 0.578293634003785,
+      "decompress_s": 0.6168512410004041,
       "settings": null,
       "repeat": 0
     },
@@ -1417,8 +1417,8 @@
       "codec": "auto-high",
       "input": 1577982906,
       "output": 119469232,
-      "compress_s": 0.6206095260004076,
-      "decompress_s": 0.5063017219999892,
+      "compress_s": 0.6528751650039339,
+      "decompress_s": 0.5300753240007907,
       "settings": null,
       "repeat": 0
     },
@@ -1428,8 +1428,8 @@
       "codec": "cuda-high",
       "input": 1577982906,
       "output": 119469232,
-      "compress_s": 0.5704020880002645,
-      "decompress_s": 0.5190460739995615,
+      "compress_s": 0.5722525659948587,
+      "decompress_s": 0.5281826540012844,
       "settings": null,
       "repeat": 0
     },
@@ -1438,9 +1438,9 @@
       "category": "observability_logs",
       "codec": "cpu-high",
       "input": 1577982906,
-      "output": 139639079,
-      "compress_s": 1.0329919120013074,
-      "decompress_s": 0.4832993609998084,
+      "output": 141336961,
+      "compress_s": 0.9712358739998308,
+      "decompress_s": 0.48193457500019576,
       "settings": null,
       "repeat": 0
     },
@@ -1450,8 +1450,8 @@
       "codec": "zstd3-auto",
       "input": 1577982906,
       "output": 151862060,
-      "compress_s": 0.6579440709992923,
-      "decompress_s": 0.6890262049982994,
+      "compress_s": 0.6320359969977289,
+      "decompress_s": 0.6759355400063214,
       "settings": null,
       "repeat": 0
     },
@@ -1461,8 +1461,8 @@
       "codec": "zstd6-auto",
       "input": 1577982906,
       "output": 132981505,
-      "compress_s": 0.874143761000596,
-      "decompress_s": 0.5894954320010584,
+      "compress_s": 0.8984494249962154,
+      "decompress_s": 0.584218244002841,
       "settings": null,
       "repeat": 0
     },
@@ -1472,8 +1472,8 @@
       "codec": "auto-high",
       "input": 1333195832,
       "output": 143099911,
-      "compress_s": 1.0319052350005222,
-      "decompress_s": 0.4557237400003942,
+      "compress_s": 0.5974583890056238,
+      "decompress_s": 0.4538922499996261,
       "settings": null,
       "repeat": 0
     },
@@ -1483,8 +1483,8 @@
       "codec": "cuda-high",
       "input": 1333195832,
       "output": 143099911,
-      "compress_s": 0.557582867999372,
-      "decompress_s": 0.44085742000061146,
+      "compress_s": 0.5234380929978215,
+      "decompress_s": 0.4581947560000117,
       "settings": null,
       "repeat": 0
     },
@@ -1493,9 +1493,9 @@
       "category": "tabular_csv",
       "codec": "cpu-high",
       "input": 1333195832,
-      "output": 172608118,
-      "compress_s": 1.180067720999432,
-      "decompress_s": 0.5228281029994832,
+      "output": 172179882,
+      "compress_s": 1.1409878170015872,
+      "decompress_s": 0.40928653399896575,
       "settings": null,
       "repeat": 0
     },
@@ -1505,8 +1505,8 @@
       "codec": "zstd3-auto",
       "input": 1333195832,
       "output": 187853588,
-      "compress_s": 0.5269744679990254,
-      "decompress_s": 0.9577536369997688,
+      "compress_s": 0.5429326540033799,
+      "decompress_s": 0.9592751460004365,
       "settings": null,
       "repeat": 0
     },
@@ -1516,8 +1516,8 @@
       "codec": "zstd6-auto",
       "input": 1333195832,
       "output": 163640086,
-      "compress_s": 0.8073574540012487,
-      "decompress_s": 0.8080382570005895,
+      "compress_s": 0.8013282640022226,
+      "decompress_s": 0.8100636349990964,
       "settings": null,
       "repeat": 0
     },
@@ -1527,8 +1527,8 @@
       "codec": "lz4-1-auto",
       "input": 1333195832,
       "output": 340407307,
-      "compress_s": 0.513203117001467,
-      "decompress_s": 0.587885118999111,
+      "compress_s": 0.5175593129970366,
+      "decompress_s": 0.6208137609937694,
       "settings": null,
       "repeat": 0
     },
@@ -1538,8 +1538,8 @@
       "codec": "cuda-high",
       "input": 9253712,
       "output": 360877,
-      "compress_s": 0.220145028000843,
-      "decompress_s": 0.009212851000484079,
+      "compress_s": 0.2353208150016144,
+      "decompress_s": 0.009997808003390674,
       "settings": null,
       "repeat": 0
     },
@@ -1548,9 +1548,9 @@
       "category": "structured_jsonl",
       "codec": "cpu-high",
       "input": 9253712,
-      "output": 426357,
-      "compress_s": 0.012464794999687001,
-      "decompress_s": 0.010671344998627319,
+      "output": 434199,
+      "compress_s": 0.012622531001397874,
+      "decompress_s": 0.007442415000696201,
       "settings": null,
       "repeat": 0
     },
@@ -1560,8 +1560,8 @@
       "codec": "zstd3-auto",
       "input": 9253712,
       "output": 417781,
-      "compress_s": 0.01160233500013419,
-      "decompress_s": 0.005221772998993401,
+      "compress_s": 0.011808600000222214,
+      "decompress_s": 0.005729361997509841,
       "settings": null,
       "repeat": 0
     },
@@ -1571,8 +1571,8 @@
       "codec": "zstd6-auto",
       "input": 9253712,
       "output": 388548,
-      "compress_s": 0.026973408999765525,
-      "decompress_s": 0.006644768000114709,
+      "compress_s": 0.029591747996164486,
+      "decompress_s": 0.007830180999008007,
       "settings": null,
       "repeat": 0
     },
@@ -1582,8 +1582,8 @@
       "codec": "lz4-1-auto",
       "input": 9253712,
       "output": 696026,
-      "compress_s": 0.00495998600126768,
-      "decompress_s": 0.007250061000377173,
+      "compress_s": 0.004753131004690658,
+      "decompress_s": 0.007534024000051431,
       "settings": null,
       "repeat": 0
     },
@@ -1592,9 +1592,9 @@
       "category": "structured_jsonl",
       "codec": "auto-high",
       "input": 9253712,
-      "output": 426357,
-      "compress_s": 0.012634234000870492,
-      "decompress_s": 0.011383527000361937,
+      "output": 434199,
+      "compress_s": 0.012018166999041568,
+      "decompress_s": 0.007734591999906115,
       "settings": null,
       "repeat": 0
     },
@@ -1603,9 +1603,9 @@
       "category": "container_rootfs",
       "codec": "cpu-high",
       "input": 84244480,
-      "output": 25995553,
-      "compress_s": 0.13011805200039817,
-      "decompress_s": 0.06927737000114575,
+      "output": 26493136,
+      "compress_s": 0.10892494099971373,
+      "decompress_s": 0.045987012003024574,
       "settings": null,
       "repeat": 0
     },
@@ -1615,8 +1615,8 @@
       "codec": "zstd3-auto",
       "input": 84244480,
       "output": 26770546,
-      "compress_s": 0.0638715389995923,
-      "decompress_s": 0.060274077999565634,
+      "compress_s": 0.06568757200147957,
+      "decompress_s": 0.06278902100166306,
       "settings": null,
       "repeat": 0
     },
@@ -1626,8 +1626,8 @@
       "codec": "zstd6-auto",
       "input": 84244480,
       "output": 25249277,
-      "compress_s": 0.10801995199835801,
-      "decompress_s": 0.061099059001207934,
+      "compress_s": 0.1105847239959985,
+      "decompress_s": 0.06060639299539616,
       "settings": null,
       "repeat": 0
     },
@@ -1637,8 +1637,8 @@
       "codec": "lz4-1-auto",
       "input": 84244480,
       "output": 40951087,
-      "compress_s": 0.03988138800013985,
-      "decompress_s": 0.051784470000711735,
+      "compress_s": 0.04282556399994064,
+      "decompress_s": 0.046836374000122305,
       "settings": null,
       "repeat": 0
     },
@@ -1647,9 +1647,9 @@
       "category": "container_rootfs",
       "codec": "auto-high",
       "input": 84244480,
-      "output": 25995553,
-      "compress_s": 0.1150144060011371,
-      "decompress_s": 0.06938972900024964,
+      "output": 26493136,
+      "compress_s": 0.10804387999814935,
+      "decompress_s": 0.042331368997110985,
       "settings": null,
       "repeat": 0
     },
@@ -1659,8 +1659,8 @@
       "codec": "cuda-high",
       "input": 84244480,
       "output": 23629794,
-      "compress_s": 0.20024775300043984,
-      "decompress_s": 0.05706295300115016,
+      "compress_s": 0.2006997170028626,
+      "decompress_s": 0.05899157999374438,
       "settings": null,
       "repeat": 0
     },
@@ -1670,8 +1670,8 @@
       "codec": "zstd3-auto",
       "input": 217456128,
       "output": 55976097,
-      "compress_s": 0.18094815100084816,
-      "decompress_s": 0.14004931500130624,
+      "compress_s": 0.1243196950017591,
+      "decompress_s": 0.14183632600179408,
       "settings": null,
       "repeat": 0
     },
@@ -1681,8 +1681,8 @@
       "codec": "zstd6-auto",
       "input": 217456128,
       "output": 51971286,
-      "compress_s": 0.22657863900167285,
-      "decompress_s": 0.1372411459997238,
+      "compress_s": 0.21503523200226482,
+      "decompress_s": 0.14553237899963278,
       "settings": null,
       "repeat": 0
     },
@@ -1692,8 +1692,8 @@
       "codec": "lz4-1-auto",
       "input": 217456128,
       "output": 86847358,
-      "compress_s": 0.10622667099960381,
-      "decompress_s": 0.0989760690008552,
+      "compress_s": 0.10924627799977316,
+      "decompress_s": 0.11730151599476812,
       "settings": null,
       "repeat": 0
     },
@@ -1702,9 +1702,9 @@
       "category": "toolchains",
       "codec": "auto-high",
       "input": 217456128,
-      "output": 54050475,
-      "compress_s": 0.2533173190004163,
-      "decompress_s": 0.12785293700108014,
+      "output": 54922541,
+      "compress_s": 0.2534954399961862,
+      "decompress_s": 0.08896779500355478,
       "settings": null,
       "repeat": 0
     },
@@ -1714,8 +1714,8 @@
       "codec": "cuda-high",
       "input": 217456128,
       "output": 47514412,
-      "compress_s": 0.2601690339997731,
-      "decompress_s": 0.0986437030005618,
+      "compress_s": 0.2588642350019654,
+      "decompress_s": 0.1079983000017819,
       "settings": null,
       "repeat": 0
     },
@@ -1724,9 +1724,9 @@
       "category": "toolchains",
       "codec": "cpu-high",
       "input": 217456128,
-      "output": 54050475,
-      "compress_s": 0.25601443000050494,
-      "decompress_s": 0.12595678699835844,
+      "output": 54922541,
+      "compress_s": 0.25268602799769724,
+      "decompress_s": 0.08743025999865495,
       "settings": null,
       "repeat": 0
     },
@@ -1736,8 +1736,8 @@
       "codec": "zstd6-auto",
       "input": 1546106880,
       "output": 192789920,
-      "compress_s": 1.2748614060001273,
-      "decompress_s": 0.7499840450000193,
+      "compress_s": 0.9180736849957611,
+      "decompress_s": 0.742993148000096,
       "settings": null,
       "repeat": 0
     },
@@ -1747,8 +1747,8 @@
       "codec": "lz4-1-auto",
       "input": 1546106880,
       "output": 401065861,
-      "compress_s": 0.6022224939988519,
-      "decompress_s": 0.6270190859995637,
+      "compress_s": 0.6231863370048814,
+      "decompress_s": 0.630538602003071,
       "settings": null,
       "repeat": 0
     },
@@ -1758,8 +1758,8 @@
       "codec": "auto-high",
       "input": 1546106880,
       "output": 186275247,
-      "compress_s": 0.6354780539986677,
-      "decompress_s": 0.5174948599997151,
+      "compress_s": 0.6544886980045703,
+      "decompress_s": 0.5365514590012026,
       "settings": null,
       "repeat": 0
     },
@@ -1769,8 +1769,8 @@
       "codec": "cuda-high",
       "input": 1546106880,
       "output": 186275247,
-      "compress_s": 0.6314973869993992,
-      "decompress_s": 0.517118345000199,
+      "compress_s": 0.5845886199967936,
+      "decompress_s": 0.5323470310031553,
       "settings": null,
       "repeat": 0
     },
@@ -1779,9 +1779,9 @@
       "category": "source_trees",
       "codec": "cpu-high",
       "input": 1546106880,
-      "output": 215183633,
-      "compress_s": 1.2137439170001016,
-      "decompress_s": 0.5947730240004603,
+      "output": 219972981,
+      "compress_s": 1.1795867740001995,
+      "decompress_s": 0.48290599399479106,
       "settings": null,
       "repeat": 0
     },
@@ -1791,8 +1791,8 @@
       "codec": "zstd3-auto",
       "input": 1546106880,
       "output": 220343333,
-      "compress_s": 0.6973388539990992,
-      "decompress_s": 0.7719738870000583,
+      "compress_s": 0.6839467890022206,
+      "decompress_s": 0.77140168799815,
       "settings": null,
       "repeat": 0
     },
@@ -1802,8 +1802,8 @@
       "codec": "lz4-1-auto",
       "input": 1762621440,
       "output": 1033578004,
-      "compress_s": 2.1068242429992097,
-      "decompress_s": 0.6982367049986351,
+      "compress_s": 0.9261003130013705,
+      "decompress_s": 0.7817011439983617,
       "settings": null,
       "repeat": 0
     },
@@ -1813,8 +1813,8 @@
       "codec": "auto-high",
       "input": 1762621440,
       "output": 668092875,
-      "compress_s": 1.2581266859997413,
-      "decompress_s": 0.7485797499994078,
+      "compress_s": 0.789440155000193,
+      "decompress_s": 0.7330962580017513,
       "settings": null,
       "repeat": 0
     },
@@ -1824,8 +1824,8 @@
       "codec": "cuda-high",
       "input": 1762621440,
       "output": 668092875,
-      "compress_s": 1.0783781009995437,
-      "decompress_s": 0.7502522819995647,
+      "compress_s": 0.7337049130001105,
+      "decompress_s": 0.739762311000959,
       "settings": null,
       "repeat": 0
     },
@@ -1834,9 +1834,9 @@
       "category": "firmware_blobs",
       "codec": "cpu-high",
       "input": 1762621440,
-      "output": 719139834,
-      "compress_s": 2.541331632000947,
-      "decompress_s": 1.0307846070008964,
+      "output": 791223277,
+      "compress_s": 2.162076792999869,
+      "decompress_s": 0.7974795530026313,
       "settings": null,
       "repeat": 0
     },
@@ -1846,8 +1846,8 @@
       "codec": "zstd3-auto",
       "input": 1762621440,
       "output": 750941705,
-      "compress_s": 1.171401715000684,
-      "decompress_s": 0.904659850999451,
+      "compress_s": 0.8859008630024618,
+      "decompress_s": 0.9042966359993443,
       "settings": null,
       "repeat": 0
     },
@@ -1857,8 +1857,8 @@
       "codec": "zstd6-auto",
       "input": 1762621440,
       "output": 727252961,
-      "compress_s": 1.3440383569995902,
-      "decompress_s": 0.8925295930002903,
+      "compress_s": 1.1328628590053995,
+      "decompress_s": 0.8861579610020272,
       "settings": null,
       "repeat": 0
     },
@@ -1868,8 +1868,8 @@
       "codec": "auto-high",
       "input": 320757967,
       "output": 319165073,
-      "compress_s": 0.48296589399978984,
-      "decompress_s": 0.15442565900048066,
+      "compress_s": 0.3834296870045364,
+      "decompress_s": 0.1681161889937357,
       "settings": null,
       "repeat": 0
     },
@@ -1879,8 +1879,8 @@
       "codec": "cuda-high",
       "input": 320757967,
       "output": 319165073,
-      "compress_s": 0.309141304998775,
-      "decompress_s": 0.15523374099939247,
+      "compress_s": 0.3220066930007306,
+      "decompress_s": 0.1680216399981873,
       "settings": null,
       "repeat": 0
     },
@@ -1889,9 +1889,9 @@
       "category": "scientific_arrays",
       "codec": "cpu-high",
       "input": 320757967,
-      "output": 317890860,
-      "compress_s": 0.4241250310005853,
-      "decompress_s": 0.16787629400096193,
+      "output": 317985507,
+      "compress_s": 0.4307349759983481,
+      "decompress_s": 0.17748476400447544,
       "settings": null,
       "repeat": 0
     },
@@ -1901,8 +1901,8 @@
       "codec": "zstd3-auto",
       "input": 320757967,
       "output": 319395550,
-      "compress_s": 0.23365353199915262,
-      "decompress_s": 0.11018400699867925,
+      "compress_s": 0.22586966100061545,
+      "decompress_s": 0.11765935300354613,
       "settings": null,
       "repeat": 0
     },
@@ -1912,8 +1912,8 @@
       "codec": "zstd6-auto",
       "input": 320757967,
       "output": 319264544,
-      "compress_s": 0.23755761000029452,
-      "decompress_s": 0.11290962800012494,
+      "compress_s": 0.2314488749980228,
+      "decompress_s": 0.11172074299975066,
       "settings": null,
       "repeat": 0
     },
@@ -1923,8 +1923,8 @@
       "codec": "lz4-1-auto",
       "input": 320757967,
       "output": 320612932,
-      "compress_s": 0.19992367700069735,
-      "decompress_s": 0.11547722100112878,
+      "compress_s": 0.2032732110019424,
+      "decompress_s": 0.12013978700269945,
       "settings": null,
       "repeat": 0
     },
@@ -1934,8 +1934,8 @@
       "codec": "cuda-high",
       "input": 620675864,
       "output": 407762164,
-      "compress_s": 0.6916054369994526,
-      "decompress_s": 0.42969294099930266,
+      "compress_s": 0.3858697219984606,
+      "decompress_s": 0.43939230799878715,
       "settings": null,
       "repeat": 0
     },
@@ -1944,9 +1944,9 @@
       "category": "raw_audio_pcm",
       "codec": "cpu-high",
       "input": 620675864,
-      "output": 412116844,
-      "compress_s": 0.3775090560011449,
-      "decompress_s": 0.3879137029998674,
+      "output": 412109161,
+      "compress_s": 0.3881629489987972,
+      "decompress_s": 0.374957332998747,
       "settings": null,
       "repeat": 0
     },
@@ -1956,8 +1956,8 @@
       "codec": "zstd3-auto",
       "input": 620675864,
       "output": 498856033,
-      "compress_s": 0.42153352899913443,
-      "decompress_s": 0.5701210909992369,
+      "compress_s": 0.4348470429977169,
+      "decompress_s": 0.5641469979964313,
       "settings": null,
       "repeat": 0
     },
@@ -1967,8 +1967,8 @@
       "codec": "zstd6-auto",
       "input": 620675864,
       "output": 490452879,
-      "compress_s": 0.5283841719992779,
-      "decompress_s": 0.5760121179991984,
+      "compress_s": 0.5449315630030469,
+      "decompress_s": 0.5748762889998034,
       "settings": null,
       "repeat": 0
     },
@@ -1978,8 +1978,8 @@
       "codec": "lz4-1-auto",
       "input": 620675864,
       "output": 603135063,
-      "compress_s": 0.3691616360010812,
-      "decompress_s": 0.21910782900158665,
+      "compress_s": 0.38566558500315296,
+      "decompress_s": 0.22170021399506368,
       "settings": null,
       "repeat": 0
     },
@@ -1989,8 +1989,8 @@
       "codec": "auto-high",
       "input": 620675864,
       "output": 407762164,
-      "compress_s": 0.39363038100054837,
-      "decompress_s": 0.45055250500081456,
+      "compress_s": 0.40879495900298934,
+      "decompress_s": 0.4433524580017547,
       "settings": null,
       "repeat": 0
     },
@@ -2000,8 +2000,8 @@
       "codec": "cpu-high",
       "input": 28344320,
       "output": 17856529,
-      "compress_s": 0.044607386998904985,
-      "decompress_s": 0.019976764000602998,
+      "compress_s": 0.026647728998796083,
+      "decompress_s": 0.021084205000079237,
       "settings": null,
       "repeat": 0
     },
@@ -2011,8 +2011,8 @@
       "codec": "zstd3-auto",
       "input": 28344320,
       "output": 18808706,
-      "compress_s": 0.06175549199906527,
-      "decompress_s": 0.029918385998826125,
+      "compress_s": 0.06289284000376938,
+      "decompress_s": 0.029351580997172277,
       "settings": null,
       "repeat": 0
     },
@@ -2022,8 +2022,8 @@
       "codec": "zstd6-auto",
       "input": 28344320,
       "output": 17811958,
-      "compress_s": 0.10329672199986817,
-      "decompress_s": 0.030740316999072093,
+      "compress_s": 0.10734450699965237,
+      "decompress_s": 0.031070354001712985,
       "settings": null,
       "repeat": 0
     },
@@ -2033,8 +2033,8 @@
       "codec": "lz4-1-auto",
       "input": 28344320,
       "output": 24004817,
-      "compress_s": 0.023490616000344744,
-      "decompress_s": 0.019984574000773137,
+      "compress_s": 0.02523649299837416,
+      "decompress_s": 0.020820847996219527,
       "settings": null,
       "repeat": 0
     },
@@ -2044,8 +2044,8 @@
       "codec": "auto-high",
       "input": 28344320,
       "output": 17856529,
-      "compress_s": 0.026912719000392826,
-      "decompress_s": 0.01997959400068794,
+      "compress_s": 0.026038096002594102,
+      "decompress_s": 0.02094088699959684,
       "settings": null,
       "repeat": 0
     },
@@ -2055,8 +2055,8 @@
       "codec": "cuda-high",
       "input": 28344320,
       "output": 15447673,
-      "compress_s": 0.17771616699974402,
-      "decompress_s": 0.04718630900060816,
+      "compress_s": 0.1920763550006086,
+      "decompress_s": 0.04743863699695794,
       "settings": null,
       "repeat": 0
     },
@@ -2066,8 +2066,8 @@
       "codec": "zstd3-auto",
       "input": 59158238,
       "output": 58937134,
-      "compress_s": 0.06219692699960433,
-      "decompress_s": 0.022580106000532396,
+      "compress_s": 0.058478854996792506,
+      "decompress_s": 0.024501939995388966,
       "settings": null,
       "repeat": 0
     },
@@ -2077,8 +2077,8 @@
       "codec": "zstd6-auto",
       "input": 59158238,
       "output": 59030656,
-      "compress_s": 0.045689545999266556,
-      "decompress_s": 0.02236741799970332,
+      "compress_s": 0.046036980995268095,
+      "decompress_s": 0.023239072994329035,
       "settings": null,
       "repeat": 0
     },
@@ -2088,8 +2088,8 @@
       "codec": "lz4-1-auto",
       "input": 59158238,
       "output": 59157659,
-      "compress_s": 0.04485887500050012,
-      "decompress_s": 0.028245474000868853,
+      "compress_s": 0.04687077300332021,
+      "decompress_s": 0.030865246000757907,
       "settings": null,
       "repeat": 0
     },
@@ -2098,9 +2098,9 @@
       "category": "columnar_parquet",
       "codec": "auto-high",
       "input": 59158238,
-      "output": 59133603,
-      "compress_s": 0.10316378399875248,
-      "decompress_s": 0.03829107599995041,
+      "output": 59137666,
+      "compress_s": 0.09217073200125014,
+      "decompress_s": 0.03953756800183328,
       "settings": null,
       "repeat": 0
     },
@@ -2110,8 +2110,8 @@
       "codec": "cuda-high",
       "input": 59158238,
       "output": 58836592,
-      "compress_s": 0.19678940999983752,
-      "decompress_s": 0.03629932800140523,
+      "compress_s": 0.20599616300023627,
+      "decompress_s": 0.03938596900115954,
       "settings": null,
       "repeat": 0
     },
@@ -2120,9 +2120,9 @@
       "category": "columnar_parquet",
       "codec": "cpu-high",
       "input": 59158238,
-      "output": 59133603,
-      "compress_s": 0.11939434799933224,
-      "decompress_s": 0.042280202000256395,
+      "output": 59137666,
+      "compress_s": 0.11608509899815544,
+      "decompress_s": 0.04033178900135681,
       "settings": null,
       "repeat": 0
     },
@@ -2132,8 +2132,8 @@
       "codec": "zstd6-auto",
       "input": 359034309,
       "output": 337102805,
-      "compress_s": 0.400125959999059,
-      "decompress_s": 0.11957562600036908,
+      "compress_s": 0.3667126880027354,
+      "decompress_s": 0.1238077600064571,
       "settings": null,
       "repeat": 0
     },
@@ -2143,8 +2143,8 @@
       "codec": "lz4-1-auto",
       "input": 359034309,
       "output": 338394972,
-      "compress_s": 0.21513423199940007,
-      "decompress_s": 0.12974907599891594,
+      "compress_s": 0.2200261500038323,
+      "decompress_s": 0.12822560500353575,
       "settings": null,
       "repeat": 0
     },
@@ -2154,8 +2154,8 @@
       "codec": "auto-high",
       "input": 359034309,
       "output": 337533473,
-      "compress_s": 0.3165191650004999,
-      "decompress_s": 0.1712112969998998,
+      "compress_s": 0.352118075999897,
+      "decompress_s": 0.18331163499533432,
       "settings": null,
       "repeat": 0
     },
@@ -2165,8 +2165,8 @@
       "codec": "cuda-high",
       "input": 359034309,
       "output": 337533473,
-      "compress_s": 0.3118915850009216,
-      "decompress_s": 0.1747106700004224,
+      "compress_s": 0.326332379001542,
+      "decompress_s": 0.18701620700448984,
       "settings": null,
       "repeat": 0
     },
@@ -2175,9 +2175,9 @@
       "category": "precompressed_media",
       "codec": "cpu-high",
       "input": 359034309,
-      "output": 336925550,
-      "compress_s": 0.603466649999973,
-      "decompress_s": 0.1703543970015744,
+      "output": 336939566,
+      "compress_s": 0.5956869170040591,
+      "decompress_s": 0.18310644700250123,
       "settings": null,
       "repeat": 0
     },
@@ -2187,8 +2187,8 @@
       "codec": "zstd3-auto",
       "input": 359034309,
       "output": 336873645,
-      "compress_s": 0.24818134500128508,
-      "decompress_s": 0.12014477099910437,
+      "compress_s": 0.2565629680029815,
+      "decompress_s": 0.1268827890016837,
       "settings": null,
       "repeat": 0
     },
@@ -2198,8 +2198,8 @@
       "codec": "lz4-1-auto",
       "input": 98231849,
       "output": 98196018,
-      "compress_s": 0.17759896800089336,
-      "decompress_s": 0.04166436899868131,
+      "compress_s": 0.11463494300551247,
+      "decompress_s": 0.04418972999701509,
       "settings": null,
       "repeat": 0
     },
@@ -2208,9 +2208,9 @@
       "category": "precompressed_media",
       "codec": "auto-high",
       "input": 98231849,
-      "output": 97710562,
-      "compress_s": 0.15871647200037842,
-      "decompress_s": 0.07351326400021208,
+      "output": 97714585,
+      "compress_s": 0.15304674300568877,
+      "decompress_s": 0.06707272799394559,
       "settings": null,
       "repeat": 0
     },
@@ -2220,8 +2220,8 @@
       "codec": "cuda-high",
       "input": 98231849,
       "output": 98189896,
-      "compress_s": 0.22387979699851712,
-      "decompress_s": 0.05430101199999626,
+      "compress_s": 0.21534701799828326,
+      "decompress_s": 0.05885214100271696,
       "settings": null,
       "repeat": 0
     },
@@ -2230,9 +2230,9 @@
       "category": "precompressed_media",
       "codec": "cpu-high",
       "input": 98231849,
-      "output": 97710562,
-      "compress_s": 0.20282238599975244,
-      "decompress_s": 0.07263932400019257,
+      "output": 97714585,
+      "compress_s": 0.1429468449932756,
+      "decompress_s": 0.06967328100290615,
       "settings": null,
       "repeat": 0
     },
@@ -2242,8 +2242,8 @@
       "codec": "zstd3-auto",
       "input": 98231849,
       "output": 98171321,
-      "compress_s": 0.07852879100028076,
-      "decompress_s": 0.03726308600016637,
+      "compress_s": 0.07493113799864659,
+      "decompress_s": 0.03546830900450004,
       "settings": null,
       "repeat": 0
     },
@@ -2253,8 +2253,8 @@
       "codec": "zstd6-auto",
       "input": 98231849,
       "output": 98104734,
-      "compress_s": 0.10323725300077058,
-      "decompress_s": 0.03362147599909804,
+      "compress_s": 0.10360675599804381,
+      "decompress_s": 0.03520098200533539,
       "settings": null,
       "repeat": 0
     }

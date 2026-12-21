@@ -116,87 +116,87 @@ text { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system
 <text x="902.8" y="461.0" class="tick" text-anchor="middle">1,000</text>
 <rect x="1013.1" y="126.0" width="1.0" height="318.0" class="grid"/>
 <text x="1013.1" y="461.0" class="tick" text-anchor="middle">2,000</text>
-<rect x="88.0" y="399.2" width="1000.0" height="1.0" class="grid"/>
-<text x="78.0" y="403.2" class="tick" text-anchor="end">200</text>
-<rect x="88.0" y="358.4" width="1000.0" height="1.0" class="grid"/>
-<text x="78.0" y="362.4" class="tick" text-anchor="end">250</text>
-<rect x="88.0" y="317.6" width="1000.0" height="1.0" class="grid"/>
-<text x="78.0" y="321.6" class="tick" text-anchor="end">300</text>
-<rect x="88.0" y="276.8" width="1000.0" height="1.0" class="grid"/>
-<text x="78.0" y="280.8" class="tick" text-anchor="end">350</text>
-<rect x="88.0" y="236.1" width="1000.0" height="1.0" class="grid"/>
-<text x="78.0" y="240.1" class="tick" text-anchor="end">400</text>
-<rect x="88.0" y="195.3" width="1000.0" height="1.0" class="grid"/>
-<text x="78.0" y="199.3" class="tick" text-anchor="end">450</text>
-<rect x="88.0" y="154.5" width="1000.0" height="1.0" class="grid"/>
-<text x="78.0" y="158.5" class="tick" text-anchor="end">500</text>
-<path d="M 633.7 418.5 L 1020.3 340.4" class="frontier"/>
-<circle cx="1020.3" cy="340.4" r="6.0" class="dot-enc"/>
-<circle cx="633.7" cy="418.5" r="6.0" class="dot-enc"/>
-<circle cx="865.8" cy="311.9" r="6.0" class="dot-cpu"/>
-<circle cx="139.7" cy="409.1" r="6.0" class="dot-cpu"/>
-<circle cx="1009.3" cy="307.7" r="4.5" class="dot-peer"/>
-<circle cx="307.5" cy="370.3" r="4.5" class="dot-peer"/>
-<circle cx="376.7" cy="371.9" r="4.5" class="dot-peer"/>
-<circle cx="297.4" cy="355.1" r="4.5" class="dot-peer"/>
-<circle cx="388.0" cy="298.3" r="4.5" class="dot-peer"/>
-<circle cx="1025.2" cy="149.4" r="4.5" class="dot-peer"/>
-<text x="1028.3" y="378.4" class="anno enc-text" text-anchor="end">High (CUDA) · 272 MB</text>
-<text x="645.7" y="434.5" class="anno enc-text" text-anchor="start">Extreme (CUDA) · 176 MB</text>
-<text x="853.8" y="315.9" class="anno dec-text" text-anchor="end">High (CPU) · 307 MB</text>
-<text x="151.7" y="413.1" class="anno dec-text" text-anchor="start">Extreme (CPU) · 188 MB</text>
-<text x="997.3" y="299.7" class="anno-peer" text-anchor="end">zstd -3</text>
-<text x="297.5" y="384.3" class="anno-peer" text-anchor="end">zstd -19</text>
-<text x="386.7" y="375.9" class="anno-peer" text-anchor="start">xz -6</text>
-<text x="287.4" y="351.1" class="anno-peer" text-anchor="end">bzip2 -9</text>
-<text x="398.0" y="302.3" class="anno-peer" text-anchor="start">gzip -6</text>
-<text x="1013.2" y="153.4" class="anno-peer" text-anchor="end">lz4 -1</text>
+<rect x="88.0" y="392.3" width="1000.0" height="1.0" class="grid"/>
+<text x="78.0" y="396.3" class="tick" text-anchor="end">200</text>
+<rect x="88.0" y="352.6" width="1000.0" height="1.0" class="grid"/>
+<text x="78.0" y="356.6" class="tick" text-anchor="end">250</text>
+<rect x="88.0" y="312.8" width="1000.0" height="1.0" class="grid"/>
+<text x="78.0" y="316.8" class="tick" text-anchor="end">300</text>
+<rect x="88.0" y="273.1" width="1000.0" height="1.0" class="grid"/>
+<text x="78.0" y="277.1" class="tick" text-anchor="end">350</text>
+<rect x="88.0" y="233.3" width="1000.0" height="1.0" class="grid"/>
+<text x="78.0" y="237.3" class="tick" text-anchor="end">400</text>
+<rect x="88.0" y="193.6" width="1000.0" height="1.0" class="grid"/>
+<text x="78.0" y="197.6" class="tick" text-anchor="end">450</text>
+<rect x="88.0" y="153.8" width="1000.0" height="1.0" class="grid"/>
+<text x="78.0" y="157.8" class="tick" text-anchor="end">500</text>
+<path d="M 637.2 420.9 L 1019.5 335.0" class="frontier"/>
+<circle cx="1019.5" cy="335.0" r="6.0" class="dot-enc"/>
+<circle cx="637.2" cy="420.9" r="6.0" class="dot-enc"/>
+<circle cx="871.0" cy="305.6" r="6.0" class="dot-cpu"/>
+<circle cx="173.3" cy="403.2" r="6.0" class="dot-cpu"/>
+<circle cx="1010.4" cy="303.2" r="4.5" class="dot-peer"/>
+<circle cx="306.5" cy="364.2" r="4.5" class="dot-peer"/>
+<circle cx="373.7" cy="365.8" r="4.5" class="dot-peer"/>
+<circle cx="297.8" cy="349.4" r="4.5" class="dot-peer"/>
+<circle cx="388.7" cy="293.9" r="4.5" class="dot-peer"/>
+<circle cx="1025.6" cy="148.8" r="4.5" class="dot-peer"/>
+<text x="1027.5" y="373.0" class="anno enc-text" text-anchor="end">High (CUDA) · 272 MB</text>
+<text x="649.2" y="432.9" class="anno enc-text" text-anchor="start">Extreme (CUDA) · 164 MB</text>
+<text x="859.0" y="309.6" class="anno dec-text" text-anchor="end">High (CPU) · 309 MB</text>
+<text x="185.3" y="407.2" class="anno dec-text" text-anchor="start">Extreme (CPU) · 186 MB</text>
+<text x="998.4" y="295.2" class="anno-peer" text-anchor="end">zstd -3</text>
+<text x="296.5" y="378.2" class="anno-peer" text-anchor="end">zstd -19</text>
+<text x="383.7" y="369.8" class="anno-peer" text-anchor="start">xz -6</text>
+<text x="287.8" y="345.4" class="anno-peer" text-anchor="end">bzip2 -9</text>
+<text x="398.7" y="297.9" class="anno-peer" text-anchor="start">gzip -6</text>
+<text x="1013.6" y="152.8" class="anno-peer" text-anchor="end">lz4 -1</text>
 <rect x="32.0" y="502.0" width="1056.0" height="1.0" class="grid"/>
 <text x="32.0" y="530.0" class="section" text-anchor="start">Portable CPU restore throughput</text>
 <text x="32.0" y="549.0" class="sub" text-anchor="start">All Fulgur archives restored with the static CPU-only executable · decimal MB/s</text>
 <rect x="32.0" y="564.0" width="1056.0" height="24.0" rx="5" class="row-fg"/>
-<text x="44.0" y="581.5" class="row-hi" text-anchor="start">Fulgur High (CUDA)</text>
+<text x="44.0" y="581.5" class="row-hi" text-anchor="start">Fulgur High (CPU)</text>
 <rect x="232.0" y="572.0" width="746.0" height="8.5" rx="4" class="fg-track"/>
 <rect x="232.0" y="572.0" width="746.0" height="8.5" rx="4" class="dec"/>
-<text x="1076.0" y="581.5" class="val-hi dec-text" text-anchor="end">2,441 MB/s</text>
-<text x="44.0" y="609.5" class="row" text-anchor="start">lz4 -1</text>
-<rect x="232.0" y="600.0" width="746.0" height="8.5" rx="4" class="track"/>
-<rect x="232.0" y="600.0" width="690.8" height="8.5" rx="4" class="peer-bar"/>
-<text x="1076.0" y="609.5" class="val peer-text" text-anchor="end">2,261 MB/s</text>
-<rect x="32.0" y="620.0" width="1056.0" height="24.0" rx="5" class="row-fg"/>
-<text x="44.0" y="637.5" class="row-hi" text-anchor="start">Fulgur High (CPU)</text>
-<rect x="232.0" y="628.0" width="746.0" height="8.5" rx="4" class="fg-track"/>
-<rect x="232.0" y="628.0" width="528.8" height="8.5" rx="4" class="dec"/>
-<text x="1076.0" y="637.5" class="val-hi dec-text" text-anchor="end">1,730 MB/s</text>
+<text x="1076.0" y="581.5" class="val-hi dec-text" text-anchor="end">2,507 MB/s</text>
+<rect x="32.0" y="592.0" width="1056.0" height="24.0" rx="5" class="row-fg"/>
+<text x="44.0" y="609.5" class="row-hi" text-anchor="start">Fulgur High (CUDA)</text>
+<rect x="232.0" y="600.0" width="746.0" height="8.5" rx="4" class="fg-track"/>
+<rect x="232.0" y="600.0" width="728.8" height="8.5" rx="4" class="dec"/>
+<text x="1076.0" y="609.5" class="val-hi dec-text" text-anchor="end">2,449 MB/s</text>
+<text x="44.0" y="637.5" class="row" text-anchor="start">lz4 -1</text>
+<rect x="232.0" y="628.0" width="746.0" height="8.5" rx="4" class="track"/>
+<rect x="232.0" y="628.0" width="673.5" height="8.5" rx="4" class="peer-bar"/>
+<text x="1076.0" y="637.5" class="val peer-text" text-anchor="end">2,263 MB/s</text>
 <text x="44.0" y="665.5" class="row" text-anchor="start">xz -6</text>
 <rect x="232.0" y="656.0" width="746.0" height="8.5" rx="4" class="track"/>
-<rect x="232.0" y="656.0" width="445.3" height="8.5" rx="4" class="peer-bar"/>
-<text x="1076.0" y="665.5" class="val peer-text" text-anchor="end">1,457 MB/s</text>
+<rect x="232.0" y="656.0" width="450.6" height="8.5" rx="4" class="peer-bar"/>
+<text x="1076.0" y="665.5" class="val peer-text" text-anchor="end">1,514 MB/s</text>
 <text x="44.0" y="693.5" class="row" text-anchor="start">zstd -19</text>
 <rect x="232.0" y="684.0" width="746.0" height="8.5" rx="4" class="track"/>
-<rect x="232.0" y="684.0" width="428.3" height="8.5" rx="4" class="peer-bar"/>
-<text x="1076.0" y="693.5" class="val peer-text" text-anchor="end">1,402 MB/s</text>
+<rect x="232.0" y="684.0" width="418.7" height="8.5" rx="4" class="peer-bar"/>
+<text x="1076.0" y="693.5" class="val peer-text" text-anchor="end">1,407 MB/s</text>
 <text x="44.0" y="721.5" class="row" text-anchor="start">zstd -3</text>
 <rect x="232.0" y="712.0" width="746.0" height="8.5" rx="4" class="track"/>
-<rect x="232.0" y="712.0" width="419.6" height="8.5" rx="4" class="peer-bar"/>
-<text x="1076.0" y="721.5" class="val peer-text" text-anchor="end">1,373 MB/s</text>
+<rect x="232.0" y="712.0" width="404.8" height="8.5" rx="4" class="peer-bar"/>
+<text x="1076.0" y="721.5" class="val peer-text" text-anchor="end">1,360 MB/s</text>
 <text x="44.0" y="749.5" class="row" text-anchor="start">gzip -6</text>
 <rect x="232.0" y="740.0" width="746.0" height="8.5" rx="4" class="track"/>
-<rect x="232.0" y="740.0" width="119.7" height="8.5" rx="4" class="peer-bar"/>
-<text x="1076.0" y="749.5" class="val peer-text" text-anchor="end">392 MB/s</text>
+<rect x="232.0" y="740.0" width="116.3" height="8.5" rx="4" class="peer-bar"/>
+<text x="1076.0" y="749.5" class="val peer-text" text-anchor="end">391 MB/s</text>
 <rect x="32.0" y="760.0" width="1056.0" height="24.0" rx="5" class="row-fg"/>
 <text x="44.0" y="777.5" class="row-hi" text-anchor="start">Fulgur Extreme (CUDA)</text>
 <rect x="232.0" y="768.0" width="746.0" height="8.5" rx="4" class="fg-track"/>
-<rect x="232.0" y="768.0" width="54.6" height="8.5" rx="4" class="dec"/>
-<text x="1076.0" y="777.5" class="val-hi dec-text" text-anchor="end">179 MB/s</text>
+<rect x="232.0" y="768.0" width="50.8" height="8.5" rx="4" class="dec"/>
+<text x="1076.0" y="777.5" class="val-hi dec-text" text-anchor="end">171 MB/s</text>
 <rect x="32.0" y="788.0" width="1056.0" height="24.0" rx="5" class="row-fg"/>
 <text x="44.0" y="805.5" class="row-hi" text-anchor="start">Fulgur Extreme (CPU)</text>
 <rect x="232.0" y="796.0" width="746.0" height="8.5" rx="4" class="fg-track"/>
-<rect x="232.0" y="796.0" width="41.6" height="8.5" rx="4" class="dec"/>
-<text x="1076.0" y="805.5" class="val-hi dec-text" text-anchor="end">136 MB/s</text>
+<rect x="232.0" y="796.0" width="30.6" height="8.5" rx="4" class="dec"/>
+<text x="1076.0" y="805.5" class="val-hi dec-text" text-anchor="end">103 MB/s</text>
 <text x="44.0" y="833.5" class="row" text-anchor="start">bzip2 -9</text>
 <rect x="232.0" y="824.0" width="746.0" height="8.5" rx="4" class="track"/>
-<rect x="232.0" y="824.0" width="14.3" height="8.5" rx="4" class="peer-bar"/>
+<rect x="232.0" y="824.0" width="14.1" height="8.5" rx="4" class="peer-bar"/>
 <text x="1076.0" y="833.5" class="val peer-text" text-anchor="end">47 MB/s</text>
 <rect x="32.0" y="854.0" width="1056.0" height="1.0" class="grid"/>
 <text x="32.0" y="876.0" class="foot-sans" text-anchor="start">Archive bytes exclude the decompressor. zstd 1.6.0 and xz 5.8.5 use -T0; gzip 1.15 and bzip2 1.0.8 are single-threaded.</text>

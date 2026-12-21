@@ -184,10 +184,20 @@ inline bool eligible(const byte *data, size_t size, size_t capacity, size_t &tot
 class Decoder : public StreamAccelerator {
     struct Slot {
         static constexpr unsigned records = 1024;
+        static constexpr size_t align256(size_t x) { return (x + 255u) & ~size_t(255u); }
         cudaStream_t stream{};
-        byte *input{}, *output{}, *scratch{}, *host{}, *restored{};
-        Span *meta{}, *rows{};
-        unsigned *error{}, *status{};
+        byte *d_arena{};
+        byte *input{}, *output{}, *scratch{};
+        Span *meta{};
+        unsigned *error{};
+        byte *h_meta{};
+        Span *rows{};
+        unsigned *status{};
+        byte *h_staging{};
+        size_t h_staging_bytes = 0;
+        bool h_staging_pinned = false;
+        bool h_staging_registered = false;
+        byte *host{}, *restored{};
         size_t positions[records];
         unsigned count = 0;
         bool pending = false;
@@ -199,34 +209,94 @@ class Decoder : public StreamAccelerator {
         }
 
         void trim() {
-            if (input) cudaFree(input);
-            if (output) cudaFree(output);
-            if (scratch) cudaFree(scratch);
-            if (meta) cudaFree(meta);
-            if (error) cudaFree(error);
-            if (host) cudaFreeHost(host);
-            if (restored) cudaFreeHost(restored);
-            if (rows) cudaFreeHost(rows);
-            if (status) cudaFreeHost(status);
-            input = output = scratch = host = restored = nullptr;
-            meta = rows = nullptr;
-            error = status = nullptr;
+            if (d_arena) cudaFree(d_arena);
+            if (h_meta) std::free(h_meta);
+            if (h_staging) {
+                if (h_staging_registered) {
+                    if (cudaHostUnregister(h_staging) == cudaSuccess) std::free(h_staging);
+                    else cudaGetLastError();
+                } else if (h_staging_pinned) {
+                    cudaFreeHost(h_staging);
+                } else {
+                    std::free(h_staging);
+                }
+            }
+            d_arena = input = output = scratch = nullptr;
+            meta = nullptr;
+            error = nullptr;
+            h_meta = h_staging = host = restored = nullptr;
+            h_staging_bytes = 0;
+            h_staging_pinned = h_staging_registered = false;
+            rows = nullptr;
+            status = nullptr;
             pending = false;
             count = 0;
         }
 
-        cudaError_t init() {
+        cudaError_t init_device() {
+            if (d_arena) return cudaSuccess;
             cudaError_t e;
-            if ((!stream && (e = cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking)) != cudaSuccess) ||
-                (e = cudaMalloc(&input, batch)) != cudaSuccess ||
-                (e = cudaMalloc(&output, batch)) != cudaSuccess ||
-                (e = cudaMalloc(&scratch, batch)) != cudaSuccess ||
-                (e = cudaMalloc(&meta, records * sizeof(Span))) != cudaSuccess ||
-                (e = cudaMalloc(&error, sizeof(unsigned))) != cudaSuccess ||
-                (e = cudaMallocHost(&host, batch)) != cudaSuccess ||
-                (e = cudaMallocHost(&restored, batch)) != cudaSuccess ||
-                (e = cudaMallocHost(&rows, records * sizeof(Span))) != cudaSuccess ||
-                (e = cudaMallocHost(&status, sizeof(unsigned))) != cudaSuccess) return e;
+            if (!stream && (e = cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking)) != cudaSuccess)
+                return e;
+            const size_t off_in = 0;
+            const size_t off_out = align256(off_in + batch);
+            const size_t off_scr = align256(off_out + batch);
+            const size_t off_meta = align256(off_scr + batch);
+            const size_t off_err = align256(off_meta + records * sizeof(Span));
+            const size_t total = off_err + sizeof(unsigned);
+            if ((e = cudaMalloc(&d_arena, total)) != cudaSuccess) return e;
+            const size_t h_off_err = align256(records * sizeof(Span));
+            const size_t h_total = h_off_err + sizeof(unsigned);
+            h_meta = static_cast<byte *>(std::malloc(h_total));
+            if (!h_meta) {
+                cudaFree(d_arena);
+                d_arena = nullptr;
+                return cudaErrorMemoryAllocation;
+            }
+            input = d_arena + off_in;
+            output = d_arena + off_out;
+            scratch = d_arena + off_scr;
+            meta = reinterpret_cast<Span *>(d_arena + off_meta);
+            error = reinterpret_cast<unsigned *>(d_arena + off_err);
+            rows = reinterpret_cast<Span *>(h_meta);
+            status = reinterpret_cast<unsigned *>(h_meta + h_off_err);
+            return cudaSuccess;
+        }
+
+        cudaError_t ensure_staging(bool want_pinned) {
+            if (!h_staging) {
+                const size_t total = 2u * size_t(batch);
+#ifndef _WIN32
+                void *pages = nullptr;
+                if (posix_memalign(&pages, 4096, total) != 0) return cudaErrorMemoryAllocation;
+                h_staging = static_cast<byte *>(pages);
+#else
+                h_staging = static_cast<byte *>(std::malloc(total));
+                if (!h_staging) return cudaErrorMemoryAllocation;
+#endif
+                h_staging_bytes = total;
+                host = h_staging;
+                restored = h_staging + batch;
+            }
+            if (want_pinned && !h_staging_pinned && !h_staging_registered) {
+#ifndef _WIN32
+                if (cudaHostRegister(h_staging, h_staging_bytes, cudaHostRegisterDefault) == cudaSuccess)
+                    h_staging_registered = true;
+                else
+                    cudaGetLastError();
+#else
+                byte *pinned = nullptr;
+                if (cudaMallocHost(&pinned, h_staging_bytes) == cudaSuccess) {
+                    std::free(h_staging);
+                    h_staging = pinned;
+                    h_staging_pinned = true;
+                    host = h_staging;
+                    restored = h_staging + batch;
+                } else {
+                    cudaGetLastError();
+                }
+#endif
+            }
             return cudaSuccess;
         }
 
@@ -267,16 +337,19 @@ class Decoder : public StreamAccelerator {
         }
     } slots[2];
 
+    static constexpr size_t host_pin_promote_bytes = 32u << 20;
     int device = -1;
     bool ready = false;
+    size_t completed_bytes = 0;
 
     // Non-v7 streams and device buffers never need this workspace.
-    fg_status ensure_slots() {
+    fg_status ensure_slots(unsigned count = 2u, bool need_staging = true) {
         int current;
         if (!ready || cudaGetDevice(&current) != cudaSuccess || current != device) return FG_GPU_ERROR;
-        if (slots[0].input) return FG_OK;
-        for (auto &slot : slots) {
-            const auto e = slot.init();
+        const bool want_pinned = completed_bytes >= host_pin_promote_bytes;
+        for (unsigned i = 0; i < count && i < 2u; ++i) {
+            auto e = slots[i].init_device();
+            if (e == cudaSuccess && need_staging) e = slots[i].ensure_staging(want_pinned);
             if (e != cudaSuccess) {
                 ready = false;
                 return gpu_status(e);
@@ -288,9 +361,9 @@ class Decoder : public StreamAccelerator {
     fg_status run(const byte *p, size_t size, byte *dst, size_t total) {
         // A single batch cannot overlap transfer with the next batch.
         // Send the validated records intact, including headers and raw tiles.
-        // Keep staging for streams, larger buffers and unusually small tiles.
-        // For small payloads pinned staging still wins over pageable DMA.
         if (total <= batch && size <= batch && size >= total / 4) {
+            const auto st = ensure_slots(1u, false);
+            if (st != FG_OK) return st;
             auto &slot = slots[0];
             slot.count = 0;
             unsigned pos = 0, off = 0;
@@ -302,10 +375,12 @@ class Decoder : public StreamAccelerator {
             }
             if (pos == total) return slot.submit(off, pos, p, dst);
         }
+        const auto st = ensure_slots(total <= batch ? 1u : 2u, true);
+        if (st != FG_OK) return st;
         unsigned next = 0;
         size_t offset = 0;
         while (offset < total) {
-            Slot &slot = slots[next++ % 2];
+            Slot &slot = slots[next++ % (total <= batch ? 1u : 2u)];
             auto result = slot.finish(dst);
             if (result != FG_OK) return result;
             result = enqueue(slot, p, dst, total, offset);
@@ -351,11 +426,12 @@ public:
         unsigned count = 0;
         for (auto p = src; p < src + size; p += record + (word(p + 4) & ~entropy_flag))
             if (++count > Slot::records) return FG_OK;
-        const auto status = ensure_slots();
+        const auto status = ensure_slots(index + 1u, true);
         if (status != FG_OK) return status;
         accepted = used = true;
         size_t offset = 0;
         auto result = enqueue(slots[index], src, dst, raw, offset);
+        if (result == FG_OK) completed_bytes += raw;
         if (result == FG_GPU_ERROR || result == FG_NO_MEMORY) ready = false;
         return result;
     }
@@ -367,6 +443,7 @@ public:
     }
 
     fg_status trim() {
+        completed_bytes = 0;
         for (auto &slot : slots) {
             if (slot.stream && cudaStreamSynchronize(slot.stream) != cudaSuccess) return FG_GPU_ERROR;
             slot.trim();
@@ -395,8 +472,6 @@ public:
         size_t total;
         if (!eligible(src, size, capacity, total))
             return fg_decompress(src, size, dst, capacity, written);
-        const auto status = ensure_slots();
-        if (status != FG_OK) return status;
         used = true;
         auto result = run(src + sizeof(magic), size - sizeof(magic) - record, dst, total);
         // Drain both streams even on partial submission. Never read stale
@@ -406,7 +481,10 @@ public:
             if (e != FG_OK) result = e;
         }
         if (result == FG_GPU_ERROR || result == FG_NO_MEMORY) ready = false;
-        if (result == FG_OK) *written = total;
+        if (result == FG_OK) {
+            completed_bytes += total;
+            *written = total;
+        }
         return result;
     }
 };

@@ -11,4 +11,15 @@ fg_status cpu_compress(CpuEncoder *encoder, const byte *src, unsigned size, byte
                        size_t capacity, unsigned *written, bool reset_history);
 fg_status cpu_compress_v10(const byte *src, unsigned size, byte *dst, size_t capacity,
                            unsigned *written, bool reset_history);
+// Fast periodic / column structured path shared with v19 CPU encoding.
+bool cpu_try_structured_compress(const byte *src, unsigned size, byte *dst, size_t capacity,
+                                 unsigned *written, fg_status &status_out);
+// Native CPU FULG v19 superblock encoder for seamless hybrid CPU/GPU streams.
+struct CpuV19Encoder;
+fg_status cpu_v19_create(CpuV19Encoder **encoder, unsigned max_threads = 0);
+void cpu_v19_destroy(CpuV19Encoder *encoder);
+fg_status cpu_v19_compress(CpuV19Encoder *encoder, const byte *src, unsigned size, byte *dst,
+                           size_t capacity, unsigned *written);
+fg_status cpu_compress_v19(const byte *src, unsigned size, byte *dst, size_t capacity,
+                           unsigned *written, unsigned max_threads = 0);
 }

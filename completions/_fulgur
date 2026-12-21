@@ -64,6 +64,8 @@ _fulgur() {
         '(-l --level --preset)'{-l+,--level=,--preset=}"[Compression preset]:preset:(${presets[*]})" \
         "--backend=[Select encoder backend]:backend:(${backends[*]})" \
         '--device=[Require CUDA on selected device]:device:(0 1 2 3)' \
+        '--daemon[Use or start the per-user resident CUDA worker]' \
+        '--no-daemon[Disable the resident CUDA worker for this invocation]' \
         '--stream-checksum[Verify record order with whole-stream checksum]' \
         '--no-stream-checksum[Write without whole-stream checksum]' \
         '--json[Emit JSON summary]' \
