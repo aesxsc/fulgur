@@ -21,11 +21,14 @@ bool arena_layout() {
         for (unsigned active = 1u; active <= capacity; ++active) {
             const auto arena = reparse::layout(active);
             const size_t stats_bytes = active * sizeof(reparse::Pass1Stats);
+            const size_t sub_stats_bytes = active * sizeof(reparse::PilotSubStats);
             const size_t prices_bytes = reparse::group_count(active) * sizeof(reparse::Pass2Prices);
             if (!reparse::fits(capacity, active) ||
                 arena.stats_offset != reparse::align256(reparse::pricing_bytes(active)) ||
+                arena.sub_stats_offset % alignof(reparse::PilotSubStats) ||
+                arena.sub_stats_offset != reparse::align256(arena.stats_offset + stats_bytes) ||
                 arena.prices_offset % alignof(reparse::Pass2Prices) ||
-                arena.prices_offset != arena.stats_offset + stats_bytes ||
+                arena.prices_offset != reparse::align256(arena.sub_stats_offset + sub_stats_bytes) ||
                 arena.end != arena.prices_offset + reparse::align256(prices_bytes) ||
                 arena.end > reparse::ranked_anchor_offsets_bytes(capacity)) {
                 std::fprintf(stderr, "Reparse arena overlaps at capacity %u and active count %u\n",

@@ -2,19 +2,20 @@
 
 from __future__ import annotations
 
+import atexit as _atexit
 from dataclasses import dataclass as _dataclass
+import os as _os
+import threading as _threading
 from . import _fulgur
 from ._fulgur import (
     __version__,
     FulgurError,
     Encoder,
+    Decoder,
     CudaEncoder,
     CudaDecoder,
     build_features,
     compress_bound,
-    compress,
-    compress_batch,
-    compress_into,
     decompress,
     decompress_batch,
     decompress_into,
@@ -61,6 +62,7 @@ __all__ = [
     "decompress",
     "decompress_batch",
     "decompress_into",
+    "clear_cache",
     "FG_BACKEND_AUTO",
     "FG_BACKEND_CPU",
     "FG_BACKEND_CUDA",
@@ -93,6 +95,163 @@ __all__ = [
     "features",
 ]
 
+_AUTO_SMALL_BYTES = 256 << 10
+_CACHE_LOCK = _threading.Lock()
+_ENCODER_POOL: dict[tuple[str, str, int], list[Encoder]] = {}
+_CACHE_MAX_PER_KEY = 2
+_CACHE_MAX_KEYS = 6
+
+
+def clear_cache() -> None:
+    """Release all cached one-shot Encoder contexts and their GPU/host workspaces."""
+    with _CACHE_LOCK:
+        pools = list(_ENCODER_POOL.values())
+        _ENCODER_POOL.clear()
+    for encoders in pools:
+        for enc in encoders:
+            try:
+                enc.close()
+            except Exception:
+                pass
+
+
+def _reset_cache_in_child() -> None:
+    # Do not call CUDA cleanup on inherited contexts after fork().
+    _ENCODER_POOL.clear()
+
+
+_atexit.register(clear_cache)
+if hasattr(_os, "register_at_fork"):
+    _os.register_at_fork(after_in_child=_reset_cache_in_child)
+
+
+def _should_cache(level: str, backend: str, device: int) -> bool:
+    return (
+        isinstance(level, str)
+        and level in ("fast", "balanced", "high")
+        and isinstance(backend, str)
+        and backend in ("auto", "cpu", "cuda")
+        and isinstance(device, int)
+        and not isinstance(device, bool)
+        and (backend == "cuda" or device == -1)
+    )
+
+
+def _acquire_encoder(level: str, backend: str, device: int) -> Encoder:
+    key = (level, backend, device)
+    with _CACHE_LOCK:
+        bucket = _ENCODER_POOL.get(key)
+        if bucket:
+            return bucket.pop()
+    return Encoder(level=level, backend=backend, device=device)
+
+
+def _release_encoder(key: tuple[str, str, int], enc: Encoder) -> None:
+    if enc.closed:
+        return
+    evicted: list[Encoder] = []
+    with _CACHE_LOCK:
+        bucket = _ENCODER_POOL.get(key)
+        if bucket is None:
+            while len(_ENCODER_POOL) >= _CACHE_MAX_KEYS:
+                _, old_bucket = _ENCODER_POOL.popitem()
+                evicted.extend(old_bucket)
+            bucket = []
+            _ENCODER_POOL[key] = bucket
+        if len(bucket) < _CACHE_MAX_PER_KEY:
+            bucket.append(enc)
+        else:
+            evicted.append(enc)
+    for old in evicted:
+        try:
+            old.close()
+        except Exception:
+            pass
+
+
+def _buffer_nbytes(obj: object) -> int | None:
+    try:
+        with memoryview(obj) as view:
+            return view.nbytes
+    except TypeError:
+        return None
+
+
+def compress(
+    data: object,
+    level: str = "high",
+    backend: str = "auto",
+    device: int = -1,
+    checked: bool = False,
+) -> bytes:
+    """Compress a C-contiguous host buffer, transparently reusing warm encoders."""
+    if not _should_cache(level, backend, device):
+        return _fulgur.compress(data, level, backend, device, checked)
+    nbytes = _buffer_nbytes(data)
+    eff_backend = "cpu" if (backend == "auto" and nbytes is not None and nbytes < _AUTO_SMALL_BYTES) else backend
+    eff_device = -1 if eff_backend == "cpu" else device
+    enc = _acquire_encoder(level, eff_backend, eff_device)
+    try:
+        return enc.compress(data, checked=checked)
+    finally:
+        _release_encoder((level, eff_backend, eff_device), enc)
+
+
+def compress_into(
+    src: object,
+    dst: object,
+    level: str = "high",
+    backend: str = "auto",
+    device: int = -1,
+    checked: bool = False,
+) -> int:
+    """Compress src into writable buffer dst and return bytes written."""
+    if not _should_cache(level, backend, device):
+        return _fulgur.compress_into(src, dst, level, backend, device, checked)
+    nbytes = _buffer_nbytes(src)
+    eff_backend = "cpu" if (backend == "auto" and nbytes is not None and nbytes < _AUTO_SMALL_BYTES) else backend
+    eff_device = -1 if eff_backend == "cpu" else device
+    enc = _acquire_encoder(level, eff_backend, eff_device)
+    try:
+        return enc.compress_into(src, dst, checked=checked)
+    finally:
+        _release_encoder((level, eff_backend, eff_device), enc)
+
+
+def compress_batch(
+    items: object,
+    *,
+    level: str = "high",
+    backend: str = "auto",
+    device: int = -1,
+    checked: bool = False,
+) -> list[bytes]:
+    """Compress an iterable of C-contiguous host buffers in one batch."""
+    if not _should_cache(level, backend, device):
+        return _fulgur.compress_batch(
+            items, level=level, backend=backend, device=device, checked=checked
+        )
+    if backend == "auto" and isinstance(items, (list, tuple)):
+        total = 0
+        known = True
+        for item in items:
+            sz = _buffer_nbytes(item)
+            if sz is None:
+                known = False
+                break
+            total += sz
+            if total >= _AUTO_SMALL_BYTES:
+                break
+        eff_backend = "cpu" if (known and total < _AUTO_SMALL_BYTES) else "auto"
+    else:
+        eff_backend = backend
+    eff_device = -1 if eff_backend == "cpu" else device
+    enc = _acquire_encoder(level, eff_backend, eff_device)
+    try:
+        return enc.compress_batch(items, checked=checked)
+    finally:
+        _release_encoder((level, eff_backend, eff_device), enc)
+
 
 @_dataclass(frozen=True)
 class FrameInfo:
@@ -122,50 +281,6 @@ class BuildFeatures:
     cuda: bool
     cuda_device_api: bool
     cuda_max_ratio: bool
-
-
-class Decoder:
-    """Portable host-buffer decoder context matching Encoder and CudaDecoder."""
-
-    def __init__(self) -> None:
-        self._closed = False
-
-    @property
-    def closed(self) -> bool:
-        """Whether close() has been called on this decoder."""
-        return self._closed
-
-    def _require_open(self) -> None:
-        if self._closed:
-            raise RuntimeError("context is closed")
-
-    def close(self) -> None:
-        """Mark the decoder context closed."""
-        self._closed = True
-
-    def __enter__(self) -> "Decoder":
-        self._require_open()
-        return self
-
-    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
-        self.close()
-
-    def decompress(self, data: object, max_output_size: int | None = None) -> bytes:
-        """Decompress a Fulgur frame on the host."""
-        self._require_open()
-        return decompress(data, max_output_size=max_output_size)
-
-    def decompress_into(self, src: object, dst: object) -> int:
-        """Decompress a Fulgur frame into writable buffer dst and return bytes written."""
-        self._require_open()
-        return decompress_into(src, dst)
-
-    def decompress_batch(
-        self, items: object, *, max_output_size: int | None = None
-    ) -> list[bytes]:
-        """Decompress an iterable of Fulgur frames on the host in one batch."""
-        self._require_open()
-        return decompress_batch(items, max_output_size=max_output_size)
 
 
 def inspect(data: object) -> FrameInfo:

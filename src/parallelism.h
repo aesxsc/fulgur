@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <condition_variable>
 #include <functional>
 #include <mutex>
@@ -7,6 +8,7 @@
 #include <optional>
 #include <system_error>
 #include <thread>
+#include <vector>
 #if defined(__linux__)
 #include <sched.h>
 #endif
@@ -85,5 +87,105 @@ static bool start_stream_worker(std::optional<Worker> &worker, Task task) {
         return false;
     }
 }
+
+// Lazily started persistent worker pool for repeated batch calls on reusable
+// fg_encoder / fg_decoder contexts. Workers set batch_worker = true to prevent
+// nested oversubscription and can be released cleanly on trim().
+class BatchPool {
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    std::condition_variable done_;
+    std::vector<std::thread> threads_;
+    std::function<void(unsigned, std::atomic<size_t> &)> job_;
+    std::atomic<size_t> *next_ = nullptr;
+    uint64_t generation_ = 0;
+    unsigned active_limit_ = 0;
+    unsigned remaining_ = 0;
+    bool closing_ = false;
+
+    void worker_loop(unsigned id, uint64_t seen) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        for (;;) {
+            wake_.wait(lock, [&] { return closing_ || generation_ != seen; });
+            if (closing_) return;
+            seen = generation_;
+            if (id < active_limit_ && job_) {
+                auto *next = next_;
+                auto fn = job_;
+                lock.unlock();
+                const bool prev = batch_worker;
+                batch_worker = true;
+                fn(id, *next);
+                batch_worker = prev;
+                lock.lock();
+                if (--remaining_ == 0) done_.notify_one();
+            }
+        }
+    }
+
+public:
+    ~BatchPool() { trim(); }
+
+    void trim() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (threads_.empty()) return;
+            closing_ = true;
+        }
+        wake_.notify_all();
+        for (auto &t : threads_) t.join();
+        threads_.clear();
+        closing_ = false;
+    }
+
+    template<class Work>
+    void run(size_t count, unsigned limit, Work &&work) {
+        const unsigned desired = unsigned(std::min<size_t>(count, std::max(1u, limit)));
+        if (desired <= 1u) {
+            std::atomic<size_t> next{0};
+            const bool prev = batch_worker;
+            batch_worker = true;
+            work(0u, next);
+            batch_worker = prev;
+            return;
+        }
+        const unsigned need_helpers = desired - 1u;
+        if (threads_.size() < need_helpers) {
+            try {
+                threads_.reserve(need_helpers);
+                const uint64_t start_gen = generation_;
+                while (threads_.size() < need_helpers) {
+                    const unsigned id = unsigned(threads_.size()) + 1u;
+                    threads_.emplace_back(&BatchPool::worker_loop, this, id, start_gen);
+                }
+            } catch (...) {
+                // Keep any started helpers and complete remaining items cleanly.
+            }
+        }
+        const unsigned helpers = unsigned(std::min<size_t>(threads_.size(), need_helpers));
+        std::atomic<size_t> next{0};
+        if (helpers > 0u) {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                job_ = [&](unsigned id, std::atomic<size_t> &cursor) { work(id, cursor); };
+                next_ = &next;
+                active_limit_ = helpers + 1u;
+                remaining_ = helpers;
+                ++generation_;
+            }
+            wake_.notify_all();
+        }
+        const bool prev = batch_worker;
+        batch_worker = true;
+        work(0u, next);
+        batch_worker = prev;
+        if (helpers > 0u) {
+            std::unique_lock<std::mutex> lock(mutex_);
+            done_.wait(lock, [&] { return remaining_ == 0; });
+            job_ = nullptr;
+            next_ = nullptr;
+        }
+    }
+};
 
 } // namespace fg

@@ -721,11 +721,19 @@ bool partition_lz(const byte *input, unsigned packed, unsigned raw, GroupSplit &
 }
 
 fg_status encode_records(const byte *input, unsigned begin, unsigned size, unsigned period,
-                         byte *output, size_t capacity, size_t &written, bool reset_history) {
-    std::unique_ptr<MatchIndex> positions;
+                         byte *output, size_t capacity, size_t &written, bool reset_history,
+                         MatchIndex *reusable_index = nullptr) {
+    std::unique_ptr<MatchIndex> owned_index;
+    MatchIndex *positions = nullptr;
     if (!period && size >= 4) {
-        positions.reset(new (std::nothrow) MatchIndex);
-        if (!positions) return FG_NO_MEMORY;
+        if (reusable_index) {
+            positions = reusable_index;
+            std::memset(positions->buckets, 0, sizeof(positions->buckets));
+        } else {
+            owned_index.reset(new (std::nothrow) MatchIndex);
+            if (!owned_index) return FG_NO_MEMORY;
+            positions = owned_index.get();
+        }
         // Seed the local index densely in the near window and sparsely up to 2 MiB back.
         const unsigned far_start = begin - std::min(begin, seed_history);
         const unsigned near_start = begin - std::min(begin, seed_near);
@@ -956,11 +964,14 @@ constexpr unsigned max_partitions = 16u;
 constexpr unsigned min_partition = 128u << 10u;
 
 fg_status encode_parallel(const byte *input, unsigned size, byte *output, unsigned partitions,
-                          size_t &written, bool reset_history, ColumnConfig columns) {
+                          size_t &written, bool reset_history, ColumnConfig columns,
+                          unsigned max_threads = 0) {
     const unsigned tiles = (size + max_tile - 1u) / max_tile;
     // Keep partition boundaries independent of available threads so the
     // same input emits identical bytes across machines.
-    const unsigned workers = std::min(partitions, std::max(1u, fg::available_threads()));
+    const unsigned avail = std::max(1u, fg::available_threads());
+    const unsigned budget = max_threads ? std::min(max_threads, avail) : avail;
+    const unsigned workers = std::min(partitions, budget);
     std::array<Chunk, max_partitions> chunks{};
     std::array<std::thread, max_partitions - 1u> threads;
     for (unsigned i = 0; i < partitions; ++i) {
@@ -973,6 +984,14 @@ fg_status encode_parallel(const byte *input, unsigned size, byte *output, unsign
         chunk.capacity = chunk.size + (last - first) * record;
     }
     const auto encode = [&](unsigned worker) {
+        std::unique_ptr<MatchIndex> worker_index;
+        if (!columns) {
+            worker_index.reset(new (std::nothrow) MatchIndex);
+            if (!worker_index) {
+                chunks[worker].status = FG_NO_MEMORY;
+                return;
+            }
+        }
         for (unsigned i = worker; i < partitions; i += workers) {
             auto &chunk = chunks[i];
             try {
@@ -987,7 +1006,7 @@ fg_status encode_parallel(const byte *input, unsigned size, byte *output, unsign
                     const unsigned begin = chunk.start - base;
                     chunk.status = encode_records(input + base, begin, begin + chunk.size, 0u,
                                                   output + chunk.offset, chunk.capacity, chunk.written,
-                                                  reset_history || base != 0u);
+                                                  reset_history || base != 0u, worker_index.get());
                 }
             } catch (const std::bad_alloc &) {
                 chunk.status = FG_NO_MEMORY;
@@ -1020,7 +1039,7 @@ fg_status encode_parallel(const byte *input, unsigned size, byte *output, unsign
 }
 
 fg_status cpu_compress_v10(const byte *src, unsigned size, byte *dst, size_t capacity,
-                           unsigned *written, bool reset_history) {
+                           unsigned *written, bool reset_history, unsigned max_threads) {
     *written = 0;
     if (!size) return FG_OK;
     if (size > batch) return FG_INVALID_ARGUMENT;
@@ -1037,7 +1056,7 @@ fg_status cpu_compress_v10(const byte *src, unsigned size, byte *dst, size_t cap
         auto *output = staging ? staging.get() : dst;
         const size_t available = staging ? raw_records : capacity;
         const auto status = !period && partitions > 1u
-            ? encode_parallel(src, size, output, partitions, packed, reset_history, columns)
+            ? encode_parallel(src, size, output, partitions, packed, reset_history, columns, max_threads)
             : encode_records(src, 0, size, period, output, available, packed, reset_history);
         if (status != FG_OK) return status;
         if (packed > capacity) return FG_NO_SPACE;
@@ -1050,7 +1069,8 @@ fg_status cpu_compress_v10(const byte *src, unsigned size, byte *dst, size_t cap
 }
 
 bool cpu_try_structured_compress(const byte *src, unsigned size, byte *dst, size_t capacity,
-                                 unsigned *written, fg_status &status_out) {
+                                 unsigned *written, fg_status &status_out,
+                                 unsigned max_threads) {
     *written = 0;
     status_out = FG_OK;
     if (!size || size > batch) return false;
@@ -1066,7 +1086,7 @@ bool cpu_try_structured_compress(const byte *src, unsigned size, byte *dst, size
         auto *output = staging ? staging.get() : dst;
         const size_t available = staging ? raw_records : capacity;
         status_out = !period && partitions > 1u
-            ? encode_parallel(src, size, output, partitions, packed, true, columns)
+            ? encode_parallel(src, size, output, partitions, packed, true, columns, max_threads)
             : encode_records(src, 0, size, period, output, available, packed, true);
         if (status_out != FG_OK) return true;
         if (packed > capacity) { status_out = FG_NO_SPACE; return true; }

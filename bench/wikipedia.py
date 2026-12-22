@@ -17,10 +17,14 @@ INPUTS = {
     'enwik9': (1_000_000_000, 'e206c3450ac99950df65bf70ef61a12d'),
 }
 MODES = {
-    f'{backend}-{preset}': (f'fulgur -f --backend {backend} -l {preset} -o archive.fg INPUT',
+    f'{backend}-{preset}': (f'fulgur --no-daemon -f --backend {backend} -l {preset} -o archive.fg INPUT',
                             'fulgur -d -f -o restored archive.fg')
     for preset in ('high', 'extreme', 'max-ratio') for backend in ('cuda', 'cpu')
 }
+MODES['auto-high'] = (
+    'fulgur --no-daemon -f --backend auto -l high -o archive.fg INPUT',
+    'fulgur -d -f -o restored archive.fg',
+)
 MODES.update({
     'zstd3': ('zstd -3 -T0 -f -o archive.fg INPUT', 'zstd -d -T0 -f -o restored archive.fg'),
     'zstd19': ('zstd -19 -T0 -f -o archive.fg INPUT', 'zstd -d -T0 -f -o restored archive.fg'),
@@ -60,17 +64,19 @@ def trial(folder, name, mode, encoder, decoder):
         subprocess.run(['cmp', '-s', folder / name, restored], check=True)
         restored.unlink()
         archive.unlink()
-        if index and length != previous:
+        if index and length != previous and not mode.startswith('auto-'):
             raise ValueError(f'{mode} archive size changed between trials')
         previous = length
         print(name, mode, length, encode, decode, 'verified', flush=True)
-        trials.append(dict(encode_wall_s=encode, decode_wall_s=decode, verified_md5=True))
+        trials.append(dict(encode_wall_s=encode, decode_wall_s=decode,
+                           compressed_bytes=length, verified_md5=True))
         if not index and max(encode, decode) >= 5:
             break
     e = median(t['encode_wall_s'] for t in trials)
     d = median(t['decode_wall_s'] for t in trials)
-    return dict(codec=mode, compressed_bytes=length, ratio_pct=length*100/size,
-                bpb=length*8/size, encode_s=e, decode_s=d, encode_mb_s=size/1e6/e,
+    med_len = int(median(t['compressed_bytes'] for t in trials))
+    return dict(codec=mode, compressed_bytes=med_len, ratio_pct=med_len*100/size,
+                bpb=med_len*8/size, encode_s=e, decode_s=d, encode_mb_s=size/1e6/e,
                 decode_mb_s=size/1e6/d, verified_md5=True, runs=len(trials),
                 command_template=enc, decode_template=dec, trials=trials)
 
@@ -84,9 +90,10 @@ def benchmark(args, report):
     for mode in modes:
         tool = MODES[mode][0].split()[0]
         if tool == 'fulgur':
-            if not args.cpu or (mode.startswith('cuda-') and not args.cuda):
+            needs_cuda = mode.startswith('cuda-') or mode.startswith('auto-')
+            if not args.cpu or (needs_cuda and not args.cuda):
                 raise ValueError(f'Provide --cpu and, for GPU encoding, --cuda for {mode}')
-            binaries[mode] = (args.cuda if mode.startswith('cuda-') else args.cpu, args.cpu)
+            binaries[mode] = (args.cuda if needs_cuda else args.cpu, args.cpu)
         else:
             exe = shutil.which(tool)
             if not exe:

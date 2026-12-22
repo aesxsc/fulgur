@@ -96,13 +96,26 @@ def test_decoder_and_docstrings():
         assert dec.decompress_into(frame, out) == len(raw)
         assert out == raw
         assert dec.decompress_batch([frame, frame], max_output_size=len(raw)) == [raw, raw]
+        dec.trim()
+        assert dec.decompress_batch([frame] * 8, max_output_size=len(raw)) == [raw] * 8
     assert dec.closed
     with pytest.raises(RuntimeError):
         dec.decompress(frame)
     with pytest.raises(RuntimeError):
+        dec.trim()
+    with pytest.raises(RuntimeError):
         dec.__enter__()
+    with fg.Encoder(level="high", backend="cpu") as enc:
+        f1 = enc.compress(raw)
+        enc.trim()
+        assert enc.compress(raw) == f1
+    # One-shot encoder cache + explicit clear_cache()
+    assert fg.decompress(fg.compress(raw, level="high", backend="cpu")) == raw
+    fg.clear_cache()
+    assert fg.decompress(fg.compress(raw, level="high", backend="cpu")) == raw
+    fg.clear_cache()
     for obj in (fg.compress, fg.decompress, fg.compress_batch, fg.decompress_batch,
-                fg.Encoder, fg.Decoder, fg.CudaEncoder, fg.CudaDecoder):
+                fg.clear_cache, fg.Encoder, fg.Decoder, fg.CudaEncoder, fg.CudaDecoder):
         assert obj.__doc__
 
 

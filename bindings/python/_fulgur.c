@@ -9,13 +9,14 @@
 #endif
 
 static PyObject *Error;
-static PyTypeObject Encoder, CudaEncoder, CudaDecoder;
+static PyTypeObject Encoder, Decoder, CudaEncoder, CudaDecoder;
 static const char *levels[] = {NULL, "fast", "balanced", "high", "max-ratio", "extreme"};
 static const char *backends[] = {"none", "auto", "cpu", "cuda"};
 
 typedef struct {
     PyObject_HEAD
     fg_encoder *host;
+    fg_decoder *host_dec;
     fg_preset level;
     fg_backend backend;
     int device, queues, busy, closed, poisoned;
@@ -141,6 +142,10 @@ static fg_status release(Context *c) {
         fg_encoder_destroy(c->host);
         c->host = NULL;
     }
+    if (c->host_dec) {
+        fg_decoder_destroy(c->host_dec);
+        c->host_dec = NULL;
+    }
 #ifdef FG_PY_CUDA_DEVICE_API
     if (c->enc || c->dec || c->slot) {
         int old;
@@ -171,6 +176,10 @@ static PyObject *create(PyTypeObject *type, PyObject *args, PyObject *kw) {
         if (!PyArg_ParseTupleAndKeywords(args, kw, "|ssi:Encoder", host_kw, &level, &backend,
                                          &device))
             return NULL;
+    } else if (type == &Decoder) {
+        static char *none_kw[] = {NULL};
+        if (!PyArg_ParseTupleAndKeywords(args, kw, ":Decoder", none_kw))
+            return NULL;
     } else {
 #ifndef FG_PY_CUDA_DEVICE_API
         (void)enc_kw;
@@ -190,7 +199,9 @@ static PyObject *create(PyTypeObject *type, PyObject *args, PyObject *kw) {
     Context *c = (Context *)type->tp_alloc(type, 0);
     if (!c)
         return NULL;
-    if (!options(c, level, backend, device, queues)) {
+    if (type == &Decoder) {
+        c->backend = FG_BACKEND_CPU;
+    } else if (!options(c, level, backend, device, queues)) {
         Py_DECREF(c);
         return NULL;
     }
@@ -200,6 +211,8 @@ static PyObject *create(PyTypeObject *type, PyObject *args, PyObject *kw) {
     Py_BEGIN_ALLOW_THREADS
     if (type == &Encoder)
         s = open_host(c);
+    else if (type == &Decoder)
+        s = fg_decoder_create(&c->host_dec);
 #ifdef FG_PY_CUDA_DEVICE_API
     else
         s = open_gpu(c, type == &CudaEncoder);
@@ -338,7 +351,7 @@ static PyObject *stream_decode(Context *c, Py_buffer *src, size_t limit) {
     fg_backend backend = FG_BACKEND_NONE;
     Py_BEGIN_ALLOW_THREADS
 #ifdef FG_PY_CUDA_DEVICE_API
-    if (c) {
+    if (c && c->dec) {
         int old;
         s = select_device(c, &old);
         if (s == FG_OK) {
@@ -347,11 +360,16 @@ static PyObject *stream_decode(Context *c, Py_buffer *src, size_t limit) {
         }
     } else
 #endif
+    if (c && c->host_dec)
+        s = fg_decoder_decompress_stream(c->host_dec, read_span, write_span, &b, 0);
+    else
         s = fg_decompress_stream(read_span, write_span, &b);
     Py_END_ALLOW_THREADS
-    check_context(c, s);
-    if (c && s == FG_OK)
-        c->backend = backend;
+    if (c && !c->host_dec) {
+        check_context(c, s);
+        if (s == FG_OK)
+            c->backend = backend;
+    }
     PyObject *out = s == FG_OK ? PyBytes_FromStringAndSize((char *)b.out, b.used) : fail(s, NULL);
     free(b.out);
     return out;
@@ -423,7 +441,7 @@ static PyObject *host_operation(Context *c, int encode, PyObject *data, PyObject
                 c->host, src.buf, src.len, target.buf, cap, &written);
     }
 #ifdef FG_PY_CUDA_DEVICE_API
-    else if (c) {
+    else if (c && c->dec) {
         int old;
         s = select_device(c, &old);
         if (s == FG_OK) {
@@ -433,10 +451,12 @@ static PyObject *host_operation(Context *c, int encode, PyObject *data, PyObject
         }
     }
 #endif
+    else if (c && c->host_dec)
+        s = fg_decoder_decompress(c->host_dec, src.buf, src.len, target.buf, cap, &written);
     else
         s = fg_decompress(src.buf, src.len, target.buf, cap, &written);
     Py_END_ALLOW_THREADS
-    if (!encode) check_context(c, s);
+    if (!encode && c && !c->host_dec) check_context(c, s);
     if (s != FG_OK) {
         fail_context(c, s);
         goto done;
@@ -445,7 +465,7 @@ static PyObject *host_operation(Context *c, int encode, PyObject *data, PyObject
         fail(FG_BAD_DATA, "inconsistent output length");
         goto done;
     }
-    if (c && !encode)
+    if (c && !encode && !c->host_dec)
         c->backend = backend;
     if (dst)
         result = PyLong_FromSize_t(written);
@@ -497,8 +517,9 @@ static PyObject *decode_args(Context *c, PyObject *args, PyObject *kw, int into)
     static char *pair[] = {"src", "dst", NULL}, *single[] = {"data", "max_output_size", NULL},
                 *gpu[] = {"src", "max_output_size", NULL};
     PyObject *src, *dst = NULL, *maximum = NULL;
+    char **kwlist = (c && !c->host_dec) ? gpu : single;
     if (!(into ? PyArg_ParseTupleAndKeywords(args, kw, "OO", pair, &src, &dst)
-               : PyArg_ParseTupleAndKeywords(args, kw, "O|O", c ? gpu : single, &src, &maximum)))
+               : PyArg_ParseTupleAndKeywords(args, kw, "O|O", kwlist, &src, &maximum)))
         return NULL;
     if (!begin(c))
         return NULL;
@@ -713,7 +734,7 @@ typedef struct {
     size_t sizes[batch_size], capacities[batch_size], written[batch_size], indices[batch_size];
 } HostBatch;
 
-static PyObject *host_batch(Context *c, PyObject *items, int checked, size_t limit) {
+static PyObject *host_batch(Context *c, int encode, PyObject *items, int checked, size_t limit) {
     PyObject *it = PyObject_GetIter(items);
     if (!it)
         return NULL;
@@ -724,7 +745,7 @@ static PyObject *host_batch(Context *c, PyObject *items, int checked, size_t lim
     if (!b || !result)
         goto error;
     for (;;) {
-        size_t n = 0, count = 0;
+        size_t n = 0, count = 0, batch_bytes = 0;
         fg_status s = FG_OK;
         for (; n < batch_size; ++n) {
             PyObject *item = PyIter_Next(it);
@@ -739,12 +760,13 @@ static PyObject *host_batch(Context *c, PyObject *items, int checked, size_t lim
             if (rc < 0)
                 goto error;
             size_t cap;
-            if (c) {
+            if (encode) {
                 cap = bound(view->len, checked);
                 if (!cap || cap > PY_SSIZE_T_MAX) {
                     PyErr_SetString(PyExc_OverflowError, "compression bound exceeds Python bytes limit");
                     goto error;
                 }
+                batch_bytes += (size_t)view->len;
             } else {
                 fg_frame_info info;
                 s = inspect_buffer(view, &info);
@@ -753,7 +775,7 @@ static PyObject *host_batch(Context *c, PyObject *items, int checked, size_t lim
                     goto error;
                 }
                 if (!(info.flags & FG_FRAME_SIZE_KNOWN)) {
-                    b->outputs[n] = stream_decode(NULL, view, limit);
+                    b->outputs[n] = stream_decode(c, view, limit);
                     if (!b->outputs[n])
                         goto error;
                     continue;
@@ -775,22 +797,31 @@ static PyObject *host_batch(Context *c, PyObject *items, int checked, size_t lim
         }
         if (count) {
             Py_BEGIN_ALLOW_THREADS
-            if (c && !c->host)
-                s = open_host(c);
-            if (s == FG_OK)
-                s = c ? fg_compress_batch(c->host, b->srcs, b->sizes, b->dsts, b->capacities,
-                                          b->written, NULL, count, checked)
-                      : fg_decompress_batch(b->srcs, b->sizes, b->dsts, b->capacities,
-                                            b->written, NULL, count);
+            if (encode) {
+                if (!c->host && c->backend == FG_BACKEND_AUTO && n < batch_size &&
+                    batch_bytes < (256u << 10))
+                    c->backend = FG_BACKEND_CPU;
+                if (!c->host)
+                    s = open_host(c);
+                if (s == FG_OK)
+                    s = fg_compress_batch(c->host, b->srcs, b->sizes, b->dsts, b->capacities,
+                                          b->written, NULL, count, checked);
+            } else if (c && c->host_dec) {
+                s = fg_decoder_decompress_batch(c->host_dec, b->srcs, b->sizes, b->dsts,
+                                                b->capacities, b->written, NULL, count);
+            } else {
+                s = fg_decompress_batch(b->srcs, b->sizes, b->dsts, b->capacities,
+                                        b->written, NULL, count);
+            }
             Py_END_ALLOW_THREADS
             if (s != FG_OK) {
-                fail_context(c, s);
+                fail_context(encode ? c : NULL, s);
                 goto error;
             }
         }
         for (size_t i = 0; i < count; ++i) {
             size_t len = b->written[i];
-            if (len > b->capacities[i] || (!c && len != b->capacities[i])) {
+            if (len > b->capacities[i] || (!encode && len != b->capacities[i])) {
                 fail(FG_BAD_DATA, "inconsistent output length");
                 goto error;
             }
@@ -833,7 +864,7 @@ static PyObject *compress_batch(PyObject *m, PyObject *args, PyObject *kw) {
                                      &backend, &device, &checked) ||
         !options(&temp, level, backend, device, 1))
         return NULL;
-    PyObject *result = host_batch(&temp, items, checked, 0);
+    PyObject *result = host_batch(&temp, 1, items, checked, 0);
     Py_BEGIN_ALLOW_THREADS
     release(&temp);
     Py_END_ALLOW_THREADS
@@ -847,7 +878,7 @@ static PyObject *reuse_batch(Context *c, PyObject *args, PyObject *kw) {
     if (!PyArg_ParseTupleAndKeywords(args, kw, "O|$p:compress_batch", names, &items, &checked) ||
         !begin(c))
         return NULL;
-    PyObject *result = host_batch(c, items, checked, 0);
+    PyObject *result = host_batch(c, 1, items, checked, 0);
     c->busy = 0;
     return result;
 }
@@ -860,24 +891,45 @@ static PyObject *decompress_batch(PyObject *m, PyObject *args, PyObject *kw) {
     size_t limit = maximum == Py_None ? PY_SSIZE_T_MAX : PyLong_AsSize_t(maximum);
     if (PyErr_Occurred())
         return NULL;
-    return host_batch(NULL, items, 0, limit > PY_SSIZE_T_MAX ? PY_SSIZE_T_MAX : limit);
+    return host_batch(NULL, 0, items, 0, limit > PY_SSIZE_T_MAX ? PY_SSIZE_T_MAX : limit);
+}
+
+static PyObject *reuse_decode_batch(Context *c, PyObject *args, PyObject *kw) {
+    static char *names[] = {"items", "max_output_size", NULL};
+    PyObject *items, *maximum = Py_None;
+    if (!PyArg_ParseTupleAndKeywords(args, kw, "O|$O:decompress_batch", names, &items, &maximum))
+        return NULL;
+    size_t limit = maximum == Py_None ? PY_SSIZE_T_MAX : PyLong_AsSize_t(maximum);
+    if (PyErr_Occurred() || !begin(c))
+        return NULL;
+    PyObject *result = host_batch(c, 0, items, 0, limit > PY_SSIZE_T_MAX ? PY_SSIZE_T_MAX : limit);
+    c->busy = 0;
+    return result;
 }
 
 static PyObject *trim(Context *c, PyObject *ignored) {
     if (!begin(c))
         return NULL;
     fg_status s = FG_UNSUPPORTED;
-#ifdef FG_PY_CUDA_DEVICE_API
     Py_BEGIN_ALLOW_THREADS
-    int old;
-    s = select_device(c, &old);
-    if (s == FG_OK) {
-        s = c->enc ? fg_cuda_encoder_trim(c->enc) : fg_cuda_decoder_trim(c->dec);
-        s = restore(c, old, s);
+    if (c->host) {
+        s = fg_encoder_trim(c->host);
+    } else if (c->host_dec) {
+        s = fg_decoder_trim(c->host_dec);
     }
-    Py_END_ALLOW_THREADS
+#ifdef FG_PY_CUDA_DEVICE_API
+    else if (c->enc || c->dec) {
+        int old;
+        s = select_device(c, &old);
+        if (s == FG_OK) {
+            s = c->enc ? fg_cuda_encoder_trim(c->enc) : fg_cuda_decoder_trim(c->dec);
+            s = restore(c, old, s);
+        }
+    }
 #endif
-    check_context(c, s);
+    Py_END_ALLOW_THREADS
+    if (!c->host && !c->host_dec)
+        check_context(c, s);
     c->busy = 0;
     if (s != FG_OK)
         return fail(s, NULL);
@@ -933,6 +985,8 @@ static PyMethodDef functions[] = {
     {NULL}};
 static PyMethodDef encoder_methods[] = {
     COMMON,
+    {"trim", (PyCFunction)trim, METH_NOARGS,
+     "Release idle host and GPU staging/scratch workspaces."},
     METHOD("compress", reuse, "compress(data, checked=False) -> bytes\n\nCompress a buffer."),
     METHOD("compress_batch", reuse_batch,
            "compress_batch(items, *, checked=False) -> list[bytes]\n\n"
@@ -940,6 +994,20 @@ static PyMethodDef encoder_methods[] = {
     METHOD("compress_into", reuse_into,
            "compress_into(src, dst, checked=False) -> int\n\n"
            "Compress src into writable buffer dst and return bytes written."),
+    {NULL}};
+static PyMethodDef decoder_methods[] = {
+    COMMON,
+    {"trim", (PyCFunction)trim, METH_NOARGS,
+     "Release idle decoder worker threads."},
+    METHOD("decompress", host_decode,
+           "decompress(data, max_output_size=None) -> bytes\n\n"
+           "Decompress a Fulgur frame on the host."),
+    METHOD("decompress_into", host_into,
+           "decompress_into(src, dst) -> int\n\n"
+           "Decompress a Fulgur frame into writable buffer dst and return bytes written."),
+    METHOD("decompress_batch", reuse_decode_batch,
+           "decompress_batch(items, *, max_output_size=None) -> list[bytes]\n\n"
+           "Decompress an iterable of Fulgur frames on the host in one batch."),
     {NULL}};
 #define CUDA_COMMON                                                                                \
     COMMON, {"trim", (PyCFunction)trim, METH_NOARGS,                                               \
@@ -965,6 +1033,7 @@ static PyMethodDef cuda_decoder_methods[] = {
 #define PROP(name, fn) {name, (getter)fn, NULL, NULL, NULL}
 static PyGetSetDef encoder_props[] = {
     PROP("closed", closed), PROP("level", level_name), PROP("backend", backend_name), {NULL}};
+static PyGetSetDef decoder_props[] = {PROP("closed", closed), {NULL}};
 static PyGetSetDef cuda_encoder_props[] = {PROP("closed", closed),
                                            PROP("level", level_name),
                                            PROP("device", device_id),
@@ -986,6 +1055,11 @@ static PyTypeObject Encoder = TYPE(
     "Encoder(level='high', backend='auto', device=-1)\n\n"
     "Reusable host-buffer encoder context keeping its backend and workspaces across calls.",
     encoder_methods, encoder_props);
+static PyTypeObject Decoder = TYPE(
+    "Decoder",
+    "Decoder()\n\n"
+    "Reusable portable host-buffer decoder context keeping a worker pool across calls.",
+    decoder_methods, decoder_props);
 static PyTypeObject CudaEncoder = TYPE(
     "CudaEncoder",
     "CudaEncoder(level='high', device=0, queues=1)\n\n"
@@ -1027,6 +1101,7 @@ PyMODINIT_FUNC PyInit__fulgur(void) {
     if (PyType_Ready(&t) < 0 || add_ref(m, #t, (PyObject *)&t) < 0)                                \
     goto error
     REGISTER(Encoder);
+    REGISTER(Decoder);
     REGISTER(CudaEncoder);
     REGISTER(CudaDecoder);
 #define CONSTANT(v)                                                                                \

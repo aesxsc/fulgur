@@ -452,10 +452,10 @@ def run_corpus(args, configurations, fulgur_labels, zstd, zip7, lz4, libdeflate,
     for label in configurations:
         for row in rows:
             group = [t for t in trials if t["codec"] == label and t["file"] == row["name"]]
-            if len({(t["output"], t.get("archive_sha256")) for t in group}) != 1:
+            if not label.startswith("auto-") and len({(t["output"], t.get("archive_sha256")) for t in group}) != 1:
                 raise RuntimeError(f"Archive changed across trials: {label} {row['name']}")
             by_file.append(dict(codec=label, file=row["name"], category=row["category"],
-                                input=row["bytes"], output=group[0]["output"],
+                                input=row["bytes"], output=int(statistics.median(t["output"] for t in group)),
                                 compress_s=statistics.median(t["compress_s"] for t in group),
                                 decompress_s=statistics.median(t["decompress_s"] for t in group)))
     pending.write_text(json.dumps(dict(**settings, files=by_file, trials=trials),

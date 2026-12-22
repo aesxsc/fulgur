@@ -6,11 +6,17 @@ encoder is an ordinary `.fg` file; the static CPU executable restores it on
 machines with no NVIDIA driver.
 
 On the billion-byte Wikipedia benchmark `enwik9`, the default **High** preset
-compresses on the GPU in 0.48 s and stores 27.2% of the input (12.8% smaller
-than `zstd -3`), then restores on a CPU in 0.41 s (1.80× faster than `zstd -3`
-decompresses its own output). For archival storage, **Extreme** packs the same
-billion bytes into **16.4%** of the original size (29.7% smaller than `xz -6`
-at 5.2× the encode speed).
+runs daemonless in a single CLI process in 0.48 s (`auto`, 27.4% stored via
+adaptive CPU→GPU handoff, **2,094 MB/s** — faster than `lz4 -1` at 0.49 s) or
+0.48 s (`cuda`, 27.2% stored, 12.8% smaller than `zstd -3`), and restores on
+any CPU in 0.43 s (1.73× faster than `zstd -3` decompresses its own output).
+For archival storage, **Extreme** packs the same billion bytes into **16.4%**
+of the original size (29.7% smaller than `xz -6` at 4.85× the encode speed).
+On smaller files, default daemonless `auto` compresses immediately on the CPU
+without waiting on CUDA driver startup, launching GPU initialization
+asynchronously only when hardware-aware cost modeling predicts a win. An
+optional per-user Linux resident worker (`fulgur daemon`) removes the NVIDIA
+driver startup floor altogether for repeated CLI runs.
 
 [Download](#download--linux-x86-64) · [Performance](#performance) ·
 [Usage](#usage) · [C & CUDA SDK](#c--cuda-sdk) ·
@@ -25,7 +31,7 @@ fulgur bench --compare zstd,lz4,xz ./data/   # byte-verified benchmark on your o
 
 ## Performance
 
-Measured with Fulgur 0.1.0-rc.1 on Linux with a Ryzen 9 5900XT (16 cores) and
+Measured with Fulgur 0.1.0-rc.2 on Linux with a Ryzen 9 5900XT (16 cores) and
 an RTX 4070 Ti SUPER (CUDA 13.5). Every restored byte was verified outside the
 timed interval. Throughput uses decimal MB/s or GB/s of uncompressed input, and
 each section states its execution boundary. Raw trials live in
@@ -33,20 +39,21 @@ each section states its execution boundary. Raw trials live in
 
 ### `enwik9` (1,000,000,000 bytes)
 
-Fresh CLI process per direction, files on tmpfs. All Fulgur archives were
-restored with the static CPU-only executable.
+Fresh daemonless CLI process per direction, files on tmpfs. All Fulgur archives
+were restored with the static CPU-only executable.
 
 | Encoder | Archive bytes | Stored | Encode MB/s | CPU restore MB/s |
 | --- | ---: | ---: | ---: | ---: |
-| **Fulgur Extreme** (CUDA) | 164,034,776 | 16.4% | 189 | 171 |
-| `xz -6 -T0` | 233,403,104 | 23.3% | 36 | 1,514 |
-| `zstd -19 -T0` | 235,328,939 | 23.5% | 24 | 1,407 |
-| **Fulgur High** (CUDA) | 272,070,421 | 27.2% | 2,082 | 2,449 |
-| Fulgur High (CPU) | 309,150,001 | 30.9% | 819 | 2,507 |
-| `zstd -3 -T0` | 312,109,709 | 31.2% | 1,965 | 1,360 |
-| `lz4 -1` | 506,335,921 | 50.6% | 2,163 | 2,263 |
+| **Fulgur Extreme** (CUDA) | 164,034,776 | 16.4% | 174 | 166 |
+| `xz -6 -T0` | 233,403,104 | 23.3% | 36 | 1,486 |
+| `zstd -19 -T0` | 235,328,939 | 23.5% | 24 | 1,414 |
+| **Fulgur High** (CUDA) | 272,070,421 | 27.2% | 2,071 | 2,299 |
+| **Fulgur High** (daemonless `auto`) | 273,645,700 | 27.4% | **2,094** | **2,338** |
+| Fulgur High (CPU) | 309,150,001 | 30.9% | 805 | 2,429 |
+| `zstd -3 -T0` | 312,109,709 | 31.2% | 1,822 | 1,351 |
+| `lz4 -1` | 506,335,921 | 50.6% | 2,044 | 2,213 |
 
-Extreme trades restore speed (171 MB/s on CPU, slower than every peer here
+Extreme trades restore speed (166 MB/s on CPU, slower than every peer here
 except `bzip2 -9`) for archival density. Runs over 5 s executed once; faster
 entries are medians of three runs.
 
@@ -58,8 +65,48 @@ entries are medians of three runs.
 ```sh
 python3 bench/wikipedia.py enwik9 results.json \
   --cpu ./fulgur-linux-x86_64-static --cuda ./fulgur-linux-x86_64-cuda \
-  --mode cuda-high --mode cuda-extreme --mode cpu-high --mode cpu-extreme \
+  --mode auto-high --mode cuda-high --mode cuda-extreme --mode cpu-high --mode cpu-extreme \
   --mode zstd3 --mode zstd19 --mode xz --mode bzip2 --mode gzip --mode lz4
+```
+
+</details>
+
+### Everyday daemonless CLI, folders & optional resident worker
+
+On Linux, NVIDIA's kernel driver imposes an unavoidable ~150–175 ms cold
+context-setup floor per fresh process across both CUDA and Vulkan Compute.
+Default `fulgur` (`--backend auto`, no daemon) hides that floor without fixed
+size cutoffs: CPU compression begins immediately, CUDA initializes
+asynchronously only when remaining work and live CPU throughput predict a win,
+and large streams hand off mid-stream into wire-compatible `FULG v19`/`v17`/`v7`
+records. Directory archives (`-a`) stream straight through the same path, and
+recursive runs (`-r`) initialize CUDA at most once per invocation.
+
+| Workload (tmpfs, fresh CLI) | Daemonless `auto` | Resident `auto` | Cold `cuda` | `zstd -3 -T0` | `lz4 -1` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 MB (`go.tar` slice) | **5.9 ms** (11.8%) | 5.5 ms (11.8%) | 175.6 ms (9.6%) | 4.7 ms (11.2%) | 2.1 ms (22.2%) |
+| 8 MB (`go.tar` slice) | **13.7 ms** (9.8%) | 13.8 ms (9.8%) | 174.9 ms (7.9%) | 16.0 ms (9.6%) | 7.8 ms (18.8%) |
+| 16 MB (`go.tar` slice) | **31.3 ms** (23.2%) | 27.9 ms (23.2%) | 176.5 ms (19.0%) | 39.8 ms (23.7%) | 15.2 ms (36.4%) |
+| 151 MB (`whisper-tiny` FP32) | **97.1 ms** (42.7%) | **49.9 ms** (42.7%) | 227.4 ms (42.7%) | 150.6 ms (58.4%) | 113.8 ms (94.1%) |
+| 1,000 MB (`enwik9`) | **488.6 ms** (27.4%) | **295.5 ms** (27.2%) | 491.9 ms (27.2%) | 559.8 ms (31.2%) | 528.2 ms (50.6%) |
+| Folder `-a` (9,764 files, 212 MB) | **339.6 ms** (24.5%) | — | 341.8 ms (23.9%) | 206.2 ms (27.0%) | 265.2 ms (40.4%) |
+| Folder `-r` (60 × 4 MB, 240 MB) | **337.4 ms** (25.4%) | — | 346.1 ms (24.9%) | — | — |
+
+On 32–200 MB cold single files on a 16-core host, `zstd -3 -T0` and `lz4 -1`
+finish faster than daemonless Fulgur while storing more bytes; starting the
+optional per-user resident worker (`fulgur daemon start`) brings 64 MB to
+**26.8 ms** and 200 MB to **69.2 ms**, and raises aggregate 33-file holdout
+encoding from 1,073 MB/s to **2,622 MB/s** (**1.87× faster than `zstd -3`**
+and **1.49× faster than `lz4 -1`**).
+
+[![Everyday single-process CLI latency and holdout comparison](assets/performance-daemonless.svg)](docs/performance.md#daemonless-single-process-cli-and-optional-resident-worker)
+
+<details>
+<summary>Reproduce</summary>
+
+```sh
+python3 bench/daemonless_compare.py daemonless.json \
+  --cuda ./fulgur-linux-x86_64-cuda --cpu ./fulgur-linux-x86_64-static
 ```
 
 </details>
@@ -71,22 +118,28 @@ every Fulgur archive restored by the static CPU executable.
 
 | Corpus | Boundary | Fulgur High | `zstd -3` | Throughput (enc / dec MB/s) |
 | --- | --- | ---: | ---: | --- |
-| 33 unseen files, 14 categories (4.60 GB) | process per file | **57.67%** (`auto`) | 61.17% | 1,115 / 1,992 vs 1,472 / 1,591 |
-| 18 production files (10.37 GB) | process per file | **36.43%** (`cuda`) | 40.71% | 1,611 / 2,313 vs 1,883 / 1,703 |
-| 15 files (3.54 GB) | one batch command | **60.78%** (`auto`) | 67.27% | 2,362 / 2,071 vs 1,548 / 1,720 |
+| 33 unseen files, 14 categories (4.60 GB) | daemonless, 1 proc/file | **57.61%** (`auto`) | 61.17% | 1,073 / 1,930 vs 1,402 / 1,606 |
+| 33 unseen files, 14 categories (4.60 GB) | resident worker, 1 proc/file | **56.93%** (`auto`) | 61.17% | **2,622** / 1,850 vs 1,402 / 1,606 |
+| 18 production files (10.37 GB) | daemonless, 1 proc/file | **36.70%** (`auto`) | 40.71% | 1,776 / 2,375 vs 1,841 / 1,700 |
+| 18 production files (10.37 GB) | resident worker, 1 proc/file | **36.43%** (`auto`) | 40.71% | **3,176** / 2,310 vs 1,841 / 1,700 |
+| 15 files (3.54 GB) | one batch command | **60.93%** (`auto`) | 67.27% | 2,339 / 1,712 vs 1,439 / 1,674 |
 
-On the frozen 33-file holdout, default High (`--backend auto`) produced smaller
-archives than `zstd -3` in 11 of 14 categories, stayed within 0.05% on
-documents (+0.04% relative), and used more space on logs (+4.20%) and plain
-text (+4.29%). With `--backend cuda`, High stored 56.90% and beat `zstd -3` in
-all 14 categories.
+On the frozen 33-file holdout, default daemonless High (`--backend auto`)
+produced smaller archives than `zstd -3` in **12 of 14 categories** (−163.7 MB
+overall), stayed within 0.05% on documents (+0.04% relative), and used more
+space only on small plain-text files (+4.29%). With `--backend cuda`, High
+stored 56.90% and beat `zstd -3` in all 14 categories; with the optional
+resident worker active, default `auto` reached 56.93% at 2,622 MB/s encode.
 
 The 18-file 2026 suite spans BF16/FP32/Q4 ML weights, observability logs,
 tabular CSV, an Ubuntu 24.04 OCI rootfs, Linux 6.12, firmware blobs, raw PCM
-and RGB media, and `enwik9`. High saved 443.5 MB over `zstd -3` while restoring
-1.36× faster on CPU; `zstd -3` stored slightly less on precompressed media and
-encoded faster in aggregate. On `HDFS.log` (1.58 GB), CUDA Extreme reached
-3.98% stored at 428 MB/s encode and 524 MB/s CPU restore.
+and RGB media, and `enwik9`. Daemonless `auto` saved 415.4 MB over `zstd -3`
+at 1,776 MB/s encode and 2,375 MB/s CPU restore (1.40× faster restore); CUDA
+High and resident `auto` saved 443.5 MB (36.43% stored), with resident `auto`
+reaching **3,176 MB/s** encode (**1.73× faster than `zstd -3`** and **1.59×
+faster than `lz4 -1`**). `zstd -3` stored slightly less on precompressed media.
+On `HDFS.log` (1.58 GB), CUDA Extreme reached 3.98% stored at 507 MB/s encode
+and 531 MB/s CPU restore.
 
 <details>
 <summary>Reproduce</summary>
@@ -117,8 +170,8 @@ Reused encoders, with context initialization excluded from the timed interval.
 
 | Boundary | Fulgur High | Encode | GPU decode | Peer reference |
 | --- | ---: | ---: | ---: | --- |
-| Host buffers, PCIe included (15 files, 3.54 GB) | **60.78%** | 4.49 GB/s | 9.74 GB/s | nvCOMP Zstd-256k: 69.51% at 1.77 / 5.85 GB/s |
-| Resident VRAM, zero host copies (7 samples, 734 MB) | **52.85%** | 4.79 GB/s | 17.09 GB/s | nvCOMP LZ4: 77.43% at 5.12 / **39.22 GB/s** |
+| Host buffers, PCIe included (15 files, 3.54 GB) | **60.78%** | 4.48 GB/s | 9.59 GB/s | nvCOMP Zstd-256k: 69.51% at 1.78 / 5.87 GB/s |
+| Resident VRAM, zero host copies (7 samples, 734 MB) | **52.85%** | 4.80 GB/s | 17.16 GB/s | nvCOMP LZ4: 77.43% at 5.13 / **39.11 GB/s** |
 
 From host memory, High and Balanced were smaller and faster in both directions
 than every nvCOMP 6.1 setting tested (one verbatim-heavy file decoded on CPU in
@@ -178,16 +231,16 @@ GPU is present. [Verified GPU architectures](docs/performance.md#verified-gpu-ar
 
 | Package | CPU | NVIDIA GPU |
 | --- | --- | --- |
-| **Standalone** | [**Static executable**](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.1/fulgur-linux-x86_64-static) | [**CUDA executable**](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.1/fulgur-linux-x86_64-cuda) |
-| Debian · Ubuntu | [CPU `.deb`](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.1/fulgur_0.1.0-rc.1-1_amd64.deb) | [CUDA `.deb`](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.1/fulgur-cuda_0.1.0-rc.1-1_amd64.deb) |
-| Fedora · Rocky | [CPU `.rpm`](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.1/fulgur-0.1.0-rc.1-1.x86_64.rpm) | [CUDA `.rpm`](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.1/fulgur-cuda-0.1.0-rc.1-1.x86_64.rpm) |
-| Arch Linux | [CPU package](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.1/fulgur-0.1.0rc.1-1-x86_64.pkg.tar.zst) | [CUDA package](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.1/fulgur-cuda-bin-0.1.0rc.1-1-x86_64.pkg.tar.zst) |
-| C SDK | [CPU SDK](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.1/Fulgur-0.1.0-rc.1-linux-x86_64-cpu-sdk.tar.gz) | [CUDA SDK](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.1/Fulgur-0.1.0-rc.1-linux-x86_64-cuda-sdk.tar.gz) |
+| **Standalone** | [**Static executable**](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.2/fulgur-linux-x86_64-static) | [**CUDA executable**](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.2/fulgur-linux-x86_64-cuda) |
+| Debian · Ubuntu | [CPU `.deb`](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.2/fulgur_0.1.0-rc.2-1_amd64.deb) | [CUDA `.deb`](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.2/fulgur-cuda_0.1.0-rc.2-1_amd64.deb) |
+| Fedora · Rocky | [CPU `.rpm`](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.2/fulgur-0.1.0-rc.2-1.x86_64.rpm) | [CUDA `.rpm`](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.2/fulgur-cuda-0.1.0-rc.2-1.x86_64.rpm) |
+| Arch Linux | [CPU package](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.2/fulgur-0.1.0rc.2-1-x86_64.pkg.tar.zst) | [CUDA package](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.2/fulgur-cuda-bin-0.1.0rc.2-1-x86_64.pkg.tar.zst) |
+| C SDK | [CPU SDK](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.2/Fulgur-0.1.0-rc.2-linux-x86_64-cpu-sdk.tar.gz) | [CUDA SDK](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.2/Fulgur-0.1.0-rc.2-linux-x86_64-cuda-sdk.tar.gz) |
 
 [Install and verify](docs/install.md#standalone-executables) ·
-[SHA256SUMS](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.1/SHA256SUMS) ·
-[Notices](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.1/Fulgur-0.1.0-rc.1-linux-NOTICES.txt) ·
-[All downloads](https://github.com/aesxsc/fulgur/releases/tag/v0.1.0-rc.1) ·
+[SHA256SUMS](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.2/SHA256SUMS) ·
+[Notices](https://github.com/aesxsc/fulgur/releases/download/v0.1.0-rc.2/Fulgur-0.1.0-rc.2-linux-NOTICES.txt) ·
+[All downloads](https://github.com/aesxsc/fulgur/releases/tag/v0.1.0-rc.2) ·
 [Build from source](docs/build.md)
 
 ## C & CUDA SDK

@@ -1,5 +1,7 @@
 #include "gpu_worker.h"
+#include "json_text.h"
 #include "../src/internal.h"
+#include "../src/parallelism.h"
 
 #if defined(__linux__) && defined(FG_CUDA)
 
@@ -26,6 +28,7 @@
 #include <new>
 #include <poll.h>
 #include <sys/file.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -41,13 +44,14 @@ namespace {
 
 constexpr uint32_t kReqMagic = 0x31574746u;  // "FGW1"
 constexpr uint32_t kRespMagic = 0x31524746u; // "FGR1"
-constexpr uint16_t kProtoVersion = 1u;
+constexpr uint16_t kProtoVersion = 2u;
 
 constexpr uint16_t kOpStatus = 1u;
 constexpr uint16_t kOpStop = 2u;
 constexpr uint16_t kOpEncode = 3u;
 constexpr uint16_t kOpDecode = 4u;
 constexpr uint16_t kOpTest = 5u;
+constexpr uint16_t kOpShmEncode = 6u;
 
 constexpr uint16_t kRespOk = 0u;
 constexpr uint16_t kRespBusy = 1u;
@@ -68,6 +72,21 @@ constexpr size_t kMaxStatusPayload = 2048u;
 constexpr uint64_t kDefaultAutoIdleSec = 60u;
 constexpr uint64_t kDefaultManualIdleSec = 300u;
 constexpr uint64_t kDefaultTrimSec = 5u;
+
+constexpr unsigned kShmSlots = 3u;
+constexpr size_t kShmInBytes = fg::batch; // 8 MiB
+// Worst-case single 8 MiB batch records + header headroom, 4 KiB aligned.
+constexpr size_t kShmOutCap = ((fg::batch + (fg::batch / fg::min_tile + 8u) * fg::record + 4095u) & ~size_t(4095u));
+constexpr size_t kShmSlotStride = kShmInBytes + kShmOutCap;
+constexpr size_t kShmTotalBytes = kShmSlots * kShmSlotStride;
+
+struct ShmBatchMsg {
+    uint32_t slot = 0;
+    uint32_t bytes = 0;
+    uint32_t status = 0;
+    uint32_t seq = 0;
+};
+static_assert(sizeof(ShmBatchMsg) == 16u);
 
 struct UniqueFd {
     int fd = -1;
@@ -195,8 +214,9 @@ bool decode_resp(const uint8_t in[kRespWireSize], WireResponse &r) {
     return r.payload_len <= kMaxStatusPayload;
 }
 
-uint64_t env_u64(const char *name, uint64_t fallback) {
-    const char *v = std::getenv(name);
+uint64_t env_u64_pair(const char *primary, const char *legacy, uint64_t fallback) {
+    const char *v = std::getenv(primary);
+    if (!v || !*v) v = std::getenv(legacy);
     if (!v || !*v) return fallback;
     uint64_t out = 0;
     const auto res = std::from_chars(v, v + std::strlen(v), out);
@@ -249,6 +269,12 @@ struct WorkerConfig {
     bool valid = false;
 };
 
+bool is_private_dir(const std::string &path) {
+    struct stat st{};
+    return ::lstat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode) &&
+           st.st_uid == ::geteuid() && (st.st_mode & 0077) == 0;
+}
+
 bool ensure_secure_dir(const std::string &path) {
     struct stat st{};
     if (::lstat(path.c_str(), &st) != 0) {
@@ -265,16 +291,26 @@ bool ensure_secure_dir(const std::string &path) {
     return true;
 }
 
+std::string resolve_runtime_dir() {
+    const uid_t uid = ::geteuid();
+    if (const char *xdg = std::getenv("XDG_RUNTIME_DIR"); xdg && xdg[0] == '/') {
+        const std::string base(xdg);
+        if (is_private_dir(base)) return base + "/fulgur";
+    }
+    const std::string run_user = "/run/user/" + std::to_string(uid);
+    if (is_private_dir(run_user)) return run_user + "/fulgur";
+    const std::string tmp_dir = "/tmp/fulgur-" + std::to_string(uid);
+    if (ensure_secure_dir(tmp_dir)) return tmp_dir;
+    return {};
+}
+
 WorkerConfig resolve_config(const fs::path &exe_path, int device_arg) {
     WorkerConfig cfg;
     if (::geteuid() != ::getuid()) return cfg; // Refuse setuid operation.
-    const char *xdg = std::getenv("XDG_RUNTIME_DIR");
-    if (!xdg || xdg[0] != '/') return cfg;
-    struct stat xdg_st{};
-    if (::lstat(xdg, &xdg_st) != 0 || !S_ISDIR(xdg_st.st_mode) ||
-        xdg_st.st_uid != ::geteuid() || (xdg_st.st_mode & 0077) != 0) {
-        return cfg;
-    }
+    if (const char *cvd = std::getenv("CUDA_VISIBLE_DEVICES"); cvd && cvd[0] == '\0')
+        return cfg; // Explicit empty CUDA_VISIBLE_DEVICES hides all GPUs.
+    cfg.dir_path = resolve_runtime_dir();
+    if (cfg.dir_path.empty()) return cfg;
     cfg.device = device_arg < 0 ? 0 : device_arg;
 
     XXH3_state_t h;
@@ -287,9 +323,11 @@ WorkerConfig resolve_config(const fs::path &exe_path, int device_arg) {
     auto add_env = [&](const char *name) {
         add_str(name);
         const char *v = std::getenv(name);
-        add_str(v ? std::string_view(v) : std::string_view());
+        const uint8_t present = v ? 1u : 0u;
+        XXH3_128bits_update(&h, &present, sizeof(present));
+        if (v) add_str(std::string_view(v));
     };
-    add_str("FGW1");
+    add_str("FGW2");
     add_str(fg_version_string());
     const uint32_t features = fg_build_features();
     XXH3_128bits_update(&h, &features, sizeof(features));
@@ -317,7 +355,6 @@ WorkerConfig resolve_config(const fs::path &exe_path, int device_arg) {
     put_u64(cfg.digest.data(), hash.low64);
     put_u64(cfg.digest.data() + 8, hash.high64);
 
-    cfg.dir_path = std::string(xdg) + "/fulgur";
     const std::string tag = hex16(cfg.digest);
     cfg.sock_path = cfg.dir_path + "/w-" + tag + ".sock";
     cfg.lock_path = cfg.dir_path + "/w-" + tag + ".lock";
@@ -440,19 +477,68 @@ bool recv_all_with_fds(int sock_fd, void *buf, size_t len, std::vector<int> &out
     return true;
 }
 
+bool send_raw(int fd, const void *buf, size_t len) {
+    const auto *p = static_cast<const uint8_t *>(buf);
+    size_t sent = 0;
+    while (sent < len) {
+        const ssize_t n = ::send(fd, p + sent, len - sent, MSG_NOSIGNAL);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (n == 0) return false;
+        sent += static_cast<size_t>(n);
+    }
+    return true;
+}
+
+bool recv_raw(int fd, void *buf, size_t len, const std::atomic<int> *interrupted = nullptr,
+              const std::atomic<bool> *cancel = nullptr, int timeout_ms = -1) {
+    auto *p = static_cast<uint8_t *>(buf);
+    size_t got = 0;
+    while (got < len) {
+        if (interrupted && interrupted->load(std::memory_order_relaxed)) return false;
+        if (cancel && cancel->load(std::memory_order_relaxed)) return false;
+        if (timeout_ms >= 0 || interrupted || cancel) {
+            pollfd pfd{fd, POLLIN, 0};
+            const int wait_ms = timeout_ms >= 0 ? std::min(timeout_ms, 50) : 50;
+            const int pr = ::poll(&pfd, 1, wait_ms);
+            if (pr < 0) {
+                if (errno == EINTR) continue;
+                return false;
+            }
+            if (pr == 0) {
+                if (timeout_ms >= 0) {
+                    timeout_ms -= wait_ms;
+                    if (timeout_ms <= 0) return false;
+                }
+                continue;
+            }
+        }
+        const ssize_t n = ::recv(fd, p + got, len - got, 0);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (n == 0) return false;
+        got += static_cast<size_t>(n);
+    }
+    return true;
+}
+
 void close_fds(std::vector<int> &fds) {
     for (int fd : fds)
         if (fd >= 0) ::close(fd);
     fds.clear();
 }
 
-void close_extra_fds_after_fork() {
+void close_extra_fds_after_fork(int keep_fd = -1) {
     const int devnull = ::open("/dev/null", O_RDWR);
     if (devnull >= 0) {
         ::dup2(devnull, STDIN_FILENO);
         ::dup2(devnull, STDOUT_FILENO);
         ::dup2(devnull, STDERR_FILENO);
-        if (devnull > STDERR_FILENO) ::close(devnull);
+        if (devnull > STDERR_FILENO && devnull != keep_fd) ::close(devnull);
     }
     DIR *dir = ::opendir("/proc/self/fd");
     if (dir) {
@@ -460,45 +546,80 @@ void close_extra_fds_after_fork() {
         while (const dirent *ent = ::readdir(dir)) {
             if (ent->d_name[0] < '0' || ent->d_name[0] > '9') continue;
             const int fd = std::atoi(ent->d_name);
-            if (fd > STDERR_FILENO && fd != dir_fd) ::close(fd);
+            if (fd > STDERR_FILENO && fd != dir_fd && fd != keep_fd) ::close(fd);
         }
         ::closedir(dir);
     } else {
         long max_fd = ::sysconf(_SC_OPEN_MAX);
         if (max_fd < 0 || max_fd > 65536) max_fd = 65536;
-        for (int fd = 3; fd < static_cast<int>(max_fd); ++fd) ::close(fd);
+        for (int fd = 3; fd < static_cast<int>(max_fd); ++fd)
+            if (fd != keep_fd) ::close(fd);
+    }
+    if (keep_fd >= 0) {
+        const int flags = ::fcntl(keep_fd, F_GETFD);
+        if (flags >= 0) ::fcntl(keep_fd, F_SETFD, flags & ~FD_CLOEXEC);
     }
 }
 
-bool spawn_worker(const fs::path &exe_path, const WorkerConfig &cfg,
-                  uint64_t idle_sec, uint64_t trim_sec) {
-    if (!ensure_secure_dir(cfg.dir_path)) return false;
-    UniqueFd lock_fd(::open(cfg.lock_path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600));
-    if (!lock_fd) return false;
-    if (::flock(lock_fd.fd, LOCK_EX) != 0) return false;
+struct SpawnHandle {
+    UniqueFd ready_fd;
+    UniqueFd lock_fd;
+    bool already_running = false;
+    bool contested = false;
+    bool started = false;
+};
+
+SpawnHandle start_worker_async(const fs::path &exe_path, const WorkerConfig &cfg,
+                               uint64_t idle_sec, uint64_t trim_sec, bool blocking_lock) {
+    SpawnHandle handle;
+    if (!ensure_secure_dir(cfg.dir_path)) return handle;
+    handle.lock_fd.reset(::open(cfg.lock_path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600));
+    if (!handle.lock_fd) return handle;
+    const int lock_flags = blocking_lock ? LOCK_EX : (LOCK_EX | LOCK_NB);
+    if (::flock(handle.lock_fd.fd, lock_flags) != 0) {
+        if (!blocking_lock && errno == EWOULDBLOCK) {
+            handle.contested = true;
+            handle.started = true;
+        }
+        handle.lock_fd.reset();
+        return handle;
+    }
 
     // Another client may have finished starting the worker while we waited for flock.
     {
         UniqueFd probe(connect_socket(cfg.sock_path));
-        if (probe) return true;
+        if (probe) {
+            handle.already_running = true;
+            handle.started = true;
+            handle.lock_fd.reset();
+            return handle;
+        }
     }
     ::unlink(cfg.sock_path.c_str());
+
+    int rpipe[2] = {-1, -1};
+    if (::pipe2(rpipe, O_CLOEXEC) != 0) return handle;
+    UniqueFd read_end(rpipe[0]);
+    UniqueFd write_end(rpipe[1]);
+    ::fcntl(read_end.fd, F_SETFL, ::fcntl(read_end.fd, F_GETFL) | O_NONBLOCK);
 
     const std::string exe_str = exe_path.native();
     const std::string dev_str = std::to_string(cfg.device);
     const std::string idle_str = std::to_string(idle_sec);
     const std::string trim_str = std::to_string(trim_sec);
     const std::string digest_str = hex32(cfg.digest);
+    const std::string ready_str = std::to_string(write_end.fd);
 
     const pid_t mid = ::fork();
-    if (mid < 0) return false;
+    if (mid < 0) return handle;
     if (mid == 0) {
         // Intermediate child forks grandchild and exits immediately to avoid zombies.
         if (::setsid() < 0) _exit(126);
         const pid_t grand = ::fork();
         if (grand < 0) _exit(126);
         if (grand > 0) _exit(0);
-        close_extra_fds_after_fork();
+        const int keep = write_end.fd;
+        close_extra_fds_after_fork(keep);
         char *const argv[] = {
             const_cast<char *>(exe_str.c_str()),
             const_cast<char *>("--internal-gpu-worker"),
@@ -507,22 +628,52 @@ bool spawn_worker(const fs::path &exe_path, const WorkerConfig &cfg,
             const_cast<char *>(idle_str.c_str()),
             const_cast<char *>(trim_str.c_str()),
             const_cast<char *>(digest_str.c_str()),
+            const_cast<char *>("--ready-fd"),
+            const_cast<char *>(ready_str.c_str()),
             nullptr
         };
         ::execv(exe_str.c_str(), argv);
+        const char fail = '0';
+        (void)::write(keep, &fail, 1);
         _exit(127);
     }
+    write_end.reset();
     int status = 0;
     while (::waitpid(mid, &status, 0) < 0 && errno == EINTR) {}
 
-    // Poll until the worker finishes CUDA initialization and listens on sock_path.
+    handle.ready_fd = std::move(read_end);
+    handle.started = true;
+    return handle;
+}
+
+bool spawn_worker(const fs::path &exe_path, const WorkerConfig &cfg,
+                  uint64_t idle_sec, uint64_t trim_sec) {
+    SpawnHandle h = start_worker_async(exe_path, cfg, idle_sec, trim_sec, true);
+    if (!h.started) return false;
+    if (h.already_running) return true;
+    if (!h.ready_fd) return false;
+
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(5000);
-    while (std::chrono::steady_clock::now() < deadline) {
-        UniqueFd probe(connect_socket(cfg.sock_path));
-        if (probe) return true;
-        ::usleep(5000);
+    while (true) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) return false;
+        const int rem_ms = static_cast<int>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
+        pollfd pfd{h.ready_fd.fd, POLLIN | POLLHUP | POLLERR, 0};
+        const int pr = ::poll(&pfd, 1, std::max(1, rem_ms));
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (pr == 0) return false;
+        char ch = 0;
+        const ssize_t n = ::read(h.ready_fd.fd, &ch, 1);
+        if (n == 1 && ch == '1') {
+            UniqueFd probe(connect_socket(cfg.sock_path));
+            return bool(probe);
+        }
+        return false;
     }
-    return false;
 }
 
 bool query_status(const WorkerConfig &cfg, StatusInfo &info) {
@@ -562,8 +713,6 @@ bool query_status(const WorkerConfig &cfg, StatusInfo &info) {
     info.context_ready = (resp.io_flags & 4u) != 0;
     info.pid = resp.fg_st;
     info.jobs_completed = resp.input_bytes;
-    info.device_bytes = resp.output_bytes;
-    // Payload format: "idle_elapsed\ntrim_sec\nidle_limit\ndevice_name"
     size_t pos = 0;
     auto next_line = [&]() -> std::string {
         if (pos >= payload.size()) return {};
@@ -599,12 +748,11 @@ bool send_stop(const WorkerConfig &cfg) {
     std::vector<int> fds;
     recv_all_with_fds(fd.fd, raw_resp, sizeof(raw_resp), fds, 1000);
     close_fds(fds);
-    // Wait briefly for socket unlink / exit.
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
     while (std::chrono::steady_clock::now() < deadline) {
         UniqueFd probe(connect_socket(cfg.sock_path));
         if (!probe) return true;
-        ::usleep(10000);
+        ::usleep(5000);
     }
     return true;
 }
@@ -716,19 +864,55 @@ struct WorkerRuntime {
     int device = 0;
     std::string device_name;
     bool context_ready = false;
-    fg_encoder *encoder = nullptr;
-    fg_preset encoder_preset = FG_HIGH;
+    // Cached encoders per standard preset (0=FAST, 1=BALANCED, 2=HIGH) so switching
+    // presets across invocations never destroys and recreates CUDA encoders.
+    fg_encoder *encoders[3]{};
 #ifdef FG_CUDA_DEVICE_API
     fg_cuda_decoder *decoder = nullptr;
 #endif
-    bool trimmed = false;
+    UniqueFd shm_fd;
+    fg::byte *shm_base = nullptr;
+    std::atomic<bool> trimmed{false};
     bool fatal_gpu_error = false;
 
+    void release_shm() noexcept {
+        if (shm_base && shm_base != MAP_FAILED) {
+            ::munmap(shm_base, kShmTotalBytes);
+            shm_base = nullptr;
+        }
+        shm_fd.reset();
+    }
+
+    bool ensure_shm() {
+        if (shm_fd && shm_base) return true;
+        UniqueFd fd(::memfd_create("fulgur-shm", MFD_CLOEXEC));
+        if (!fd) return false;
+        if (::ftruncate(fd.fd, static_cast<off_t>(kShmTotalBytes)) != 0) return false;
+        void *p = ::mmap(nullptr, kShmTotalBytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd.fd, 0);
+        if (p == MAP_FAILED) return false;
+        shm_fd = std::move(fd);
+        shm_base = static_cast<fg::byte *>(p);
+        return true;
+    }
+
     ~WorkerRuntime() {
+        release_shm();
 #ifdef FG_CUDA_DEVICE_API
         if (decoder) fg_cuda_decoder_destroy(decoder);
 #endif
-        if (encoder) fg_encoder_destroy(encoder);
+        for (auto &enc : encoders) {
+            if (enc) {
+                fg_encoder_destroy(enc);
+                enc = nullptr;
+            }
+        }
+    }
+
+    static int preset_slot(fg_preset p) {
+        if (p == FG_FAST) return 0;
+        if (p == FG_BALANCED) return 1;
+        if (p == FG_HIGH) return 2;
+        return -1;
     }
 
     bool init_cuda(int dev) {
@@ -746,18 +930,234 @@ struct WorkerRuntime {
         fg_encoder *enc = nullptr;
         if (fg_encoder_create_with_backend(&enc, FG_HIGH, FG_BACKEND_CUDA, device) != FG_OK)
             return false;
-        encoder = enc;
-        encoder_preset = FG_HIGH;
+        encoders[2] = enc;
         context_ready = true;
         return true;
     }
 
+    fg_status acquire_encoder(fg_preset preset, fg_encoder *&out, bool &temporary) {
+        out = nullptr;
+        temporary = false;
+        const int slot = preset_slot(preset);
+        if (slot >= 0) {
+            if (!encoders[slot]) {
+                const auto st = fg_encoder_create_with_backend(&encoders[slot], preset,
+                                                               FG_BACKEND_CUDA, device);
+                if (st != FG_OK) {
+                    if (st == FG_GPU_ERROR) fatal_gpu_error = true;
+                    return st;
+                }
+            }
+            out = encoders[slot];
+            return FG_OK;
+        }
+        // Extreme / Max-Ratio: allocate on demand and destroy immediately after job.
+        const auto st = fg_encoder_create_with_backend(&out, preset, FG_BACKEND_CUDA, device);
+        if (st != FG_OK) {
+            if (st == FG_GPU_ERROR) fatal_gpu_error = true;
+            return st;
+        }
+        temporary = true;
+        return FG_OK;
+    }
+
     void trim() {
-        if (encoder) fg::encoder_trim(encoder);
+        release_shm();
+        bool all_ok = true;
+        for (auto &enc : encoders) {
+            if (!enc) continue;
+            const auto st = fg_encoder_trim(enc);
+            if (st != FG_OK) {
+                all_ok = false;
+                fg_encoder_destroy(enc);
+                enc = nullptr;
+                if (st == FG_GPU_ERROR) fatal_gpu_error = true;
+            }
+        }
 #ifdef FG_CUDA_DEVICE_API
-        if (decoder) fg_cuda_decoder_trim(decoder);
+        if (decoder) {
+            const auto st = fg_cuda_decoder_trim(decoder);
+            if (st != FG_OK) {
+                all_ok = false;
+                fg_cuda_decoder_destroy(decoder);
+                decoder = nullptr;
+                if (st == FG_GPU_ERROR) fatal_gpu_error = true;
+            }
+        }
 #endif
-        trimmed = true;
+        trimmed.store(all_ok, std::memory_order_release);
+    }
+
+    void execute_shm_encode(int client_fd, const WireRequest &req,
+                            std::atomic<bool> &cancel) noexcept try {
+        auto send_reject = [&](uint16_t code, fg_status st) {
+            WireResponse resp{};
+            resp.code = code;
+            resp.fg_st = static_cast<uint32_t>(st);
+            uint8_t raw_resp[kRespWireSize];
+            encode_resp(resp, raw_resp);
+            send_all_with_fds(client_fd, raw_resp, sizeof(raw_resp), nullptr, 0);
+        };
+
+        const auto preset = static_cast<fg_preset>(req.preset);
+        if (preset_slot(preset) < 0 || req.input_size != kShmTotalBytes) {
+            send_reject(kRespRejected, FG_INVALID_ARGUMENT);
+            return;
+        }
+        if (cudaSetDevice(device) != cudaSuccess) {
+            fatal_gpu_error = true;
+            send_reject(kRespError, FG_GPU_ERROR);
+            return;
+        }
+        trimmed.store(false, std::memory_order_release);
+
+        fg_encoder *enc = nullptr;
+        bool temporary = false;
+        const auto est = acquire_encoder(preset, enc, temporary);
+        if (est != FG_OK || !enc) {
+            send_reject(kRespError, est);
+            return;
+        }
+        if (!ensure_shm()) {
+            send_reject(kRespError, FG_NO_MEMORY);
+            return;
+        }
+        const bool two_lanes = (fg::encoder_prepare_lane(enc, 1u) == FG_OK);
+
+        WireResponse ok{};
+        ok.code = kRespOk;
+        ok.fg_st = FG_OK;
+        ok.backend = FG_BACKEND_CUDA;
+        uint8_t raw_ok[kRespWireSize];
+        encode_resp(ok, raw_ok);
+        const int send_shm = shm_fd.fd;
+        if (!send_all_with_fds(client_fd, raw_ok, sizeof(raw_ok), &send_shm, 1)) {
+            return;
+        }
+
+        // Two concurrent GPU lanes (encoder->gpu + buffer_peers[0]) feed from
+        // the 3-slot worker-owned memfd for full H2D/kernel/D2H + host I/O overlap.
+        struct LaneJob {
+            fg_encoder *enc = nullptr;
+            unsigned lane = 0;
+            const fg::byte *in = nullptr;
+            unsigned raw = 0;
+            fg::byte *out = nullptr;
+            unsigned packed = 0;
+            fg_status status = FG_OK;
+            uint32_t slot = 0;
+            uint32_t seq = 0;
+            std::atomic<bool> finished{false};
+        };
+        auto run_lane = [](LaneJob &j) {
+            j.status = fg::encoder_compress_batch_records(
+                j.enc, j.lane, j.in, j.raw, j.out, kShmOutCap, &j.packed);
+            j.finished.store(true, std::memory_order_release);
+        };
+        using LaneWorker = fg::StreamJobWorker<LaneJob, decltype(run_lane)>;
+        std::optional<LaneWorker> workers[2];
+        LaneJob jobs[2];
+        bool lane_busy[2]{false, false};
+        unsigned active_lanes = 1u;
+        fg::start_stream_worker(workers[0], run_lane);
+        if (two_lanes && workers[0] && fg::start_stream_worker(workers[1], run_lane))
+            active_lanes = 2u;
+
+        unsigned order[2]{};
+        unsigned q_head = 0, q_count = 0;
+        bool eof = false;
+        ShmBatchMsg eof_msg{};
+
+        auto drain_oldest = [&]() -> bool {
+            const unsigned l = order[q_head];
+            q_head = (q_head + 1u) & 1u;
+            --q_count;
+            if (workers[l]) workers[l]->wait();
+            lane_busy[l] = false;
+            const auto &j = jobs[l];
+            if (j.status == FG_GPU_ERROR) fatal_gpu_error = true;
+            ShmBatchMsg reply{j.slot, j.packed, static_cast<uint32_t>(j.status), j.seq};
+            if (!send_raw(client_fd, &reply, sizeof(reply))) return false;
+            return j.status == FG_OK;
+        };
+
+        bool ok_loop = true;
+        while (ok_loop && !cancel.load(std::memory_order_relaxed)) {
+            // Drain any already-completed head job immediately so the client writes ASAP.
+            while (q_count > 0 && jobs[order[q_head]].finished.load(std::memory_order_acquire)) {
+                if (!drain_oldest()) { ok_loop = false; break; }
+            }
+            if (!ok_loop) break;
+            if (eof) {
+                if (q_count > 0) {
+                    if (!drain_oldest()) break;
+                    continue;
+                }
+                ShmBatchMsg ack{eof_msg.slot, 0u, FG_OK, eof_msg.seq};
+                send_raw(client_fd, &ack, sizeof(ack));
+                break;
+            }
+            if (q_count == active_lanes) {
+                if (!drain_oldest()) break;
+                continue;
+            }
+            // If one lane is already running, poll non-blockingly for a second batch;
+            // if none arrived yet, wait briefly or drain the running lane when it completes.
+            if (q_count > 0) {
+                pollfd pfd{client_fd, POLLIN, 0};
+                const int pr = ::poll(&pfd, 1, 0);
+                if (pr == 0) {
+                    if (jobs[order[q_head]].finished.load(std::memory_order_acquire)) {
+                        if (!drain_oldest()) break;
+                        continue;
+                    }
+                    // Wait up to 1 ms for another batch before rechecking completion.
+                    ::poll(&pfd, 1, 1);
+                    if (jobs[order[q_head]].finished.load(std::memory_order_acquire)) {
+                        if (!drain_oldest()) break;
+                    }
+                    if (!(pfd.revents & POLLIN)) continue;
+                }
+            }
+
+            ShmBatchMsg msg{};
+            if (!recv_raw(client_fd, &msg, sizeof(msg), nullptr, &cancel)) break;
+            if (msg.bytes == 0u) {
+                eof = true;
+                eof_msg = msg;
+                continue;
+            }
+            if (msg.slot >= kShmSlots || msg.bytes > kShmInBytes) {
+                ShmBatchMsg err{msg.slot, 0u, FG_INVALID_ARGUMENT, msg.seq};
+                send_raw(client_fd, &err, sizeof(err));
+                break;
+            }
+            const unsigned l = lane_busy[0] ? 1u : 0u;
+            auto &j = jobs[l];
+            j.enc = enc;
+            j.lane = l;
+            j.in = shm_base + size_t(msg.slot) * kShmSlotStride;
+            j.raw = msg.bytes;
+            j.out = shm_base + size_t(msg.slot) * kShmSlotStride + kShmInBytes;
+            j.packed = 0;
+            j.status = FG_OK;
+            j.slot = msg.slot;
+            j.seq = msg.seq;
+            j.finished.store(false, std::memory_order_relaxed);
+            lane_busy[l] = true;
+            order[(q_head + q_count) & 1u] = l;
+            ++q_count;
+            if (workers[l]) {
+                workers[l]->submit(j);
+            } else {
+                run_lane(j);
+            }
+        }
+        // Always drain active lane workers before locals unwind.
+        for (unsigned i = 0; i < 2; ++i)
+            if (workers[i]) workers[i]->wait();
+    } catch (...) {
+        fatal_gpu_error = true;
     }
 
     WireResponse execute(const WireRequest &req, int in_fd, int out_fd, std::atomic<bool> &cancel) noexcept try {
@@ -777,41 +1177,34 @@ struct WorkerRuntime {
             fatal_gpu_error = true;
             return resp;
         }
-        trimmed = false;
+        trimmed.store(false, std::memory_order_release);
 
         if (req.op == kOpEncode) {
             const auto preset = static_cast<fg_preset>(req.preset);
-            if (!encoder || encoder_preset != preset) {
-                if (encoder) {
-                    fg_encoder_destroy(encoder);
-                    encoder = nullptr;
-                }
-                const auto st = fg_encoder_create_with_backend(&encoder, preset, FG_BACKEND_CUDA, device);
-                if (st != FG_OK) {
-                    resp.fg_st = static_cast<uint32_t>(st);
-                    if (st == FG_GPU_ERROR) fatal_gpu_error = true;
-                    return resp;
-                }
-                encoder_preset = preset;
+            fg_encoder *enc = nullptr;
+            bool temporary = false;
+            const auto est = acquire_encoder(preset, enc, temporary);
+            if (est != FG_OK) {
+                resp.fg_st = static_cast<uint32_t>(est);
+                return resp;
             }
             const bool checked = (req.flags & kFlagChecked) != 0;
             const bool pipelined = (req.flags & kFlagPipelined) != 0;
             fg_status st = FG_OK;
             if (checked) {
-                st = fg_compress_stream_checked(encoder, WorkerStreamIO::read_cb,
+                st = fg_compress_stream_checked(enc, WorkerStreamIO::read_cb,
                                                 WorkerStreamIO::write_cb, &io, pipelined ? 1 : 0);
             } else if (pipelined) {
-                st = fg_compress_stream_pipelined(encoder, WorkerStreamIO::read_cb,
+                st = fg_compress_stream_pipelined(enc, WorkerStreamIO::read_cb,
                                                   WorkerStreamIO::write_cb, &io);
             } else {
-                st = fg_compress_stream(encoder, WorkerStreamIO::read_cb,
+                st = fg_compress_stream(enc, WorkerStreamIO::read_cb,
                                         WorkerStreamIO::write_cb, &io);
             }
             if (st == FG_OK && !io.flush_output()) st = FG_IO_ERROR;
             // Never retain multi-GiB Extreme workspaces across idle intervals.
-            if (preset >= FG_MAX_RATIO && encoder) {
-                fg_encoder_destroy(encoder);
-                encoder = nullptr;
+            if (temporary && enc) {
+                fg_encoder_destroy(enc);
             }
             if (st == FG_GPU_ERROR) fatal_gpu_error = true;
             resp.fg_st = static_cast<uint32_t>(st);
@@ -837,6 +1230,11 @@ struct WorkerRuntime {
             fg_status st = fg_cuda_decompress_stream(decoder, WorkerStreamIO::read_cb,
                                                      WorkerStreamIO::write_cb, &io, &used);
             if (st == FG_OK && !io.flush_output()) st = FG_IO_ERROR;
+            // Honor fulgur_cuda.h contract: retire decoder on FG_GPU_ERROR or FG_NO_MEMORY.
+            if (st == FG_GPU_ERROR || st == FG_NO_MEMORY) {
+                fg_cuda_decoder_destroy(decoder);
+                decoder = nullptr;
+            }
             if (st == FG_GPU_ERROR) fatal_gpu_error = true;
             resp.fg_st = static_cast<uint32_t>(st);
             resp.backend = static_cast<uint32_t>(used == FG_BACKEND_NONE ? FG_BACKEND_CPU : used);
@@ -869,6 +1267,18 @@ struct WorkerRuntime {
     }
 };
 
+fg_status fill_from_reader(fg_read_fn reader, void *user, fg::byte *dst, size_t cap, size_t &total) {
+    total = 0;
+    while (total < cap) {
+        size_t got = 0;
+        const auto st = reader(user, dst + total, cap - total, &got);
+        if (st != FG_OK) return st;
+        if (got == 0) break;
+        total += got;
+    }
+    return FG_OK;
+}
+
 } // namespace
 
 bool is_running(const fs::path &exe_path, int device) {
@@ -879,7 +1289,8 @@ bool is_running(const fs::path &exe_path, int device) {
 }
 
 JobResult run_job(const fs::path &exe_path, DaemonPolicy policy,
-                  const JobRequest &req, const std::atomic<int> &interrupted) {
+                  const JobRequest &req, const std::atomic<int> &interrupted,
+                  bool allow_spawn) {
     JobResult res{};
     if (policy == DaemonPolicy::Disabled) return res;
     if (req.in_fd < 0 || (!req.test_only && req.out_fd < 0)) return res;
@@ -888,9 +1299,11 @@ JobResult run_job(const fs::path &exe_path, DaemonPolicy policy,
     if (!cfg.valid) return res;
 
     UniqueFd sock(connect_socket(cfg.sock_path));
-    if (!sock && policy == DaemonPolicy::AutoSpawn) {
-        const uint64_t idle_sec = env_u64("FULGUR_DAEMON_IDLE_SECONDS", kDefaultAutoIdleSec);
-        const uint64_t trim_sec = env_u64("FULGUR_DAEMON_TRIM_SECONDS", kDefaultTrimSec);
+    if (!sock && allow_spawn) {
+        const uint64_t idle_sec = env_u64_pair("FULGUR_GPU_IDLE_SECONDS", "FULGUR_DAEMON_IDLE_SECONDS",
+                                               kDefaultAutoIdleSec);
+        const uint64_t trim_sec = env_u64_pair("FULGUR_GPU_TRIM_SECONDS", "FULGUR_DAEMON_TRIM_SECONDS",
+                                               kDefaultTrimSec);
         if (spawn_worker(exe_path, cfg, idle_sec, trim_sec)) {
             sock.reset(connect_socket(cfg.sock_path));
         }
@@ -925,13 +1338,17 @@ JobResult run_job(const fs::path &exe_path, DaemonPolicy policy,
             res.status = FG_IO_ERROR;
             return res;
         }
+        res.outcome = Outcome::Indeterminate;
         return res;
     }
     close_fds(dummy_fds);
     WireResponse wresp{};
-    if (!decode_resp(raw_resp, wresp)) return res;
+    if (!decode_resp(raw_resp, wresp)) {
+        res.outcome = Outcome::Indeterminate;
+        return res;
+    }
     if (wresp.code == kRespBusy || wresp.code == kRespRejected) {
-        return res; // Pre-I/O rejection: safe direct fallback.
+        return res;
     }
     res.outcome = Outcome::Completed;
     res.status = static_cast<fg_status>(wresp.fg_st);
@@ -944,28 +1361,390 @@ JobResult run_job(const fs::path &exe_path, DaemonPolicy policy,
     return res;
 }
 
-int run_daemon_command(const fs::path &exe_path, const std::vector<std::string> &args) {
+struct RemoteHybridClient::Impl {
+    fs::path exe_path;
+    WorkerConfig cfg;
+    const std::atomic<int> &interrupted;
+    bool warm_initial = false;
+    bool ready = false;
+    bool failed = false;
+    bool spawn_attempted = false;
+    SpawnHandle spawn;
+    std::chrono::steady_clock::time_point spawn_deadline{};
+    UniqueFd shm_fd;
+    fg::byte *shm_base = nullptr;
+    ino_t shm_ino = 0;
+
+    Impl(const fs::path &exe, int device, const std::atomic<int> &intr)
+        : exe_path(exe), cfg(resolve_config(exe, device)), interrupted(intr) {
+        if (cfg.valid) {
+            UniqueFd probe(connect_socket(cfg.sock_path));
+            if (probe) {
+                warm_initial = true;
+                ready = true;
+            }
+        }
+    }
+
+    ~Impl() {
+        if (shm_base && shm_base != MAP_FAILED) {
+            ::munmap(shm_base, kShmTotalBytes);
+            shm_base = nullptr;
+        }
+    }
+
+    bool attach_worker_shm(int fd) {
+        struct stat st{};
+        if (::fstat(fd, &st) != 0 || static_cast<size_t>(st.st_size) != kShmTotalBytes) {
+            ::close(fd);
+            return false;
+        }
+        if (shm_base && shm_ino == st.st_ino) {
+            ::close(fd);
+            return true;
+        }
+        void *p = ::mmap(nullptr, kShmTotalBytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (p == MAP_FAILED) {
+            ::close(fd);
+            return false;
+        }
+        if (shm_base && shm_base != MAP_FAILED) ::munmap(shm_base, kShmTotalBytes);
+        shm_fd.reset(fd);
+        shm_base = static_cast<fg::byte *>(p);
+        shm_ino = st.st_ino;
+        return true;
+    }
+
+    void start_async() {
+        if (ready || failed || spawn_attempted || !cfg.valid) return;
+        spawn_attempted = true;
+        UniqueFd probe(connect_socket(cfg.sock_path));
+        if (probe) {
+            ready = true;
+            return;
+        }
+        const uint64_t idle_sec = env_u64_pair("FULGUR_GPU_IDLE_SECONDS", "FULGUR_DAEMON_IDLE_SECONDS",
+                                               kDefaultAutoIdleSec);
+        const uint64_t trim_sec = env_u64_pair("FULGUR_GPU_TRIM_SECONDS", "FULGUR_DAEMON_TRIM_SECONDS",
+                                               kDefaultTrimSec);
+        spawn = start_worker_async(exe_path, cfg, idle_sec, trim_sec, false);
+        spawn_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(5000);
+        if (!spawn.started) {
+            failed = true;
+        } else if (spawn.already_running) {
+            ready = true;
+        }
+    }
+
+    bool poll_ready() {
+        if (ready) return true;
+        if (failed || !cfg.valid) return false;
+        if (!spawn_attempted) {
+            // Fast check if an existing session appeared.
+            UniqueFd probe(connect_socket(cfg.sock_path));
+            if (probe) {
+                ready = true;
+                return true;
+            }
+            return false;
+        }
+        if (spawn.ready_fd) {
+            pollfd pfd{spawn.ready_fd.fd, POLLIN | POLLHUP | POLLERR, 0};
+            const int pr = ::poll(&pfd, 1, 0);
+            if (pr > 0) {
+                char ch = 0;
+                const ssize_t n = ::read(spawn.ready_fd.fd, &ch, 1);
+                spawn.ready_fd.reset();
+                spawn.lock_fd.reset();
+                if (n == 1 && ch == '1') {
+                    ready = true;
+                    return true;
+                }
+                failed = true;
+                return false;
+            }
+            if (std::chrono::steady_clock::now() >= spawn_deadline) {
+                spawn.ready_fd.reset();
+                spawn.lock_fd.reset();
+                failed = true;
+            }
+            return false;
+        }
+        if (spawn.contested) {
+            UniqueFd probe(connect_socket(cfg.sock_path));
+            if (probe) {
+                ready = true;
+                return true;
+            }
+            if (std::chrono::steady_clock::now() >= spawn_deadline) failed = true;
+            return false;
+        }
+        return false;
+    }
+
+    bool wait_ready() {
+        if (!spawn_attempted && !ready) start_async();
+        while (!ready && !failed) {
+            if (interrupted.load(std::memory_order_relaxed)) {
+                failed = true;
+                return false;
+            }
+            if (poll_ready()) return true;
+            if (failed) return false;
+            if (spawn.ready_fd) {
+                pollfd pfd{spawn.ready_fd.fd, POLLIN | POLLHUP | POLLERR, 0};
+                ::poll(&pfd, 1, 50);
+            } else {
+                ::usleep(5000);
+            }
+        }
+        return ready;
+    }
+
+    fg_status stream_remainder(fg_preset preset, const fg::byte *first_buf, size_t first_size,
+                               fg_read_fn reader, fg_write_fn writer, void *io_user,
+                               fg::HybridCpuBatchFn cpu_batch, void *cpu_ctx,
+                               uint64_t *gpu_bytes, uint64_t *cpu_fallback_bytes) {
+        if (gpu_bytes) *gpu_bytes = 0;
+        if (cpu_fallback_bytes) *cpu_fallback_bytes = 0;
+        if (!cfg.valid) return FG_UNSUPPORTED;
+
+        UniqueFd sock(connect_socket(cfg.sock_path));
+        if (!sock) {
+            ready = false;
+            return FG_UNSUPPORTED;
+        }
+
+        WireRequest wreq{};
+        wreq.op = kOpShmEncode;
+        wreq.preset = static_cast<uint32_t>(preset);
+        wreq.device = cfg.device;
+        wreq.input_size = kShmTotalBytes;
+        wreq.digest = cfg.digest;
+        uint8_t raw_req[kReqWireSize];
+        encode_req(wreq, raw_req);
+        if (!send_all_with_fds(sock.fd, raw_req, sizeof(raw_req), nullptr, 0)) {
+            ready = false;
+            return FG_UNSUPPORTED;
+        }
+
+        uint8_t raw_resp[kRespWireSize];
+        std::vector<int> recv_fds;
+        if (!recv_all_with_fds(sock.fd, raw_resp, sizeof(raw_resp), recv_fds, 2000, &interrupted)) {
+            close_fds(recv_fds);
+            if (interrupted.load(std::memory_order_relaxed)) return FG_IO_ERROR;
+            ready = false;
+            return FG_UNSUPPORTED;
+        }
+        WireResponse wresp{};
+        if (!decode_resp(raw_resp, wresp) || wresp.code != kRespOk || recv_fds.size() != 1u) {
+            close_fds(recv_fds);
+            return FG_UNSUPPORTED; // Pre-I/O rejection (e.g. BUSY): safe fallback.
+        }
+        const int worker_shm_fd = recv_fds[0];
+        recv_fds.clear();
+        if (!attach_worker_shm(worker_shm_fd)) {
+            return FG_UNSUPPORTED;
+        }
+
+        struct Pending {
+            uint32_t slot = 0;
+            uint32_t raw = 0;
+            uint32_t seq = 0;
+        };
+        Pending queue[kShmSlots];
+        unsigned q_head = 0, q_count = 0;
+        uint32_t next_seq = 0;
+        bool eof = (first_size < kShmInBytes);
+        uint64_t batches_written = 0;
+
+        auto slot_in = [&](uint32_t s) -> fg::byte * { return shm_base + size_t(s) * kShmSlotStride; };
+        auto slot_out = [&](uint32_t s) -> fg::byte * { return shm_base + size_t(s) * kShmSlotStride + kShmInBytes; };
+
+        auto submit_slot = [&](uint32_t slot, uint32_t raw) -> bool {
+            const uint32_t seq = next_seq++;
+            ShmBatchMsg msg{slot, raw, 0u, seq};
+            if (!send_raw(sock.fd, &msg, sizeof(msg))) return false;
+            queue[(q_head + q_count) % kShmSlots] = {slot, raw, seq};
+            ++q_count;
+            return true;
+        };
+
+        auto finish_on_cpu = [&]() -> fg_status {
+            if (!cpu_batch) return FG_GPU_ERROR;
+            while (q_count > 0) {
+                const Pending p = queue[q_head];
+                q_head = (q_head + 1u) % kShmSlots;
+                --q_count;
+                unsigned packed = 0;
+                const auto cs = cpu_batch(cpu_ctx, slot_in(p.slot), p.raw,
+                                          slot_out(p.slot), kShmOutCap, &packed);
+                if (cs != FG_OK) return cs;
+                const auto ws = writer(io_user, slot_out(p.slot), packed);
+                if (ws != FG_OK) return ws;
+                if (cpu_fallback_bytes) *cpu_fallback_bytes += p.raw;
+            }
+            while (!eof) {
+                size_t got = 0;
+                const auto rs = fill_from_reader(reader, io_user, slot_in(0), kShmInBytes, got);
+                if (rs != FG_OK) return rs;
+                if (got < kShmInBytes) eof = true;
+                if (got == 0) break;
+                unsigned packed = 0;
+                const auto cs = cpu_batch(cpu_ctx, slot_in(0), unsigned(got),
+                                          slot_out(0), kShmOutCap, &packed);
+                if (cs != FG_OK) return cs;
+                const auto ws = writer(io_user, slot_out(0), packed);
+                if (ws != FG_OK) return ws;
+                if (cpu_fallback_bytes) *cpu_fallback_bytes += got;
+            }
+            return FG_OK;
+        };
+
+        // Seed Slot 0 with first_buf.
+        uint32_t next_slot = 0u;
+        if (first_size > 0) {
+            std::memcpy(slot_in(0), first_buf, first_size);
+            if (!submit_slot(0, static_cast<uint32_t>(first_size))) {
+                ready = false;
+                return batches_written == 0 ? FG_UNSUPPORTED : finish_on_cpu();
+            }
+            next_slot = 1u;
+        }
+
+        while (q_count > 0 || !eof) {
+            // Keep up to 3 slots filled so both GPU lanes stay 100% saturated
+            // while foreground overlaps disk reads and output writes + XXH3.
+            while (!eof && q_count < kShmSlots) {
+                // Before reading a 3rd slot, check if the oldest completed slot is ready
+                // to be written immediately without blocking!
+                if (q_count >= 2u) {
+                    pollfd pfd{sock.fd, POLLIN, 0};
+                    if (::poll(&pfd, 1, 0) > 0 && (pfd.revents & POLLIN)) break;
+                }
+                size_t got = 0;
+                const auto rs = fill_from_reader(reader, io_user, slot_in(next_slot), kShmInBytes, got);
+                if (rs != FG_OK) return rs;
+                if (got < kShmInBytes) eof = true;
+                if (got > 0) {
+                    if (!submit_slot(next_slot, static_cast<uint32_t>(got))) {
+                        ready = false;
+                        queue[(q_head + q_count) % kShmSlots] = {next_slot, static_cast<uint32_t>(got), next_seq++};
+                        ++q_count;
+                        return finish_on_cpu();
+                    }
+                    next_slot = (next_slot + 1u) % kShmSlots;
+                }
+            }
+            if (q_count == 0) break;
+
+            const Pending oldest = queue[q_head];
+            ShmBatchMsg reply{};
+            if (!recv_raw(sock.fd, &reply, sizeof(reply), &interrupted)) {
+                if (interrupted.load(std::memory_order_relaxed)) return FG_IO_ERROR;
+                ready = false;
+                return (batches_written == 0 && !cpu_batch) ? FG_UNSUPPORTED : finish_on_cpu();
+            }
+            if (reply.slot != oldest.slot || reply.seq != oldest.seq ||
+                reply.status != FG_OK || reply.bytes > kShmOutCap) {
+                ready = false;
+                return (batches_written == 0 && !cpu_batch) ? FG_UNSUPPORTED : finish_on_cpu();
+            }
+            q_head = (q_head + 1u) % kShmSlots;
+            --q_count;
+            const auto ws = writer(io_user, slot_out(oldest.slot), reply.bytes);
+            if (ws != FG_OK) return ws;
+            ++batches_written;
+            if (gpu_bytes) *gpu_bytes += oldest.raw;
+        }
+
+        ShmBatchMsg fin{0u, 0u, 0u, next_seq++};
+        if (send_raw(sock.fd, &fin, sizeof(fin))) {
+            ShmBatchMsg ack{};
+            (void)recv_raw(sock.fd, &ack, sizeof(ack), nullptr, nullptr, 500);
+        }
+        return FG_OK;
+    }
+};
+
+RemoteHybridClient::RemoteHybridClient(const fs::path &exe_path, int device,
+                                       const std::atomic<int> &interrupted)
+    : impl_(std::make_unique<Impl>(exe_path, device, interrupted)) {}
+
+RemoteHybridClient::~RemoteHybridClient() = default;
+
+bool RemoteHybridClient::valid() const noexcept { return impl_ && impl_->cfg.valid; }
+bool RemoteHybridClient::warm_at_start() const noexcept { return impl_ && impl_->warm_initial; }
+
+fg::HybridRemoteProvider RemoteHybridClient::provider() noexcept {
+    fg::HybridRemoteProvider p{};
+    p.user = impl_.get();
+    p.start_async = [](void *u) { static_cast<Impl *>(u)->start_async(); };
+    p.is_ready = [](void *u) { return static_cast<Impl *>(u)->poll_ready(); };
+    p.has_failed = [](void *u) { return static_cast<Impl *>(u)->failed; };
+    p.wait_ready = [](void *u) { return static_cast<Impl *>(u)->wait_ready(); };
+    p.stream_remainder = [](void *u, fg_preset preset, const unsigned char *first_buf,
+                            size_t first_size, fg_read_fn reader, fg_write_fn writer,
+                            void *io_user, fg::HybridCpuBatchFn cpu_batch, void *cpu_ctx,
+                            uint64_t *gpu_bytes, uint64_t *cpu_fallback_bytes) {
+        return static_cast<Impl *>(u)->stream_remainder(
+            preset, first_buf, first_size, reader, writer, io_user,
+            cpu_batch, cpu_ctx, gpu_bytes, cpu_fallback_bytes);
+    };
+    return p;
+}
+
+int run_daemon_command(const fs::path &exe_path, const std::vector<std::string> &args, bool gpu_noun) {
+    const char *prog = gpu_noun ? "fulgur gpu" : "fulgur daemon";
     if (args.size() < 3 || args[2] == "-h" || args[2] == "--help") {
-        std::puts("Usage: fulgur daemon <start|status|stop> [options]\n\n"
-                  "Manage the per-user resident CUDA worker to eliminate repeated GPU\n"
-                  "initialization latency across CLI invocations.\n\n"
-                  "Commands:\n"
-                  "  start                Start the resident CUDA worker for this user\n"
-                  "  status               Show worker state, device, and idle timeouts\n"
-                  "  stop                 Stop the running CUDA worker\n\n"
-                  "Options:\n"
-                  "  --device INDEX       CUDA device ordinal (default 0)\n"
-                  "  --idle SECONDS       Idle exit timeout for start (default 300; 0 disables)\n"
-                  "  --trim SECONDS       Idle workspace trim delay for start (default 5)\n"
-                  "  --json               Emit machine-readable status\n"
-                  "  -h, --help           Show this help");
+        if (gpu_noun) {
+            std::puts("Usage: fulgur gpu <status|stop|warm> [options]\n\n"
+                      "Inspect or control Fulgur's automatic per-user GPU session.\n"
+                      "Fulgur manages this session transparently on demand, trims idle\n"
+                      "workspaces after 5 s, and exits automatically after 60 s idle.\n\n"
+                      "Commands:\n"
+                      "  status               Show active GPU session state, device, and timeouts\n"
+                      "  stop                 Stop the active GPU session and release VRAM\n"
+                      "  warm                 Pre-initialize the GPU session for immediate reuse\n\n"
+                      "Options:\n"
+                      "  --device INDEX       CUDA device ordinal (default 0)\n"
+                      "  --idle SECONDS       Idle exit timeout for warm (default 300; 0 disables)\n"
+                      "  --trim SECONDS       Idle workspace trim delay for warm (default 5)\n"
+                      "  --json               Emit machine-readable status\n"
+                      "  -h, --help           Show this help");
+        } else {
+            std::puts("Usage: fulgur daemon <start|status|stop> [options]\n\n"
+                      "Alias for 'fulgur gpu <warm|status|stop>'. Manage the per-user\n"
+                      "CUDA session (managed automatically by default).\n\n"
+                      "Commands:\n"
+                      "  start                Start/warm the per-user CUDA session\n"
+                      "  status               Show session state, device, and idle timeouts\n"
+                      "  stop                 Stop the running CUDA session\n\n"
+                      "Options:\n"
+                      "  --device INDEX       CUDA device ordinal (default 0)\n"
+                      "  --idle SECONDS       Idle exit timeout for start (default 300; 0 disables)\n"
+                      "  --trim SECONDS       Idle workspace trim delay for start (default 5)\n"
+                      "  --json               Emit machine-readable status\n"
+                      "  -h, --help           Show this help");
+        }
         return 0;
     }
     const std::string &cmd = args[2];
+    const bool is_start = (cmd == "start" || cmd == "warm");
+    const bool is_status = (cmd == "status");
+    const bool is_stop = (cmd == "stop");
+    if (!is_start && !is_status && !is_stop) {
+        std::fprintf(stderr, "%s: unknown command '%s' (expected %s)\n",
+                     prog, cmd.c_str(), gpu_noun ? "status, stop, or warm" : "start, status, or stop");
+        return 2;
+    }
     int device = 0;
-    uint64_t idle_sec = env_u64("FULGUR_DAEMON_IDLE_SECONDS", kDefaultManualIdleSec);
-    uint64_t trim_sec = env_u64("FULGUR_DAEMON_TRIM_SECONDS", kDefaultTrimSec);
+    uint64_t idle_sec = env_u64_pair("FULGUR_GPU_IDLE_SECONDS", "FULGUR_DAEMON_IDLE_SECONDS",
+                                     kDefaultManualIdleSec);
+    uint64_t trim_sec = env_u64_pair("FULGUR_GPU_TRIM_SECONDS", "FULGUR_DAEMON_TRIM_SECONDS",
+                                     kDefaultTrimSec);
     bool json = false;
+    bool set_idle = false, set_trim = false;
     for (size_t i = 3; i < args.size(); ++i) {
         const std::string_view a = args[i];
         auto read_val = [&](std::string_view &val) {
@@ -978,54 +1757,62 @@ int run_daemon_command(const fs::path &exe_path, const std::vector<std::string> 
         if (a == "--json") json = true;
         else if (a == "--device" || a.rfind("--device=", 0) == 0) {
             if (!read_val(val) || std::from_chars(val.data(), val.data() + val.size(), device).ec != std::errc() || device < 0) {
-                std::fputs("fulgur daemon: invalid --device index\n", stderr);
+                std::fprintf(stderr, "%s: invalid --device index\n", prog);
                 return 2;
             }
         } else if (a == "--idle" || a.rfind("--idle=", 0) == 0) {
             if (!read_val(val) || std::from_chars(val.data(), val.data() + val.size(), idle_sec).ec != std::errc()) {
-                std::fputs("fulgur daemon: invalid --idle seconds\n", stderr);
+                std::fprintf(stderr, "%s: invalid --idle seconds\n", prog);
                 return 2;
             }
+            set_idle = true;
         } else if (a == "--trim" || a.rfind("--trim=", 0) == 0) {
             if (!read_val(val) || std::from_chars(val.data(), val.data() + val.size(), trim_sec).ec != std::errc()) {
-                std::fputs("fulgur daemon: invalid --trim seconds\n", stderr);
+                std::fprintf(stderr, "%s: invalid --trim seconds\n", prog);
                 return 2;
             }
+            set_trim = true;
         } else {
-            std::fprintf(stderr, "fulgur daemon: unknown option: %s\n", args[i].c_str());
+            std::fprintf(stderr, "%s: unknown option: %s\n", prog, args[i].c_str());
             return 2;
         }
+    }
+    if (!is_start && (set_idle || set_trim)) {
+        std::fprintf(stderr, "%s %s: --idle and --trim apply only to %s\n",
+                     prog, cmd.c_str(), gpu_noun ? "warm" : "start");
+        return 2;
     }
 
     const auto cfg = resolve_config(exe_path, device);
     if (!cfg.valid) {
-        std::fputs("fulgur daemon: XDG_RUNTIME_DIR is unavailable or not private (0700)\n", stderr);
+        std::fprintf(stderr, "%s: no private runtime directory available\n", prog);
         return 1;
     }
 
-    if (cmd == "start") {
+    if (is_start) {
         StatusInfo st{};
         if (!query_status(cfg, st)) {
             if (!spawn_worker(exe_path, cfg, idle_sec, trim_sec) || !query_status(cfg, st)) {
-                std::fputs("fulgur daemon: failed to start CUDA worker\n", stderr);
+                std::fprintf(stderr, "%s: failed to initialize CUDA session\n", prog);
                 return 1;
             }
         }
         if (json) {
+            const std::string esc_name = fg_cli::json_escape(st.device_name);
             std::printf("{\"running\":true,\"pid\":%u,\"device\":%d,\"device_name\":\"%s\","
                         "\"idle_limit_sec\":%llu,\"trim_sec\":%llu}\n",
-                        st.pid, st.device_ordinal, st.device_name.c_str(),
+                        st.pid, st.device_ordinal, esc_name.c_str(),
                         static_cast<unsigned long long>(st.idle_limit_sec),
                         static_cast<unsigned long long>(st.trim_sec));
         } else {
-            std::printf("Fulgur GPU worker ready (pid %u, %s, trim %llus, idle exit %llus)\n",
+            std::printf("Fulgur GPU session ready (pid %u, %s, trim %llus, idle exit %llus)\n",
                         st.pid, st.device_name.c_str(),
                         static_cast<unsigned long long>(st.trim_sec),
                         static_cast<unsigned long long>(st.idle_limit_sec));
         }
         return 0;
     }
-    if (cmd == "status") {
+    if (is_status) {
         StatusInfo st{};
         const bool ok = query_status(cfg, st);
         if (json) {
@@ -1033,11 +1820,12 @@ int run_daemon_command(const fs::path &exe_path, const std::vector<std::string> 
                 std::printf("{\"running\":false,\"device\":%d}\n", cfg.device);
                 return 1;
             }
+            const std::string esc_name = fg_cli::json_escape(st.device_name);
             std::printf("{\"running\":true,\"pid\":%u,\"device\":%d,\"device_name\":\"%s\","
                         "\"state\":\"%s\",\"trimmed\":%s,\"context_ready\":%s,"
                         "\"jobs_completed\":%llu,\"idle_elapsed_sec\":%llu,"
                         "\"trim_sec\":%llu,\"idle_limit_sec\":%llu}\n",
-                        st.pid, st.device_ordinal, st.device_name.c_str(),
+                        st.pid, st.device_ordinal, esc_name.c_str(),
                         st.busy ? "busy" : "idle",
                         st.trimmed ? "true" : "false",
                         st.context_ready ? "true" : "false",
@@ -1048,10 +1836,10 @@ int run_daemon_command(const fs::path &exe_path, const std::vector<std::string> 
             return 0;
         }
         if (!ok) {
-            std::puts("Fulgur GPU worker: not running");
+            std::puts("Fulgur GPU session: not running");
             return 1;
         }
-        std::printf("Fulgur GPU worker\n"
+        std::printf("Fulgur GPU session\n"
                     "  PID            %u\n"
                     "  Device         %s (ordinal %d)\n"
                     "  State          %s%s\n"
@@ -1067,29 +1855,25 @@ int run_daemon_command(const fs::path &exe_path, const std::vector<std::string> 
                     static_cast<unsigned long long>(st.idle_limit_sec));
         return 0;
     }
-    if (cmd == "stop") {
-        if (send_stop(cfg)) {
-            if (!json) std::puts("Fulgur GPU worker stopped");
-            else std::puts("{\"stopped\":true}");
-        } else {
-            if (!json) std::puts("Fulgur GPU worker was not running");
-            else std::puts("{\"stopped\":false}");
-        }
-        return 0;
+    if (send_stop(cfg)) {
+        if (!json) std::puts("Fulgur GPU session stopped");
+        else std::puts("{\"stopped\":true}");
+    } else {
+        if (!json) std::puts("Fulgur GPU session was not running");
+        else std::puts("{\"stopped\":false}");
     }
-    std::fprintf(stderr, "fulgur daemon: unknown command '%s' (expected start, status, or stop)\n",
-                 cmd.c_str());
-    return 2;
+    return 0;
 }
 
 int run_worker_main(const std::vector<std::string> &args) {
-    // Expected: fulgur --internal-gpu-worker <sock_path> <device> <idle_sec> <trim_sec> <digest_hex>
-    if (args.size() != 7) return 2;
+    // Expected: fulgur --internal-gpu-worker <sock_path> <device> <idle_sec> <trim_sec> <digest_hex> [--ready-fd <fd>]
+    if (args.size() != 7 && args.size() != 9) return 2;
     const std::string &sock_path = args[2];
     int device = 0;
     uint64_t idle_sec = kDefaultAutoIdleSec;
     uint64_t trim_sec = kDefaultTrimSec;
     std::array<uint8_t, 16> expected_digest{};
+    int ready_fd = -1;
     if (std::from_chars(args[3].data(), args[3].data() + args[3].size(), device).ec != std::errc() ||
         std::from_chars(args[4].data(), args[4].data() + args[4].size(), idle_sec).ec != std::errc() ||
         std::from_chars(args[5].data(), args[5].data() + args[5].size(), trim_sec).ec != std::errc() ||
@@ -1097,6 +1881,20 @@ int run_worker_main(const std::vector<std::string> &args) {
         sock_path.size() >= sizeof(sockaddr_un::sun_path)) {
         return 2;
     }
+    if (args.size() == 9) {
+        if (args[7] != "--ready-fd" ||
+            std::from_chars(args[8].data(), args[8].data() + args[8].size(), ready_fd).ec != std::errc() ||
+            ready_fd < 0)
+            return 2;
+    }
+
+    auto signal_ready = [&](char ch) {
+        if (ready_fd >= 0) {
+            (void)::write(ready_fd, &ch, 1);
+            ::close(ready_fd);
+            ready_fd = -1;
+        }
+    };
 
     std::signal(SIGPIPE, SIG_IGN);
     struct sigaction sa{};
@@ -1106,10 +1904,16 @@ int run_worker_main(const std::vector<std::string> &args) {
     ::sigaction(SIGINT, &sa, nullptr);
 
     WorkerRuntime rt;
-    if (!rt.init_cuda(device)) return 1;
+    if (!rt.init_cuda(device)) {
+        signal_ready('0');
+        return 1;
+    }
 
     UniqueFd listen_fd(::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0));
-    if (!listen_fd) return 1;
+    if (!listen_fd) {
+        signal_ready('0');
+        return 1;
+    }
     sockaddr_un addr{};
     addr.sun_family = AF_UNIX;
     std::memcpy(addr.sun_path, sock_path.c_str(), sock_path.size() + 1);
@@ -1117,12 +1921,17 @@ int run_worker_main(const std::vector<std::string> &args) {
     const mode_t old_umask = ::umask(0177);
     const int bound = ::bind(listen_fd.fd, reinterpret_cast<const sockaddr *>(&addr), sizeof(addr));
     ::umask(old_umask);
-    if (bound != 0) return 1;
+    if (bound != 0) {
+        signal_ready('0');
+        return 1;
+    }
     ::chmod(sock_path.c_str(), 0600);
     if (::listen(listen_fd.fd, 16) != 0) {
         ::unlink(sock_path.c_str());
+        signal_ready('0');
         return 1;
     }
+    signal_ready('1');
 
     struct stat bound_st{};
     const bool have_bound_st = (::lstat(sock_path.c_str(), &bound_st) == 0);
@@ -1142,6 +1951,7 @@ int run_worker_main(const std::vector<std::string> &args) {
     std::atomic<bool> job_running{false};
     std::atomic<bool> job_cancel{false};
     std::atomic<bool> job_done{false};
+    bool job_is_shm = false;
     int active_client_fd = -1;
     std::thread job_thread;
 
@@ -1150,6 +1960,7 @@ int run_worker_main(const std::vector<std::string> &args) {
             job_thread.join();
             job_running.store(false, std::memory_order_relaxed);
             job_done.store(false, std::memory_order_relaxed);
+            job_is_shm = false;
             if (active_client_fd >= 0) {
                 ::close(active_client_fd);
                 active_client_fd = -1;
@@ -1166,7 +1977,8 @@ int run_worker_main(const std::vector<std::string> &args) {
         pollfd pfds[2]{};
         nfds_t nfds = 1;
         pfds[0] = {listen_fd.fd, POLLIN, 0};
-        if (job_running.load(std::memory_order_relaxed) && active_client_fd >= 0) {
+        // Only monitor client disconnect for FD jobs; SHM jobs actively read from active_client_fd.
+        if (job_running.load(std::memory_order_relaxed) && !job_is_shm && active_client_fd >= 0) {
             pfds[1] = {active_client_fd, POLLIN | POLLHUP | POLLERR, 0};
             nfds = 2;
         }
@@ -1174,10 +1986,11 @@ int run_worker_main(const std::vector<std::string> &args) {
         if (pr < 0 && errno != EINTR) break;
 
         if (nfds == 2 && (pfds[1].revents & (POLLIN | POLLHUP | POLLERR))) {
-            // Client disconnected or sent cancellation byte -> stop scheduling new batches.
-            char probe_byte = 0;
-            const ssize_t r = ::recv(active_client_fd, &probe_byte, 1, MSG_DONTWAIT | MSG_PEEK);
-            if (r <= 0) job_cancel.store(true, std::memory_order_relaxed);
+            char drain[16];
+            const ssize_t r = ::recv(active_client_fd, drain, sizeof(drain), MSG_DONTWAIT);
+            if (r >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+                job_cancel.store(true, std::memory_order_relaxed);
+            }
         }
 
         if (job_done.load(std::memory_order_acquire)) join_finished_job();
@@ -1219,7 +2032,8 @@ int run_worker_main(const std::vector<std::string> &args) {
                     WireResponse resp{};
                     resp.code = kRespOk;
                     resp.fg_st = static_cast<uint32_t>(::getpid());
-                    resp.io_flags = (busy ? 1u : 0u) | (rt.trimmed ? 2u : 0u) |
+                    resp.io_flags = (busy ? 1u : 0u) |
+                                    (rt.trimmed.load(std::memory_order_acquire) ? 2u : 0u) |
                                     (rt.context_ready ? 4u : 0u);
                     resp.input_bytes = jobs_completed;
                     resp.payload_len = static_cast<uint32_t>(std::min(payload.size(), kMaxStatusPayload));
@@ -1243,8 +2057,9 @@ int run_worker_main(const std::vector<std::string> &args) {
                     break;
                 }
 
-                const size_t expected_fds = (req.op == kOpTest) ? 1u : 2u;
-                if ((req.op != kOpEncode && req.op != kOpDecode && req.op != kOpTest) ||
+                const size_t expected_fds = (req.op == kOpShmEncode) ? 0u : ((req.op == kOpTest) ? 1u : 2u);
+                if ((req.op != kOpEncode && req.op != kOpDecode && req.op != kOpTest &&
+                     req.op != kOpShmEncode) ||
                     fds.size() != expected_fds) {
                     close_fds(fds);
                     WireResponse rej{};
@@ -1254,6 +2069,8 @@ int run_worker_main(const std::vector<std::string> &args) {
                     send_all_with_fds(cfd.fd, raw_resp, sizeof(raw_resp), nullptr, 0);
                     continue;
                 }
+
+                if (job_done.load(std::memory_order_acquire)) join_finished_job();
 
                 if (job_running.load(std::memory_order_relaxed)) {
                     close_fds(fds);
@@ -1265,25 +2082,45 @@ int run_worker_main(const std::vector<std::string> &args) {
                     continue;
                 }
 
-                // Hand off ownership of client_fd and passed FDs to the single job thread.
-                const int in_fd = fds[0];
-                const int out_fd = expected_fds == 2u ? fds[1] : -1;
+                const int fd0 = expected_fds >= 1u ? fds[0] : -1;
+                const int fd1 = expected_fds == 2u ? fds[1] : -1;
                 active_client_fd = cfd.release();
                 job_cancel.store(false, std::memory_order_relaxed);
                 job_done.store(false, std::memory_order_relaxed);
+                job_is_shm = (req.op == kOpShmEncode);
                 job_running.store(true, std::memory_order_relaxed);
-                job_thread = std::thread([&rt, req, in_fd, out_fd, active_client_fd,
-                                          &job_cancel, &job_done]() {
-                    const WireResponse resp = rt.execute(req, in_fd, out_fd, job_cancel);
-                    // Close file descriptors before notifying the client so no stale
-                    // references remain to the client's staged output file.
-                    if (in_fd >= 0) ::close(in_fd);
-                    if (out_fd >= 0) ::close(out_fd);
+                try {
+                    if (req.op == kOpShmEncode) {
+                        job_thread = std::thread([&rt, req, active_client_fd,
+                                                  &job_cancel, &job_done]() {
+                            rt.execute_shm_encode(active_client_fd, req, job_cancel);
+                            job_done.store(true, std::memory_order_release);
+                        });
+                    } else {
+                        job_thread = std::thread([&rt, req, fd0, fd1, active_client_fd,
+                                                  &job_cancel, &job_done]() {
+                            const WireResponse resp = rt.execute(req, fd0, fd1, job_cancel);
+                            if (fd0 >= 0) ::close(fd0);
+                            if (fd1 >= 0) ::close(fd1);
+                            uint8_t raw_resp[kRespWireSize];
+                            encode_resp(resp, raw_resp);
+                            send_all_with_fds(active_client_fd, raw_resp, sizeof(raw_resp), nullptr, 0);
+                            job_done.store(true, std::memory_order_release);
+                        });
+                    }
+                } catch (...) {
+                    job_running.store(false, std::memory_order_relaxed);
+                    job_is_shm = false;
+                    if (fd0 >= 0) ::close(fd0);
+                    if (fd1 >= 0) ::close(fd1);
+                    WireResponse err_resp{};
+                    err_resp.code = kRespRejected;
                     uint8_t raw_resp[kRespWireSize];
-                    encode_resp(resp, raw_resp);
+                    encode_resp(err_resp, raw_resp);
                     send_all_with_fds(active_client_fd, raw_resp, sizeof(raw_resp), nullptr, 0);
-                    job_done.store(true, std::memory_order_release);
-                });
+                    ::close(active_client_fd);
+                    active_client_fd = -1;
+                }
             }
         }
 
@@ -1291,8 +2128,10 @@ int run_worker_main(const std::vector<std::string> &args) {
             const uint64_t idle_elapsed = static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::seconds>(
                     std::chrono::steady_clock::now() - last_active).count());
-            if (trim_sec > 0 && !rt.trimmed && idle_elapsed >= trim_sec) {
+            if (trim_sec > 0 && !rt.trimmed.load(std::memory_order_acquire) &&
+                idle_elapsed >= trim_sec) {
                 rt.trim();
+                if (rt.fatal_gpu_error) break;
             }
             if (idle_sec > 0 && idle_elapsed >= idle_sec) {
                 break;
@@ -1315,9 +2154,18 @@ int run_worker_main(const std::vector<std::string> &args) {
 namespace fg_worker {
 bool is_running(const std::filesystem::path &, int) { return false; }
 JobResult run_job(const std::filesystem::path &, DaemonPolicy, const JobRequest &,
-                  const std::atomic<int> &) { return {}; }
-int run_daemon_command(const std::filesystem::path &, const std::vector<std::string> &) {
-    std::fputs("fulgur daemon: resident GPU worker is only supported on Linux CUDA builds\n", stderr);
+                  const std::atomic<int> &, bool) { return {}; }
+#if defined(FG_CUDA)
+struct RemoteHybridClient::Impl {};
+RemoteHybridClient::RemoteHybridClient(const std::filesystem::path &, int, const std::atomic<int> &) {}
+RemoteHybridClient::~RemoteHybridClient() = default;
+bool RemoteHybridClient::valid() const noexcept { return false; }
+bool RemoteHybridClient::warm_at_start() const noexcept { return false; }
+fg::HybridRemoteProvider RemoteHybridClient::provider() noexcept { return {}; }
+#endif
+int run_daemon_command(const std::filesystem::path &, const std::vector<std::string> &, bool gpu_noun) {
+    std::fprintf(stderr, "%s: persistent GPU sessions are only supported on Linux CUDA builds\n",
+                 gpu_noun ? "fulgur gpu" : "fulgur daemon");
     return 1;
 }
 int run_worker_main(const std::vector<std::string> &) { return 1; }

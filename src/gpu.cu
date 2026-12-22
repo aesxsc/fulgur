@@ -994,16 +994,25 @@ fg_status fg::gpu_create(GpuEncoder **encoder, fg_preset preset, int device) {
     return FG_OK;
 }
 
-void fg::gpu_trim(GpuEncoder *encoder) {
-    if (!encoder) return;
+fg_status fg::gpu_trim(GpuEncoder *encoder) {
+    if (!encoder) return FG_OK;
     const CudaContextScope current(encoder->context, encoder->device);
-    if (current.result == FG_OK) {
-        cudaStreamSynchronize(encoder->stream);
-        encoder->release_buffers();
-        encoder->completed_host_bytes = 0;
-    } else {
+    if (current.result != FG_OK) {
         cudaGetLastError();
+        return current.result;
     }
+    fg_status result = FG_OK;
+    const auto sync = cudaStreamSynchronize(encoder->stream);
+    if (sync != cudaSuccess) result = status(sync);
+#ifdef FG_BWT
+    if (encoder->hybrid) {
+        const auto fbw_status = fbw::trim_encoder(encoder->hybrid);
+        if (result == FG_OK && fbw_status != FG_OK) result = fbw_status;
+    }
+#endif
+    encoder->release_buffers();
+    encoder->completed_host_bytes = 0;
+    return result;
 }
 
 void fg::gpu_device_reset(int device) {
@@ -1482,12 +1491,13 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
             const unsigned groups = v16_reparse::group_count(count);
             auto *const arena = reinterpret_cast<byte *>(enc.keys[0]);
             auto *const stats = reinterpret_cast<v16_reparse::Pass1Stats *>(arena + reparse.stats_offset);
+            auto *const sub_stats = reinterpret_cast<v16_reparse::PilotSubStats *>(arena + reparse.sub_stats_offset);
             auto *const prices = reinterpret_cast<v16_reparse::Pass2Prices *>(arena + reparse.prices_offset);
             v16_enc::collect_pass1_stats_v18<<<pilots, 128, 0, enc.stream>>>(
-                lz_input, size, enc.keys[1], enc.keys[0], stats, count, pilot_stride);
+                lz_input, size, enc.keys[1], enc.keys[0], stats, sub_stats, count, pilot_stride);
             if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
             v16_enc::reduce_pass1_prices_v18<<<groups, 256, 0, enc.stream>>>(
-                count, pilot_stride, enc.keys[0], stats, prices);
+                count, pilot_stride, enc.keys[0], stats, sub_stats, prices, enc.offsets);
             if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
             price_segments_cover<true, true><<<count * 8u, 128, 0, enc.stream>>>(
                 lz_input, size, enc.prepared, offsets, local_near, enc.keys[0], enc.keys[1], count, 1u, prices);
@@ -1505,14 +1515,11 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
         const unsigned num_sb = (count + v16::sb_tiles - 1u) / v16::sb_tiles;
         const unsigned num_groups = (num_sb + v16::group_sbs - 1u) / v16::group_sbs;
         if (is_v18) {
-            v16_enc::probe_sub_groups_v19<<<num_groups, 128, 0, enc.stream>>>(
-                lz_input, size, enc.keys[1], enc.keys[0], v16_work, count);
-            if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
             v16_enc::emit_tiles_v16<true><<<count, 128, 0, enc.stream>>>(
-                lz_input, size, enc.keys[1], enc.keys[0], v16_work);
+                lz_input, size, enc.keys[1], enc.keys[0], v16_work, enc.offsets);
         } else {
             v16_enc::emit_tiles_v16<false><<<count, 128, 0, enc.stream>>>(
-                lz_input, size, enc.keys[1], enc.keys[0], v16_work);
+                lz_input, size, enc.keys[1], enc.keys[0], v16_work, nullptr);
         }
         if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
 #ifdef FG_BENCHMARK
@@ -1520,7 +1527,7 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
 #endif
         if (is_v18) {
             v16_enc::assemble_and_histogram<true><<<num_sb, 512, 0, enc.stream>>>(
-                lz_input, size, count, v16_work);
+                lz_input, size, count, v16_work, enc.offsets);
             if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
             v16_enc::normalize_and_serialize_groups<true><<<num_groups, v16::v18_num_models * 32u, 0, enc.stream>>>(
                 num_sb, v16_work);

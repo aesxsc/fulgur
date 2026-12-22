@@ -13,19 +13,21 @@ WIDTH = 1120
 MARGIN = 32
 
 PROVENANCE = {
-    "label": "0.1.0-rc.1",
+    "label": "0.1.0-rc.2",
     "cpu": "Ryzen 9 5900XT",
     "gpu": "RTX 4070 Ti SUPER",
     "cuda": "CUDA 13.5",
     "verified": "byte-verified",
-    "data": "bench/public/rc1-*.json",
+    "data": "bench/public/rc2-*.json",
     "stems": {
-        "host": "rc1-warm-host",
-        "device": "rc1-resident",
-        "holdout": "rc1-holdout-cli",
-        "ltcb": "rc1-ltcb",
-        "batch": "rc1-batch",
-        "w26": "rc1-workloads-2026",
+        "host": "rc2-warm-host",
+        "device": "rc2-resident",
+        "holdout": "rc2-holdout-cli",
+        "holdout_res": "rc2-holdout-resident",
+        "ltcb": "rc2-ltcb",
+        "batch": "rc2-batch",
+        "w26": "rc2-workloads-2026",
+        "daemonless": "rc2-daemonless",
     },
 }
 
@@ -705,6 +707,8 @@ def draw_frontier():
     raw = data["datasets"]["enwik9"]["results"] if "datasets" in data else data["results"]
     results = []
     for item in raw:
+        if item["codec"] == "auto-high":
+            continue
         row = dict(item)
         row["codec"] = WIKI_CODEC_NAMES.get(row["codec"], row["codec"])
         if "Max-Ratio" not in row["codec"] and "max-ratio" not in row["codec"]:
@@ -820,6 +824,113 @@ def draw_frontier():
     )
 
 
+def draw_daemonless():
+    data = load("daemonless")
+    holdout = load("holdout")["files"]
+    holdout_res = load("holdout_res")["files"]
+
+    title = "Everyday single-process CLI: daemonless adaptive hybrid vs resident & peers"
+    elements = [
+        text(MARGIN, 44, title, "title"),
+        text(MARGIN, 66, "Fresh CLI process per run on tmpfs · byte-verified portable CPU restore · daemon stopped for daemonless trials", "sub"),
+        rect(MARGIN, 80, WIDTH - 2 * MARGIN, 1, "grid"),
+    ]
+
+    # Top panel: cold wall-clock time across file sizes (log-like / capped bar scale with exact ms)
+    y = 108
+    elements.append(text(MARGIN, y, "Cold wall-clock latency by file size (ms, lower is faster)", "section"))
+    elements.append(text(MARGIN, y + 18, "Default daemonless auto starts immediately on CPU, hands off to GPU mid-stream only when profitable", "sub"))
+
+    # Legend
+    lx = WIDTH - MARGIN
+    elements.append(rect(lx - 455, y - 10, 10, 10, "enc", 2))
+    elements.append(text(lx - 441, y - 1, "Daemonless auto", "legend"))
+    elements.append(rect(lx - 322, y - 10, 10, 10, "dec", 2))
+    elements.append(text(lx - 308, y - 1, "Resident auto", "legend"))
+    elements.append(rect(lx - 208, y - 10, 10, 10, "peer-bar", 2))
+    elements.append(text(lx - 194, y - 1, "zstd -3 -T0", "legend"))
+    elements.append(rect(lx - 106, y - 10, 10, 10, "sto", 2))
+    elements.append(text(lx - 92, y - 1, "Cold CUDA", "legend"))
+
+    selected = ["go-1MB", "go-8MB", "go-16MB", "go-64MB", "whisper-151MB", "go-200MB", "enwik9-1000MB"]
+    pretty = {
+        "go-1MB": "1 MB (go.tar slice)",
+        "go-8MB": "8 MB (go.tar slice)",
+        "go-16MB": "16 MB (go.tar slice)",
+        "go-64MB": "64 MB (go.tar slice)",
+        "whisper-151MB": "151 MB (Whisper FP32)",
+        "go-200MB": "200 MB (go.tar slice)",
+        "enwik9-1000MB": "1,000 MB (enwik9)",
+    }
+    rows_by_lbl = {r["label"]: r for r in data["crossover"]}
+    max_ms = max(
+        max(rows_by_lbl[lbl]["modes"][k]["encode_ms"] for k in ("daemonless-auto", "resident-auto", "zstd3", "daemonless-cuda"))
+        for lbl in selected
+    )
+    x_name = MARGIN + 12
+    x_bar = 248.0
+    bar_w = 508.0
+    x_meta = x_bar + bar_w + 18.0
+    top = y + 36
+    row_h = 52
+    for idx, lbl in enumerate(selected):
+        ry = top + idx * row_h
+        m = rows_by_lbl[lbl]["modes"]
+        a_ms = m["daemonless-auto"]["encode_ms"]
+        r_ms = m["resident-auto"]["encode_ms"]
+        z_ms = m["zstd3"]["encode_ms"]
+        c_ms = m["daemonless-cuda"]["encode_ms"]
+        a_bk = m["daemonless-auto"]["backend"]
+        a_pct = m["daemonless-auto"]["ratio_pct"]
+        z_pct = m["zstd3"]["ratio_pct"]
+        elements.append(rect(MARGIN, ry, WIDTH - 2 * MARGIN, row_h - 6, "row-fg" if idx % 2 == 0 else "track", 5))
+        elements.append(text(x_name, ry + 19, pretty[lbl], "row-hi"))
+        elements.append(text(x_name, ry + 35, f"auto: {a_pct:.1f}% ({a_bk}) · zstd: {z_pct:.1f}%", "tag"))
+        series = [
+            (a_ms, "enc", 0),
+            (r_ms, "dec", 9),
+            (z_ms, "peer-bar", 18),
+            (c_ms, "sto", 27),
+        ]
+        for val, cls, dy in series:
+            bw = max(bar_w * min(val / max_ms, 1.0), 3.0)
+            elements.append(rect(x_bar, ry + 7 + dy, bw, 6.5, cls, 3))
+        elements.append(text(x_meta, ry + 19, f"auto {a_ms:5.1f} ms  ·  res {r_ms:5.1f} ms", "val-hi enc-text"))
+        elements.append(text(x_meta, ry + 36, f"zstd {z_ms:5.1f} ms  ·  cuda {c_ms:5.1f} ms", "val peer-text"))
+
+    # Bottom panel: 33-file Holdout + Folder summary
+    y2 = top + len(selected) * row_h + 20
+    elements.append(rect(MARGIN, y2, WIDTH - 2 * MARGIN, 1, "grid"))
+    elements.append(text(MARGIN, y2 + 26, "33-file Holdout (4.60 GB, fresh process per file): daemonless vs resident vs peers", "section"))
+    elements.append(text(MARGIN, y2 + 44, "Aggregate throughput and stored size across all 33 unseen files on tmpfs", "sub"))
+
+    def agg(items, codec):
+        sub = [r for r in items if r["codec"] == codec]
+        sz, enc, dec = measure(sub)
+        raw = sum(r["input"] for r in sub)
+        return enc, f"{enc:,.0f} MB/s", dec, f"{dec:,.0f} MB/s", 100.0 * sz / raw
+
+    h_rows = [
+        ("Fulgur High (resident)", True, *agg(holdout_res, "auto-high")),
+        ("Fulgur High (auto)", True, *agg(holdout, "auto-high")),
+        ("Fulgur High (CUDA)", True, *agg(holdout, "cuda-high")),
+        ("zstd -3 -T0", False, *agg(holdout, "zstd3-auto")),
+        ("lz4 -1 -T0", False, *agg(holdout, "lz4-1-auto")),
+    ]
+    y_end = draw_metric_table(elements, y2 + 68, h_rows, dec_heading="CPU restore", stored_digits=2)
+    y_end = draw_footer(
+        elements, y_end + 6,
+        "Cold CUDA floor (~170 ms) reflects NVIDIA Linux driver/RM setup; daemonless auto hides it via CPU work + mid-stream handoff.",
+    )
+    write(
+        "daemonless",
+        int(y_end),
+        title,
+        "Wall-clock latency across 1 MB to 1,000 MB files and 33-file holdout throughput comparing daemonless Fulgur, resident Fulgur, zstd -3, and lz4 -1.",
+        elements,
+    )
+
+
 if __name__ == "__main__":
     draw_overview()
     draw_host()
@@ -828,4 +939,5 @@ if __name__ == "__main__":
     draw_cli()
     draw_workloads_2026()
     draw_frontier()
-    print("Generated all 7 performance SVGs.")
+    draw_daemonless()
+    print("Generated all 8 performance SVGs.")

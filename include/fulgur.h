@@ -19,6 +19,7 @@ extern "C" {
 #endif
 
 typedef struct fg_encoder fg_encoder;
+typedef struct fg_decoder fg_decoder;
 typedef enum fg_status {
     FG_OK, FG_INVALID_ARGUMENT, FG_NO_SPACE, FG_BAD_DATA, FG_UNSUPPORTED,
     FG_NO_MEMORY, FG_GPU_ERROR, FG_IO_ERROR
@@ -71,7 +72,24 @@ FG_API fg_status fg_encoder_create_with_backend(fg_encoder **encoder, fg_preset 
                                                fg_backend backend, int device);
 /* Returns FG_BACKEND_NONE for NULL. */
 FG_API fg_backend fg_encoder_backend(const fg_encoder *encoder);
+/* Release idle host and GPU staging/scratch workspaces without destroying the
+   encoder or its CUDA context. Safe to call repeatedly between operations. */
+FG_API fg_status fg_encoder_trim(fg_encoder *encoder);
 FG_API void fg_encoder_destroy(fg_encoder *encoder);
+
+/* Reusable portable host decoder context. Keeps a lazily created worker pool
+   across repeated batch/stream decodes and releases idle workers on trim.
+   Use each context from one operation at a time; independent contexts are
+   thread-safe. */
+FG_API fg_status fg_decoder_create(fg_decoder **decoder);
+FG_API fg_status fg_decoder_decompress(fg_decoder *decoder, const void *src, size_t size,
+                                       void *dst, size_t capacity, size_t *written);
+FG_API fg_status fg_decoder_decompress_batch(fg_decoder *decoder, const void *const *srcs,
+                                             const size_t *src_sizes, void *const *dsts,
+                                             const size_t *dst_capacities, size_t *written,
+                                             fg_status *statuses, size_t count);
+FG_API fg_status fg_decoder_trim(fg_decoder *decoder);
+FG_API void fg_decoder_destroy(fg_decoder *decoder);
 /* Capacity bounds for fg_compress and fg_compress_checked, respectively.
    A bound returns zero if the capacity cannot be represented as size_t. */
 FG_API size_t fg_compress_bound(size_t size);
@@ -141,6 +159,10 @@ FG_API fg_status fg_decompress_stream(fg_read_fn read, fg_write_fn write, void *
 /* Enable bounded read-ahead and parallel decoding for regular-file sources.
    Writes stay ordered, and both callbacks run on the caller's thread. */
 FG_API fg_status fg_decompress_stream_pipelined(fg_read_fn read, fg_write_fn write, void *user);
+/* Streaming decompression using a reusable decoder context. Nonzero pipelined
+   enables bounded read-ahead and parallel decoding. */
+FG_API fg_status fg_decoder_decompress_stream(fg_decoder *decoder, fg_read_fn read,
+                                              fg_write_fn write, void *user, int pipelined);
 FG_API const char *fg_status_string(fg_status status);
 
 #ifdef __cplusplus

@@ -143,10 +143,14 @@ def validate_cpu_v2(result):
             raise ValueError(f"Missing CPU repetitions or duplicate summary for {key}")
         expected.remove(key)
         samples = groups[key].values()
+        hybrid_auto = row["codec"].startswith("auto-")
+        output_ok = (row["output"] == int(median(t["output"] for t in samples))) if hybrid_auto else (
+            all(t["output"] == row["output"] for t in samples) and
+            len({t.get("archive_sha256") for t in samples}) == 1
+        )
         if (row["input"] <= 0 or members[row["file"]] != (row["input"], row["category"]) or
                 any((t["input"], t["category"]) != members[row["file"]] for t in samples if not frontier) or
-                any(t["output"] != row["output"] for t in samples) or
-                len({t.get("archive_sha256") for t in samples}) != 1 or
+                not output_ok or
                 any(row[k] != median(t[k] for t in samples) for k in ("compress_s", "decompress_s"))):
             raise ValueError(f"Inconsistent CPU summary for {key}")
 

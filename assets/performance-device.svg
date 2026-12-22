@@ -99,22 +99,22 @@ text { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system
 <rect x="32.0" y="122.0" width="1056.0" height="29.0" rx="6" class="row-fg"/>
 <text x="44.0" y="141.5" class="row-hi" text-anchor="start">Fulgur High</text>
 <rect x="232.0" y="132.5" width="172.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="232.0" y="132.5" width="67.2" height="8.0" rx="4" class="enc"/>
-<text x="488.0" y="141.5" class="val-hi enc-text" text-anchor="end">4.79 GB/s</text>
+<rect x="232.0" y="132.5" width="67.3" height="8.0" rx="4" class="enc"/>
+<text x="488.0" y="141.5" class="val-hi enc-text" text-anchor="end">4.80 GB/s</text>
 <rect x="524.0" y="132.5" width="172.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="524.0" y="132.5" width="74.9" height="8.0" rx="4" class="dec"/>
-<text x="780.0" y="141.5" class="val-hi dec-text" text-anchor="end">17.09 GB/s</text>
+<rect x="524.0" y="132.5" width="75.5" height="8.0" rx="4" class="dec"/>
+<text x="780.0" y="141.5" class="val-hi dec-text" text-anchor="end">17.16 GB/s</text>
 <rect x="816.0" y="132.5" width="186.0" height="8.0" rx="4" class="fg-track"/>
 <rect x="816.0" y="132.5" width="98.3" height="8.0" rx="4" class="sto"/>
 <text x="1076.0" y="141.5" class="val-hi" text-anchor="end">52.8%</text>
 <rect x="32.0" y="156.0" width="1056.0" height="29.0" rx="6" class="row-fg"/>
 <text x="44.0" y="175.5" class="row-hi" text-anchor="start">Fulgur Balanced</text>
 <rect x="232.0" y="166.5" width="172.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="232.0" y="166.5" width="114.3" height="8.0" rx="4" class="enc"/>
-<text x="488.0" y="175.5" class="val-hi enc-text" text-anchor="end">8.16 GB/s</text>
+<rect x="232.0" y="166.5" width="112.5" height="8.0" rx="4" class="enc"/>
+<text x="488.0" y="175.5" class="val-hi enc-text" text-anchor="end">8.03 GB/s</text>
 <rect x="524.0" y="166.5" width="172.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="524.0" y="166.5" width="78.5" height="8.0" rx="4" class="dec"/>
-<text x="780.0" y="175.5" class="val-hi dec-text" text-anchor="end">17.89 GB/s</text>
+<rect x="524.0" y="166.5" width="78.6" height="8.0" rx="4" class="dec"/>
+<text x="780.0" y="175.5" class="val-hi dec-text" text-anchor="end">17.88 GB/s</text>
 <rect x="816.0" y="166.5" width="186.0" height="8.0" rx="4" class="fg-track"/>
 <rect x="816.0" y="166.5" width="105.2" height="8.0" rx="4" class="sto"/>
 <text x="1076.0" y="175.5" class="val-hi" text-anchor="end">56.6%</text>
@@ -122,20 +122,20 @@ text { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system
 <text x="44.0" y="209.5" class="row-hi" text-anchor="start">Fulgur Fast</text>
 <rect x="232.0" y="200.5" width="172.0" height="8.0" rx="4" class="fg-track"/>
 <rect x="232.0" y="200.5" width="172.0" height="8.0" rx="4" class="enc"/>
-<text x="488.0" y="209.5" class="val-hi enc-text" text-anchor="end">12.27 GB/s</text>
+<text x="488.0" y="209.5" class="val-hi enc-text" text-anchor="end">12.29 GB/s</text>
 <rect x="524.0" y="200.5" width="172.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="524.0" y="200.5" width="99.0" height="8.0" rx="4" class="dec"/>
-<text x="780.0" y="209.5" class="val-hi dec-text" text-anchor="end">22.58 GB/s</text>
+<rect x="524.0" y="200.5" width="100.6" height="8.0" rx="4" class="dec"/>
+<text x="780.0" y="209.5" class="val-hi dec-text" text-anchor="end">22.89 GB/s</text>
 <rect x="816.0" y="200.5" width="186.0" height="8.0" rx="4" class="fg-track"/>
 <rect x="816.0" y="200.5" width="146.1" height="8.0" rx="4" class="sto"/>
 <text x="1076.0" y="209.5" class="val-hi" text-anchor="end">78.5%</text>
 <text x="44.0" y="243.5" class="row" text-anchor="start">nvCOMP Zstd-256k</text>
 <rect x="232.0" y="234.5" width="172.0" height="8.0" rx="4" class="track"/>
-<rect x="232.0" y="234.5" width="37.7" height="8.0" rx="4" class="peer-bar"/>
-<text x="488.0" y="243.5" class="val peer-text" text-anchor="end">2.69 GB/s</text>
+<rect x="232.0" y="234.5" width="37.8" height="8.0" rx="4" class="peer-bar"/>
+<text x="488.0" y="243.5" class="val peer-text" text-anchor="end">2.70 GB/s</text>
 <rect x="524.0" y="234.5" width="172.0" height="8.0" rx="4" class="track"/>
-<rect x="524.0" y="234.5" width="64.5" height="8.0" rx="4" class="peer-bar"/>
-<text x="780.0" y="243.5" class="val peer-text" text-anchor="end">14.70 GB/s</text>
+<rect x="524.0" y="234.5" width="65.0" height="8.0" rx="4" class="peer-bar"/>
+<text x="780.0" y="243.5" class="val peer-text" text-anchor="end">14.77 GB/s</text>
 <rect x="816.0" y="234.5" width="186.0" height="8.0" rx="4" class="track"/>
 <rect x="816.0" y="234.5" width="114.4" height="8.0" rx="4" class="peer-bar"/>
 <text x="1076.0" y="243.5" class="val peer-text" text-anchor="end">61.5%</text>
@@ -144,22 +144,22 @@ text { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system
 <rect x="232.0" y="268.5" width="58.6" height="8.0" rx="4" class="peer-bar"/>
 <text x="488.0" y="277.5" class="val peer-text" text-anchor="end">4.18 GB/s</text>
 <rect x="524.0" y="268.5" width="172.0" height="8.0" rx="4" class="track"/>
-<rect x="524.0" y="268.5" width="134.3" height="8.0" rx="4" class="peer-bar"/>
-<text x="780.0" y="277.5" class="val peer-text" text-anchor="end">30.62 GB/s</text>
+<rect x="524.0" y="268.5" width="135.3" height="8.0" rx="4" class="peer-bar"/>
+<text x="780.0" y="277.5" class="val peer-text" text-anchor="end">30.78 GB/s</text>
 <rect x="816.0" y="268.5" width="186.0" height="8.0" rx="4" class="track"/>
 <rect x="816.0" y="268.5" width="128.6" height="8.0" rx="4" class="peer-bar"/>
 <text x="1076.0" y="277.5" class="val peer-text" text-anchor="end">69.2%</text>
 <text x="44.0" y="311.5" class="row" text-anchor="start">nvCOMP LZ4</text>
 <rect x="232.0" y="302.5" width="172.0" height="8.0" rx="4" class="track"/>
 <rect x="232.0" y="302.5" width="71.8" height="8.0" rx="4" class="peer-bar"/>
-<text x="488.0" y="311.5" class="val peer-text" text-anchor="end">5.12 GB/s</text>
+<text x="488.0" y="311.5" class="val peer-text" text-anchor="end">5.13 GB/s</text>
 <rect x="524.0" y="302.5" width="172.0" height="8.0" rx="4" class="track"/>
 <rect x="524.0" y="302.5" width="172.0" height="8.0" rx="4" class="peer-bar"/>
-<text x="780.0" y="311.5" class="val peer-text" text-anchor="end">39.22 GB/s</text>
+<text x="780.0" y="311.5" class="val peer-text" text-anchor="end">39.11 GB/s</text>
 <rect x="816.0" y="302.5" width="186.0" height="8.0" rx="4" class="track"/>
 <rect x="816.0" y="302.5" width="144.0" height="8.0" rx="4" class="peer-bar"/>
 <text x="1076.0" y="311.5" class="val peer-text" text-anchor="end">77.4%</text>
 <rect x="32.0" y="336.0" width="1056.0" height="1.0" class="grid"/>
 <text x="32.0" y="358.0" class="foot-sans" text-anchor="start">Input, archive, and restored buffer remain in VRAM. nvCOMP LZ4 and GDeflate 1 lead device-side decode.</text>
-<text x="32.0" y="377.0" class="foot" text-anchor="start">Fulgur 0.1.0-rc.1 · Ryzen 9 5900XT · RTX 4070 Ti SUPER · CUDA 13.5 · byte-verified · bench/public/rc1-*.json</text>
+<text x="32.0" y="377.0" class="foot" text-anchor="start">Fulgur 0.1.0-rc.2 · Ryzen 9 5900XT · RTX 4070 Ti SUPER · CUDA 13.5 · byte-verified · bench/public/rc2-*.json</text>
 </svg>

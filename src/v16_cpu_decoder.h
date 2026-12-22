@@ -17,8 +17,37 @@ namespace fg::v16 {
 inline void copy_sub_literals(byte *dst, const byte *src, unsigned n, unsigned rep0) {
     if (!rep0) { std::memcpy(dst, src, n); return; }
     const byte *pred = dst - rep0;
-    for (unsigned i = 0u; i < n; ++i) dst[i] = byte(src[i] + pred[i]);
+    unsigned i = 0u;
+#if defined(__x86_64__) || defined(_M_X64)
+    if (rep0 >= 16u) {
+        for (; i + 16u <= n; i += 16u) {
+            const __m128i s = _mm_loadu_si128(reinterpret_cast<const __m128i *>(src + i));
+            const __m128i p = _mm_loadu_si128(reinterpret_cast<const __m128i *>(pred + i));
+            _mm_storeu_si128(reinterpret_cast<__m128i *>(dst + i), _mm_add_epi8(s, p));
+        }
+    }
+#endif
+    for (; i < n; ++i) dst[i] = byte(src[i] + pred[i]);
 }
+
+inline constexpr uint8_t sub_ctx_lut[256] = {
+    0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1,
+};
 
 class CpuGroup {
     struct Tables {
@@ -264,14 +293,26 @@ public:
                 const bool all_lit_models = (present_ & 0xfu) == 0xfu;
                 for (unsigned step = 0u; step < min_len; ++step) {
                     if (all_lit_models && size_t(g_end - q) >= 64u) {
-                        for (unsigned l = 0u; l < 32u; ++l) {
-                            const unsigned m = ctx[l];
-                            const unsigned slot = st[l] & 4095u;
-                            const unsigned s = tables_->sym[m][slot];
-                            st[l] = unsigned(tables_->freq[m][s]) * (st[l] >> 12) +
-                                    (slot - unsigned(tables_->start[m][s]));
-                            lout[lane_off[l] + step] = byte(s);
-                            ctx[l] = uint8_t(lit_ctx(s, sub));
+                        if (!sub) {
+                            for (unsigned l = 0u; l < 32u; ++l) {
+                                const unsigned m = ctx[l];
+                                const unsigned slot = st[l] & 4095u;
+                                const unsigned s = tables_->sym[m][slot];
+                                st[l] = unsigned(tables_->freq[m][s]) * (st[l] >> 12) +
+                                        (slot - unsigned(tables_->start[m][s]));
+                                lout[lane_off[l] + step] = byte(s);
+                                ctx[l] = uint8_t(s >> 6);
+                            }
+                        } else {
+                            for (unsigned l = 0u; l < 32u; ++l) {
+                                const unsigned m = ctx[l];
+                                const unsigned slot = st[l] & 4095u;
+                                const unsigned s = tables_->sym[m][slot];
+                                st[l] = unsigned(tables_->freq[m][s]) * (st[l] >> 12) +
+                                        (slot - unsigned(tables_->start[m][s]));
+                                lout[lane_off[l] + step] = byte(s);
+                                ctx[l] = sub_ctx_lut[s];
+                            }
                         }
                         refill(st, q);
                     } else {

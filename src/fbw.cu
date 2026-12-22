@@ -21,6 +21,10 @@ fg_status create_encoder(Encoder **encoder, int device) {
     return FG_OK;
 }
 
+fg_status trim_encoder(Encoder *encoder) {
+    return encoder ? encoder->trim() : FG_OK;
+}
+
 void destroy_encoder(Encoder *encoder) {
     delete encoder;
 }

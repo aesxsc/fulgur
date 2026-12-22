@@ -329,22 +329,34 @@ Run `fulgur --help` to see which backends your build supports. CPU builds
 accept `auto` and `cpu` for all four presets. CUDA encoding at `extreme`
 requires a build with `FULGUR_BWT=ON`.
 
-In CUDA builds with `--backend auto`, regular-file jobs use the CPU up to
-and including the following total input sizes. Linux counts threads using
-the calling thread’s CPU affinity mask.
+In CUDA builds with `--backend auto` (without a resident worker), Fulgur uses
+adaptive daemonless hybrid execution for `high`, `balanced`, and `fast` instead
+of fixed size cutoffs:
 
-| Available threads | `high` | `balanced` | `fast` |
-| --- | ---: | ---: | ---: |
-| 16 or more | 256 MiB | 256 MiB | 1,024 MiB |
-| Fewer than 16 | 4 MiB | 32 MiB | 64 MiB |
+- **Immediate CPU start & mid-stream GPU handoff.** Compression starts
+  immediately on the CPU without waiting for CUDA initialization. A
+  hardware-aware cost model (using the calling process's CPU affinity and
+  measured live per-batch CPU throughput) starts CUDA initialization
+  asynchronously only when remaining work justifies the cold driver setup cost.
+  Small inputs finish on the CPU (`FULG v10`/`v7`) without ever initializing
+  CUDA; larger files, pipes, and directory archives hand off seamlessly
+  mid-stream into wire-compatible `FULG v19`/`v17`/`v7` records within the same
+  single archive.
+- **Directory archives (`-a`) and recursive trees (`-r`).** Directory archives
+  stream straight into the hybrid compressor without an 8 MiB blocking probe
+  stall. Recursive `-r` runs initialize CUDA at most once per invocation: early
+  medium/large files compress on the CPU while CUDA initializes, subsequent
+  eligible files offload to the shared GPU encoder, and tiny standalone files
+  (`< 128 KiB` average per batch) stay on multi-core CPU `v10`.
+- **Overlapped teardown.** On the final job of a standalone CLI run, GPU
+  teardown overlaps with CPU tail encoding or `--verify`/`--rm` post-processing.
+- **Graceful fallback.** If CUDA is unavailable or fails mid-stream, encoding
+  continues or retries cleanly on the CPU.
 
-Above these limits, auto tries CUDA. The limits also apply to
-the unread portion of a regular file redirected to stdin. Pipes have an
-unknown size and use the standard stream backend selection.
-After a GPU failure, file and directory compression can retry on the CPU
-with a named output and either named inputs or a regular file redirected to stdin.
 Use `--backend cuda` to require accelerated encoding or `--backend cpu` to
-select software explicitly. With GPU decoding enabled, auto tries CUDA on restore
+select software explicitly. Set `FULGUR_AUTO_LIMIT_MIB` to bypass adaptive
+hybrid routing with a fixed regular-file software cutoff in MiB for automation
+or deterministic testing. With GPU decoding enabled, auto tries CUDA on restore
 for regular compressed inputs of at least 1,280 MiB, including regular files
 redirected to stdin. If CUDA fails with a device or allocation error, auto
 can retry on the CPU for named output, integrity tests and JSON listings.
@@ -361,9 +373,6 @@ Each can hold 64 MiB of restored data plus its compressed record.
 The decoder calls the writer in archive order. Applications that need
 to minimize buffering can use `fg_decompress_stream` to process one
 member at a time.
-
-Set `FULGUR_AUTO_LIMIT_MIB` to override the
-regular-file software cutoff in MiB for automation and tuning.
 
 ### Resident CUDA worker (Linux)
 

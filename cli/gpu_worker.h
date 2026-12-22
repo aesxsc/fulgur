@@ -1,9 +1,11 @@
 #pragma once
 
 #include "fulgur.h"
+#include "../src/hybrid.h"
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -11,14 +13,14 @@
 namespace fg_worker {
 
 enum class DaemonPolicy : uint8_t {
-    DiscoverOnly = 0, // Use an already-running compatible worker; never auto-spawn
-    AutoSpawn = 1,    // Connect to existing worker or auto-spawn on demand
-    Disabled = 2      // Never connect to or spawn a worker
+    Auto = 0,     // Transparently use or spawn per-user GPU session when CUDA is chosen
+    Disabled = 1  // Never connect to or spawn a GPU session (explicit opt-out)
 };
 
 enum class Outcome : uint8_t {
-    Fallback = 0,     // No worker used (unavailable, busy, or pre-I/O reject); safe to run direct
-    Completed = 1     // Worker accepted and finished (check fg_status & io_error)
+    NotAccepted = 0,   // No worker I/O occurred (unavailable, busy, or pre-I/O reject); safe direct fallback
+    Completed = 1,     // Worker accepted and finished (check fg_status & io_error)
+    Indeterminate = 2  // Connection broke after sending FDs; worker may have written output
 };
 
 struct JobRequest {
@@ -35,7 +37,7 @@ struct JobRequest {
 };
 
 struct JobResult {
-    Outcome outcome = Outcome::Fallback;
+    Outcome outcome = Outcome::NotAccepted;
     fg_status status = FG_OK;
     fg_backend backend = FG_BACKEND_CUDA;
     uint64_t input_bytes = 0;
@@ -56,7 +58,6 @@ struct StatusInfo {
     uint64_t idle_elapsed_sec = 0;
     uint64_t trim_sec = 0;
     uint64_t idle_limit_sec = 0;
-    uint64_t device_bytes = 0;
     std::string device_name;
     std::string socket_path;
 };
@@ -67,16 +68,40 @@ constexpr bool supported = true;
 constexpr bool supported = false;
 #endif
 
-// Fast (~5 us) check for whether a compatible worker is currently listening.
+// Fast (~5 us) check for whether a compatible GPU session is currently listening.
 bool is_running(const std::filesystem::path &exe_path, int device);
 
-// Execute a single regular-file encode/decode/test job via the per-user GPU worker.
+// Execute a single regular-file encode/decode/test job via the per-user GPU session.
+// If allow_spawn is false, only connects to an already-warm session.
 JobResult run_job(const std::filesystem::path &exe_path, DaemonPolicy policy,
-                  const JobRequest &req, const std::atomic<int> &interrupted);
+                  const JobRequest &req, const std::atomic<int> &interrupted,
+                  bool allow_spawn = true);
 
-// Handle `fulgur daemon <start|status|stop>`.
+#if defined(FG_CUDA)
+// Invocation-scoped client that plugs the per-user GPU session underneath
+// fg::HybridSession via a reusable 2-slot shared-memory (memfd) transport.
+class RemoteHybridClient {
+public:
+    RemoteHybridClient(const std::filesystem::path &exe_path, int device,
+                       const std::atomic<int> &interrupted);
+    ~RemoteHybridClient();
+    RemoteHybridClient(const RemoteHybridClient &) = delete;
+    RemoteHybridClient &operator=(const RemoteHybridClient &) = delete;
+
+    bool valid() const noexcept;
+    bool warm_at_start() const noexcept;
+    fg::HybridRemoteProvider provider() noexcept;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+#endif
+
+// Handle `fulgur gpu <status|stop|warm>` and backward-compatible `fulgur daemon <start|status|stop>`.
 int run_daemon_command(const std::filesystem::path &exe_path,
-                       const std::vector<std::string> &args);
+                       const std::vector<std::string> &args,
+                       bool gpu_noun = false);
 
 // Internal hidden entrypoint: `fulgur --internal-gpu-worker ...`.
 int run_worker_main(const std::vector<std::string> &args);

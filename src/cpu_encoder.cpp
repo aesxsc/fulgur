@@ -565,9 +565,10 @@ void cpu_destroy(CpuEncoder *encoder) {
 }
 
 fg_status cpu_compress(CpuEncoder *encoder, const byte *src, unsigned size, byte *dst,
-                       size_t capacity, unsigned *written, bool reset_history) {
+                       size_t capacity, unsigned *written, bool reset_history,
+                       unsigned max_threads) {
     if (encoder->preset == FG_HIGH)
-        return cpu_compress_v10(src, size, dst, capacity, written, reset_history);
+        return cpu_compress_v10(src, size, dst, capacity, written, reset_history, max_threads);
     *written = 0;
     if (!size) return FG_OK;
     const auto preset = encoder->preset;
@@ -592,7 +593,8 @@ fg_status cpu_compress(CpuEncoder *encoder, const byte *src, unsigned size, byte
         chunk.offset = needed;
         needed += chunk.room;
     }
-    const unsigned concurrent = std::max(1u, fg::available_threads());
+    const unsigned avail = std::max(1u, fg::available_threads());
+    const unsigned concurrent = max_threads ? std::min(max_threads, avail) : avail;
     const unsigned workers = std::min({count, concurrent, preset == FG_EXTREME ? 1u : preset == FG_MAX_RATIO ? 4u : max_workers});
     std::vector<byte> staging;
     auto *out = dst;

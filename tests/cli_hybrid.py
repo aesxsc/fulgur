@@ -5,9 +5,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 
 if not __debug__:
@@ -90,6 +93,50 @@ with tempfile.TemporaryDirectory() as tmp:
     for i in range(12):
         assert (ext_dir / "small_dir" / f"f_{i:02d}.txt").read_bytes() == (small_dir / f"f_{i:02d}.txt").read_bytes()
 
+    # 2b. Empty and boundary sizes (0, 256 KiB +- 1, 8 MiB +- 1) across fast/balanced/high.
+    boundary_base = make_compressible_payload((8 << 20) + 1)
+    for bsz in (0, (256 << 10) - 1, (256 << 10) + 1, (8 << 20) - 1, 8 << 20, (8 << 20) + 1):
+        bpath = root / f"bound_{bsz}.bin"
+        bdata = boundary_base[:bsz]
+        bpath.write_bytes(bdata)
+        bsha = sha256_bytes(bdata)
+        for preset in ("fast", "balanced", "high"):
+            bfg = root / f"bound_{bsz}_{preset}.fg"
+            call("--no-daemon", "-f", "-q", "-l", preset, "-o", bfg, bpath)
+            bdec = root / f"bound_{bsz}_{preset}.dec"
+            call("--no-daemon", "-f", "-q", "-d", "--backend", "cpu", "-o", bdec, bfg)
+            assert sha256_file(bdec) == bsha, (bsz, preset)
+            bfg.unlink()
+            bdec.unlink()
+        bpath.unlink()
+
+    # 2c. Short-read stdin pipe (4 KiB chunks) decodes bit-exact.
+    short_payload = make_compressible_payload((9 << 20) + 123)
+    short_fg = root / "short_pipe.fg"
+    proc = subprocess.Popen(
+        [str(EXE), "--no-daemon", "-f", "-q", "-l", "high", "-o", str(short_fg), "-"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    def drip_writer():
+        assert proc.stdin is not None
+        mv = memoryview(short_payload)
+        for off in range(0, len(mv), 4096):
+            proc.stdin.write(mv[off:off + 4096])
+            proc.stdin.flush()
+        proc.stdin.close()
+    t = threading.Thread(target=drip_writer)
+    t.start()
+    t.join(timeout=30)
+    assert not t.is_alive(), "drip_writer stalled"
+    proc.wait(timeout=30)
+    err = proc.stderr.read() if proc.stderr else b""
+    assert proc.returncode == 0, err.decode("utf-8", errors="replace")
+    short_dec = root / "short_pipe.dec"
+    call("--no-daemon", "-f", "-q", "-d", "--backend", "cpu", "-o", short_dec, short_fg)
+    assert sha256_file(short_dec) == sha256_bytes(short_payload)
+    short_fg.unlink()
+    short_dec.unlink()
+
     if has_gpu:
         # Restrict CPU affinity to 1 thread on Linux so 48-64 MiB reliably triggers
         # mid-stream CPU->GPU handoff quickly (< 1 s) even on 32-thread workstations.
@@ -105,7 +152,7 @@ with tempfile.TemporaryDirectory() as tmp:
             big.write_bytes(payload)
 
             # 3. Hybrid single-file across fast, balanced, and high + CPU & GPU decode!
-            fast_payload = payload + payload[: 48 << 20]  # 112 MiB so 1-thread Fast (> 250 ms) hands off
+            fast_payload = payload + payload + payload[: 32 << 20]  # 160 MiB so 1-core Fast (> 340 ms) always hands off
             fast_sha = sha256_bytes(fast_payload)
             big_fast = root / "big_fast.bin"
             big_fast.write_bytes(fast_payload)
@@ -203,6 +250,35 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert sha256_file(dec_fb) == payload_sha
                 dec_fb.unlink()
                 fb_fg.unlink()
+
+            # 9. SIGINT mid-hybrid leaves no leaked staged temp files.
+            if sys.platform == "linux":
+                int_out = root / "sigint.fg"
+                iproc = subprocess.Popen(
+                    [str(EXE), "--no-daemon", "-f", "-q", "-l", "high", "-o", str(int_out), str(big)],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                )
+                time.sleep(0.05)
+                iproc.send_signal(signal.SIGINT)
+                iproc.wait(timeout=15)
+                assert not list(root.glob(".fulgur-*.tmp")), "Leaked temp file after SIGINT"
+
+            # 10. Mixed recursive folder where final file fails (unreadable) still cleans up safely.
+            if sys.platform == "linux" and os.geteuid() != 0:
+                fail_dir = root / "fail_rec"
+                fail_dir.mkdir()
+                (fail_dir / "a_small.txt").write_bytes(tiny_data)
+                (fail_dir / "b_large.dat").write_bytes(chunk4)
+                bad_f = fail_dir / "z_unreadable.dat"
+                bad_f.write_bytes(chunk4)
+                bad_f.chmod(0o000)
+                try:
+                    fr = call("--no-daemon", "-r", "-f", "-q", fail_dir, check=False)
+                    assert fr.returncode != 0
+                    assert not list(fail_dir.glob(".fulgur-*.tmp"))
+                    assert call("--no-daemon", "-d", "-c", fail_dir / "a_small.txt.fg").stdout == tiny_data
+                finally:
+                    bad_f.chmod(0o644)
         finally:
             if saved_affinity is not None:
                 os.sched_setaffinity(0, saved_affinity)

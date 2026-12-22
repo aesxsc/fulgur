@@ -434,6 +434,37 @@ static int check_batches(fg_backend backend, fg_preset preset) {
             if (statuses[i] != FG_OK || written[i] != sizes[i] ||
                 memcmp(raw[i], out[i], sizes[i])) goto done;
 
+        /* Exercise fg_encoder_trim + reusable fg_decoder batch/single/trim/reuse. */
+        if (fg_encoder_trim(NULL) != FG_INVALID_ARGUMENT ||
+            fg_encoder_trim(encoder) != FG_OK) goto done;
+        fg_decoder *decoder = NULL;
+        if (fg_decoder_create(NULL) != FG_INVALID_ARGUMENT ||
+            fg_decoder_trim(NULL) != FG_INVALID_ARGUMENT ||
+            fg_decoder_decompress(NULL, archives[2], packed[2], out[2], sizes[2], written + 2) != FG_INVALID_ARGUMENT ||
+            fg_decoder_decompress_batch(NULL, archives, packed, out, sizes, written, statuses, count) != FG_INVALID_ARGUMENT ||
+            fg_decoder_decompress_stream(NULL, NULL, NULL, NULL, 0) != FG_INVALID_ARGUMENT ||
+            fg_decoder_create(&decoder) != FG_OK) goto done;
+        for (size_t i = 0; i < count; ++i) memset(out[i], 0xaa, sizes[i]);
+        memset(statuses, 0xff, sizeof(statuses));
+        if (fg_decoder_decompress_batch(decoder, archives, packed, out, sizes, written, statuses, count) != FG_OK ||
+            fg_decoder_trim(decoder) != FG_OK) {
+            fg_decoder_destroy(decoder);
+            goto done;
+        }
+        for (size_t i = 0; i < count; ++i) {
+            if (statuses[i] != FG_OK || written[i] != sizes[i] || memcmp(raw[i], out[i], sizes[i])) {
+                fg_decoder_destroy(decoder);
+                goto done;
+            }
+        }
+        memset(out[2], 0x55, sizes[2]);
+        if (fg_decoder_decompress(decoder, archives[2], packed[2], out[2], sizes[2], written + 2) != FG_OK ||
+            written[2] != sizes[2] || memcmp(raw[2], out[2], sizes[2])) {
+            fg_decoder_destroy(decoder);
+            goto done;
+        }
+        fg_decoder_destroy(decoder);
+
         // A later overlap must not hide the first capacity error or suppress later successes.
         void *targets[] = {out[1], frames[2], out[3]};
         size_t limits[] = {0, 1, sizes[3]};

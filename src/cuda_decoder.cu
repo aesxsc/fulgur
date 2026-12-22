@@ -65,8 +65,9 @@ fg_status fg_cuda_decoder_create(fg_cuda_decoder **decoder) {
 fg_status fg_cuda_decoder_trim(fg_cuda_decoder *decoder) {
     if (!decoder) return FG_INVALID_ARGUMENT;
     if (!decoder->high.on_device()) return FG_GPU_ERROR;
-    const auto status = decoder->high.trim();
-    return status == FG_OK ? decoder->impl.trim() : status;
+    const auto high_st = decoder->high.trim();
+    const auto warp_st = decoder->impl.trim();
+    return high_st != FG_OK ? high_st : warp_st;
 }
 
 void fg_cuda_decoder_destroy(fg_cuda_decoder *decoder) {

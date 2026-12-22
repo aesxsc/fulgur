@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.1.0-rc.2
+
+Definitive Linux x86-64 public release candidate for Fulgur 0.1.0.
+
+- **Daemonless adaptive CPU→GPU hybrid engine (default `--backend auto`):**
+  Single-process CLI compression starts immediately on the CPU without waiting
+  for CUDA driver initialization, launches CUDA asynchronously only when
+  hardware-aware cost modeling predicts a win, and transitions mid-stream into
+  wire-compatible `FULG v19`/`v17`/`v7` records using a native CPU `v19`
+  encoder and zero-copy handoff into the unified overlapped GPU pipeline.
+- **NVRM `cuInit` contention cap & scheduling refinement:** Caps CPU
+  compression to 4 threads solely while async CUDA context initialization is
+  in flight (preventing the +105–230 ms driver-mutex contention cliff on
+  16–32-thread hosts), restores full 2×16 pipelined CPU concurrency on
+  known-size CPU-only files, and preserves full GPU `v17` density on large
+  Balanced files (`>= 192 MiB`).
+- **Folder compression (`-a` & `-r`):** Directory archives stream directly
+  through the hybrid path without 8 MiB probing stalls, and recursive `-r`
+  runs initialize CUDA at most once per invocation while routing small files
+  (`< 128 KiB` average per batch) on multi-core CPU `v10`.
+- **Optional per-user Linux resident worker (`fulgur daemon`) & reliability:**
+  Explicit opt-in warm CUDA worker (`fulgur daemon start|stop|status`,
+  `--daemon`, `--no-daemon`) with idle workspace trimming, auto-exit, peer
+  credential verification, transactional `Outcome::Indeterminate` staged-output
+  recovery on worker crash/kill, and signal-safe `HybridSession` teardown.
+- **Architecture & verification:** Unified GPU streaming (removing the
+  duplicated hybrid GPU loop), enforced immutable per-stream `StreamPlan`
+  contracts, and verified across CUDA/CPU-shared CTests, Clang ASan+UBSan+LSan,
+  TSan, `compute-sanitizer` (`memcheck`/`synccheck`), 50,000 libFuzzer runs,
+  and all 25 pinned compatibility fixtures.
+
 ## 0.1.0-rc.1
 
 Public release candidate for Fulgur 0.1.0.
@@ -50,5 +81,5 @@ Linux x86-64 beta candidate. The archive format and C API are unchanged.
 - Recover files with the standalone C++20 reader and inspect the format
   using the wire specification and compatibility fixtures.
 
-See the [release notes](release/notes/v0.1.0-rc.1.md) for package choices
+See the [release notes](release/notes/v0.1.0-rc.2.md) for package choices
 and platform requirements.

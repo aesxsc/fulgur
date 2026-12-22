@@ -276,17 +276,20 @@ FG_HD unsigned select_ctrl_groups(unsigned num_seqs) {
 
 namespace fg::high_decode {
 
-// Batch-local copy edges: v19 reserves the all-ones reference as a terminal,
-// using the high byte for an additive residual (modulo 256).
+// Batch-local copy edges: v19 stores a 23-bit reference (8 MiB = 2^23),
+// bit 23 as the single-bit terminal flag, and bits 24..31 as an additive
+// residual (modulo 256). Adding (e & delta_mask) wraps within bits 24..31
+// without disturbing bit 23 or the 23-bit reference.
 template<bool Affine>
 struct EdgeCodec {
     static constexpr uint32_t literal_bit = 0x80000000u;
-    static constexpr uint32_t ref_mask = 0x00ffffffu;
-    static constexpr uint32_t terminal_ref = ref_mask;
+    static constexpr uint32_t affine_terminal_bit = 0x00800000u;
+    static constexpr uint32_t ref_mask = 0x007fffffu;
+    static constexpr uint32_t terminal_ref = affine_terminal_bit;
     static constexpr uint32_t delta_mask = 0xff000000u;
 
     FG_HD static uint32_t literal(unsigned v) {
-        if constexpr (Affine) return terminal_ref | (uint32_t(v) << 24);
+        if constexpr (Affine) return affine_terminal_bit | (uint32_t(v) << 24);
         else return literal_bit | v;
     }
     FG_HD static uint32_t ref(unsigned src, unsigned delta = 0u) {
@@ -298,7 +301,7 @@ struct EdgeCodec {
         else return e & 255u;
     }
     FG_HD static bool terminal(uint32_t e) {
-        if constexpr (Affine) return (e & ref_mask) == terminal_ref;
+        if constexpr (Affine) return (e & affine_terminal_bit) != 0u;
         else return (e & literal_bit) != 0u;
     }
     FG_HD static unsigned reference(uint32_t e) {

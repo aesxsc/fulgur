@@ -57,6 +57,7 @@ extern "C" {
 #endif
 
 typedef struct fg_encoder fg_encoder;
+typedef struct fg_decoder fg_decoder;
 typedef enum fg_status {
     FG_OK, FG_INVALID_ARGUMENT, FG_NO_SPACE, FG_BAD_DATA, FG_UNSUPPORTED,
     FG_NO_MEMORY, FG_GPU_ERROR, FG_IO_ERROR
@@ -109,7 +110,24 @@ FG_API fg_status fg_encoder_create_with_backend(fg_encoder **encoder, fg_preset 
                                                fg_backend backend, int device);
 /* Returns FG_BACKEND_NONE for NULL. */
 FG_API fg_backend fg_encoder_backend(const fg_encoder *encoder);
+/* Release idle host and GPU staging/scratch workspaces without destroying the
+   encoder or its CUDA context. Safe to call repeatedly between operations. */
+FG_API fg_status fg_encoder_trim(fg_encoder *encoder);
 FG_API void fg_encoder_destroy(fg_encoder *encoder);
+
+/* Reusable portable host decoder context. Keeps a lazily created worker pool
+   across repeated batch/stream decodes and releases idle workers on trim.
+   Use each context from one operation at a time; independent contexts are
+   thread-safe. */
+FG_API fg_status fg_decoder_create(fg_decoder **decoder);
+FG_API fg_status fg_decoder_decompress(fg_decoder *decoder, const void *src, size_t size,
+                                       void *dst, size_t capacity, size_t *written);
+FG_API fg_status fg_decoder_decompress_batch(fg_decoder *decoder, const void *const *srcs,
+                                             const size_t *src_sizes, void *const *dsts,
+                                             const size_t *dst_capacities, size_t *written,
+                                             fg_status *statuses, size_t count);
+FG_API fg_status fg_decoder_trim(fg_decoder *decoder);
+FG_API void fg_decoder_destroy(fg_decoder *decoder);
 /* Capacity bounds for fg_compress and fg_compress_checked, respectively.
    A bound returns zero if the capacity cannot be represented as size_t. */
 FG_API size_t fg_compress_bound(size_t size);
@@ -179,6 +197,10 @@ FG_API fg_status fg_decompress_stream(fg_read_fn read, fg_write_fn write, void *
 /* Enable bounded read-ahead and parallel decoding for regular-file sources.
    Writes stay ordered, and both callbacks run on the caller's thread. */
 FG_API fg_status fg_decompress_stream_pipelined(fg_read_fn read, fg_write_fn write, void *user);
+/* Streaming decompression using a reusable decoder context. Nonzero pipelined
+   enables bounded read-ahead and parallel decoding. */
+FG_API fg_status fg_decoder_decompress_stream(fg_decoder *decoder, fg_read_fn read,
+                                              fg_write_fn write, void *user, int pipelined);
 FG_API const char *fg_status_string(fg_status status);
 
 #ifdef __cplusplus
@@ -323,9 +345,13 @@ GpuEncoder *gpu_create_buffer_peer(GpuEncoder &encoder);
 unsigned gpu_extreme_limit(const GpuEncoder &encoder);
 byte *gpu_allocate_upload_slab(const GpuEncoder &encoder, size_t bytes, bool &registered);
 void gpu_free_upload_slab(const GpuEncoder &encoder, byte *buffer, bool registered);
-void gpu_trim(GpuEncoder *encoder);
+fg_status gpu_trim(GpuEncoder *encoder);
 void gpu_device_reset(int device);
-void encoder_trim(fg_encoder *encoder);
+fg_status encoder_trim(fg_encoder *encoder);
+fg_status encoder_compress_batch_records(fg_encoder *encoder, unsigned lane,
+                                         const byte *src, unsigned size,
+                                         byte *dst, size_t capacity, unsigned *written);
+fg_status encoder_prepare_lane(fg_encoder *encoder, unsigned lane);
 void gpu_destroy(GpuEncoder *encoder);
 fg_status gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
                        byte *dst, size_t capacity, unsigned *written, const byte **borrowed = nullptr,
@@ -336,6 +362,7 @@ fg_status gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
 namespace fbw {
 struct Encoder;
 fg_status create_encoder(Encoder **encoder, int device);
+fg_status trim_encoder(Encoder *encoder);
 void destroy_encoder(Encoder *encoder);
 fg_status encode_member(Encoder *encoder, bool extreme, const byte *src, unsigned size, byte *dst,
                         size_t capacity, unsigned *written);
@@ -396,6 +423,7 @@ fg_status decompress_observed(const void *src, size_t size, void *dst, size_t ca
 }
 
 // ----- src/parallelism.h -----
+#include <atomic>
 #include <condition_variable>
 #include <functional>
 #include <mutex>
@@ -403,6 +431,7 @@ fg_status decompress_observed(const void *src, size_t size, void *dst, size_t ca
 #include <optional>
 #include <system_error>
 #include <thread>
+#include <vector>
 #if defined(__linux__)
 #include <sched.h>
 #endif
@@ -481,6 +510,106 @@ static bool start_stream_worker(std::optional<Worker> &worker, Task task) {
         return false;
     }
 }
+
+// Lazily started persistent worker pool for repeated batch calls on reusable
+// fg_encoder / fg_decoder contexts. Workers set batch_worker = true to prevent
+// nested oversubscription and can be released cleanly on trim().
+class BatchPool {
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    std::condition_variable done_;
+    std::vector<std::thread> threads_;
+    std::function<void(unsigned, std::atomic<size_t> &)> job_;
+    std::atomic<size_t> *next_ = nullptr;
+    uint64_t generation_ = 0;
+    unsigned active_limit_ = 0;
+    unsigned remaining_ = 0;
+    bool closing_ = false;
+
+    void worker_loop(unsigned id, uint64_t seen) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        for (;;) {
+            wake_.wait(lock, [&] { return closing_ || generation_ != seen; });
+            if (closing_) return;
+            seen = generation_;
+            if (id < active_limit_ && job_) {
+                auto *next = next_;
+                auto fn = job_;
+                lock.unlock();
+                const bool prev = batch_worker;
+                batch_worker = true;
+                fn(id, *next);
+                batch_worker = prev;
+                lock.lock();
+                if (--remaining_ == 0) done_.notify_one();
+            }
+        }
+    }
+
+public:
+    ~BatchPool() { trim(); }
+
+    void trim() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (threads_.empty()) return;
+            closing_ = true;
+        }
+        wake_.notify_all();
+        for (auto &t : threads_) t.join();
+        threads_.clear();
+        closing_ = false;
+    }
+
+    template<class Work>
+    void run(size_t count, unsigned limit, Work &&work) {
+        const unsigned desired = unsigned(std::min<size_t>(count, std::max(1u, limit)));
+        if (desired <= 1u) {
+            std::atomic<size_t> next{0};
+            const bool prev = batch_worker;
+            batch_worker = true;
+            work(0u, next);
+            batch_worker = prev;
+            return;
+        }
+        const unsigned need_helpers = desired - 1u;
+        if (threads_.size() < need_helpers) {
+            try {
+                threads_.reserve(need_helpers);
+                const uint64_t start_gen = generation_;
+                while (threads_.size() < need_helpers) {
+                    const unsigned id = unsigned(threads_.size()) + 1u;
+                    threads_.emplace_back(&BatchPool::worker_loop, this, id, start_gen);
+                }
+            } catch (...) {
+                // Keep any started helpers and complete remaining items cleanly.
+            }
+        }
+        const unsigned helpers = unsigned(std::min<size_t>(threads_.size(), need_helpers));
+        std::atomic<size_t> next{0};
+        if (helpers > 0u) {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                job_ = [&](unsigned id, std::atomic<size_t> &cursor) { work(id, cursor); };
+                next_ = &next;
+                active_limit_ = helpers + 1u;
+                remaining_ = helpers;
+                ++generation_;
+            }
+            wake_.notify_all();
+        }
+        const bool prev = batch_worker;
+        batch_worker = true;
+        work(0u, next);
+        batch_worker = prev;
+        if (helpers > 0u) {
+            std::unique_lock<std::mutex> lock(mutex_);
+            done_.wait(lock, [&] { return remaining_ == 0; });
+            job_ = nullptr;
+            next_ = nullptr;
+        }
+    }
+};
 
 } // namespace fg
 
@@ -1406,17 +1535,20 @@ FG_HD unsigned select_ctrl_groups(unsigned num_seqs) {
 
 namespace fg::high_decode {
 
-// Batch-local copy edges: v19 reserves the all-ones reference as a terminal,
-// using the high byte for an additive residual (modulo 256).
+// Batch-local copy edges: v19 stores a 23-bit reference (8 MiB = 2^23),
+// bit 23 as the single-bit terminal flag, and bits 24..31 as an additive
+// residual (modulo 256). Adding (e & delta_mask) wraps within bits 24..31
+// without disturbing bit 23 or the 23-bit reference.
 template<bool Affine>
 struct EdgeCodec {
     static constexpr uint32_t literal_bit = 0x80000000u;
-    static constexpr uint32_t ref_mask = 0x00ffffffu;
-    static constexpr uint32_t terminal_ref = ref_mask;
+    static constexpr uint32_t affine_terminal_bit = 0x00800000u;
+    static constexpr uint32_t ref_mask = 0x007fffffu;
+    static constexpr uint32_t terminal_ref = affine_terminal_bit;
     static constexpr uint32_t delta_mask = 0xff000000u;
 
     FG_HD static uint32_t literal(unsigned v) {
-        if constexpr (Affine) return terminal_ref | (uint32_t(v) << 24);
+        if constexpr (Affine) return affine_terminal_bit | (uint32_t(v) << 24);
         else return literal_bit | v;
     }
     FG_HD static uint32_t ref(unsigned src, unsigned delta = 0u) {
@@ -1428,7 +1560,7 @@ struct EdgeCodec {
         else return e & 255u;
     }
     FG_HD static bool terminal(uint32_t e) {
-        if constexpr (Affine) return (e & ref_mask) == terminal_ref;
+        if constexpr (Affine) return (e & affine_terminal_bit) != 0u;
         else return (e & literal_bit) != 0u;
     }
     FG_HD static unsigned reference(uint32_t e) {
@@ -1465,8 +1597,37 @@ namespace fg::v16 {
 inline void copy_sub_literals(byte *dst, const byte *src, unsigned n, unsigned rep0) {
     if (!rep0) { std::memcpy(dst, src, n); return; }
     const byte *pred = dst - rep0;
-    for (unsigned i = 0u; i < n; ++i) dst[i] = byte(src[i] + pred[i]);
+    unsigned i = 0u;
+#if defined(__x86_64__) || defined(_M_X64)
+    if (rep0 >= 16u) {
+        for (; i + 16u <= n; i += 16u) {
+            const __m128i s = _mm_loadu_si128(reinterpret_cast<const __m128i *>(src + i));
+            const __m128i p = _mm_loadu_si128(reinterpret_cast<const __m128i *>(pred + i));
+            _mm_storeu_si128(reinterpret_cast<__m128i *>(dst + i), _mm_add_epi8(s, p));
+        }
+    }
+#endif
+    for (; i < n; ++i) dst[i] = byte(src[i] + pred[i]);
 }
+
+inline constexpr uint8_t sub_ctx_lut[256] = {
+    0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1,
+};
 
 class CpuGroup {
     struct Tables {
@@ -1712,14 +1873,26 @@ public:
                 const bool all_lit_models = (present_ & 0xfu) == 0xfu;
                 for (unsigned step = 0u; step < min_len; ++step) {
                     if (all_lit_models && size_t(g_end - q) >= 64u) {
-                        for (unsigned l = 0u; l < 32u; ++l) {
-                            const unsigned m = ctx[l];
-                            const unsigned slot = st[l] & 4095u;
-                            const unsigned s = tables_->sym[m][slot];
-                            st[l] = unsigned(tables_->freq[m][s]) * (st[l] >> 12) +
-                                    (slot - unsigned(tables_->start[m][s]));
-                            lout[lane_off[l] + step] = byte(s);
-                            ctx[l] = uint8_t(lit_ctx(s, sub));
+                        if (!sub) {
+                            for (unsigned l = 0u; l < 32u; ++l) {
+                                const unsigned m = ctx[l];
+                                const unsigned slot = st[l] & 4095u;
+                                const unsigned s = tables_->sym[m][slot];
+                                st[l] = unsigned(tables_->freq[m][s]) * (st[l] >> 12) +
+                                        (slot - unsigned(tables_->start[m][s]));
+                                lout[lane_off[l] + step] = byte(s);
+                                ctx[l] = uint8_t(s >> 6);
+                            }
+                        } else {
+                            for (unsigned l = 0u; l < 32u; ++l) {
+                                const unsigned m = ctx[l];
+                                const unsigned slot = st[l] & 4095u;
+                                const unsigned s = tables_->sym[m][slot];
+                                st[l] = unsigned(tables_->freq[m][s]) * (st[l] >> 12) +
+                                        (slot - unsigned(tables_->start[m][s]));
+                                lout[lane_off[l] + step] = byte(s);
+                                ctx[l] = sub_ctx_lut[s];
+                            }
                         }
                         refill(st, q);
                     } else {

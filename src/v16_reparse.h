@@ -21,6 +21,15 @@ struct alignas(16) Pass1Stats {
     uint32_t align[v16::alpha_align];
 };
 
+// Compact per-pilot SUB-rep0 literal histogram stats (16-bit counts: max 16,384 literals/tile).
+struct alignas(16) PilotSubStats {
+    uint16_t raw_h[4][256];
+    uint16_t sub_h[4][256];
+    uint32_t pred_lits;
+    uint32_t overlap_lits;
+    uint32_t pad[2];
+};
+
 struct alignas(16) Pass2Prices {
     uint16_t lit[v16::alpha_lit];
     uint16_t ml_cost[v16::alpha_ml]; // Marginalized LL + ML slot price in Q4.
@@ -28,7 +37,7 @@ struct alignas(16) Pass2Prices {
     uint16_t align[v16::alpha_align];
 };
 
-static_assert(sizeof(Pass1Stats) == 4384u && sizeof(Pass2Prices) == 2032u);
+static_assert(sizeof(Pass1Stats) == 4384u && sizeof(PilotSubStats) == 4112u && sizeof(Pass2Prices) == 2032u);
 static_assert(offsetof(Pass1Stats, ll) == sizeof(Pass1Stats::lit) &&
               offsetof(Pass1Stats, ml) == offsetof(Pass1Stats, ll) + sizeof(Pass1Stats::ll) &&
               offsetof(Pass1Stats, dist) == offsetof(Pass1Stats, ml) + sizeof(Pass1Stats::ml) &&
@@ -98,16 +107,18 @@ constexpr size_t pricing_bytes(unsigned active) {
 
 struct Layout {
     size_t stats_offset;
+    size_t sub_stats_offset;
     size_t prices_offset;
     size_t end;
 };
 
 constexpr Layout layout(unsigned active) {
     const size_t stats_offset = align256(pricing_bytes(active));
-    // Pilot collection writes only the compact prefix of this reservation.
-    // Keep the prices offset independent of the chosen sampling stride.
-    const size_t prices_offset = stats_offset + size_t(active) * sizeof(Pass1Stats);
-    return {stats_offset, prices_offset,
+    // Pilot collection writes only the compact prefix of each reservation.
+    // Keep offsets independent of the chosen sampling stride.
+    const size_t sub_stats_offset = align256(stats_offset + size_t(active) * sizeof(Pass1Stats));
+    const size_t prices_offset = align256(sub_stats_offset + size_t(active) * sizeof(PilotSubStats));
+    return {stats_offset, sub_stats_offset, prices_offset,
             prices_offset + align256(size_t(group_count(active)) * sizeof(Pass2Prices))};
 }
 

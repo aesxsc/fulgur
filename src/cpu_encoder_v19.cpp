@@ -23,9 +23,9 @@ namespace {
 
 using namespace v16;
 
-constexpr unsigned hash_bits = 14u;
+constexpr unsigned hash_bits = 15u;
 constexpr unsigned hash_slots = 1u << hash_bits;
-constexpr unsigned seed_history = 1u << 18u;
+constexpr unsigned seed_history = 1u << 19u;
 constexpr unsigned seed_near = 1u << 16u;
 constexpr unsigned chain_sbs = 8u; // 8 * 256 KiB = 2 MiB independent decode chain
 constexpr unsigned chain_bytes = chain_sbs * sb_bytes;
@@ -713,7 +713,7 @@ void encode_group(const byte *src, GroupJob &job, V19Scratch &scratch) noexcept 
     // Seed history from preceding bytes within the same 2 MiB decode chain.
     const unsigned far_start = job.group_off - std::min(job.group_off, seed_history);
     const unsigned near_start = job.group_off - std::min(job.group_off, seed_near);
-    for (unsigned pos = far_start; pos + 4u <= near_start; pos += 12u)
+    for (unsigned pos = far_start; pos + 4u <= near_start; pos += 8u)
         scratch.index.add(MatchIndex::key4(load32(chain_base + pos)), pos);
     for (unsigned pos = near_start; pos + 4u <= job.group_off; pos += 4u)
         scratch.index.add(MatchIndex::key4(load32(chain_base + pos)), pos);
@@ -798,6 +798,7 @@ struct CpuV19Encoder {
     std::condition_variable cv_done;
     const byte *active_src = nullptr;
     unsigned active_jobs = 0u;
+    unsigned active_bg_limit = 0u;
     std::atomic<unsigned> next_job{0u};
     unsigned epoch = 0u;
     unsigned busy_workers = 0u;
@@ -821,7 +822,7 @@ struct CpuV19Encoder {
         }
     }
 
-    bool ensure_workers(unsigned want) {
+    bool ensure_workers(unsigned want) noexcept try {
         want = std::min(want, max_workers);
         while (scratches.size() < want) {
             std::unique_ptr<V19Scratch> s(new (std::nothrow) V19Scratch);
@@ -838,13 +839,17 @@ struct CpuV19Encoder {
             }
         }
         return !scratches.empty();
+    } catch (...) {
+        return !scratches.empty();
     }
 
     void worker_loop(unsigned wid, unsigned seen_epoch) {
         for (;;) {
             {
                 std::unique_lock<std::mutex> lock(mu);
-                cv_work.wait(lock, [&]() { return stopping || epoch != seen_epoch; });
+                cv_work.wait(lock, [&]() {
+                    return stopping || (epoch != seen_epoch && wid <= active_bg_limit);
+                });
                 if (stopping) return;
                 seen_epoch = epoch;
             }
@@ -864,13 +869,15 @@ struct CpuV19Encoder {
     }
 
     fg_status compress(const byte *src, unsigned size, byte *dst, size_t capacity,
-                       unsigned *written) {
+                       unsigned *written, unsigned active_threads = 0) noexcept try {
         *written = 0;
         if (!size) return FG_OK;
         if (size > batch) return FG_INVALID_ARGUMENT;
 
+        const unsigned limit = active_threads ? std::min(active_threads, max_workers) : max_workers;
+
         fg_status struct_status = FG_OK;
-        if (cpu_try_structured_compress(src, size, dst, capacity, written, struct_status)) {
+        if (cpu_try_structured_compress(src, size, dst, capacity, written, struct_status, limit)) {
             return struct_status;
         }
 
@@ -890,8 +897,10 @@ struct CpuV19Encoder {
             }
         }
 
-        if (!ensure_workers(count)) return FG_NO_MEMORY;
-        const unsigned bg_threads = unsigned(threads.size());
+        const unsigned want_workers = std::min(count, limit);
+        if (!ensure_workers(want_workers)) return FG_NO_MEMORY;
+        const unsigned bg_threads = std::min<unsigned>(
+            unsigned(threads.size()), want_workers > 0u ? want_workers - 1u : 0u);
         if (count <= 1u || bg_threads == 0u) {
             for (unsigned i = 0u; i < count; ++i) encode_group(src, jobs[i], *scratches[0]);
         } else {
@@ -899,6 +908,7 @@ struct CpuV19Encoder {
                 std::lock_guard<std::mutex> lock(mu);
                 active_src = src;
                 active_jobs = count;
+                active_bg_limit = bg_threads;
                 next_job.store(0u, std::memory_order_relaxed);
                 busy_workers = bg_threads;
                 ++epoch;
@@ -926,6 +936,8 @@ struct CpuV19Encoder {
         }
         *written = unsigned(total);
         return FG_OK;
+    } catch (const std::bad_alloc &) {
+        return FG_NO_MEMORY;
     }
 };
 
@@ -940,15 +952,15 @@ void cpu_v19_destroy(CpuV19Encoder *encoder) {
 }
 
 fg_status cpu_v19_compress(CpuV19Encoder *encoder, const byte *src, unsigned size, byte *dst,
-                           size_t capacity, unsigned *written) {
+                           size_t capacity, unsigned *written, unsigned active_threads) {
     if (!encoder) return FG_INVALID_ARGUMENT;
-    return encoder->compress(src, size, dst, capacity, written);
+    return encoder->compress(src, size, dst, capacity, written, active_threads);
 }
 
 fg_status cpu_compress_v19(const byte *src, unsigned size, byte *dst, size_t capacity,
                            unsigned *written, unsigned max_threads) {
     CpuV19Encoder enc(max_threads);
-    return enc.compress(src, size, dst, capacity, written);
+    return enc.compress(src, size, dst, capacity, written, max_threads);
 }
 
 } // namespace fg

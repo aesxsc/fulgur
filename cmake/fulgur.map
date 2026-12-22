@@ -18,7 +18,14 @@
         fg_encoder_backend;
         fg_encoder_create;
         fg_encoder_create_with_backend;
+        fg_encoder_trim;
         fg_encoder_destroy;
+        fg_decoder_create;
+        fg_decoder_decompress;
+        fg_decoder_decompress_batch;
+        fg_decoder_decompress_stream;
+        fg_decoder_trim;
+        fg_decoder_destroy;
         fg_status_string;
         fg_version_string;
         fg_cuda_encoder_trim;

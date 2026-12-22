@@ -137,9 +137,13 @@ GpuEncoder *gpu_create_buffer_peer(GpuEncoder &encoder);
 unsigned gpu_extreme_limit(const GpuEncoder &encoder);
 byte *gpu_allocate_upload_slab(const GpuEncoder &encoder, size_t bytes, bool &registered);
 void gpu_free_upload_slab(const GpuEncoder &encoder, byte *buffer, bool registered);
-void gpu_trim(GpuEncoder *encoder);
+fg_status gpu_trim(GpuEncoder *encoder);
 void gpu_device_reset(int device);
-void encoder_trim(fg_encoder *encoder);
+fg_status encoder_trim(fg_encoder *encoder);
+fg_status encoder_compress_batch_records(fg_encoder *encoder, unsigned lane,
+                                         const byte *src, unsigned size,
+                                         byte *dst, size_t capacity, unsigned *written);
+fg_status encoder_prepare_lane(fg_encoder *encoder, unsigned lane);
 void gpu_destroy(GpuEncoder *encoder);
 fg_status gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
                        byte *dst, size_t capacity, unsigned *written, const byte **borrowed = nullptr,
@@ -150,6 +154,7 @@ fg_status gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
 namespace fbw {
 struct Encoder;
 fg_status create_encoder(Encoder **encoder, int device);
+fg_status trim_encoder(Encoder *encoder);
 void destroy_encoder(Encoder *encoder);
 fg_status encode_member(Encoder *encoder, bool extreme, const byte *src, unsigned size, byte *dst,
                         size_t capacity, unsigned *written);

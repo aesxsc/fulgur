@@ -101,7 +101,7 @@ def main() -> int:
             st = run(["daemon", "status", "--json"], env=env)
             assert json.loads(st.stdout)["running"] is True
 
-            # 5. Concurrent clients: worker handles one, others receive BUSY and fall back cleanly
+            # 5. Concurrent clients (8-way burst): worker handles one, others receive BUSY and fall back cleanly
             def compress_one(idx: int) -> None:
                 o = tmp / f"conc-{idx}.fg"
                 rec = tmp / f"conc-{idx}.bin"
@@ -109,8 +109,8 @@ def main() -> int:
                 run(["-d", "--backend", "cpu", "-q", "-o", str(rec), str(o)], env=env)
                 assert sha256(rec) == h2
 
-            with ThreadPoolExecutor(max_workers=4) as pool:
-                for fut in [pool.submit(compress_one, i) for i in range(4)]:
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                for fut in [pool.submit(compress_one, i) for i in range(8)]:
                     fut.result()
 
             # 6. Pipeline FD-leak regression: auto-spawning inside a shell pipe must NOT hang!
@@ -156,10 +156,123 @@ def main() -> int:
             run(["--backend", "cuda", "-l", "high", "-q", "-o", str(check_out), str(f2)], env=env)
             assert check_out.exists()
 
-            print("cli_daemon: all lifecycle, parity, concurrency, FD-leak, trim, idle-exit, and cancel checks passed.")
+            # 9. Preset switch (fast -> balanced -> high -> extreme -> decode -> high) after trim
+            run(["daemon", "stop"], env=env)
+            run(["daemon", "start", "--trim", "1", "--idle", "30"], env=env)
+            run(["--backend", "cuda", "-l", "fast", "-q", "-o", str(tmp / "sw-fast.fg"), str(f2)], env=env)
+            time.sleep(1.4)
+            st = json.loads(run(["daemon", "status", "--json"], env=env).stdout)
+            assert st["trimmed"] is True, st
+            for preset in ("balanced", "high", "extreme", "high"):
+                sw_fg = tmp / f"sw-{preset}.fg"
+                sw_dec = tmp / f"sw-{preset}.dec"
+                run(["--backend", "cuda", "-f", "-l", preset, "-q", "-o", str(sw_fg), str(f2)], env=env)
+                run(["-d", "--backend", "cuda" if preset != "extreme" else "cpu", "-f", "-q", "-o", str(sw_dec), str(sw_fg)], env=env)
+                assert sha256(sw_dec) == h2, preset
+
+            # 10. Mid-job SIGKILL of worker (Outcome::Indeterminate): client MUST discard
+            #     any tainted staged output, rewind input, retry directly, and emit exact output!
+            big64 = tmp / "big64.bin"
+            chunk_rep = pattern * ((4 << 20) // len(pattern))
+            big64.write_bytes(chunk_rep * 16)
+            h64 = sha256(big64)
+            st = json.loads(run(["daemon", "status", "--json"], env=env).stdout)
+            wpid = int(st["pid"])
+            kill_out = tmp / "after_sigkill.fg"
+            kproc = subprocess.Popen(
+                [exe, "--backend", "cuda", "-f", "-l", "high", "-q", "-o", str(kill_out), str(big64)],
+                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+            time.sleep(0.015)
+            try:
+                os.kill(wpid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            _, kerr = kproc.communicate(timeout=30)
+            assert kproc.returncode == 0, kerr.decode("utf-8", errors="replace")
+            assert not list(tmp.glob(".fulgur-*.tmp")), "Leaked temp file after worker SIGKILL"
+            kill_dec = tmp / "after_sigkill.dec"
+            run(["--no-daemon", "-d", "--backend", "cpu", "-q", "-o", str(kill_dec), str(kill_out)], env=env)
+            assert sha256(kill_dec) == h64, "Transactional retry output mismatch after worker SIGKILL!"
+
+            # 11. Stale UNIX socket recovery
+            sock_dir = xdg / "fulgur"
+            sock_dir.mkdir(parents=True, exist_ok=True)
+            stale_socks = list(sock_dir.glob("*.sock"))
+            if not stale_socks:
+                run(["gpu", "warm", "--idle", "30"], env=env)
+                st2 = json.loads(run(["gpu", "status", "--json"], env=env).stdout)
+                os.kill(int(st2["pid"]), signal.SIGKILL)
+                time.sleep(0.1)
+            run(["gpu", "warm", "--idle", "30"], env=env)
+            st3 = json.loads(run(["gpu", "status", "--json"], env=env).stdout)
+            assert st3["running"] is True, st3
+
+            # 12. `fulgur gpu` subcommand ergonomics & validation (--idle/--trim rejected on status/stop)
+            bad_idle = run(["gpu", "status", "--idle", "10"], env=env, check=False)
+            assert bad_idle.returncode == 2, bad_idle
+            bad_trim = run(["gpu", "stop", "--trim", "2"], env=env, check=False)
+            assert bad_trim.returncode == 2, bad_trim
+            run(["gpu", "stop"], env=env)
+            assert run(["gpu", "status", "--json"], env=env, check=False).returncode == 1
+
+            # 13. Unified transparent GPU session lifecycle (NO --daemon flag!):
+            #     a) Small cold file stays on CPU and does NOT spawn a GPU session.
+            run(["-l", "high", "-q", "-f", "-o", str(tmp / "cold_small.fg"), str(f2)], env=env)
+            assert run(["gpu", "status", "--json"], env=env, check=False).returncode == 1, \
+                "Small cold file should not spawn GPU session"
+
+            #     b) --no-gpu-session and FULGUR_GPU_SESSION=0 opt out cleanly even on --backend cuda.
+            run(["--no-gpu-session", "--backend", "cuda", "-l", "high", "-q", "-f",
+                 "-o", str(tmp / "optout1.fg"), str(f2)], env=env)
+            assert run(["gpu", "status", "--json"], env=env, check=False).returncode == 1
+            opt_env = dict(env, FULGUR_GPU_SESSION="0")
+            run(["--backend", "cuda", "-l", "high", "-q", "-f",
+                 "-o", str(tmp / "optout2.fg"), str(f2)], env=opt_env)
+            assert run(["gpu", "status", "--json"], env=env, check=False).returncode == 1
+
+            #     c) Default invocation on a warm session transparently reuses GPU via shm
+            #        on files, pipes, and directory archives, producing exact output!
+            run(["gpu", "warm", "--trim", "5", "--idle", "30"], env=env)
+            f8 = tmp / "eight.bin"
+            f8.write_bytes(pattern * ((8 << 20) // len(pattern)))
+            h8 = sha256(f8)
+            r_warm = run(["--json", "-l", "high", "-f", "-o", str(tmp / "warm8.fg"), str(f8)], env=env)
+            j_warm = json.loads(r_warm.stdout)
+            assert j_warm["backend"] == "cuda", j_warm
+            run(["-d", "--backend", "cpu", "-q", "-f", "-o", str(tmp / "warm8.dec"), str(tmp / "warm8.fg")], env=env)
+            assert sha256(tmp / "warm8.dec") == h8
+
+            #        Pipe through warm GPU session (unknown size)
+            p_warm = subprocess.run(
+                [exe, "-l", "high", "-q", "-f", "-o", str(tmp / "warm_pipe.fg"), "-"],
+                input=f8.read_bytes(), env=env, capture_output=True, check=True, timeout=30,
+            )
+            run(["-d", "--backend", "cpu", "-q", "-f", "-o", str(tmp / "warm_pipe.dec"), str(tmp / "warm_pipe.fg")], env=env)
+            assert sha256(tmp / "warm_pipe.dec") == h8
+
+            #        Mid-stream SIGKILL during shm-backed auto compression falls back to CPU seamlessly!
+            st_kill = json.loads(run(["gpu", "status", "--json"], env=env).stdout)
+            shm_out = tmp / "shm_sigkill.fg"
+            kproc2 = subprocess.Popen(
+                [exe, "-f", "-l", "high", "-q", "-o", str(shm_out), str(big64)],
+                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+            time.sleep(0.015)
+            try:
+                os.kill(int(st_kill["pid"]), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            _, kerr2 = kproc2.communicate(timeout=30)
+            assert kproc2.returncode == 0, kerr2.decode("utf-8", errors="replace")
+            shm_dec = tmp / "shm_sigkill.dec"
+            run(["--no-gpu-session", "-d", "--backend", "cpu", "-q", "-o", str(shm_dec), str(shm_out)], env=env)
+            assert sha256(shm_dec) == h64, "Mid-stream SHM SIGKILL fallback mismatch!"
+
+            print("cli_daemon: all lifecycle, parity, concurrency, FD-leak, trim, idle-exit, SIGKILL retry, SHM session, and cancel checks passed.")
             return 0
         finally:
-            run(["daemon", "stop"], env=env, check=False)
+            run(["gpu", "stop"], env=env, check=False)
 
 
 if __name__ == "__main__":

@@ -519,6 +519,11 @@ int main(void) {
             require(!encode.left && encode.written == expected &&
                     host_archive[expected] == 0xa5 && memcmp(host_archive, archive, expected) == 0,
                     "Fast stream archive differs from device archive");
+            check_fulgur(fg_encoder_trim(fast));
+            memset(host_archive, 0, expected);
+            check_fulgur(fg_compress(fast, decoded, bytes, host_archive, expected, &written));
+            require(written == expected && memcmp(host_archive, archive, expected) == 0,
+                    "Fast host archive after fg_encoder_trim differs from device archive");
             free(host_archive);
             fg_encoder_destroy(fast);
         }

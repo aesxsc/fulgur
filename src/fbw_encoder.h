@@ -234,6 +234,40 @@ struct Encoder {
             lz_output.resize(fg_compress_bound(extreme ? size : workspace_size(size)));
     }
 
+    fg_status ensure_lz() {
+        if (lz) return FG_OK;
+        return lz::create(&lz, device);
+    }
+
+    fg_status trim() {
+        int previous = 0;
+        const bool have_prev = cudaGetDevice(&previous) == cudaSuccess;
+        fg_status result = FG_OK;
+        if (cudaSetDevice(device) != cudaSuccess) {
+            cudaGetLastError();
+            return FG_GPU_ERROR;
+        }
+        if (bwt_storage) {
+            const auto st = libcubwt_free_device_storage(bwt_storage);
+            bwt_storage = nullptr;
+            bwt_capacity = 0;
+            if (st != LIBCUBWT_NO_ERROR) result = FG_GPU_ERROR;
+        }
+        if (lz) {
+            lz::destroy(lz);
+            lz = nullptr;
+        }
+        Buffer().swap(transformed);
+        Buffer().swap(encoded);
+        Buffer().swap(lz_output);
+        Buffer().swap(archive);
+        if (have_prev && previous != device && cudaSetDevice(previous) != cudaSuccess) {
+            cudaGetLastError();
+            if (result == FG_OK) result = FG_GPU_ERROR;
+        }
+        return result;
+    }
+
     ~Encoder() {
         int previous = 0;
         const bool restore = cudaGetDevice(&previous) == cudaSuccess &&
@@ -252,6 +286,8 @@ struct Encoder {
         while (period <= limit && std::memcmp(input, input + period, 8)) ++period;
         if (period > limit || std::memcmp(input, input + period, raw - period)) return false;
         std::size_t length = 0;
+        failure = ensure_lz();
+        if (failure != FG_OK) return false;
         reserve_lz(period);
         failure = lz::compress(lz, input, period, lz_output.data(), lz_output.size(), &length);
         if (failure != FG_OK) return false;
@@ -298,6 +334,8 @@ struct Encoder {
             bool lz_done = false;
             const auto run_lz = [&](double *elapsed) -> fg_status {
                 const auto begin = Clock::now();
+                const auto ready = ensure_lz();
+                if (ready != FG_OK) return ready;
                 const auto status = lz::compress(lz, original + at, raw, lz_output.data(),
                                                  lz_output.size(), &lz_size);
                 if (elapsed) *elapsed = elapsed_ms(begin);
