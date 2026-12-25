@@ -517,6 +517,9 @@ if(BUILD_TESTING)
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             set_tests_properties(archive_cli PROPERTIES ENVIRONMENT
                                  "LC_ALL=C;PYTHONUTF8=1;FG_TEST_FILE_FAULT=$<TARGET_FILE:fg_cli_file_fault>")
+        elseif(APPLE)
+            set_tests_properties(archive_cli PROPERTIES ENVIRONMENT
+                                 "LC_ALL=C;PYTHONUTF8=1")
         endif()
         set_property(TEST archive_cli APPEND PROPERTY ENVIRONMENT "FG_TEST_ARCHIVE_VERSION=10")
     endif()

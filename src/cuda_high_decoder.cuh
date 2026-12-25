@@ -2095,6 +2095,36 @@ __device__ __forceinline__ unsigned rd_varint_plain(const byte *&p, const byte *
     return ~0u;
 }
 
+// Vectorized 32-lane warp copy of n bytes from arbitrary src to arbitrary dst
+// (non-overlapping). Uses aligned 32-bit loads + funnel-shift for n >= 32.
+__device__ __forceinline__ void warp_copy_bytes(byte *dst, const byte *src, unsigned n, unsigned lane) {
+    if (n < 32u) {
+        if (lane < n) dst[lane] = __ldg(src + lane);
+        return;
+    }
+    const unsigned head = (4u - (unsigned(reinterpret_cast<uintptr_t>(dst)) & 3u)) & 3u;
+    if (lane < head) dst[lane] = __ldg(src + lane);
+    const unsigned rem = n - head;
+    const unsigned words = rem >> 2;
+    const byte *sp = src + head;
+    uint32_t *dp = reinterpret_cast<uint32_t *>(dst + head);
+    const unsigned salign = unsigned(reinterpret_cast<uintptr_t>(sp)) & 3u;
+    if (salign == 0u) {
+        const uint32_t *sw = reinterpret_cast<const uint32_t *>(sp);
+        for (unsigned w = lane; w < words; w += 32u) dp[w] = __ldg(sw + w);
+    } else {
+        const uint32_t *sw = reinterpret_cast<const uint32_t *>(sp - salign);
+        const unsigned shift = salign * 8u;
+        for (unsigned w = lane; w < words; w += 32u) {
+            const uint32_t lo = __ldg(sw + w);
+            const uint32_t hi = __ldg(sw + w + 1u);
+            dp[w] = __funnelshift_r(lo, hi, shift);
+        }
+    }
+    const unsigned done = head + (words << 2);
+    if (done + lane < n) dst[done + lane] = __ldg(src + done + lane);
+}
+
 // High-occupancy zero-SMEM v7 plain-LZ expander (4 warps/CTA, 1 warp per record).
 template<bool DirectOutput, bool Affine = false>
 __global__ void expand_v7_plain_kernel(const Stripe *v7_recs, const BatchCounts *counts,
@@ -2122,7 +2152,11 @@ __global__ void expand_v7_plain_kernel(const Stripe *v7_recs, const BatchCounts 
             return;
         }
         if constexpr (DirectOutput) {
-            for (unsigned j = lane; j < n; j += 32u) bout[pos + j] = __ldg(p + j);
+            if (n < 32u) {
+                if (lane < n) bout[pos + lane] = __ldg(p + lane);
+            } else {
+                warp_copy_bytes(bout + pos, p, n, lane);
+            }
         } else {
             for (unsigned j = lane; j < n; j += 32u) bedges[pos + j] = EdgeCodec<Affine>::literal(__ldg(p + j));
         }
@@ -2146,7 +2180,11 @@ __global__ void expand_v7_plain_kernel(const Stripe *v7_recs, const BatchCounts 
         __syncwarp();
         if constexpr (DirectOutput) {
             if (mlen <= d) {
-                for (unsigned j = lane; j < mlen; j += 32u) bout[pos + j] = bout[msrc + j];
+                if (mlen < 32u) {
+                    if (lane < mlen) bout[pos + lane] = bout[msrc + lane];
+                } else {
+                    for (unsigned j = lane; j < mlen; j += 32u) bout[pos + j] = bout[msrc + j];
+                }
             } else if (d == 1u) {
                 const byte fill = bout[msrc];
                 for (unsigned j = lane; j < mlen; j += 32u) bout[pos + j] = fill;
@@ -2154,6 +2192,7 @@ __global__ void expand_v7_plain_kernel(const Stripe *v7_recs, const BatchCounts 
                 for (unsigned off = 0u; off < mlen; off += d) {
                     const unsigned step = min(d, mlen - off);
                     for (unsigned j = lane; j < step; j += 32u) bout[pos + off + j] = bout[msrc + j];
+                    __syncwarp();
                 }
             } else {
                 const byte period_byte = bout[msrc + (lane < d ? lane : 0u)];
@@ -3166,7 +3205,131 @@ __device__ __forceinline__ void flush_records(T *dst, const T *buffer, unsigned 
         memcpy(reinterpret_cast<byte *>(dst) + i, reinterpret_cast<const byte *>(buffer) + i, 4u);
 }
 
-__global__ void scan_device_batches_kernel(
+constexpr unsigned v7_par_segs = 64u;
+constexpr unsigned v7_par_seg_cap = 256u;
+struct V7ParRec {
+    uint32_t rel_src;
+    uint32_t field;
+    uint32_t checksum;
+};
+struct V7ParSeg {
+    size_t anchor;
+    size_t exit_pos;
+    uint32_t count;
+    uint32_t valid;
+};
+
+__device__ __forceinline__ bool is_v7_fast_header(const byte *src, size_t size, size_t pos,
+                                                  unsigned &field_out, unsigned &plain_out,
+                                                  unsigned &csum_out) {
+    if (pos + fg::record > size) return false;
+    const uint3 hdr = record_header(src, pos, size);
+    if (hdr.x != fg::max_tile) return false;
+    const unsigned plain = hdr.y & ~fg::repeat_flag;
+    if (!plain || plain > fg::max_tile || plain > size - (pos + fg::record)) return false;
+    field_out = hdr.y;
+    plain_out = plain;
+    csum_out = hdr.z;
+    return true;
+}
+
+__device__ __forceinline__ bool verify_v7_chain4(const byte *src, size_t size, size_t p) {
+    unsigned field = 0u, plain = 0u, csum = 0u;
+    for (unsigned hop = 0u; hop < 4u; ++hop) {
+        if (!is_v7_fast_header(src, size, p, field, plain, csum)) return false;
+        p += fg::record + plain;
+    }
+    return true;
+}
+
+__global__ void v7_parallel_scan_segments_kernel(
+    const byte *src, size_t size, size_t start_src_pos, size_t window_end,
+    unsigned num_segs, V7ParSeg *d_segs, V7ParRec *d_recs) {
+    const unsigned k = blockIdx.x;
+    const unsigned tid = threadIdx.x;
+    if (k >= num_segs) return;
+
+    size_t eff_start = start_src_pos;
+    if (eff_start == 0u) {
+        if (size < sizeof(fg::magic) + fg::record ||
+            src[0] != 'F' || src[1] != 'U' || src[2] != 'L' || src[3] != 'G' ||
+            rd32(src + 4u) != 7u) {
+            if (tid == 0u) d_segs[k] = {0u, 0u, 0u, 0u};
+            return;
+        }
+        eff_start = sizeof(fg::magic);
+    }
+    if (eff_start >= window_end) {
+        if (tid == 0u) d_segs[k] = {0u, 0u, 0u, 0u};
+        return;
+    }
+    const size_t span = window_end - eff_start;
+    const size_t seg_bytes = (span + num_segs - 1u) / num_segs;
+    const size_t seg_lo = eff_start + size_t(k) * seg_bytes;
+    const size_t seg_hi = min(window_end, seg_lo + seg_bytes);
+    if (seg_lo >= window_end) {
+        if (tid == 0u) d_segs[k] = {0u, 0u, 0u, 0u};
+        return;
+    }
+
+    __shared__ size_t s_best[64];
+    size_t anchor = ~size_t(0);
+    if (k == 0u) {
+        anchor = eff_start;
+    } else {
+        constexpr size_t max_stride = fg::record + fg::max_tile;
+        // Fast O(1) probe for verbatim-strided streams before scanning.
+        const size_t voff = eff_start + ((seg_lo - eff_start + max_stride - 1u) / max_stride) * max_stride;
+        __shared__ unsigned s_fast_hit;
+        if (tid == 0u) {
+            s_fast_hit = (voff < seg_hi && verify_v7_chain4(src, size, voff)) ? 1u : 0u;
+        }
+        __syncthreads();
+        if (s_fast_hit) {
+            anchor = voff;
+        } else {
+            const size_t search_end = min(seg_hi, seg_lo + max_stride);
+            size_t my_best = ~size_t(0);
+            for (size_t p = seg_lo + tid; p < search_end; p += 64u) {
+                if (p + fg::record <= size &&
+                    src[p + 1u] == 0x40u && src[p] == 0x00u &&
+                    src[p + 2u] == 0x00u && src[p + 3u] == 0x00u) {
+                    if (verify_v7_chain4(src, size, p)) {
+                        my_best = p;
+                        break;
+                    }
+                }
+            }
+            s_best[tid] = my_best;
+            __syncthreads();
+            for (unsigned step = 32u; step > 0u; step >>= 1) {
+                if (tid < step) {
+                    if (s_best[tid + step] < s_best[tid]) s_best[tid] = s_best[tid + step];
+                }
+                __syncthreads();
+            }
+            anchor = s_best[0];
+        }
+    }
+
+    if (tid != 0u) return;
+    if (anchor == ~size_t(0)) {
+        d_segs[k] = {0u, 0u, 0u, 0u};
+        return;
+    }
+    V7ParRec *out = d_recs + size_t(k) * v7_par_seg_cap;
+    size_t p = anchor;
+    unsigned count = 0u;
+    unsigned field = 0u, plain = 0u, csum = 0u;
+    while (p < seg_hi && count < v7_par_seg_cap) {
+        if (!is_v7_fast_header(src, size, p, field, plain, csum)) break;
+        out[count++] = {uint32_t(p - eff_start), field, csum};
+        p += fg::record + plain;
+    }
+    d_segs[k] = {anchor, p, count, count > 0u ? 1u : 0u};
+}
+
+__device__ __forceinline__ void scan_device_batches_impl(
     const byte *src, size_t size, size_t capacity,
     size_t start_src_pos, size_t start_raw_pos, unsigned version_in, unsigned max_width,
     Stripe *d_stripes, Group *d_groups, Stripe *d_v7, Stripe *d_raw,
@@ -3499,6 +3662,127 @@ __global__ void scan_device_batches_kernel(
         if (n > stored) flush_records(d_v7 + first, stripes, n - stored);
         if (stored) flush_records(d_raw + raw_first, raw_stripes, stored);
         flush_records(d_verify + verify, spans, n);
+        __syncwarp();
+    }
+}
+
+__global__ void scan_device_batches_kernel(
+    const byte *src, size_t size, size_t capacity,
+    size_t start_src_pos, size_t start_raw_pos, unsigned version_in, unsigned max_width,
+    Stripe *d_stripes, Group *d_groups, Stripe *d_v7, Stripe *d_raw,
+    Stripe *d_direct, Stripe *d_struct, VerifySpan *d_verify, BatchCounts *d_counts,
+    DeviceScanPlan *plan) {
+    scan_device_batches_impl(src, size, capacity, start_src_pos, start_raw_pos, version_in,
+                             max_width, d_stripes, d_groups, d_v7, d_raw, d_direct, d_struct,
+                             d_verify, d_counts, plan);
+}
+
+__global__ void v7_stitch_plan_kernel(
+    const byte *src, size_t size, size_t capacity,
+    size_t start_src_pos, size_t start_raw_pos, unsigned version_in, unsigned max_width,
+    unsigned num_segs, const V7ParSeg *d_segs, const V7ParRec *d_recs,
+    Stripe *d_stripes, Group *d_groups, Stripe *d_v7, Stripe *d_raw,
+    Stripe *d_direct, Stripe *d_struct, VerifySpan *d_verify, BatchCounts *d_counts,
+    DeviceScanPlan *plan) {
+    const unsigned lane = threadIdx.x;
+    __shared__ uint32_t s_seg_base[v7_par_segs + 1u];
+    __shared__ uint32_t s_good_segs;
+    __shared__ uint32_t s_complete_batches;
+    __shared__ size_t s_eff_start;
+
+    if (!lane) {
+        const size_t eff_start = (start_src_pos == 0u) ? sizeof(fg::magic) : start_src_pos;
+        s_eff_start = eff_start;
+        uint32_t good = 0u, total_recs = 0u;
+        size_t expected = eff_start;
+        const unsigned max_recs = max_width * 512u;
+        for (unsigned k = 0u; k < num_segs; ++k) {
+            const V7ParSeg seg = d_segs[k];
+            if (!seg.valid || seg.anchor != expected) break;
+            s_seg_base[good] = total_recs;
+            total_recs += seg.count;
+            expected = seg.exit_pos;
+            ++good;
+            if (total_recs >= max_recs) break;
+        }
+        s_seg_base[good] = total_recs;
+        s_good_segs = good;
+        const size_t cap_recs = (capacity - start_raw_pos) / fg::max_tile;
+        unsigned usable = total_recs;
+        if (usable > max_recs) usable = max_recs;
+        if (size_t(usable) > cap_recs) usable = unsigned(cap_recs);
+        s_complete_batches = usable / 512u;
+    }
+    __syncwarp();
+
+    const unsigned complete_batches = s_complete_batches;
+    if (complete_batches == 0u) {
+        scan_device_batches_impl(src, size, capacity, start_src_pos, start_raw_pos, version_in,
+                                 max_width, d_stripes, d_groups, d_v7, d_raw, d_direct, d_struct,
+                                 d_verify, d_counts, plan);
+        return;
+    }
+
+    const unsigned good_segs = s_good_segs;
+    const size_t eff_start = s_eff_start;
+    auto fetch_rec = [&](unsigned global_r) -> V7ParRec {
+        unsigned lo = 0u, hi = good_segs;
+        while (lo + 1u < hi) {
+            const unsigned mid = (lo + hi) >> 1;
+            if (s_seg_base[mid] <= global_r) lo = mid; else hi = mid;
+        }
+        return d_recs[size_t(lo) * v7_par_seg_cap + (global_r - s_seg_base[lo])];
+    };
+
+    if (!lane) {
+        memset(plan, 0, sizeof(*plan));
+        plan->version = 7u;
+        plan->height = complete_batches;
+        plan->any_indep = 1u;
+        plan->max_nver = 512u;
+        plan->max_raw_bytes = batch_bytes;
+        const V7ParRec last = fetch_rec(complete_batches * 512u - 1u);
+        plan->next_src_pos = eff_start + size_t(last.rel_src) + fg::record + (last.field & ~fg::repeat_flag);
+        plan->next_raw_pos = start_raw_pos + size_t(complete_batches) * batch_bytes;
+    }
+    __syncwarp();
+
+    for (unsigned y = 0u; y < complete_batches; ++y) {
+        const unsigned base_r = y * 512u;
+        size_t batch_base = 0u;
+        if (!lane) {
+            const V7ParRec first = fetch_rec(base_r);
+            batch_base = eff_start + size_t(first.rel_src) + fg::record;
+            plan->out_off[y] = start_raw_pos + size_t(y) * batch_bytes;
+            plan->raw_bytes[y] = batch_bytes;
+        }
+        batch_base = __shfl_sync(0xffffffffu, batch_base, 0);
+        unsigned rc = 0u, v7c = 0u;
+        for (unsigned r0 = 0u; r0 < 512u; r0 += 32u) {
+            const unsigned r = r0 + lane;
+            const V7ParRec rec = fetch_rec(base_r + r);
+            const unsigned plain = rec.field & ~fg::repeat_flag;
+            const bool is_raw = (plain == fg::max_tile);
+            const unsigned raw_mask = __ballot_sync(0xffffffffu, is_raw);
+            const unsigned v7_mask = ~raw_mask;
+            const unsigned low_mask = (1u << lane) - 1u;
+            const unsigned rel = unsigned((eff_start + size_t(rec.rel_src) + fg::record) - batch_base);
+            const unsigned local = r * fg::max_tile;
+            const Stripe st{local, fg::max_tile, rec.field, rel, rel + plain, local, rec.checksum};
+            if (is_raw) {
+                d_raw[y * max_raw_recs + rc + __popc(raw_mask & low_mask)] = st;
+            } else {
+                d_v7[y * max_v7_recs + v7c + __popc(v7_mask & low_mask)] = st;
+            }
+            d_verify[y * max_verify_recs + r] = {local, fg::max_tile, rec.checksum};
+            rc += __popc(raw_mask);
+            v7c += __popc(v7_mask);
+        }
+        if (!lane) {
+            d_counts[y] = {0u, 0u, v7c, rc, 0u, 0u, 512u, batch_bytes, 1u, 0u, 0u, 0u, 0u, 0u, batch_base};
+            if (v7c > plan->max_nv7) plan->max_nv7 = v7c;
+            if (rc > plan->max_nraw) plan->max_nraw = rc;
+        }
         __syncwarp();
     }
 }
@@ -4240,6 +4524,8 @@ public:
         byte *d_data{}, *d_output{};
         unsigned *d_edges{}, *d_tables{}, *d_active[2]{}, *d_active_cnt{}, *d_error{}, *d_sticky_error{};
         DeviceScanPlan *d_plan{};
+        V7ParSeg *d_v7_par_segs{};
+        V7ParRec *d_v7_par_recs{};
         uint32_t *d_seqs{};
         V16SBInfo *d_v16_sbs{};
         Stripe *d_stripes{}, *d_v7{}, *d_raw{}, *d_direct{}, *d_struct{};
@@ -4297,6 +4583,8 @@ public:
             d_error = nullptr;
             d_sticky_error = nullptr;
             d_plan = nullptr;
+            d_v7_par_segs = nullptr;
+            d_v7_par_recs = nullptr;
             cudaFree(d_seqs); d_seqs = nullptr;
             cudaFree(d_v16_sbs); d_v16_sbs = nullptr;
             d_stripes = nullptr;
@@ -4346,7 +4634,7 @@ public:
         }
 
         struct MetaLayout {
-            size_t err{}, sticky{}, plan{}, counts{}, stripes{}, v7{}, raw{}, direct{},
+            size_t err{}, sticky{}, plan{}, v7_segs{}, v7_recs{}, counts{}, stripes{}, v7{}, raw{}, direct{},
                    struct_off{}, groups{}, verify{}, total{};
         };
 
@@ -4356,6 +4644,8 @@ public:
             if (!b.add<unsigned>(1u, out.err, align) ||
                 !b.add<unsigned>(1u, out.sticky, align) ||
                 !b.add<DeviceScanPlan>(1u, out.plan, align) ||
+                !b.add<V7ParSeg>(v7_par_segs, out.v7_segs, align) ||
+                !b.add<V7ParRec>(size_t(v7_par_segs) * v7_par_seg_cap, out.v7_recs, align) ||
                 !b.add<BatchCounts>(ws, out.counts, align) ||
                 !b.add<Stripe>(ws * max_stripes, out.stripes, align) ||
                 !b.add<Stripe>(ws * max_v7_recs, out.v7, align) ||
@@ -4407,6 +4697,8 @@ public:
             d_error = reinterpret_cast<unsigned *>(d_meta_arena + dl.err);
             d_sticky_error = reinterpret_cast<unsigned *>(d_meta_arena + dl.sticky);
             d_plan = reinterpret_cast<DeviceScanPlan *>(d_meta_arena + dl.plan);
+            d_v7_par_segs = reinterpret_cast<V7ParSeg *>(d_meta_arena + dl.v7_segs);
+            d_v7_par_recs = reinterpret_cast<V7ParRec *>(d_meta_arena + dl.v7_recs);
             d_counts = reinterpret_cast<BatchCounts *>(d_meta_arena + dl.counts);
             d_stripes = reinterpret_cast<Stripe *>(d_meta_arena + dl.stripes);
             d_v7 = reinterpret_cast<Stripe *>(d_meta_arena + dl.v7);
@@ -5193,26 +5485,54 @@ public:
         }
 
         size_t src_pos = 0, raw_pos = 0;
+        size_t last_wave_src = 0;
+        unsigned last_wave_height = 0;
         unsigned version = 0;
         int32_t override_status = FG_OK;
         fg_status err_status = FG_OK;
         bool has_prev_copy = false;
         unsigned prev_copy_slot = 0u;
 
-        auto launch_scan = [&](unsigned si, size_t sp, size_t rp, unsigned ver) -> cudaError_t {
+        auto launch_scan = [&](unsigned si, size_t sp, size_t rp, unsigned ver,
+                               size_t prev_src, unsigned prev_h) -> cudaError_t {
             auto &slot = slots[si];
-            scan_device_batches_kernel<<<1, 32, 0, slot.stream>>>(
-                d_src, size, capacity, sp, rp, ver, slot_width,
-                slot.d_stripes, slot.d_groups, slot.d_v7, slot.d_raw,
-                slot.d_direct, slot.d_struct, slot.d_verify, slot.d_counts, slot.d_plan);
-            cudaError_t le = cudaGetLastError();
-            if (le != cudaSuccess) return le;
+            const size_t rem = size > sp ? size - sp : 0u;
+            const bool try_par = (ver == 0u || ver == 7u) && rem >= (256u << 10) &&
+                                 (capacity - rp) >= batch_bytes;
+            if (try_par) {
+                const size_t max_win = size_t(slot_width) * (batch_bytes + 512u * fg::record);
+                size_t win = std::min(rem, max_win);
+                if (prev_src && prev_h) {
+                    const size_t per_b = (prev_src + prev_h - 1u) / prev_h;
+                    const size_t est = size_t(slot_width) * per_b;
+                    win = std::min(rem, std::min(max_win, std::max(size_t(512u << 10), est + (est >> 3) + 65536u)));
+                }
+                const unsigned num_segs = std::min<unsigned>(v7_par_segs, std::max<unsigned>(1u, unsigned(win / (32u << 10))));
+                v7_parallel_scan_segments_kernel<<<num_segs, 64, 0, slot.stream>>>(
+                    d_src, size, sp, sp + win, num_segs, slot.d_v7_par_segs, slot.d_v7_par_recs);
+                cudaError_t le = cudaGetLastError();
+                if (le != cudaSuccess) return le;
+                v7_stitch_plan_kernel<<<1, 32, 0, slot.stream>>>(
+                    d_src, size, capacity, sp, rp, ver, slot_width,
+                    num_segs, slot.d_v7_par_segs, slot.d_v7_par_recs,
+                    slot.d_stripes, slot.d_groups, slot.d_v7, slot.d_raw,
+                    slot.d_direct, slot.d_struct, slot.d_verify, slot.d_counts, slot.d_plan);
+                le = cudaGetLastError();
+                if (le != cudaSuccess) return le;
+            } else {
+                scan_device_batches_kernel<<<1, 32, 0, slot.stream>>>(
+                    d_src, size, capacity, sp, rp, ver, slot_width,
+                    slot.d_stripes, slot.d_groups, slot.d_v7, slot.d_raw,
+                    slot.d_direct, slot.d_struct, slot.d_verify, slot.d_counts, slot.d_plan);
+                cudaError_t le = cudaGetLastError();
+                if (le != cudaSuccess) return le;
+            }
             if (!slot.h_plan_pinned) return cudaSuccess;
             return cudaMemcpyAsync(slot.h_plan, slot.d_plan, sizeof(DeviceScanPlan),
                                    cudaMemcpyDeviceToHost, slot.stream);
         };
 
-        if ((e = launch_scan(0u, src_pos, raw_pos, version)) != cudaSuccess)
+        if ((e = launch_scan(0u, src_pos, raw_pos, version, 0u, 0u)) != cudaSuccess)
             err_status = from_cuda(e);
 
         for (unsigned wave = 0u; err_status == FG_OK; ++wave) {
@@ -5231,16 +5551,21 @@ public:
                 override_status = int32_t(plan.scan_status);
                 break;
             }
+            const size_t wave_src = plan.next_src_pos > src_pos ? plan.next_src_pos - src_pos : 0u;
+            if (plan.height > 0u && wave_src > 0u) {
+                last_wave_src = wave_src;
+                last_wave_height = plan.height;
+            }
             version = plan.version;
             src_pos = plan.next_src_pos;
             raw_pos = plan.next_raw_pos;
 
-            // Pre-launch the next wave's 1-warp scanner BEFORE submitting the
-            // current wave's GPU-wide decode kernels so the scanner claims 1 SM
+            // Pre-launch the next wave's scanner BEFORE submitting the
+            // current wave's GPU-wide decode kernels so the scanner overlaps
             // immediately instead of stalling behind full-GPU wave saturation.
             if (!plan.finished) {
                 const unsigned ni = (wave + 1u) % num_slots;
-                if ((e = launch_scan(ni, src_pos, raw_pos, version)) != cudaSuccess)
+                if ((e = launch_scan(ni, src_pos, raw_pos, version, last_wave_src, last_wave_height)) != cudaSuccess)
                     { err_status = from_cuda(e); break; }
             }
 

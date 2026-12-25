@@ -112,7 +112,11 @@ enum {
 typedef struct fg_cuda_batch_options {
     uint32_t struct_size;      /* caller sets sizeof(fg_cuda_batch_options) */
     uint32_t flags;            /* bitmask of FG_CUDA_BATCH_* (0 for defaults) */
-    size_t max_chunk_bytes;    /* optional upper bound per chunk (0 = auto) */
+    size_t max_chunk_bytes;    /* optional caller-supplied dispatch hint: when nonzero,
+                                  promises every uncompressed chunk size is <= this limit;
+                                  FG_FAST selects its low-SMEM 1-warp kernel for <= 16 KiB
+                                  (rejecting chunks > 16 KiB with FG_INVALID_ARGUMENT),
+                                  and 0 auto-selects the general kernel */
 } fg_cuda_batch_options;
 
 /* Compress count independent device buffers into count independent standard
