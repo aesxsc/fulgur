@@ -79,7 +79,8 @@ JobResult run_job(const std::filesystem::path &exe_path, DaemonPolicy policy,
 
 #if defined(FG_CUDA)
 // Invocation-scoped client that plugs the per-user GPU session underneath
-// fg::HybridSession via a reusable 2-slot shared-memory (memfd) transport.
+// fg::HybridSession via a reusable three-slot shared-memory (memfd) transport
+// with two concurrent CUDA lanes.
 class RemoteHybridClient {
 public:
     RemoteHybridClient(const std::filesystem::path &exe_path, int device,

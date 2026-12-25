@@ -1,112 +1,47 @@
-# Distribution
+# Fulgur distribution guide
 
-The first beta targets direct Linux downloads. Package feeds and registry submissions are separate releases.
+## Linux x86-64 release assets
 
-| Channel | Tested locally | Before publication |
+The Linux x86-64 release contains 15 files: 14 downloadable artifacts and one
+aggregate `SHA256SUMS` manifest (no redundant per-file `.sha256` sidecars).
+See [docs/install.md](../docs/install.md) for one-line installs and hardware
+requirements.
+
+| Asset | Purpose | Runtime requirements |
 | --- | --- | --- |
-| GitHub Releases | Static CPU and CUDA executables, runtime and SDK archives, tagged source and checksums | Verify downloaded files against the reviewed manifest |
-| Debian 12, Ubuntu 22.04 | DEB install, upgrade, removal and signed APT feed | Production signing key and HTTPS host |
-| Fedora 43, Rocky Linux 9 | RPM install, upgrade, removal and signed DNF feed | Production signing key and HTTPS host |
-| Arch Linux | CPU and CUDA packages with pacman, offline AUR builds, installation and removal | Verify public sources and rebuild in clean chroots before AUR submission |
-| [Windows](windows-channels.md) | WinGet and Scoop manifest fixtures | Native ZIP, installer, SDK, signing and package manager checks |
+| `fulgur-linux-x86_64-cuda` | Standalone CUDA CLI (GPU + CPU fallback) | glibc 2.34+, NVIDIA driver (SM 7.5+) for GPU |
+| `fulgur-linux-x86_64-static` | Zero-dependency static CPU CLI | Any Linux x86-64 (including Alpine/musl) |
+| `Fulgur-0.1.0-rc.4-linux-x86_64-cuda.tar.gz` | Portable CUDA CLI + man + completions + `install.sh` | glibc 2.34+ |
+| `Fulgur-0.1.0-rc.4-linux-x86_64-cpu-sdk.tar.gz` | Portable CPU CLI + static C SDK (`libfulgur.a`, headers, CMake, pkg-config) | glibc 2.34+ |
+| `Fulgur-0.1.0-rc.4-linux-x86_64-cuda-sdk.tar.gz` | Portable CUDA CLI + static C/CUDA SDK (`fulgur_cuda.h`, device API) | glibc 2.34+, matching CUDA Toolkit at link time |
+| `fulgur_0.1.0-rc.4-1_amd64.deb`, `fulgur-cuda_0.1.0-rc.4-1_amd64.deb`, `libfulgur-dev_0.1.0-rc.4-1_amd64.deb` | Debian / Ubuntu packages | `libc6 (>= 2.34)` (`g++` for `-dev`) |
+| `fulgur-0.1.0-rc.4-1.x86_64.rpm`, `fulgur-cuda-0.1.0-rc.4-1.x86_64.rpm`, `fulgur-devel-0.1.0-rc.4-1.x86_64.rpm` | Fedora / Rocky Linux packages | `glibc >= 2.34` (`gcc-c++` for `-devel`) |
+| `fulgur-0.1.0-rc.4.tar.gz` | Deterministic sanitized source tarball | CMake 3.26+, C++17 compiler |
+| `Fulgur-0.1.0-rc.4-linux-NOTICES.txt` | Consolidated third-party license notices | Redistribute alongside standalone binaries |
+| `Fulgur-0.1.0-rc.4-linux-relink.tar.gz` | Static glibc LGPL-2.1 relinking kit and upstream glibc source | Satisfies LGPL-2.1 §4(d) for `fulgur-linux-x86_64-static` |
+| `SHA256SUMS` | Aggregate SHA-256 manifest covering all 14 files | Verify with `grep -Fx -- "$(sha256sum -- "$file")" SHA256SUMS` |
 
-The Linux container checks exercise CPU fallback in the CUDA package.
-They do not measure GPU performance. Windows validation is independent.
+## Package channels
 
-## Standalone Linux builds
+| Channel | Status | Location |
+| --- | --- | --- |
+| Arch Linux AUR (`fulgur`, `fulgur-bin`, `fulgur-cuda`, `fulgur-cuda-bin`) | Staged and container-verified; awaiting public launch authorization | [`release/arch/`](arch/README.md) |
+| APT / DNF metadata | Local `.deb`/`.rpm` assets verified on Ubuntu 22.04 and Fedora 43; hosted repository helper available | [`release/repositories.sh`](repositories.sh) |
+| Homebrew / Nix | Source formulas planned after the public tag is live | — |
+| Python (`fulgur`) | Source install via `pip install ./bindings/python`; not yet uploaded to PyPI | [`bindings/python/`](../bindings/python/README.md) |
+| Windows x64 | Source build only; prebuilt binaries, WinGet, and Scoop held pending native Windows validation | [`release/windows-channels.md`](windows-channels.md) |
 
-Extract the release's Linux relink kit and follow `relink/README`
-to relink the supplied objects.
+## Redistribution obligations
 
-For a full rebuild, use the kit's `relink/standalone.sh`. Its checksums
-identify the exact source and CUDA inputs for that release. Run the script
-with Bash from an empty directory on Ubuntu 22.04 x86-64. Pass the directory
-containing the release source and CUDA runtime
-tarballs, then a directory containing `libarchive-3.8.11.tar.gz` and the
-four glibc files named in the script from the [Debian package pool](https://deb.debian.org/debian/pool/main/g/glibc/).
-Use GCC 11.4.0 and libc6-dev 2.35-0ubuntu3.19 for compilation. The final link uses
-Debian glibc 2.41-12+deb13u5. The script
-checks the pinned inputs and writes both executables, notices, a relink archive and checksums
-to `standalone/`. Use the release source asset, as GitHub generates its own
-source snapshots with different checksums.
+Keep `Fulgur-0.1.0-rc.4-linux-NOTICES.txt` alongside redistributed standalone
+binaries. For `fulgur-linux-x86_64-static` (statically linked against Debian
+GNU libc 2.41 under LGPL-2.1-or-later), accompany redistribution with
+`Fulgur-0.1.0-rc.4-linux-relink.tar.gz` or a written offer to provide it.
+See [licenses/third-party.md](../licenses/third-party.md).
 
-## Build DEB and RPM files
+## Rebuilding packages from source
 
-Use Ubuntu 22.04 x86-64 with `dpkg-dev rpm xz-utils` and the three
-verified runtime and CPU SDK archives in `assets/`. Export
-`MAINTAINER_EMAIL` with the public package contact. Run from the source root.
-
-```sh
-bash release/native.sh assets packages
-bash release/native.sh assets repeat
-cmp packages/SHA256SUMS repeat/SHA256SUMS
-```
-
-For inputs that differ from the pinned assets, pass
-the version without a leading `v` and the three SHA-256 values from its
-reviewed manifest, in runtime CPU, runtime CUDA and CPU SDK order.
-
-```sh
-bash release/native.sh assets packages "$version" "$cpu_sha" "$cuda_sha" "$sdk_sha"
-```
-
-The script verifies the input checksums and checks the CLI and SDK versions.
-For development rehearsals, pass the full version, such as `0.1.0-dev.4`.
-Both package formats use `~` for the prerelease suffix so the final release
-sorts later. Keep `dev` snapshots out of the beta feed. They sort after
-`beta` packages with the same numeric version. The script fixes the build
-timestamp, preserves the binaries and installs the RPM library under
-`/usr/lib64`. Increment the packaging revision when replacing a published
-package. Use `DEB_ONLY=1` for a DEB-only build. Compare unsigned files before
-signing.
-
-## Sign a snapshot
-
-Install `apt-utils createrepo-c gnupg` alongside RPM. Review the six
-packages and their manifest before signing. Set `FINGERPRINT` to the full
-fingerprint of the signing key. Use a disposable key for local tests.
-
-```sh
-bash release/repositories.sh packages snapshot "$FINGERPRINT"
-```
-
-This creates a new local tree with APT suite `beta`, component `main`,
-signed RPM copies and signed repository metadata. Signatures and feed
-dates vary. Keep the unsigned build manifest separate from signed files.
-
-To test, mount `packages` at `/packages`, `snapshot` at `/repo` and
-[the smoke test](../tests/native-packages.sh) at `/check`, all read-only
-in a disposable container. Run `bash /check` as container root with
-networking disabled. Mount the previous release at `/previous` for upgrade checks.
-Run `bash /check sdk` in an image with a C and C++ toolchain, CMake,
-make and pkg-config for downstream integration.
-
-Only after approval, serve the snapshot over HTTPS. Distribute the public
-key through a trusted channel and confirm its fingerprint independently.
-Scope [APT trust](https://manpages.debian.org/bookworm/apt/apt-secure.8.en.html)
-to the feed with `Signed-By`. Enable both package and metadata checks in
-[DNF](https://dnf.readthedocs.io/en/latest/conf_ref.html).
-Replace the example host before enabling either configuration.
-
-`/etc/apt/sources.list.d/fulgur.sources`
-
-```text
-Types: deb
-URIs: https://packages.example.org/apt
-Suites: beta
-Components: main
-Architectures: amd64
-Signed-By: /etc/apt/keyrings/fulgur.asc
-```
-
-`/etc/yum.repos.d/fulgur.repo`
-
-```ini
-[fulgur]
-name=Fulgur beta
-baseurl=https://packages.example.org/rpm/x86_64
-gpgkey=file:/etc/pki/rpm-gpg/fulgur.asc
-gpgcheck=1
-repo_gpgcheck=1
-enabled=1
-```
+- Portable tarballs: [`release/linux.sh`](linux.sh) (verified reproducible across `umask 022` and `umask 077` by `tests/linux_package_reproducibility.sh`).
+- Native `.deb` and `.rpm` packages: [`release/native.sh`](native.sh) (repackages verified portable tarballs without relinking or stripping).
+- Standalone binaries, relink kit, and notices: built reproducibly against Ubuntu 22.04 GCC 11.4 and Debian GNU libc 2.41 (`Fulgur-0.1.0-rc.4-linux-relink.tar.gz` ships the full `standalone.sh` recipe and relink instructions).
+- AUR recipes: [`release/arch/stage-aur.sh`](arch/stage-aur.sh).

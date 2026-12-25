@@ -1,197 +1,107 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="495" viewBox="0 0 1120 495" role="img" aria-labelledby="title desc">
-<title id="title">Holdout-33 (4.60 GB): single-process CLI throughput and stored size</title>
-<desc id="desc">Nine CLI configurations compared on 33 unseen holdout files (4.60 GB) with one fresh process per file.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="648" viewBox="0 0 1040 648" role="img" aria-labelledby="title desc">
+<title id="title">High vs zstd -3 -T0  /  14 holdout categories</title>
+<desc id="desc">CLI archive bytes relative to zstd. Left is smaller. Gray indicates size parity within 0.5%.</desc>
 <style>
-text { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; fill: #0F172A }
-.mono, .val, .val-hi, .foot, .tick, .anno { font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-variant-numeric: tabular-nums }
-.title { font-size: 22px; font-weight: 700; letter-spacing: -0.015em; fill: #0F172A }
-.section { font-size: 15px; font-weight: 700; letter-spacing: -0.005em; fill: #0F172A }
-.sub { font-size: 13px; font-weight: 400; fill: #475569 }
-.head { font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em; fill: #64748B }
-.head-sub { font-size: 11.5px; font-weight: 500; fill: #64748B }
-.row { font-size: 13.5px; font-weight: 500; fill: #475569 }
-.row-hi { font-size: 13.5px; font-weight: 650; fill: #0F172A }
-.val { font-size: 12.5px; font-weight: 500; fill: #475569 }
-.val-hi { font-size: 12.5px; font-weight: 650; fill: #0F172A }
-.tag { font-size: 12px; font-weight: 600; fill: #64748B }
-.foot { font-size: 11.5px; font-weight: 400; fill: #64748B }
-.foot-sans { font-size: 12px; font-weight: 400; fill: #475569 }
-.tick { font-size: 11.5px; font-weight: 500; fill: #64748B }
-.anno { font-size: 11.5px; font-weight: 600; fill: #0F172A; paint-order: stroke; stroke: #FFFFFF; stroke-width: 4px; stroke-linejoin: round }
-.anno-peer { font-size: 11.5px; font-weight: 500; fill: #475569; paint-order: stroke; stroke: #FFFFFF; stroke-width: 4px; stroke-linejoin: round }
-.legend { font-size: 12px; font-weight: 500; fill: #475569 }
-.bg { fill: #FFFFFF; stroke: #DCE3EE; stroke-width: 1 }
-.plot-bg { fill: #F8FAFC; stroke: #E6ECF4; stroke-width: 1 }
-.row-fg { fill: #EFF5FF }
-.track { fill: #EDF2F8 }
-.fg-track { fill: #DCE8FA }
-.grid { fill: #E6ECF4 }
-.axis { fill: #64748B }
-.enc { fill: #2563EB }
-.dec { fill: #0D9488 }
-.sto { fill: #334155 }
-.peer-bar { fill: #CBD5E1 }
-.win { fill: #0F766E }
-.loss { fill: #C2410C }
-.dot-enc { fill: #2563EB; stroke: #FFFFFF; stroke-width: 1.75 }
-.dot-cpu { fill: #0D9488; stroke: #FFFFFF; stroke-width: 1.75 }
-.dot-peer { fill: #94A3B8; stroke: #FFFFFF; stroke-width: 1.4 }
-.frontier { fill: none; stroke: #2563EB; stroke-width: 2; stroke-dasharray: 5 4; stroke-linecap: round; opacity: 0.7 }
-.enc-text { fill: #2563EB }
-.dec-text { fill: #0D9488 }
-.sto-text { fill: #334155 }
-.peer-text { fill: #475569 }
-.win-text { fill: #0F766E }
-.loss-text { fill: #C2410C }
+text { font-family:Inter,'DejaVu Sans',sans-serif; font-size:16px; font-variant-numeric:tabular-nums; fill:#12223c }
+.title { font-size:23px; font-weight:700 }
+.head { font-size:14px; font-weight:700; letter-spacing:.6px }
+.note { font-size:14px }
+.value { font-size:18px; font-weight:700 }
+.bg { fill:#fafcff }
+.grid { fill:#dce4ef }
+.peer { fill:#78889f }
+.bar { fill:#165bd7 }
+.loss { fill:#b1471d }
+.hi { fill:#104db8; font-weight:700 }
+.note,.head { fill:#415773 }
 @media (prefers-color-scheme: dark) {
-text { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; fill: #E6EDF3 }
-.mono, .val, .val-hi, .foot, .tick, .anno { font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-variant-numeric: tabular-nums }
-.title { font-size: 22px; font-weight: 700; letter-spacing: -0.015em; fill: #E6EDF3 }
-.section { font-size: 15px; font-weight: 700; letter-spacing: -0.005em; fill: #E6EDF3 }
-.sub { font-size: 13px; font-weight: 400; fill: #9BA7B4 }
-.head { font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em; fill: #7D8794 }
-.head-sub { font-size: 11.5px; font-weight: 500; fill: #7D8794 }
-.row { font-size: 13.5px; font-weight: 500; fill: #9BA7B4 }
-.row-hi { font-size: 13.5px; font-weight: 650; fill: #E6EDF3 }
-.val { font-size: 12.5px; font-weight: 500; fill: #9BA7B4 }
-.val-hi { font-size: 12.5px; font-weight: 650; fill: #E6EDF3 }
-.tag { font-size: 12px; font-weight: 600; fill: #7D8794 }
-.foot { font-size: 11.5px; font-weight: 400; fill: #7D8794 }
-.foot-sans { font-size: 12px; font-weight: 400; fill: #9BA7B4 }
-.tick { font-size: 11.5px; font-weight: 500; fill: #7D8794 }
-.anno { font-size: 11.5px; font-weight: 600; fill: #E6EDF3; paint-order: stroke; stroke: #0D1117; stroke-width: 4px; stroke-linejoin: round }
-.anno-peer { font-size: 11.5px; font-weight: 500; fill: #9BA7B4; paint-order: stroke; stroke: #0D1117; stroke-width: 4px; stroke-linejoin: round }
-.legend { font-size: 12px; font-weight: 500; fill: #9BA7B4 }
-.bg { fill: #0D1117; stroke: #263143; stroke-width: 1 }
-.plot-bg { fill: #161B22; stroke: #212936; stroke-width: 1 }
-.row-fg { fill: #121D33 }
-.track { fill: #1A2230 }
-.fg-track { fill: #1C2C4A }
-.grid { fill: #212936 }
-.axis { fill: #7D8794 }
-.enc { fill: #58A6FF }
-.dec { fill: #2DD4BF }
-.sto { fill: #8FA6CE }
-.peer-bar { fill: #3B4659 }
-.win { fill: #2DD4BF }
-.loss { fill: #FB923C }
-.dot-enc { fill: #58A6FF; stroke: #0D1117; stroke-width: 1.75 }
-.dot-cpu { fill: #2DD4BF; stroke: #0D1117; stroke-width: 1.75 }
-.dot-peer { fill: #6E7B91; stroke: #0D1117; stroke-width: 1.4 }
-.frontier { fill: none; stroke: #58A6FF; stroke-width: 2; stroke-dasharray: 5 4; stroke-linecap: round; opacity: 0.7 }
-.enc-text { fill: #58A6FF }
-.dec-text { fill: #2DD4BF }
-.sto-text { fill: #8FA6CE }
-.peer-text { fill: #9BA7B4 }
-.win-text { fill: #2DD4BF }
-.loss-text { fill: #FB923C }
+  text { fill:#eff5ff }
+  .bg { fill:#101a2e }
+  .grid { fill:#293952 }
+  .peer { fill:#9babbe }
+  .bar { fill:#64b0ff }
+  .loss { fill:#ffad7f }
+  .hi { fill:#88c4ff }
+  .note,.head { fill:#bdcde3 }
 }
 </style>
-<rect x="0.5" y="0.5" width="1119.0" height="494.0" rx="12" class="bg"/>
-<text x="32.0" y="44.0" class="title" text-anchor="start">Holdout-33 (4.60 GB): single-process CLI throughput and stored size</text>
-<text x="32.0" y="66.0" class="sub" text-anchor="start">33 unseen files in 14 categories · fresh process per file on tmpfs · portable CPU restore</text>
-<rect x="32.0" y="80.0" width="1056.0" height="1.0" class="grid"/>
-<text x="44.0" y="104.0" class="head" text-anchor="start">ENCODER</text>
-<text x="232.0" y="104.0" class="head" text-anchor="start">ENCODE (higher better)</text>
-<text x="524.0" y="104.0" class="head" text-anchor="start">CPU RESTORE (higher better)</text>
-<text x="816.0" y="104.0" class="head" text-anchor="start">STORED (lower better)</text>
-<rect x="32.0" y="114.0" width="1056.0" height="1.0" class="grid"/>
-<rect x="32.0" y="122.0" width="1056.0" height="29.0" rx="6" class="row-fg"/>
-<text x="44.0" y="141.5" class="row-hi" text-anchor="start">Fulgur High (default)</text>
-<rect x="232.0" y="132.5" width="172.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="232.0" y="132.5" width="104.8" height="8.0" rx="4" class="enc"/>
-<text x="488.0" y="141.5" class="val-hi enc-text" text-anchor="end">1,073 MB/s</text>
-<rect x="524.0" y="132.5" width="172.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="524.0" y="132.5" width="148.2" height="8.0" rx="4" class="dec"/>
-<text x="780.0" y="141.5" class="val-hi dec-text" text-anchor="end">1,930 MB/s</text>
-<rect x="816.0" y="132.5" width="186.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="816.0" y="132.5" width="107.2" height="8.0" rx="4" class="sto"/>
-<text x="1076.0" y="141.5" class="val-hi" text-anchor="end">57.61%</text>
-<rect x="32.0" y="156.0" width="1056.0" height="29.0" rx="6" class="row-fg"/>
-<text x="44.0" y="175.5" class="row-hi" text-anchor="start">Fulgur Balanced</text>
-<rect x="232.0" y="166.5" width="172.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="232.0" y="166.5" width="134.1" height="8.0" rx="4" class="enc"/>
-<text x="488.0" y="175.5" class="val-hi enc-text" text-anchor="end">1,372 MB/s</text>
-<rect x="524.0" y="166.5" width="172.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="524.0" y="166.5" width="153.5" height="8.0" rx="4" class="dec"/>
-<text x="780.0" y="175.5" class="val-hi dec-text" text-anchor="end">1,999 MB/s</text>
-<rect x="816.0" y="166.5" width="186.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="816.0" y="166.5" width="116.9" height="8.0" rx="4" class="sto"/>
-<text x="1076.0" y="175.5" class="val-hi" text-anchor="end">62.85%</text>
-<rect x="32.0" y="190.0" width="1056.0" height="29.0" rx="6" class="row-fg"/>
-<text x="44.0" y="209.5" class="row-hi" text-anchor="start">Fulgur Fast</text>
-<rect x="232.0" y="200.5" width="172.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="232.0" y="200.5" width="152.6" height="8.0" rx="4" class="enc"/>
-<text x="488.0" y="209.5" class="val-hi enc-text" text-anchor="end">1,561 MB/s</text>
-<rect x="524.0" y="200.5" width="172.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="524.0" y="200.5" width="160.8" height="8.0" rx="4" class="dec"/>
-<text x="780.0" y="209.5" class="val-hi dec-text" text-anchor="end">2,094 MB/s</text>
-<rect x="816.0" y="200.5" width="186.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="816.0" y="200.5" width="137.9" height="8.0" rx="4" class="sto"/>
-<text x="1076.0" y="209.5" class="val-hi" text-anchor="end">74.11%</text>
-<rect x="32.0" y="224.0" width="1056.0" height="29.0" rx="6" class="row-fg"/>
-<text x="44.0" y="243.5" class="row-hi" text-anchor="start">Fulgur High (CPU)</text>
-<rect x="232.0" y="234.5" width="172.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="232.0" y="234.5" width="78.5" height="8.0" rx="4" class="enc"/>
-<text x="488.0" y="243.5" class="val-hi enc-text" text-anchor="end">803 MB/s</text>
-<rect x="524.0" y="234.5" width="172.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="524.0" y="234.5" width="145.8" height="8.0" rx="4" class="dec"/>
-<text x="780.0" y="243.5" class="val-hi dec-text" text-anchor="end">1,899 MB/s</text>
-<rect x="816.0" y="234.5" width="186.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="816.0" y="234.5" width="111.4" height="8.0" rx="4" class="sto"/>
-<text x="1076.0" y="243.5" class="val-hi" text-anchor="end">59.88%</text>
-<rect x="32.0" y="258.0" width="1056.0" height="29.0" rx="6" class="row-fg"/>
-<text x="44.0" y="277.5" class="row-hi" text-anchor="start">Fulgur High (CUDA)</text>
-<rect x="232.0" y="268.5" width="172.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="232.0" y="268.5" width="60.3" height="8.0" rx="4" class="enc"/>
-<text x="488.0" y="277.5" class="val-hi enc-text" text-anchor="end">617 MB/s</text>
-<rect x="524.0" y="268.5" width="172.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="524.0" y="268.5" width="140.4" height="8.0" rx="4" class="dec"/>
-<text x="780.0" y="277.5" class="val-hi dec-text" text-anchor="end">1,828 MB/s</text>
-<rect x="816.0" y="268.5" width="186.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="816.0" y="268.5" width="105.8" height="8.0" rx="4" class="sto"/>
-<text x="1076.0" y="277.5" class="val-hi" text-anchor="end">56.90%</text>
-<text x="44.0" y="311.5" class="row" text-anchor="start">zstd -6 -T0</text>
-<rect x="232.0" y="302.5" width="172.0" height="8.0" rx="4" class="track"/>
-<rect x="232.0" y="302.5" width="92.6" height="8.0" rx="4" class="peer-bar"/>
-<text x="488.0" y="311.5" class="val peer-text" text-anchor="end">947 MB/s</text>
-<rect x="524.0" y="302.5" width="172.0" height="8.0" rx="4" class="track"/>
-<rect x="524.0" y="302.5" width="127.2" height="8.0" rx="4" class="peer-bar"/>
-<text x="780.0" y="311.5" class="val peer-text" text-anchor="end">1,656 MB/s</text>
-<rect x="816.0" y="302.5" width="186.0" height="8.0" rx="4" class="track"/>
-<rect x="816.0" y="302.5" width="111.0" height="8.0" rx="4" class="peer-bar"/>
-<text x="1076.0" y="311.5" class="val peer-text" text-anchor="end">59.67%</text>
-<text x="44.0" y="345.5" class="row" text-anchor="start">zstd -3 -T0</text>
-<rect x="232.0" y="336.5" width="172.0" height="8.0" rx="4" class="track"/>
-<rect x="232.0" y="336.5" width="137.0" height="8.0" rx="4" class="peer-bar"/>
-<text x="488.0" y="345.5" class="val peer-text" text-anchor="end">1,402 MB/s</text>
-<rect x="524.0" y="336.5" width="172.0" height="8.0" rx="4" class="track"/>
-<rect x="524.0" y="336.5" width="123.4" height="8.0" rx="4" class="peer-bar"/>
-<text x="780.0" y="345.5" class="val peer-text" text-anchor="end">1,606 MB/s</text>
-<rect x="816.0" y="336.5" width="186.0" height="8.0" rx="4" class="track"/>
-<rect x="816.0" y="336.5" width="113.8" height="8.0" rx="4" class="peer-bar"/>
-<text x="1076.0" y="345.5" class="val peer-text" text-anchor="end">61.17%</text>
-<text x="44.0" y="379.5" class="row" text-anchor="start">zstd -1 -T0</text>
-<rect x="232.0" y="370.5" width="172.0" height="8.0" rx="4" class="track"/>
-<rect x="232.0" y="370.5" width="161.4" height="8.0" rx="4" class="peer-bar"/>
-<text x="488.0" y="379.5" class="val peer-text" text-anchor="end">1,652 MB/s</text>
-<rect x="524.0" y="370.5" width="172.0" height="8.0" rx="4" class="track"/>
-<rect x="524.0" y="370.5" width="137.8" height="8.0" rx="4" class="peer-bar"/>
-<text x="780.0" y="379.5" class="val peer-text" text-anchor="end">1,794 MB/s</text>
-<rect x="816.0" y="370.5" width="186.0" height="8.0" rx="4" class="track"/>
-<rect x="816.0" y="370.5" width="120.2" height="8.0" rx="4" class="peer-bar"/>
-<text x="1076.0" y="379.5" class="val peer-text" text-anchor="end">64.63%</text>
-<text x="44.0" y="413.5" class="row" text-anchor="start">lz4 -1 -T0</text>
-<rect x="232.0" y="404.5" width="172.0" height="8.0" rx="4" class="track"/>
-<rect x="232.0" y="404.5" width="172.0" height="8.0" rx="4" class="peer-bar"/>
-<text x="488.0" y="413.5" class="val peer-text" text-anchor="end">1,760 MB/s</text>
-<rect x="524.0" y="404.5" width="172.0" height="8.0" rx="4" class="track"/>
-<rect x="524.0" y="404.5" width="172.0" height="8.0" rx="4" class="peer-bar"/>
-<text x="780.0" y="413.5" class="val peer-text" text-anchor="end">2,239 MB/s</text>
-<rect x="816.0" y="404.5" width="186.0" height="8.0" rx="4" class="track"/>
-<rect x="816.0" y="404.5" width="134.1" height="8.0" rx="4" class="peer-bar"/>
-<text x="1076.0" y="413.5" class="val peer-text" text-anchor="end">72.12%</text>
-<rect x="32.0" y="438.0" width="1056.0" height="1.0" class="grid"/>
-<text x="32.0" y="460.0" class="foot-sans" text-anchor="start">Rates divide total uncompressed bytes by the sum of per-file median wall times across three rounds.</text>
-<text x="32.0" y="479.0" class="foot" text-anchor="start">Fulgur 0.1.0-rc.2 · Ryzen 9 5900XT · RTX 4070 Ti SUPER · CUDA 13.5 · byte-verified · bench/public/rc2-*.json</text>
+<rect x="0.00" y="0" width="1040.00" height="648" class="bg"/>
+<text x="26" y="36" class="title" text-anchor="start">High vs zstd -3 -T0  /  14 holdout categories</text>
+<text x="26" y="65" class="note" text-anchor="start">CLI archive bytes relative to zstd. Left is smaller. Gray indicates size parity within 0.5%.</text>
+<text x="26" y="103" class="head" text-anchor="start">CATEGORY</text>
+<text x="512" y="103" class="head" text-anchor="middle">COLD AUTO</text>
+<rect x="512.00" y="116" width="1.00" height="476" class="grid"/>
+<text x="825" y="103" class="head" text-anchor="middle">WARM SESSION</text>
+<rect x="825.00" y="116" width="1.00" height="476" class="grid"/>
+<text x="26" y="138" class="" text-anchor="start">Binary assets</text>
+<rect x="458.59" y="126" width="53.41" height="12" class="bar"/>
+<text x="698" y="138" class="" text-anchor="end">-15.65%</text>
+<rect x="731.00" y="126" width="94.00" height="12" class="bar"/>
+<text x="1011" y="138" class="" text-anchor="end">-27.55%</text>
+<text x="26" y="172" class="" text-anchor="start">Logs</text>
+<rect x="505.88" y="160" width="6.12" height="12" class="bar"/>
+<text x="698" y="172" class="" text-anchor="end">-1.79%</text>
+<rect x="738.00" y="160" width="87.00" height="12" class="bar"/>
+<text x="1011" y="172" class="" text-anchor="end">-25.50%</text>
+<text x="26" y="206" class="" text-anchor="start">Structured</text>
+<rect x="488.99" y="194" width="23.01" height="12" class="bar"/>
+<text x="698" y="206" class="" text-anchor="end">-6.74%</text>
+<rect x="751.22" y="194" width="73.78" height="12" class="bar"/>
+<text x="1011" y="206" class="" text-anchor="end">-21.62%</text>
+<text x="26" y="240" class="" text-anchor="start">Database</text>
+<rect x="449.68" y="228" width="62.32" height="12" class="bar"/>
+<text x="698" y="240" class="" text-anchor="end">-18.26%</text>
+<rect x="757.15" y="228" width="67.85" height="12" class="bar"/>
+<text x="1011" y="240" class="" text-anchor="end">-19.89%</text>
+<text x="26" y="274" class="" text-anchor="start">Source</text>
+<rect x="494.57" y="262" width="17.43" height="12" class="bar"/>
+<text x="698" y="274" class="" text-anchor="end">-5.11%</text>
+<rect x="773.61" y="262" width="51.39" height="12" class="bar"/>
+<text x="1011" y="274" class="" text-anchor="end">-15.06%</text>
+<text x="26" y="308" class="" text-anchor="start">Audio</text>
+<rect x="439.87" y="296" width="72.13" height="12" class="bar"/>
+<text x="698" y="308" class="" text-anchor="end">-21.14%</text>
+<rect x="776.64" y="296" width="48.36" height="12" class="bar"/>
+<text x="1011" y="308" class="" text-anchor="end">-14.17%</text>
+<text x="26" y="342" class="" text-anchor="start">Executables</text>
+<rect x="492.36" y="330" width="19.64" height="12" class="bar"/>
+<text x="698" y="342" class="" text-anchor="end">-5.76%</text>
+<rect x="782.10" y="330" width="42.90" height="12" class="bar"/>
+<text x="1011" y="342" class="" text-anchor="end">-12.57%</text>
+<text x="26" y="376" class="" text-anchor="start">Numerical</text>
+<rect x="470.58" y="364" width="41.42" height="12" class="bar"/>
+<text x="698" y="376" class="" text-anchor="end">-12.14%</text>
+<rect x="782.41" y="364" width="42.59" height="12" class="bar"/>
+<text x="1011" y="376" class="" text-anchor="end">-12.48%</text>
+<text x="26" y="410" class="" text-anchor="start">Text</text>
+<rect x="512.00" y="398" width="14.62" height="12" class="loss"/>
+<text x="698" y="410" class="" text-anchor="end">+4.29%</text>
+<rect x="789.10" y="398" width="35.90" height="12" class="bar"/>
+<text x="1011" y="410" class="" text-anchor="end">-10.52%</text>
+<text x="26" y="444" class="" text-anchor="start">Small files</text>
+<rect x="498.22" y="432" width="13.78" height="12" class="bar"/>
+<text x="698" y="444" class="" text-anchor="end">-4.04%</text>
+<rect x="813.55" y="432" width="11.45" height="12" class="bar"/>
+<text x="1011" y="444" class="" text-anchor="end">-3.36%</text>
+<text x="26" y="478" class="" text-anchor="start">Game assets</text>
+<rect x="502.94" y="466" width="9.06" height="12" class="bar"/>
+<text x="698" y="478" class="" text-anchor="end">-2.65%</text>
+<rect x="814.89" y="466" width="10.11" height="12" class="bar"/>
+<text x="1011" y="478" class="" text-anchor="end">-2.96%</text>
+<text x="26" y="512" class="" text-anchor="start">Imagery</text>
+<rect x="510.06" y="500" width="1.94" height="12" class="bar"/>
+<text x="698" y="512" class="" text-anchor="end">-0.57%</text>
+<rect x="822.15" y="500" width="2.85" height="12" class="bar"/>
+<text x="1011" y="512" class="" text-anchor="end">-0.84%</text>
+<text x="26" y="546" class="" text-anchor="start">Documents</text>
+<rect x="512.00" y="534" width="0.15" height="12" class="peer"/>
+<text x="698" y="546" class="" text-anchor="end">+0.04%</text>
+<rect x="824.48" y="534" width="0.52" height="12" class="peer"/>
+<text x="1011" y="546" class="" text-anchor="end">-0.15%</text>
+<text x="26" y="580" class="" text-anchor="start">Already compressed</text>
+<rect x="511.60" y="568" width="0.40" height="12" class="peer"/>
+<text x="698" y="580" class="" text-anchor="end">-0.12%</text>
+<rect x="824.62" y="568" width="0.38" height="12" class="peer"/>
+<text x="1011" y="580" class="" text-anchor="end">-0.11%</text>
+<text x="26" y="622" class="note" text-anchor="start">Fresh CLI per file · tmpfs outputs · largest complete round per configuration</text>
 </svg>

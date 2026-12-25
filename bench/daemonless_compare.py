@@ -71,8 +71,8 @@ def benchmark(args, report):
         if not p.exists():
             raise FileNotFoundError(f"Required dev dataset missing: {p}")
 
-    # Ensure daemon is stopped for all daemonless measurements.
-    subprocess.run([str(cuda_exe), "daemon", "stop"], capture_output=True)
+    # Ensure GPU session is stopped for all isolated cold measurements.
+    subprocess.run([str(cuda_exe), "gpu", "stop"], capture_output=True)
 
     with tempfile.TemporaryDirectory(dir="/dev/shm", prefix="fulgur-daemonless-") as tmp_str:
         tdir = Path(tmp_str)
@@ -97,10 +97,10 @@ def benchmark(args, report):
             expected_sha = sha256_file(src)
             row = {"label": label, "raw_bytes": raw_bytes, "modes": {}}
 
-            # Daemonless modes first (daemon stopped!)
+            # Isolated cold modes first (GPU session disabled)
             for name, cli in [
-                ("daemonless-auto", [str(cuda_exe), "--no-daemon", "--json", "-f", "-l", "high"]),
-                ("daemonless-cuda", [str(cuda_exe), "--no-daemon", "--json", "-f", "--backend", "cuda", "-l", "high"]),
+                ("daemonless-auto", [str(cuda_exe), "--no-gpu-session", "--json", "-f", "-l", "high"]),
+                ("daemonless-cuda", [str(cuda_exe), "--no-gpu-session", "--json", "-f", "--backend", "cuda", "-l", "high"]),
                 ("cpu-high", [str(cpu_exe), "--json", "-f", "-l", "high"]),
             ]:
                 out = tdir / f"{name}.fg"
@@ -171,7 +171,7 @@ def benchmark(args, report):
             expected_sha = sha256_file(src)
             out_a = tdir / "na.fg"
             out_c = tdir / "nc.fg"
-            t_a, tr_a, r_a = run_timed(["taskset", "-c", "0-3", str(cuda_exe), "--no-daemon", "--json", "-f", "-l", "high", "-o", str(out_a), str(src)], repeats=3)
+            t_a, tr_a, r_a = run_timed(["taskset", "-c", "0-3", str(cuda_exe), "--no-gpu-session", "--json", "-f", "-l", "high", "-o", str(out_a), str(src)], repeats=3)
             ja = json.loads(r_a.stdout)
             comp_a = out_a.stat().st_size
             verify_fulgur_file(cpu_exe, out_a, expected_sha, tdir)
@@ -213,8 +213,8 @@ def benchmark(args, report):
         ]:
             frow = {"label": label, "mode": "archive", "raw_bytes": raw_sz, "file_count": nfiles, "codecs": {}}
             for cname, cmd in [
-                ("daemonless-auto", [str(cuda_exe), "--no-daemon", "-a", "-f", "--json", "-l", "high"]),
-                ("daemonless-cuda", [str(cuda_exe), "--no-daemon", "-a", "-f", "--json", "--backend", "cuda", "-l", "high"]),
+                ("daemonless-auto", [str(cuda_exe), "--no-gpu-session", "-a", "-f", "--json", "-l", "high"]),
+                ("daemonless-cuda", [str(cuda_exe), "--no-gpu-session", "-a", "-f", "--json", "--backend", "cuda", "-l", "high"]),
                 ("cpu-high", [str(cpu_exe), "-a", "-f", "--json", "-l", "high"]),
             ]:
                 out = tdir / f"{label}_{cname}.tar.fg"
@@ -236,12 +236,21 @@ def benchmark(args, report):
                 out_f = tdir / ("tz.zst" if "zstd" in cname else "tz.lz4")
                 med_s, trials, _ = run_timed(["sh", "-c", sh_cmd], repeats=3)
                 comp_bytes = out_f.stat().st_size
+                dec_cmd = [zstd_exe, "-dc", str(out_f)] if "zstd" in cname else [lz4_exe, "-dc", str(out_f)]
+                p_dec = subprocess.Popen(dec_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                p_tar = subprocess.Popen(["tar", "-tf", "-"], stdin=p_dec.stdout, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                assert p_dec.stdout is not None
+                p_dec.stdout.close()
+                _, tar_err = p_tar.communicate()
+                _, dec_err = p_dec.communicate()
+                if p_dec.returncode != 0 or p_tar.returncode != 0:
+                    raise RuntimeError(f"Peer tar verify failed for {cname}: {dec_err!r} {tar_err!r}")
                 out_f.unlink()
                 frow["codecs"][cname] = {
                     "encode_s": med_s, "encode_ms": med_s * 1000.0,
                     "encode_mb_s": raw_sz / 1e6 / med_s,
                     "compressed_bytes": comp_bytes, "ratio_pct": 100.0 * comp_bytes / raw_sz,
-                    "trials_s": trials,
+                    "trials_s": trials, "verified": True,
                 }
             folders.append(frow)
             fc = frow["codecs"]
@@ -263,8 +272,8 @@ def benchmark(args, report):
         ]:
             frow = {"label": label, "mode": "recursive", "raw_bytes": raw_sz, "file_count": nfiles, "codecs": {}}
             for cname, cmd in [
-                ("daemonless-auto", [str(cuda_exe), "--no-daemon", "-r", "-f", "--json", "-l", "high"]),
-                ("daemonless-cuda", [str(cuda_exe), "--no-daemon", "-r", "-f", "--json", "--backend", "cuda", "-l", "high"]),
+                ("daemonless-auto", [str(cuda_exe), "--no-gpu-session", "-r", "-f", "--json", "-l", "high"]),
+                ("daemonless-cuda", [str(cuda_exe), "--no-gpu-session", "-r", "-f", "--json", "--backend", "cuda", "-l", "high"]),
                 ("cpu-high", [str(cpu_exe), "-r", "-f", "--json", "-l", "high"]),
             ]:
                 for fgf in dpath.rglob("*.fg"):
@@ -276,24 +285,29 @@ def benchmark(args, report):
                 comp_bytes = sum(x["output_bytes"] for x in recs)
                 cuda_n = sum(1 for x in recs if x.get("backend") == "cuda")
                 cpu_n = sum(1 for x in recs if x.get("backend") == "cpu")
-                # Spot-verify first and last files
-                for fgf in sorted(dpath.rglob("*.fg"))[:3]:
+                # Verify all files in moderate folders, or explicitly report sample verification.
+                fg_files = sorted(dpath.rglob("*.fg"))
+                all_verified = len(fg_files) <= 128
+                to_check = fg_files if all_verified else fg_files[:3]
+                for fgf in to_check:
                     subprocess.run([str(cpu_exe), "-t", str(fgf)], check=True, capture_output=True)
-                for fgf in dpath.rglob("*.fg"):
+                for fgf in fg_files:
                     fgf.unlink()
                 frow["codecs"][cname] = {
                     "encode_s": dt, "encode_ms": dt * 1000.0,
                     "encode_mb_s": raw_sz / 1e6 / dt,
                     "compressed_bytes": comp_bytes, "ratio_pct": 100.0 * comp_bytes / raw_sz,
-                    "cuda_files": cuda_n, "cpu_files": cpu_n, "verified": True,
+                    "cuda_files": cuda_n, "cpu_files": cpu_n,
+                    "verified": all_verified,
+                    "verified_files": len(to_check),
                 }
             folders.append(frow)
             fc = frow["codecs"]
             print(f"[folder -r] {label:<24} auto={fc['daemonless-auto']['encode_ms']:6.1f}ms ({fc['daemonless-auto']['ratio_pct']:5.2f}%, cuda={fc['daemonless-auto']['cuda_files']}/cpu={fc['daemonless-auto']['cpu_files']}) "
                   f"cuda={fc['daemonless-cuda']['encode_ms']:6.1f}ms cpu={fc['cpu-high']['encode_ms']:6.1f}ms", flush=True)
 
-        # 4. Now start optional Resident GPU Daemon and measure Resident Fulgur on the exact same crossover files!
-        subprocess.run([str(cuda_exe), "daemon", "start"], check=True, capture_output=True)
+        # 4. Warm transparent GPU session (default CLI, zero flags, after one warm-up)
+        subprocess.run([str(cuda_exe), "gpu", "warm"], check=True, capture_output=True)
         try:
             for row, (label, src, reps) in zip(crossover, cases):
                 raw_bytes = src.stat().st_size
@@ -316,18 +330,92 @@ def benchmark(args, report):
                         "backend": meta["backend"], "trials_s": trials, "verified": True,
                     }
                 m = row["modes"]
-                print(f"[resident]  {label:<14} res-auto={m['resident-auto']['encode_ms']:6.1f}ms ({m['resident-auto']['ratio_pct']:5.2f}%, {m['resident-auto']['backend']}) "
-                      f"res-cuda={m['resident-cuda']['encode_ms']:6.1f}ms ({m['resident-cuda']['ratio_pct']:5.2f}%)", flush=True)
+                print(f"[warm-sess] {label:<14} warm-auto={m['resident-auto']['encode_ms']:6.1f}ms ({m['resident-auto']['ratio_pct']:5.2f}%, {m['resident-auto']['backend']}) "
+                      f"warm-cuda={m['resident-cuda']['encode_ms']:6.1f}ms ({m['resident-cuda']['ratio_pct']:5.2f}%)", flush=True)
         finally:
-            subprocess.run([str(cuda_exe), "daemon", "stop"], capture_output=True)
+            subprocess.run([str(cuda_exe), "gpu", "stop"], capture_output=True)
+
+        # 5. Realistic 6-command mixed sequence (cold->warm default zero flags vs warm default vs zstd/lz4)
+        seq_items = []
+        for sname, sdata in [
+            ("go-8MB", go_bytes[: 8_000_000]),
+            ("go-217MB", go_bytes),
+            ("go-40MB", go_bytes[: 40_000_000]),
+            ("whisper-151MB", whisper.read_bytes()),
+            ("cpython-110MB", cpy_tar.read_bytes()),
+            ("go-2MB", go_bytes[: 2_000_000]),
+        ]:
+            sp = tdir / f"seq_{sname}.bin"
+            sp.write_bytes(sdata)
+            seq_items.append((sname, sp, len(sdata), sha256_file(sp)))
+        seq_raw = sum(x[2] for x in seq_items)
+        mixed6 = {"raw_bytes": seq_raw, "files": len(seq_items), "modes": {}}
+
+        def verify_stream_sha(cmd, expected_sha):
+            h = hashlib.sha256()
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            assert proc.stdout is not None
+            while chunk := proc.stdout.read(1 << 20):
+                h.update(chunk)
+            _, err = proc.communicate()
+            if proc.returncode != 0:
+                raise RuntimeError(f"Decode failed for {cmd}: {err.decode('utf-8', 'replace')}")
+            if h.hexdigest() != expected_sha:
+                raise RuntimeError(f"SHA-256 mismatch for {cmd}: {h.hexdigest()} != {expected_sha}")
+
+        def run_seq_mode(mode_name, cmd_fn, ext, dec_fn, stop_before=False, rounds=3):
+            trials = []
+            c_tot = 0
+            for r_idx in range(rounds):
+                if stop_before:
+                    subprocess.run([str(cuda_exe), "gpu", "stop"], capture_output=True)
+                t_tot = 0.0
+                c_round = 0
+                for sname, sp, _, ssha in seq_items:
+                    out = tdir / f"seq_out.{ext}"
+                    t0 = time.perf_counter_ns()
+                    subprocess.run(cmd_fn(sp, out), check=True, capture_output=True)
+                    t_tot += (time.perf_counter_ns() - t0) / 1e9
+                    c_round += out.stat().st_size
+                    if r_idx == rounds - 1:
+                        verify_stream_sha(dec_fn(out), ssha)
+                    out.unlink()
+                trials.append(t_tot)
+                c_tot = c_round
+            med_t = median(trials)
+            mixed6["modes"][mode_name] = {
+                "encode_s": med_t, "encode_ms": med_t * 1000.0,
+                "encode_mb_s": seq_raw / 1e6 / med_t,
+                "compressed_bytes": c_tot, "ratio_pct": 100.0 * c_tot / seq_raw,
+                "trials_s": trials, "verified": True,
+            }
+            print(f"[mixed-6]   {mode_name:<20} {med_t*1000:6.1f}ms ({seq_raw/1e6/med_t:6.0f} MB/s, {100*c_tot/seq_raw:5.2f}%)", flush=True)
+
+        run_seq_mode("default-cold-to-warm",
+                     lambda s, o: [str(cuda_exe), "-f", "-l", "high", "-o", str(o), str(s)], "fg",
+                     lambda o: [str(cpu_exe), "-d", "-c", str(o)], stop_before=True)
+        run_seq_mode("default-warm",
+                     lambda s, o: [str(cuda_exe), "-f", "-l", "high", "-o", str(o), str(s)], "fg",
+                     lambda o: [str(cpu_exe), "-d", "-c", str(o)], stop_before=False)
+        subprocess.run([str(cuda_exe), "gpu", "stop"], capture_output=True)
+        run_seq_mode("optout-cold",
+                     lambda s, o: [str(cuda_exe), "--no-gpu-session", "-f", "-l", "high", "-o", str(o), str(s)], "fg",
+                     lambda o: [str(cpu_exe), "-d", "-c", str(o)], stop_before=True)
+        run_seq_mode("zstd3",
+                     lambda s, o: [str(zstd_exe), "-3", "-T0", "-f", "-q", "-o", str(o), str(s)], "zst",
+                     lambda o: [zstd_exe, "-d", "-c", str(o)], stop_before=False)
+        run_seq_mode("lz4",
+                     lambda s, o: [str(lz4_exe), "-1", "-f", "-q", str(s), str(o)], "lz4",
+                     lambda o: [lz4_exe, "-d", "-c", str(o)], stop_before=False)
 
         report.update({
-            "boundary": "Fresh CLI processes on /dev/shm tmpfs; daemon stopped for all daemonless trials; CPU decoder verification outside timing.",
+            "boundary": "Fresh CLI processes on /dev/shm tmpfs; --no-gpu-session for isolated cold trials; default transparent GPU session for warm and cold-to-warm sequence trials; CPU decoder verification outside timing.",
             "cuda_sha256": sha256_file(cuda_exe),
             "cpu_sha256": sha256_file(cpu_exe),
             "crossover": crossover,
             "narrow_4t": narrow_4t,
             "folders": folders,
+            "mixed6": mixed6,
         })
 
 

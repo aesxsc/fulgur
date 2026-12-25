@@ -1,174 +1,236 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="655" viewBox="0 0 1120 655" role="img" aria-labelledby="title desc">
-<title id="title">Holdout-33 by category: default High vs zstd -3 (12 smaller, 1 tied, 1 larger)</title>
-<desc id="desc">Diverging bar chart of all 14 holdout file categories comparing default Fulgur High against zstd -3.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="1222" viewBox="0 0 1040 1222" role="img" aria-labelledby="title desc">
+<title id="title">Single-file CLI · 33-file holdout</title>
+<desc id="desc">One process per file · tmpfs outputs · 3 rounds · CPU restore</desc>
 <style>
-text { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; fill: #0F172A }
-.mono, .val, .val-hi, .foot, .tick, .anno { font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-variant-numeric: tabular-nums }
-.title { font-size: 22px; font-weight: 700; letter-spacing: -0.015em; fill: #0F172A }
-.section { font-size: 15px; font-weight: 700; letter-spacing: -0.005em; fill: #0F172A }
-.sub { font-size: 13px; font-weight: 400; fill: #475569 }
-.head { font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em; fill: #64748B }
-.head-sub { font-size: 11.5px; font-weight: 500; fill: #64748B }
-.row { font-size: 13.5px; font-weight: 500; fill: #475569 }
-.row-hi { font-size: 13.5px; font-weight: 650; fill: #0F172A }
-.val { font-size: 12.5px; font-weight: 500; fill: #475569 }
-.val-hi { font-size: 12.5px; font-weight: 650; fill: #0F172A }
-.tag { font-size: 12px; font-weight: 600; fill: #64748B }
-.foot { font-size: 11.5px; font-weight: 400; fill: #64748B }
-.foot-sans { font-size: 12px; font-weight: 400; fill: #475569 }
-.tick { font-size: 11.5px; font-weight: 500; fill: #64748B }
-.anno { font-size: 11.5px; font-weight: 600; fill: #0F172A; paint-order: stroke; stroke: #FFFFFF; stroke-width: 4px; stroke-linejoin: round }
-.anno-peer { font-size: 11.5px; font-weight: 500; fill: #475569; paint-order: stroke; stroke: #FFFFFF; stroke-width: 4px; stroke-linejoin: round }
-.legend { font-size: 12px; font-weight: 500; fill: #475569 }
-.bg { fill: #FFFFFF; stroke: #DCE3EE; stroke-width: 1 }
-.plot-bg { fill: #F8FAFC; stroke: #E6ECF4; stroke-width: 1 }
-.row-fg { fill: #EFF5FF }
-.track { fill: #EDF2F8 }
-.fg-track { fill: #DCE8FA }
-.grid { fill: #E6ECF4 }
-.axis { fill: #64748B }
-.enc { fill: #2563EB }
-.dec { fill: #0D9488 }
-.sto { fill: #334155 }
-.peer-bar { fill: #CBD5E1 }
-.win { fill: #0F766E }
-.loss { fill: #C2410C }
-.dot-enc { fill: #2563EB; stroke: #FFFFFF; stroke-width: 1.75 }
-.dot-cpu { fill: #0D9488; stroke: #FFFFFF; stroke-width: 1.75 }
-.dot-peer { fill: #94A3B8; stroke: #FFFFFF; stroke-width: 1.4 }
-.frontier { fill: none; stroke: #2563EB; stroke-width: 2; stroke-dasharray: 5 4; stroke-linecap: round; opacity: 0.7 }
-.enc-text { fill: #2563EB }
-.dec-text { fill: #0D9488 }
-.sto-text { fill: #334155 }
-.peer-text { fill: #475569 }
-.win-text { fill: #0F766E }
-.loss-text { fill: #C2410C }
+text { font-family:Inter,'DejaVu Sans',sans-serif; font-size:16px; font-variant-numeric:tabular-nums; fill:#12223c }
+.title { font-size:23px; font-weight:700 }
+.head { font-size:14px; font-weight:700; letter-spacing:.6px }
+.note { font-size:14px }
+.value { font-size:18px; font-weight:700 }
+.bg { fill:#fafcff }
+.grid { fill:#dce4ef }
+.peer { fill:#78889f }
+.bar { fill:#165bd7 }
+.loss { fill:#b1471d }
+.hi { fill:#104db8; font-weight:700 }
+.note,.head { fill:#415773 }
 @media (prefers-color-scheme: dark) {
-text { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; fill: #E6EDF3 }
-.mono, .val, .val-hi, .foot, .tick, .anno { font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-variant-numeric: tabular-nums }
-.title { font-size: 22px; font-weight: 700; letter-spacing: -0.015em; fill: #E6EDF3 }
-.section { font-size: 15px; font-weight: 700; letter-spacing: -0.005em; fill: #E6EDF3 }
-.sub { font-size: 13px; font-weight: 400; fill: #9BA7B4 }
-.head { font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em; fill: #7D8794 }
-.head-sub { font-size: 11.5px; font-weight: 500; fill: #7D8794 }
-.row { font-size: 13.5px; font-weight: 500; fill: #9BA7B4 }
-.row-hi { font-size: 13.5px; font-weight: 650; fill: #E6EDF3 }
-.val { font-size: 12.5px; font-weight: 500; fill: #9BA7B4 }
-.val-hi { font-size: 12.5px; font-weight: 650; fill: #E6EDF3 }
-.tag { font-size: 12px; font-weight: 600; fill: #7D8794 }
-.foot { font-size: 11.5px; font-weight: 400; fill: #7D8794 }
-.foot-sans { font-size: 12px; font-weight: 400; fill: #9BA7B4 }
-.tick { font-size: 11.5px; font-weight: 500; fill: #7D8794 }
-.anno { font-size: 11.5px; font-weight: 600; fill: #E6EDF3; paint-order: stroke; stroke: #0D1117; stroke-width: 4px; stroke-linejoin: round }
-.anno-peer { font-size: 11.5px; font-weight: 500; fill: #9BA7B4; paint-order: stroke; stroke: #0D1117; stroke-width: 4px; stroke-linejoin: round }
-.legend { font-size: 12px; font-weight: 500; fill: #9BA7B4 }
-.bg { fill: #0D1117; stroke: #263143; stroke-width: 1 }
-.plot-bg { fill: #161B22; stroke: #212936; stroke-width: 1 }
-.row-fg { fill: #121D33 }
-.track { fill: #1A2230 }
-.fg-track { fill: #1C2C4A }
-.grid { fill: #212936 }
-.axis { fill: #7D8794 }
-.enc { fill: #58A6FF }
-.dec { fill: #2DD4BF }
-.sto { fill: #8FA6CE }
-.peer-bar { fill: #3B4659 }
-.win { fill: #2DD4BF }
-.loss { fill: #FB923C }
-.dot-enc { fill: #58A6FF; stroke: #0D1117; stroke-width: 1.75 }
-.dot-cpu { fill: #2DD4BF; stroke: #0D1117; stroke-width: 1.75 }
-.dot-peer { fill: #6E7B91; stroke: #0D1117; stroke-width: 1.4 }
-.frontier { fill: none; stroke: #58A6FF; stroke-width: 2; stroke-dasharray: 5 4; stroke-linecap: round; opacity: 0.7 }
-.enc-text { fill: #58A6FF }
-.dec-text { fill: #2DD4BF }
-.sto-text { fill: #8FA6CE }
-.peer-text { fill: #9BA7B4 }
-.win-text { fill: #2DD4BF }
-.loss-text { fill: #FB923C }
+  text { fill:#eff5ff }
+  .bg { fill:#101a2e }
+  .grid { fill:#293952 }
+  .peer { fill:#9babbe }
+  .bar { fill:#64b0ff }
+  .loss { fill:#ffad7f }
+  .hi { fill:#88c4ff }
+  .note,.head { fill:#bdcde3 }
 }
 </style>
-<rect x="0.5" y="0.5" width="1119.0" height="654.0" rx="12" class="bg"/>
-<text x="32.0" y="44.0" class="title" text-anchor="start">Holdout-33 by category: default High vs zstd -3 (12 smaller, 1 tied, 1 larger)</text>
-<text x="32.0" y="66.0" class="sub" text-anchor="start">33 unseen files · 4.60 GB · relative size change = (Fulgur / zstd − 1) × 100</text>
-<rect x="32.0" y="80.0" width="1056.0" height="1.0" class="grid"/>
-<text x="44.0" y="104.0" class="head" text-anchor="start">CATEGORY</text>
-<text x="316.0" y="104.0" class="head" text-anchor="end">FULGUR</text>
-<text x="408.0" y="104.0" class="head" text-anchor="end">ZSTD -3</text>
-<text x="760.0" y="104.0" class="head-sub" text-anchor="end">← Fulgur smaller</text>
-<text x="776.0" y="104.0" class="head" text-anchor="middle">0%</text>
-<text x="792.0" y="104.0" class="head-sub" text-anchor="start">zstd smaller →</text>
-<rect x="32.0" y="114.0" width="1056.0" height="1.0" class="grid"/>
-<rect x="776.0" y="120.0" width="1.5" height="464.0" class="axis"/>
-<text x="44.0" y="144.0" class="row" text-anchor="start">Audio (WAV)</text>
-<text x="316.0" y="144.0" class="val-hi" text-anchor="end">64.7%</text>
-<text x="408.0" y="144.0" class="val peer-text" text-anchor="end">82.1%</text>
-<rect x="540.0" y="134.0" width="236.0" height="10.0" rx="3" class="win"/>
-<text x="532.0" y="144.0" class="val-hi win-text" text-anchor="end">−21.1%</text>
-<text x="44.0" y="177.0" class="row" text-anchor="start">SQLite database</text>
-<text x="316.0" y="177.0" class="val-hi" text-anchor="end">41.3%</text>
-<text x="408.0" y="177.0" class="val peer-text" text-anchor="end">50.8%</text>
-<rect x="567.1" y="167.0" width="208.9" height="10.0" rx="3" class="win"/>
-<text x="559.1" y="177.0" class="val-hi win-text" text-anchor="end">−18.7%</text>
-<text x="44.0" y="210.0" class="row" text-anchor="start">Binary assets</text>
-<text x="316.0" y="210.0" class="val-hi" text-anchor="end">24.7%</text>
-<text x="408.0" y="210.0" class="val peer-text" text-anchor="end">29.3%</text>
-<rect x="601.3" y="200.0" width="174.7" height="10.0" rx="3" class="win"/>
-<text x="593.3" y="210.0" class="val-hi win-text" text-anchor="end">−15.7%</text>
-<text x="44.0" y="243.0" class="row" text-anchor="start">Numerical / SDR</text>
-<text x="316.0" y="243.0" class="val-hi" text-anchor="end">41.3%</text>
-<text x="408.0" y="243.0" class="val peer-text" text-anchor="end">47.0%</text>
-<rect x="640.8" y="233.0" width="135.2" height="10.0" rx="3" class="win"/>
-<text x="632.8" y="243.0" class="val-hi win-text" text-anchor="end">−12.1%</text>
-<text x="44.0" y="276.0" class="row" text-anchor="start">Structured (CSV)</text>
-<text x="316.0" y="276.0" class="val-hi" text-anchor="end">28.9%</text>
-<text x="408.0" y="276.0" class="val peer-text" text-anchor="end">31.0%</text>
-<rect x="700.7" y="266.0" width="75.3" height="10.0" rx="3" class="win"/>
-<text x="692.7" y="276.0" class="val-hi win-text" text-anchor="end">−6.7%</text>
-<text x="44.0" y="309.0" class="row" text-anchor="start">Executables</text>
-<text x="316.0" y="309.0" class="val-hi" text-anchor="end">36.7%</text>
-<text x="408.0" y="309.0" class="val peer-text" text-anchor="end">38.9%</text>
-<rect x="711.9" y="299.0" width="64.1" height="10.0" rx="3" class="win"/>
-<text x="703.9" y="309.0" class="val-hi win-text" text-anchor="end">−5.7%</text>
-<text x="44.0" y="342.0" class="row" text-anchor="start">Source archives</text>
-<text x="316.0" y="342.0" class="val-hi" text-anchor="end">15.8%</text>
-<text x="408.0" y="342.0" class="val peer-text" text-anchor="end">16.6%</text>
-<rect x="719.1" y="332.0" width="56.9" height="10.0" rx="3" class="win"/>
-<text x="711.1" y="342.0" class="val-hi win-text" text-anchor="end">−5.1%</text>
-<text x="44.0" y="375.0" class="row" text-anchor="start">Small files</text>
-<text x="316.0" y="375.0" class="val-hi" text-anchor="end">24.1%</text>
-<text x="408.0" y="375.0" class="val peer-text" text-anchor="end">25.1%</text>
-<rect x="730.9" y="365.0" width="45.1" height="10.0" rx="3" class="win"/>
-<text x="722.9" y="375.0" class="val-hi win-text" text-anchor="end">−4.0%</text>
-<text x="44.0" y="408.0" class="row" text-anchor="start">System logs</text>
-<text x="316.0" y="408.0" class="val-hi" text-anchor="end">7.5%</text>
-<text x="408.0" y="408.0" class="val peer-text" text-anchor="end">7.8%</text>
-<rect x="737.3" y="398.0" width="38.7" height="10.0" rx="3" class="win"/>
-<text x="729.3" y="408.0" class="val-hi win-text" text-anchor="end">−3.5%</text>
-<text x="44.0" y="441.0" class="row" text-anchor="start">Game assets</text>
-<text x="316.0" y="441.0" class="val-hi" text-anchor="end">80.3%</text>
-<text x="408.0" y="441.0" class="val peer-text" text-anchor="end">82.4%</text>
-<rect x="746.5" y="431.0" width="29.5" height="10.0" rx="3" class="win"/>
-<text x="738.5" y="441.0" class="val-hi win-text" text-anchor="end">−2.6%</text>
-<text x="44.0" y="474.0" class="row" text-anchor="start">Imagery (RAW/EXR/FITS)</text>
-<text x="316.0" y="474.0" class="val-hi" text-anchor="end">90.7%</text>
-<text x="408.0" y="474.0" class="val peer-text" text-anchor="end">91.2%</text>
-<rect x="769.8" y="464.0" width="6.2" height="10.0" rx="3" class="win"/>
-<text x="761.8" y="474.0" class="val-hi win-text" text-anchor="end">−0.6%</text>
-<text x="44.0" y="507.0" class="row" text-anchor="start">Already compressed</text>
-<text x="316.0" y="507.0" class="val-hi" text-anchor="end">99.8%</text>
-<text x="408.0" y="507.0" class="val peer-text" text-anchor="end">99.9%</text>
-<rect x="774.7" y="497.0" width="3.0" height="10.0" rx="3" class="win"/>
-<text x="766.7" y="507.0" class="val-hi win-text" text-anchor="end">−0.1%</text>
-<text x="44.0" y="540.0" class="row" text-anchor="start">Documents (PDF/XLSX)</text>
-<text x="316.0" y="540.0" class="val-hi" text-anchor="end">98.0%</text>
-<text x="408.0" y="540.0" class="val peer-text" text-anchor="end">98.0%</text>
-<text x="786.0" y="540.0" class="tag" text-anchor="start">+0.04%</text>
-<text x="44.0" y="573.0" class="row-hi loss-text" text-anchor="start">Plain text</text>
-<text x="316.0" y="573.0" class="val-hi" text-anchor="end">38.4%</text>
-<text x="408.0" y="573.0" class="val peer-text" text-anchor="end">36.9%</text>
-<rect x="776.0" y="563.0" width="47.8" height="10.0" rx="3" class="loss"/>
-<text x="831.8" y="573.0" class="val-hi loss-text" text-anchor="start">+4.3%</text>
-<rect x="32.0" y="598.0" width="1056.0" height="1.0" class="grid"/>
-<text x="32.0" y="620.0" class="foot-sans" text-anchor="start">Aggregate saving: 163.7 MB (−5.8%). Documents differed by +39,944 bytes (+0.04%). With --backend cuda, High beat zstd -3 in all 14 categories.</text>
-<text x="32.0" y="639.0" class="foot" text-anchor="start">Fulgur 0.1.0-rc.2 · Ryzen 9 5900XT · RTX 4070 Ti SUPER · CUDA 13.5 · byte-verified · bench/public/rc2-*.json</text>
+<rect x="0.00" y="0" width="1040.00" height="1222" class="bg"/>
+<text x="26" y="38" class="title" text-anchor="start">Single-file CLI · 33-file holdout</text>
+<text x="26" y="65" class="note" text-anchor="start">One process per file · tmpfs outputs · 3 rounds · CPU restore</text>
+<text x="26" y="102" class="head" text-anchor="start">ENCODER</text>
+<text x="520" y="102" class="head" text-anchor="end">ENCODE · MB/s</text>
+<text x="804" y="102" class="head" text-anchor="end">CPU RESTORE · MB/s</text>
+<text x="1012" y="102" class="head" text-anchor="end">STORED</text>
+<rect x="26.00" y="112" width="986.00" height="1" class="grid"/>
+<text x="26" y="143" class="hi" text-anchor="start">Fulgur High (warm session)</text>
+<rect x="293.00" y="132" width="142.00" height="9" class="grid"/>
+<rect x="293.00" y="132" width="141.73" height="9" class="bar"/>
+<text x="520" y="143" class="value" text-anchor="end">2,673</text>
+<text x="520" y="162" class="note" text-anchor="end">2,636–2,666</text>
+<rect x="577.00" y="132" width="142.00" height="9" class="grid"/>
+<rect x="577.00" y="132" width="125.59" height="9" class="bar"/>
+<text x="804" y="143" class="value" text-anchor="end">1,860</text>
+<text x="804" y="162" class="note" text-anchor="end">1,820–1,864</text>
+<rect x="845.00" y="132" width="82.00" height="9" class="grid"/>
+<rect x="845.00" y="132" width="46.66" height="9" class="bar"/>
+<text x="1012" y="143" class="value" text-anchor="end">56.90%</text>
+<text x="26" y="198" class="hi" text-anchor="start">Fulgur High (warm CUDA)</text>
+<rect x="293.00" y="187" width="142.00" height="9" class="grid"/>
+<rect x="293.00" y="187" width="142.00" height="9" class="bar"/>
+<text x="520" y="198" class="value" text-anchor="end">2,678</text>
+<text x="520" y="217" class="note" text-anchor="end">2,675–2,687</text>
+<rect x="577.00" y="187" width="142.00" height="9" class="grid"/>
+<rect x="577.00" y="187" width="124.05" height="9" class="bar"/>
+<text x="804" y="198" class="value" text-anchor="end">1,838</text>
+<text x="804" y="217" class="note" text-anchor="end">1,827–1,854</text>
+<rect x="845.00" y="187" width="82.00" height="9" class="grid"/>
+<rect x="845.00" y="187" width="46.66" height="9" class="bar"/>
+<text x="1012" y="198" class="value" text-anchor="end">56.90%</text>
+<text x="26" y="253" class="hi" text-anchor="start">Fulgur High (cold auto)</text>
+<rect x="293.00" y="242" width="142.00" height="9" class="grid"/>
+<rect x="293.00" y="242" width="53.90" height="9" class="bar"/>
+<text x="520" y="253" class="value" text-anchor="end">1,016</text>
+<text x="520" y="272" class="note" text-anchor="end">990–1,058</text>
+<rect x="577.00" y="242" width="142.00" height="9" class="grid"/>
+<rect x="577.00" y="242" width="126.35" height="9" class="bar"/>
+<text x="804" y="253" class="value" text-anchor="end">1,872</text>
+<text x="804" y="272" class="note" text-anchor="end">1,856–1,898</text>
+<rect x="845.00" y="242" width="82.00" height="9" class="grid"/>
+<rect x="845.00" y="242" width="47.28" height="9" class="bar"/>
+<text x="1012" y="253" class="value" text-anchor="end">57.66%</text>
+<text x="26" y="308" class="hi" text-anchor="start">Fulgur High (cold CUDA)</text>
+<rect x="293.00" y="297" width="142.00" height="9" class="grid"/>
+<rect x="293.00" y="297" width="30.07" height="9" class="bar"/>
+<text x="520" y="308" class="value" text-anchor="end">567</text>
+<text x="520" y="327" class="note" text-anchor="end">550–576</text>
+<rect x="577.00" y="297" width="142.00" height="9" class="grid"/>
+<rect x="577.00" y="297" width="119.68" height="9" class="bar"/>
+<text x="804" y="308" class="value" text-anchor="end">1,773</text>
+<text x="804" y="327" class="note" text-anchor="end">1,711–1,797</text>
+<rect x="845.00" y="297" width="82.00" height="9" class="grid"/>
+<rect x="845.00" y="297" width="46.66" height="9" class="bar"/>
+<text x="1012" y="308" class="value" text-anchor="end">56.90%</text>
+<text x="26" y="363" class="hi" text-anchor="start">Fulgur High (CPU)</text>
+<rect x="293.00" y="352" width="142.00" height="9" class="grid"/>
+<rect x="293.00" y="352" width="44.04" height="9" class="bar"/>
+<text x="520" y="363" class="value" text-anchor="end">831</text>
+<text x="520" y="382" class="note" text-anchor="end">805–818</text>
+<rect x="577.00" y="352" width="142.00" height="9" class="grid"/>
+<rect x="577.00" y="352" width="126.98" height="9" class="bar"/>
+<text x="804" y="363" class="value" text-anchor="end">1,881</text>
+<text x="804" y="382" class="note" text-anchor="end">1,811–1,903</text>
+<rect x="845.00" y="352" width="82.00" height="9" class="grid"/>
+<rect x="845.00" y="352" width="49.10" height="9" class="bar"/>
+<text x="1012" y="363" class="value" text-anchor="end">59.88%</text>
+<text x="26" y="418" class="" text-anchor="start">zstd -6 -T0</text>
+<rect x="293.00" y="407" width="142.00" height="9" class="grid"/>
+<rect x="293.00" y="407" width="47.56" height="9" class="peer"/>
+<text x="520" y="418" class="value" text-anchor="end">897</text>
+<text x="520" y="437" class="note" text-anchor="end">863–917</text>
+<rect x="577.00" y="407" width="142.00" height="9" class="grid"/>
+<rect x="577.00" y="407" width="108.24" height="9" class="peer"/>
+<text x="804" y="418" class="value" text-anchor="end">1,603</text>
+<text x="804" y="437" class="note" text-anchor="end">1,581–1,631</text>
+<rect x="845.00" y="407" width="82.00" height="9" class="grid"/>
+<rect x="845.00" y="407" width="48.93" height="9" class="peer"/>
+<text x="1012" y="418" class="value" text-anchor="end">59.67%</text>
+<text x="26" y="473" class="" text-anchor="start">zstd -3 -T0</text>
+<rect x="293.00" y="462" width="142.00" height="9" class="grid"/>
+<rect x="293.00" y="462" width="71.36" height="9" class="peer"/>
+<text x="520" y="473" class="value" text-anchor="end">1,346</text>
+<text x="520" y="492" class="note" text-anchor="end">1,322–1,380</text>
+<rect x="577.00" y="462" width="142.00" height="9" class="grid"/>
+<rect x="577.00" y="462" width="103.67" height="9" class="peer"/>
+<text x="804" y="473" class="value" text-anchor="end">1,536</text>
+<text x="804" y="492" class="note" text-anchor="end">1,506–1,560</text>
+<rect x="845.00" y="462" width="82.00" height="9" class="grid"/>
+<rect x="845.00" y="462" width="50.16" height="9" class="peer"/>
+<text x="1012" y="473" class="value" text-anchor="end">61.17%</text>
+<text x="26" y="528" class="" text-anchor="start">lz4 -1 -T0</text>
+<rect x="293.00" y="517" width="142.00" height="9" class="grid"/>
+<rect x="293.00" y="517" width="89.92" height="9" class="peer"/>
+<text x="520" y="528" class="value" text-anchor="end">1,696</text>
+<text x="520" y="547" class="note" text-anchor="end">1,651–1,698</text>
+<rect x="577.00" y="517" width="142.00" height="9" class="grid"/>
+<rect x="577.00" y="517" width="142.00" height="9" class="peer"/>
+<text x="804" y="528" class="value" text-anchor="end">2,103</text>
+<text x="804" y="547" class="note" text-anchor="end">2,063–2,115</text>
+<rect x="845.00" y="517" width="82.00" height="9" class="grid"/>
+<rect x="845.00" y="517" width="59.14" height="9" class="peer"/>
+<text x="1012" y="528" class="value" text-anchor="end">72.12%</text>
+<text x="26" y="587" class="note" text-anchor="start">Largest complete archive total · ranges across complete rounds</text>
+<text x="26" y="645" class="title" text-anchor="start">Single-file CLI · 18 production files</text>
+<text x="26" y="672" class="note" text-anchor="start">One process per file · tmpfs outputs · 2 rounds · CPU restore</text>
+<text x="26" y="709" class="head" text-anchor="start">ENCODER</text>
+<text x="520" y="709" class="head" text-anchor="end">ENCODE · MB/s</text>
+<text x="804" y="709" class="head" text-anchor="end">CPU RESTORE · MB/s</text>
+<text x="1012" y="709" class="head" text-anchor="end">STORED</text>
+<rect x="26.00" y="719" width="986.00" height="1" class="grid"/>
+<text x="26" y="750" class="hi" text-anchor="start">Fulgur High (warm session)</text>
+<rect x="293.00" y="739" width="142.00" height="9" class="grid"/>
+<rect x="293.00" y="739" width="142.00" height="9" class="bar"/>
+<text x="520" y="750" class="value" text-anchor="end">3,028</text>
+<text x="520" y="769" class="note" text-anchor="end">3,011–3,046</text>
+<rect x="577.00" y="739" width="142.00" height="9" class="grid"/>
+<rect x="577.00" y="739" width="124.44" height="9" class="bar"/>
+<text x="804" y="750" class="value" text-anchor="end">2,104</text>
+<text x="804" y="769" class="note" text-anchor="end">2,020–2,196</text>
+<rect x="845.00" y="739" width="82.00" height="9" class="grid"/>
+<rect x="845.00" y="739" width="29.87" height="9" class="bar"/>
+<text x="1012" y="750" class="value" text-anchor="end">36.43%</text>
+<text x="26" y="805" class="hi" text-anchor="start">Fulgur High (warm CUDA)</text>
+<rect x="293.00" y="794" width="142.00" height="9" class="grid"/>
+<rect x="293.00" y="794" width="141.69" height="9" class="bar"/>
+<text x="520" y="805" class="value" text-anchor="end">3,021</text>
+<text x="520" y="824" class="note" text-anchor="end">2,996–3,047</text>
+<rect x="577.00" y="794" width="142.00" height="9" class="grid"/>
+<rect x="577.00" y="794" width="126.07" height="9" class="bar"/>
+<text x="804" y="805" class="value" text-anchor="end">2,132</text>
+<text x="804" y="824" class="note" text-anchor="end">2,099–2,166</text>
+<rect x="845.00" y="794" width="82.00" height="9" class="grid"/>
+<rect x="845.00" y="794" width="29.87" height="9" class="bar"/>
+<text x="1012" y="805" class="value" text-anchor="end">36.43%</text>
+<text x="26" y="860" class="hi" text-anchor="start">Fulgur High (cold auto)</text>
+<rect x="293.00" y="849" width="142.00" height="9" class="grid"/>
+<rect x="293.00" y="849" width="81.17" height="9" class="bar"/>
+<text x="520" y="860" class="value" text-anchor="end">1,731</text>
+<text x="520" y="879" class="note" text-anchor="end">1,696–1,767</text>
+<rect x="577.00" y="849" width="142.00" height="9" class="grid"/>
+<rect x="577.00" y="849" width="139.60" height="9" class="bar"/>
+<text x="804" y="860" class="value" text-anchor="end">2,361</text>
+<text x="804" y="879" class="note" text-anchor="end">2,360–2,361</text>
+<rect x="845.00" y="849" width="82.00" height="9" class="grid"/>
+<rect x="845.00" y="849" width="30.09" height="9" class="bar"/>
+<text x="1012" y="860" class="value" text-anchor="end">36.70%</text>
+<text x="26" y="915" class="hi" text-anchor="start">Fulgur High (cold CUDA)</text>
+<rect x="293.00" y="904" width="142.00" height="9" class="grid"/>
+<rect x="293.00" y="904" width="71.44" height="9" class="bar"/>
+<text x="520" y="915" class="value" text-anchor="end">1,523</text>
+<text x="520" y="934" class="note" text-anchor="end">1,513–1,534</text>
+<rect x="577.00" y="904" width="142.00" height="9" class="grid"/>
+<rect x="577.00" y="904" width="136.67" height="9" class="bar"/>
+<text x="804" y="915" class="value" text-anchor="end">2,311</text>
+<text x="804" y="934" class="note" text-anchor="end">2,308–2,314</text>
+<rect x="845.00" y="904" width="82.00" height="9" class="grid"/>
+<rect x="845.00" y="904" width="29.87" height="9" class="bar"/>
+<text x="1012" y="915" class="value" text-anchor="end">36.43%</text>
+<text x="26" y="970" class="hi" text-anchor="start">Fulgur High (CPU)</text>
+<rect x="293.00" y="959" width="142.00" height="9" class="grid"/>
+<rect x="293.00" y="959" width="48.28" height="9" class="bar"/>
+<text x="520" y="970" class="value" text-anchor="end">1,030</text>
+<text x="520" y="989" class="note" text-anchor="end">1,020–1,040</text>
+<rect x="577.00" y="959" width="142.00" height="9" class="grid"/>
+<rect x="577.00" y="959" width="142.00" height="9" class="bar"/>
+<text x="804" y="970" class="value" text-anchor="end">2,401</text>
+<text x="804" y="989" class="note" text-anchor="end">2,368–2,436</text>
+<rect x="845.00" y="959" width="82.00" height="9" class="grid"/>
+<rect x="845.00" y="959" width="32.07" height="9" class="bar"/>
+<text x="1012" y="970" class="value" text-anchor="end">39.10%</text>
+<text x="26" y="1025" class="" text-anchor="start">zstd -6 -T0</text>
+<rect x="293.00" y="1014" width="142.00" height="9" class="grid"/>
+<rect x="293.00" y="1014" width="61.95" height="9" class="peer"/>
+<text x="520" y="1025" class="value" text-anchor="end">1,321</text>
+<text x="520" y="1044" class="note" text-anchor="end">1,321–1,322</text>
+<rect x="577.00" y="1014" width="142.00" height="9" class="grid"/>
+<rect x="577.00" y="1014" width="101.54" height="9" class="peer"/>
+<text x="804" y="1025" class="value" text-anchor="end">1,717</text>
+<text x="804" y="1044" class="note" text-anchor="end">1,707–1,727</text>
+<rect x="845.00" y="1014" width="82.00" height="9" class="grid"/>
+<rect x="845.00" y="1014" width="32.26" height="9" class="peer"/>
+<text x="1012" y="1025" class="value" text-anchor="end">39.34%</text>
+<text x="26" y="1080" class="" text-anchor="start">zstd -3 -T0</text>
+<rect x="293.00" y="1069" width="142.00" height="9" class="grid"/>
+<rect x="293.00" y="1069" width="82.43" height="9" class="peer"/>
+<text x="520" y="1080" class="value" text-anchor="end">1,758</text>
+<text x="520" y="1099" class="note" text-anchor="end">1,742–1,774</text>
+<rect x="577.00" y="1069" width="142.00" height="9" class="grid"/>
+<rect x="577.00" y="1069" width="97.61" height="9" class="peer"/>
+<text x="804" y="1080" class="value" text-anchor="end">1,651</text>
+<text x="804" y="1099" class="note" text-anchor="end">1,642–1,659</text>
+<rect x="845.00" y="1069" width="82.00" height="9" class="grid"/>
+<rect x="845.00" y="1069" width="33.38" height="9" class="peer"/>
+<text x="1012" y="1080" class="value" text-anchor="end">40.71%</text>
+<text x="26" y="1135" class="" text-anchor="start">lz4 -1 -T0</text>
+<rect x="293.00" y="1124" width="142.00" height="9" class="grid"/>
+<rect x="293.00" y="1124" width="92.34" height="9" class="peer"/>
+<text x="520" y="1135" class="value" text-anchor="end">1,969</text>
+<text x="520" y="1154" class="note" text-anchor="end">1,957–1,981</text>
+<rect x="577.00" y="1124" width="142.00" height="9" class="grid"/>
+<rect x="577.00" y="1124" width="140.23" height="9" class="peer"/>
+<text x="804" y="1135" class="value" text-anchor="end">2,371</text>
+<text x="804" y="1154" class="note" text-anchor="end">2,367–2,376</text>
+<rect x="845.00" y="1124" width="82.00" height="9" class="grid"/>
+<rect x="845.00" y="1124" width="43.24" height="9" class="peer"/>
+<text x="1012" y="1135" class="value" text-anchor="end">52.73%</text>
 </svg>

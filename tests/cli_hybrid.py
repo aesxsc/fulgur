@@ -58,11 +58,22 @@ def make_compressible_payload(size: int, seed: int = 2026) -> bytes:
     return bytes(out[:size])
 
 
+version_info = json.loads(call("-V", "--json").stdout)
+has_archives = bool(version_info.get("features", {}).get("archives", False))
+
 # Check whether a CUDA GPU is available in this environment.
 with tempfile.TemporaryDirectory() as probe_dir:
     probe_in = Path(probe_dir) / "probe.bin"
     probe_in.write_bytes(b"probe" * 1024)
-    has_gpu = call("--no-daemon", "--backend", "cuda", "-c", probe_in, check=False).returncode == 0
+    probe_res = call("--no-daemon", "--backend", "cuda", "-c", probe_in, check=False)
+    if probe_res.returncode == 0:
+        has_gpu = True
+    else:
+        err_low = probe_res.stderr.decode("utf-8", errors="replace").lower()
+        if any(tok in err_low for tok in ("no cuda", "no device", "unavailable", "driver", "gpu error")):
+            has_gpu = False
+        else:
+            raise AssertionError(f"Unexpected CUDA probe failure ({probe_res.returncode}): {err_low}")
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
@@ -80,18 +91,19 @@ with tempfile.TemporaryDirectory() as tmp:
     assert call("--no-daemon", "-d", "-c", small_fg).stdout == small_data
 
     # 2. Small directory archive (-a) finishes immediately on CPU without GPU init stall.
-    small_dir = root / "small_dir"
-    small_dir.mkdir()
-    for i in range(12):
-        (small_dir / f"f_{i:02d}.txt").write_bytes(make_compressible_payload(128 << 10))
-    small_ar = root / "small_dir.tar.fg"
-    ar_res = call("--no-daemon", "--json", "--verify", "-a", "-o", small_ar, small_dir)
-    ar_rep = json.loads(ar_res.stdout)
-    assert ar_rep["backend"] == "cpu" and ar_rep["members"] == 13, ar_rep
-    ext_dir = root / "ext_small"
-    call("--no-daemon", "-x", "-o", ext_dir, small_ar)
-    for i in range(12):
-        assert (ext_dir / "small_dir" / f"f_{i:02d}.txt").read_bytes() == (small_dir / f"f_{i:02d}.txt").read_bytes()
+    if has_archives:
+        small_dir = root / "small_dir"
+        small_dir.mkdir()
+        for i in range(12):
+            (small_dir / f"f_{i:02d}.txt").write_bytes(make_compressible_payload(128 << 10))
+        small_ar = root / "small_dir.tar.fg"
+        ar_res = call("--no-daemon", "--json", "--verify", "-a", "-o", small_ar, small_dir)
+        ar_rep = json.loads(ar_res.stdout)
+        assert ar_rep["backend"] == "cpu" and ar_rep["members"] == 13, ar_rep
+        ext_dir = root / "ext_small"
+        call("--no-daemon", "-x", "-o", ext_dir, small_ar)
+        for i in range(12):
+            assert (ext_dir / "small_dir" / f"f_{i:02d}.txt").read_bytes() == (small_dir / f"f_{i:02d}.txt").read_bytes()
 
     # 2b. Empty and boundary sizes (0, 256 KiB +- 1, 8 MiB +- 1) across fast/balanced/high.
     boundary_base = make_compressible_payload((8 << 20) + 1)
@@ -200,20 +212,23 @@ with tempfile.TemporaryDirectory() as tmp:
             rm_fg.unlink()
 
             # 6. Large directory archive (-a) streams directly through hybrid without 8 MiB stall.
-            big_dir = root / "big_dir"
-            big_dir.mkdir()
-            chunk4 = make_compressible_payload(4 << 20)
-            for i in range(12):
-                (big_dir / f"part_{i:02d}.dat").write_bytes(chunk4)
-            big_ar = root / "big_dir.tar.fg"
-            r = call("--no-daemon", "--json", "--verify", "-a", "-o", big_ar, big_dir)
-            j = json.loads(r.stdout)
-            assert j["backend"] == "cuda" and j["members"] == 13, j
-            ext_big = root / "ext_big"
-            call("--no-daemon", "-x", "-o", ext_big, big_ar)
-            for i in range(12):
-                assert sha256_file(ext_big / "big_dir" / f"part_{i:02d}.dat") == sha256_bytes(chunk4)
-            big_ar.unlink()
+            if has_archives:
+                big_dir = root / "big_dir"
+                big_dir.mkdir()
+                chunk4 = make_compressible_payload(4 << 20)
+                for i in range(12):
+                    (big_dir / f"part_{i:02d}.dat").write_bytes(chunk4)
+                big_ar = root / "big_dir.tar.fg"
+                r = call("--no-daemon", "--json", "--verify", "-a", "-o", big_ar, big_dir)
+                j = json.loads(r.stdout)
+                assert j["backend"] == "cuda" and j["members"] == 13, j
+                ext_big = root / "ext_big"
+                call("--no-daemon", "-x", "-o", ext_big, big_ar)
+                for i in range(12):
+                    assert sha256_file(ext_big / "big_dir" / f"part_{i:02d}.dat") == sha256_bytes(chunk4)
+                big_ar.unlink()
+            else:
+                chunk4 = make_compressible_payload(4 << 20)
 
             # 7. Recursive folder (-r): single CUDA init, mixes tiny CPU files + medium GPU files.
             rec_dir = root / "rec_dir"

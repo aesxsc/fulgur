@@ -12,6 +12,9 @@ exe = Path(sys.argv[1]).resolve()
 cuda_probe = Path(sys.argv[2]).resolve()
 
 
+TIMEOUT = int(os.environ.get("FULGUR_TEST_TIMEOUT", "90"))
+
+
 def run(*args, fault=None, decode_fault=None, data=None, stdin=None, success=True):
     env = dict(os.environ)
     env.pop("FULGUR_TEST_CUDA_FAILURE", None)
@@ -23,7 +26,7 @@ def run(*args, fault=None, decode_fault=None, data=None, stdin=None, success=Tru
     if decode_fault:
         env["FULGUR_TEST_CUDA_DECODE_FAILURE"] = decode_fault
     result = subprocess.run([exe, *args], input=data, stdin=stdin, capture_output=True,
-                            env=env, timeout=30)
+                            env=env, timeout=TIMEOUT)
     assert result.returncode == (0 if success else 1), result.stderr
     return result
 

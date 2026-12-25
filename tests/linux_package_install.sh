@@ -53,12 +53,14 @@ home="$scratch/user home"
 mkdir -- "$home"
 (
     cd -- "$download"
-    cp -- "$package_dir/$name-sdk.tar.gz.sha256" "$archive.sha256"
+    # Verify that SHA256SUMS rejects a mismatched digest for the archive.
+    awk -v f="$archive" -v sdk="$name-sdk.tar.gz" '$2 == sdk { print $1 "  " f }' \
+        "$package_dir/SHA256SUMS" > SHA256SUMS
     if HOME="$home" sh ./install-example.sh; then
         fail 'The install guide accepted a checksum for a different download'
     fi
     [[ ! -e $name && ! -e "$home/.local/bin/fulgur" ]]
-    cp -- "$package_dir/$archive.sha256" "$archive.sha256"
+    cp -- "$package_dir/SHA256SUMS" SHA256SUMS
     HOME="$home" sh ./install-example.sh
     [[ -x "$home/.local/bin/fulgur" ]]
 )
@@ -66,8 +68,8 @@ mkdir -- "$home"
 for package in "$archive" "$name-sdk.tar.gz"; do
     (
         cd -- "$package_dir"
-        [[ -f $package && -f $package.sha256 ]] || fail "Missing package or checksum file for $package"
-        sha256sum -- "$package" | cmp -s -- "$package.sha256" - ||
+        [[ -f $package && -f SHA256SUMS ]] || fail "Missing package or SHA256SUMS for $package"
+        grep -Fx -- "$(sha256sum -- "$package")" SHA256SUMS >/dev/null ||
             fail "SHA-256 checksum mismatch for $package"
         printf '%s: OK\n' "$package"
     )

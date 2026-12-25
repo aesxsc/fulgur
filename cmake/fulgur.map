@@ -27,6 +27,13 @@
         fg_decoder_trim;
         fg_decoder_destroy;
         fg_status_string;
+        fg_last_error;
+        fg_set_thread_limit;
+        fg_get_thread_limit;
+        fg_set_decode_memory_limit;
+        fg_get_decode_memory_limit;
+        fg_set_vram_limit;
+        fg_get_vram_limit;
         fg_version_string;
         fg_cuda_encoder_trim;
         fg_cuda_decoder_trim;

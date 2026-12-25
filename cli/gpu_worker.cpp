@@ -27,6 +27,7 @@
 #include <mutex>
 #include <new>
 #include <poll.h>
+#include <sys/eventfd.h>
 #include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -348,6 +349,21 @@ WorkerConfig resolve_config(const fs::path &exe_path, int device_arg) {
     add_env("CUDA_VISIBLE_DEVICES");
     add_env("CUDA_DEVICE_ORDER");
     add_env("CUDA_MODULE_LOADING");
+    add_env("FULGUR_MAX_VRAM_MIB");
+    add_env("FULGUR_THREADS");
+    // Scope automatic sessions to the caller's cgroup so same-UID jobs in
+    // different containers or scheduler allocations do not share a worker.
+    if (FILE *cg = std::fopen("/proc/self/cgroup", "r")) {
+        char buf[512];
+        while (std::fgets(buf, sizeof(buf), cg)) {
+            if (std::strncmp(buf, "0::", 3) == 0) {
+                add_str("cgroup");
+                add_str(std::string_view(buf));
+                break;
+            }
+        }
+        std::fclose(cg);
+    }
     add_str("CUDA_DEVICE_MAX_CONNECTIONS");
     const char *mc = std::getenv("CUDA_DEVICE_MAX_CONNECTIONS");
     add_str(mc && *mc ? std::string_view(mc) : std::string_view("2"));
@@ -746,7 +762,7 @@ bool send_stop(const WorkerConfig &cfg) {
     if (!send_all_with_fds(fd.fd, raw_req, sizeof(raw_req), nullptr, 0)) return false;
     uint8_t raw_resp[kRespWireSize];
     std::vector<int> fds;
-    recv_all_with_fds(fd.fd, raw_resp, sizeof(raw_resp), fds, 1000);
+    recv_all_with_fds(fd.fd, raw_resp, sizeof(raw_resp), fds, 5000);
     close_fds(fds);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
     while (std::chrono::steady_clock::now() < deadline) {
@@ -872,11 +888,17 @@ struct WorkerRuntime {
 #endif
     UniqueFd shm_fd;
     fg::byte *shm_base = nullptr;
+    bool shm_pinned = false;
     std::atomic<bool> trimmed{false};
     bool fatal_gpu_error = false;
 
     void release_shm() noexcept {
         if (shm_base && shm_base != MAP_FAILED) {
+            if (shm_pinned) {
+                cudaHostUnregister(shm_base);
+                cudaGetLastError();
+                shm_pinned = false;
+            }
             ::munmap(shm_base, kShmTotalBytes);
             shm_base = nullptr;
         }
@@ -892,13 +914,22 @@ struct WorkerRuntime {
         if (p == MAP_FAILED) return false;
         shm_fd = std::move(fd);
         shm_base = static_cast<fg::byte *>(p);
+        if (cudaHostRegister(shm_base, kShmTotalBytes, cudaHostRegisterDefault) == cudaSuccess) {
+            shm_pinned = true;
+        } else {
+            cudaGetLastError();
+            shm_pinned = false;
+        }
         return true;
     }
 
-    ~WorkerRuntime() {
+    void shutdown() noexcept {
         release_shm();
 #ifdef FG_CUDA_DEVICE_API
-        if (decoder) fg_cuda_decoder_destroy(decoder);
+        if (decoder) {
+            fg_cuda_decoder_destroy(decoder);
+            decoder = nullptr;
+        }
 #endif
         for (auto &enc : encoders) {
             if (enc) {
@@ -906,7 +937,14 @@ struct WorkerRuntime {
                 enc = nullptr;
             }
         }
+        if (context_ready) {
+            cudaDeviceReset();
+            cudaGetLastError();
+            context_ready = false;
+        }
     }
+
+    ~WorkerRuntime() { shutdown(); }
 
     static int preset_slot(fg_preset p) {
         if (p == FG_FAST) return 0;
@@ -1037,6 +1075,9 @@ struct WorkerRuntime {
 
         // Two concurrent GPU lanes (encoder->gpu + buffer_peers[0]) feed from
         // the 3-slot worker-owned memfd for full H2D/kernel/D2H + host I/O overlap.
+        UniqueFd done_efd(::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC));
+        const int done_fd = done_efd.fd;
+        const bool pinned_shm = shm_pinned;
         struct LaneJob {
             fg_encoder *enc = nullptr;
             unsigned lane = 0;
@@ -1047,12 +1088,18 @@ struct WorkerRuntime {
             fg_status status = FG_OK;
             uint32_t slot = 0;
             uint32_t seq = 0;
+            bool pinned = false;
+            int notify_fd = -1;
             std::atomic<bool> finished{false};
         };
         auto run_lane = [](LaneJob &j) {
             j.status = fg::encoder_compress_batch_records(
-                j.enc, j.lane, j.in, j.raw, j.out, kShmOutCap, &j.packed);
+                j.enc, j.lane, j.in, j.raw, j.out, kShmOutCap, &j.packed, j.pinned);
             j.finished.store(true, std::memory_order_release);
+            if (j.notify_fd >= 0) {
+                const uint64_t one = 1u;
+                (void)::write(j.notify_fd, &one, sizeof(one));
+            }
         };
         using LaneWorker = fg::StreamJobWorker<LaneJob, decltype(run_lane)>;
         std::optional<LaneWorker> workers[2];
@@ -1076,6 +1123,17 @@ struct WorkerRuntime {
             lane_busy[l] = false;
             const auto &j = jobs[l];
             if (j.status == FG_GPU_ERROR) fatal_gpu_error = true;
+            if (j.status != FG_OK) {
+                // Drain any peer lane BEFORE replying so the worker never writes
+                // into shared memory after reporting failure to the client.
+                for (unsigned i = 0; i < 2; ++i) {
+                    if (lane_busy[i]) {
+                        if (workers[i]) workers[i]->wait();
+                        lane_busy[i] = false;
+                    }
+                }
+                q_count = 0;
+            }
             ShmBatchMsg reply{j.slot, j.packed, static_cast<uint32_t>(j.status), j.seq};
             if (!send_raw(client_fd, &reply, sizeof(reply))) return false;
             return j.status == FG_OK;
@@ -1101,23 +1159,30 @@ struct WorkerRuntime {
                 if (!drain_oldest()) break;
                 continue;
             }
-            // If one lane is already running, poll non-blockingly for a second batch;
-            // if none arrived yet, wait briefly or drain the running lane when it completes.
+            // If one lane is already running, wait on BOTH client_fd and done_efd
+            // so either a new batch or lane completion wakes us immediately (~5 us).
             if (q_count > 0) {
-                pollfd pfd{client_fd, POLLIN, 0};
-                const int pr = ::poll(&pfd, 1, 0);
+                pollfd pfds[2] = {
+                    {client_fd, POLLIN, 0},
+                    {done_fd, POLLIN, 0}
+                };
+                const nfds_t nfds = (done_fd >= 0) ? 2u : 1u;
+                const int pr = ::poll(pfds, nfds, 0);
                 if (pr == 0) {
                     if (jobs[order[q_head]].finished.load(std::memory_order_acquire)) {
                         if (!drain_oldest()) break;
                         continue;
                     }
-                    // Wait up to 1 ms for another batch before rechecking completion.
-                    ::poll(&pfd, 1, 1);
-                    if (jobs[order[q_head]].finished.load(std::memory_order_acquire)) {
-                        if (!drain_oldest()) break;
-                    }
-                    if (!(pfd.revents & POLLIN)) continue;
+                    ::poll(pfds, nfds, done_fd >= 0 ? 50 : 1);
                 }
+                if (nfds == 2u && (pfds[1].revents & POLLIN)) {
+                    uint64_t drained = 0;
+                    while (::read(done_fd, &drained, sizeof(drained)) > 0) {}
+                }
+                if (jobs[order[q_head]].finished.load(std::memory_order_acquire)) {
+                    if (!drain_oldest()) break;
+                }
+                if (!(pfds[0].revents & POLLIN)) continue;
             }
 
             ShmBatchMsg msg{};
@@ -1143,6 +1208,8 @@ struct WorkerRuntime {
             j.status = FG_OK;
             j.slot = msg.slot;
             j.seq = msg.seq;
+            j.pinned = pinned_shm;
+            j.notify_fd = done_fd;
             j.finished.store(false, std::memory_order_relaxed);
             lane_busy[l] = true;
             order[(q_head + q_count) & 1u] = l;
@@ -1572,31 +1639,40 @@ struct RemoteHybridClient::Impl {
 
         auto finish_on_cpu = [&]() -> fg_status {
             if (!cpu_batch) return FG_GPU_ERROR;
+            // Use private client-only buffers for CPU fallback output (and new
+            // reads) so even an unclean worker disconnect can never race with
+            // writes to shared-memory output slots.
+            std::unique_ptr<fg::byte[]> cpu_out(new (std::nothrow) fg::byte[kShmOutCap]);
+            if (!cpu_out) return FG_NO_MEMORY;
             while (q_count > 0) {
                 const Pending p = queue[q_head];
                 q_head = (q_head + 1u) % kShmSlots;
                 --q_count;
                 unsigned packed = 0;
                 const auto cs = cpu_batch(cpu_ctx, slot_in(p.slot), p.raw,
-                                          slot_out(p.slot), kShmOutCap, &packed);
+                                          cpu_out.get(), kShmOutCap, &packed);
                 if (cs != FG_OK) return cs;
-                const auto ws = writer(io_user, slot_out(p.slot), packed);
+                const auto ws = writer(io_user, cpu_out.get(), packed);
                 if (ws != FG_OK) return ws;
                 if (cpu_fallback_bytes) *cpu_fallback_bytes += p.raw;
             }
-            while (!eof) {
-                size_t got = 0;
-                const auto rs = fill_from_reader(reader, io_user, slot_in(0), kShmInBytes, got);
-                if (rs != FG_OK) return rs;
-                if (got < kShmInBytes) eof = true;
-                if (got == 0) break;
-                unsigned packed = 0;
-                const auto cs = cpu_batch(cpu_ctx, slot_in(0), unsigned(got),
-                                          slot_out(0), kShmOutCap, &packed);
-                if (cs != FG_OK) return cs;
-                const auto ws = writer(io_user, slot_out(0), packed);
-                if (ws != FG_OK) return ws;
-                if (cpu_fallback_bytes) *cpu_fallback_bytes += got;
+            if (!eof) {
+                std::unique_ptr<fg::byte[]> cpu_in(new (std::nothrow) fg::byte[kShmInBytes]);
+                if (!cpu_in) return FG_NO_MEMORY;
+                while (!eof) {
+                    size_t got = 0;
+                    const auto rs = fill_from_reader(reader, io_user, cpu_in.get(), kShmInBytes, got);
+                    if (rs != FG_OK) return rs;
+                    if (got < kShmInBytes) eof = true;
+                    if (got == 0) break;
+                    unsigned packed = 0;
+                    const auto cs = cpu_batch(cpu_ctx, cpu_in.get(), unsigned(got),
+                                              cpu_out.get(), kShmOutCap, &packed);
+                    if (cs != FG_OK) return cs;
+                    const auto ws = writer(io_user, cpu_out.get(), packed);
+                    if (ws != FG_OK) return ws;
+                    if (cpu_fallback_bytes) *cpu_fallback_bytes += got;
+                }
             }
             return FG_OK;
         };
@@ -1947,6 +2023,7 @@ int run_worker_main(const std::vector<std::string> &args) {
     auto last_active = std::chrono::steady_clock::now();
     uint64_t jobs_completed = 0;
     bool stop_requested = false;
+    UniqueFd stop_reply_fd;
 
     std::atomic<bool> job_running{false};
     std::atomic<bool> job_cancel{false};
@@ -2049,11 +2126,7 @@ int run_worker_main(const std::vector<std::string> &args) {
                     close_fds(fds);
                     stop_requested = true;
                     job_cancel.store(true, std::memory_order_relaxed);
-                    WireResponse resp{};
-                    resp.code = kRespOk;
-                    uint8_t raw_resp[kRespWireSize];
-                    encode_resp(resp, raw_resp);
-                    send_all_with_fds(cfd.fd, raw_resp, sizeof(raw_resp), nullptr, 0);
+                    stop_reply_fd = std::move(cfd);
                     break;
                 }
 
@@ -2141,7 +2214,17 @@ int run_worker_main(const std::vector<std::string> &args) {
 
     job_cancel.store(true, std::memory_order_relaxed);
     if (job_thread.joinable()) join_finished_job();
+    listen_fd.reset();
     cleanup_socket();
+    rt.shutdown();
+    if (stop_reply_fd) {
+        WireResponse resp{};
+        resp.code = kRespOk;
+        uint8_t raw_resp[kRespWireSize];
+        encode_resp(resp, raw_resp);
+        send_all_with_fds(stop_reply_fd.fd, raw_resp, sizeof(raw_resp), nullptr, 0);
+        stop_reply_fd.reset();
+    }
     return 0;
 }
 

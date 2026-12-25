@@ -1,5 +1,20 @@
 # Third-party licenses
 
+| Component | Where it is used | License or accompanying materials |
+| --- | --- | --- |
+| xxHash v0.8.4 | Stream checksums in the library, CLI and rescue reader | [BSD-2-Clause](xxhash-BSD-2-Clause.txt) |
+| libarchive 3.8.11 | Tar/PAX support in both Linux portable CLI packages and the Windows archive CLI | Upstream `COPYING` with component notices |
+| libcubwt from libbsc 3.4.1 (`6542faa`) | Optional CUDA BWT encoder in CUDA CLI and SDK builds | Apache-2.0 |
+| libsais in the same source distribution | Upstream libbsc dependency notices in CUDA BWT packages | Apache-2.0 with LLVM exception |
+| NVIDIA CUDA runtime | CUDA executables and applications linked with the static CUDA runtime | NVIDIA CUDA license and supplement |
+| GCC runtime libraries | Linux binaries linked with GCC runtime code | GCC copyright, GPL and applicable GCC Runtime Library Exception notices |
+| GNU libc 2.41 | Static Linux CPU executable | LGPL-2.1+ and the matching Linux relink archive |
+
+For standalone Linux downloads, keep `Fulgur-0.1.0-rc.4-linux-NOTICES.txt`
+with the executables. The static CPU build also has a
+[relink kit](../release/distribution.md#standalone-linux-builds).
+Check the notices for the exact build you redistribute.
+
 ## Stream checksum
 
 The library includes the unmodified xxHash v0.8.4 header, copyright
@@ -21,7 +36,7 @@ The corresponding upstream license copies are shipped with optional encoder buil
 
 ## CLI archive dependency
 
-The supported Windows build uses libarchive 3.8.11 for the standard tar/PAX
+Both Linux portable CLI editions and the Windows CLI use libarchive 3.8.11 for the standard tar/PAX
 layer in the CLI. Its source distribution includes BSD-style and other
 component notices and the build installs its `COPYING` file. The compression
 library itself does not link libarchive. [libarchive release](https://github.com/libarchive/libarchive/releases/tag/v3.8.11)

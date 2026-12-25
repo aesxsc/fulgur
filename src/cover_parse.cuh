@@ -22,9 +22,37 @@ __device__ __forceinline__ void load_warp32_words(const byte *src, unsigned base
     word1 = __funnelshift_r(rw1, rw2, bit_shift);
 }
 
+// Warp-parallel full-suffix equality check for greedy tile verification.
+// Compares [at, end) against [prev, prev + (end - at)) using 4-byte loads per lane,
+// returning true iff every byte matches through end.
+__device__ __forceinline__ bool match_warp_equal_to_end(const byte *src, unsigned at,
+                                                        unsigned prev, unsigned end,
+                                                        unsigned lane) {
+    const unsigned count = end - at;
+    unsigned off = 0u;
+    while (off + 128u <= count) {
+        const unsigned p = at + off + (lane << 2);
+        const unsigned q = prev + off + (lane << 2);
+        const unsigned a = unsigned(src[p]) | (unsigned(src[p + 1u]) << 8) |
+                           (unsigned(src[p + 2u]) << 16) | (unsigned(src[p + 3u]) << 24);
+        const unsigned b = unsigned(src[q]) | (unsigned(src[q + 1u]) << 8) |
+                           (unsigned(src[q + 2u]) << 16) | (unsigned(src[q + 3u]) << 24);
+        if (__any_sync(0xffffffffu, a != b)) return false;
+        off += 128u;
+    }
+    while (off < count) {
+        const unsigned i = off + lane;
+        const bool bad = (i < count) && (src[at + i] != src[prev + i]);
+        if (__any_sync(0xffffffffu, bad)) return false;
+        off += 32u;
+    }
+    return true;
+}
+
 template<bool Dense>
-__device__ unsigned check_greedy_cover(const byte *input, unsigned start, unsigned raw,
-                                       unsigned at, const uint2 *prepared, const byte *offsets) {
+__device__ unsigned check_greedy_cover_warp(const byte *input, unsigned start, unsigned raw,
+                                            unsigned at, const uint2 *prepared,
+                                            const byte *offsets, unsigned lane) {
     constexpr unsigned stride = Dense ? 2u : 3u;
     const unsigned pos = start + at;
     const unsigned needed = raw - at;
@@ -40,10 +68,11 @@ __device__ unsigned check_greedy_cover(const byte *input, unsigned start, unsign
             const unsigned dist = packed & (group_size - 1u);
             unsigned len = (packed >> distance_bits) & 63u;
             if (len > needed) len = needed;
-            if ((packed >> 31) && len < needed) {
-                len += match(input, pos + len, pos + len - dist, start + raw);
-            }
             if (len == needed) return ((at + 1u) << distance_bits) | dist;
+            if ((packed >> 31) &&
+                match_warp_equal_to_end(input, pos + len, pos + len - dist, start + raw, lane)) {
+                return ((at + 1u) << distance_bits) | dist;
+            }
         }
     }
     return 0u;
@@ -87,16 +116,18 @@ __global__ void prep_tiles_cover(const byte *input, unsigned size,
     if constexpr (Dense) {
         for (unsigned s = t; s < 4096u; s += 256u) table3[s] = 0u;
     }
-    if (t == 0u) {
-        if constexpr (Dense) mass = 0u;
-        tile_seg_mask[tile] = 0u;
+    if (warp == 0u) {
         unsigned greedy = 0u;
         if (raw >= quick_limit) {
             for (unsigned at = 0u; at < 2u && raw - at >= quick_limit && !greedy; ++at)
-                greedy = check_greedy_cover<Dense>(input, start, raw, at, prepared, offsets);
+                greedy = check_greedy_cover_warp<Dense>(input, start, raw, at, prepared, offsets, lane);
         }
-        tile_greedy[tile] = greedy;
-        greedy_flag = greedy;
+        if (lane == 0u) {
+            if constexpr (Dense) mass = 0u;
+            tile_seg_mask[tile] = 0u;
+            tile_greedy[tile] = greedy;
+            greedy_flag = greedy;
+        }
     }
     __syncthreads();
     if (raw < (Dense ? 3u : 4u) || greedy_flag) return;
@@ -419,33 +450,35 @@ __device__ __forceinline__ unsigned length_cost_v18(
 
 __device__ __forceinline__ unsigned encoded_distance_cost_v18(
     unsigned ml_ctx, unsigned ds_slot, unsigned ds_tail, unsigned ds_bits,
-    unsigned rep, unsigned seg_rep_hits, const v16_reparse::Pass2Prices *prices) {
+    unsigned rep, unsigned seg_rep_hits, const v16_reparse::Pass2Prices *prices,
+    const uint16_t (*rep_prices)[3], const uint16_t *align_prices) {
     const unsigned explicit_cost = unsigned(__ldg(&prices->dist[ml_ctx][ds_slot])) +
         (ds_slot >= v16::v18_align_slot_min
-            ? unsigned(__ldg(&prices->align[ds_tail & 15u])) + 16u * (ds_bits - 4u)
+            ? unsigned(align_prices[ds_tail & 15u]) + 16u * (ds_bits - 4u)
             : 16u * ds_bits);
     if (rep == 0u) {
-        const unsigned r0 = unsigned(__ldg(&prices->dist[ml_ctx][0u]));
+        const unsigned r0 = unsigned(rep_prices[ml_ctx][0u]);
         const unsigned estimate = seg_rep_hits >= 2u ? r0
             : seg_rep_hits == 1u ? r0 + 16u : (r0 + explicit_cost) >> 1;
         return min(explicit_cost, estimate);
     }
     if (rep < 3u && seg_rep_hits >= 1u)
-        return min(explicit_cost, unsigned(__ldg(&prices->dist[ml_ctx][rep])) +
+        return min(explicit_cost, unsigned(rep_prices[ml_ctx][rep]) +
                                   (seg_rep_hits >= 2u ? 0u : 16u));
     return explicit_cost;
 }
 
 __device__ __forceinline__ unsigned distance_cost_v18(
     unsigned ml_ctx, unsigned dist, unsigned seg_rep0, unsigned seg_rep1, unsigned seg_rep2,
-    unsigned seg_rep_hits, const v16_reparse::Pass2Prices *prices) {
+    unsigned seg_rep_hits, const v16_reparse::Pass2Prices *prices,
+    const uint16_t (*rep_prices)[3], const uint16_t *align_prices) {
     unsigned ds_slot, ds_tail, ds_bits;
     v16::encode_dist(dist + 2u, ds_slot, ds_tail, ds_bits);
     const unsigned rep = dist == seg_rep0 && seg_rep0 ? 0u
         : dist == seg_rep1 && seg_rep1 ? 1u
         : dist == seg_rep2 && seg_rep2 ? 2u : 3u;
     return encoded_distance_cost_v18(ml_ctx, ds_slot, ds_tail, ds_bits, rep,
-                                     seg_rep_hits, prices);
+                                     seg_rep_hits, prices, rep_prices, align_prices);
 }
 
 template<bool Dense, bool Reprice = false>
@@ -471,18 +504,23 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
     const unsigned start = tile * max_tile;
     const unsigned raw = min(max_tile, size - start);
     if (raw < 4u || wf.tile_greedy[tile]) return;
-    // Pass 2 stages literal and ML prices; distance and align prices use the read-only cache.
+    // Pass 2 stages literal, ML, align (32 B), and repeat (24 B) prices in SMEM while
+    // keeping 10 CTAs/SM occupancy on Ada; full distance slots stay in the read-only cache.
     using TokenPrice = std::conditional_t<Reprice, uint16_t, unsigned>;
     constexpr unsigned token_prices = Reprice ? v16::alpha_ml : (Dense ? 32u : 1u);
     const auto *const group_prices = Reprice ? prices + tile / v16_reparse::group_tiles : nullptr;
     __shared__ uint16_t literal[256];
     __shared__ TokenPrice token_price[token_prices];
+    __shared__ uint16_t s_align[Reprice ? v16::alpha_align : 1];
+    __shared__ uint16_t s_rep[Reprice ? 4 : 1][3];
     __shared__ unsigned smem_price[4][step];
     __shared__ unsigned smem_masks[4][16];
     for (unsigned i = threadIdx.x; i < 256u; i += 128u) {
         if constexpr (Reprice) {
             literal[i] = __ldg(&group_prices->lit[i]);
             if (i < token_prices) token_price[i] = __ldg(&group_prices->ml_cost[i]);
+            if (i < v16::alpha_align) s_align[i] = __ldg(&group_prices->align[i]);
+            if (i < 12u) s_rep[i / 3u][i % 3u] = __ldg(&group_prices->dist[i / 3u][i % 3u]);
         } else {
             const unsigned price = wf.literal_prices[tile * 256u + i];
             literal[i] = uint16_t(price);
@@ -652,8 +690,10 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
                 const unsigned inv_above = (~eq_mask) >> lane;
                 const unsigned rlen = inv_above ? unsigned(__ffs(inv_above) - 1) : 32u - lane;
                 const bool hits_edge = active && rlen > 0u && (lane + rlen == w_cnt) && (w_base + w_cnt < seg_stop);
-                unsigned rep_score_cost = 0u;
+                unsigned rep_score_cost = 0u, rep_dc = 0u;
                 if constexpr (Reprice) {
+                    const bool elig = can_match && (rlen >= 3u || hits_edge);
+                    if (!__any_sync(0xffffffffu, elig)) continue;
                     // Each of the first four lanes prices one ML context for
                     // this uniform distance; every candidate reuses that cost.
                     unsigned rc = 0u;
@@ -661,14 +701,15 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
                         unsigned ds_slot, ds_tail, ds_bits;
                         v16::encode_dist(r + 2u, ds_slot, ds_tail, ds_bits);
                         rc = encoded_distance_cost_v18(lane, ds_slot, ds_tail, ds_bits, ri,
-                                                       seg_rep_hits, group_prices);
+                                                       seg_rep_hits, group_prices, s_rep, s_align);
                     }
                     unsigned ml_slot = 0u, len_cost = 0u;
-                    if (can_match && (rlen >= 3u || hits_edge)) {
+                    if (elig) {
                         const unsigned len = min(seg_stop - at, rlen + (hits_edge ? 4u : 0u));
                         len_cost = length_cost_v18(len, token_price, ml_slot);
                     }
-                    rep_score_cost = max(1u, len_cost + __shfl_sync(0xffffffffu, rc, min(ml_slot, 3u)));
+                    rep_dc = __shfl_sync(0xffffffffu, rc, min(ml_slot, 3u));
+                    rep_score_cost = max(1u, len_cost + rep_dc);
                 }
                 if (can_match && (rlen >= 3u || hits_edge)) {
                     unsigned rbits = 0u;
@@ -733,9 +774,9 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
                     const unsigned len_rep = length_cost_v18(l_rep, token_price, rep_slot);
                     const unsigned len0 = length_cost_v18(l0, token_price, ml_slot);
                     const unsigned dist_rep = distance_cost_v18(min(rep_slot, 3u), d_rep, seg_rep0,
-                        seg_rep1, seg_rep2, seg_rep_hits, group_prices);
+                        seg_rep1, seg_rep2, seg_rep_hits, group_prices, s_rep, s_align);
                     dist_cost = distance_cost_v18(min(ml_slot, 3u), d0, seg_rep0,
-                        seg_rep1, seg_rep2, seg_rep_hits, group_prices);
+                        seg_rep1, seg_rep2, seg_rep_hits, group_prices, s_rep, s_align);
                     const unsigned tok_rep = max(1u, len_rep + dist_rep);
                     tok = max(1u, len0 + dist_cost);
                     if (int(l_rep * avg_lit_q4) - int(tok_rep) >= int(l0 * avg_lit_q4) - int(tok)) {
@@ -770,7 +811,7 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
                     unsigned ml_slot;
                     const unsigned len_cost = length_cost_v18(l0, token_price, ml_slot);
                     dist_cost = distance_cost_v18(min(ml_slot, 3u), d0, seg_rep0,
-                        seg_rep1, seg_rep2, seg_rep_hits, group_prices);
+                        seg_rep1, seg_rep2, seg_rep_hits, group_prices, s_rep, s_align);
                     tok = max(1u, len_cost + dist_cost);
                 }
                 // Both lengths map to context 3, including the repeat blend.

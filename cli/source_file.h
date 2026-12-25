@@ -44,9 +44,11 @@ struct SourceFileInfo {
     bool regular() const { return S_ISREG(basic.st_mode); }
     uint64_t size() const { return static_cast<uint64_t>(basic.st_size); }
 #ifdef __APPLE__
+    const timespec &atime() const { return basic.st_atimespec; }
     const timespec &mtime() const { return basic.st_mtimespec; }
     const timespec &ctime() const { return basic.st_ctimespec; }
 #else
+    const timespec &atime() const { return basic.st_atim; }
     const timespec &mtime() const { return basic.st_mtim; }
     const timespec &ctime() const { return basic.st_ctim; }
 #endif

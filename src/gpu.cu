@@ -308,15 +308,16 @@ __device__ __forceinline__ void fast_lz_tile(const byte *src, unsigned raw, byte
             // Compare net bytes saved, including any extra literal header byte.
             if (length <= 12u && ((pending >> first) & 2u)) {
                 const unsigned alt = __shfl_sync(mask, pos + 1u - prior, int(first + 1u));
-                // At the same distance the second hit ends at the same mismatch.
-                const unsigned longer = alt == distance ? length - 1u : extend(mpos + 1u, alt);
-                const unsigned lits = mpos - anchor;
-                const unsigned cost = field_size(lits) + 1u + field_size(distance);
-                const unsigned alt_cost = field_size(lits + 1u) + field_size(longer - 4u) + field_size(alt);
-                if (longer + cost > length + alt_cost) {
-                    ++mpos;
-                    distance = alt;
-                    length = longer;
+                if (alt != distance) {
+                    const unsigned longer = extend(mpos + 1u, alt);
+                    const unsigned lits = mpos - anchor;
+                    const unsigned cost = field_size(lits) + 1u + field_size(distance);
+                    const unsigned alt_cost = field_size(lits + 1u) + field_size(longer - 4u) + field_size(alt);
+                    if (longer + cost > length + alt_cost) {
+                        ++mpos;
+                        distance = alt;
+                        length = longer;
+                    }
                 }
             }
             // Cheap backward extension into uncommitted literals (up to 4 bytes).
@@ -823,7 +824,10 @@ cudaError_t reserve(GpuEncoder &enc, unsigned count, bool shared_staging = false
 }
 
 fg_status status(cudaError_t err) {
-    return err == cudaSuccess ? FG_OK : err == cudaErrorMemoryAllocation ? FG_NO_MEMORY : FG_GPU_ERROR;
+    if (err == cudaSuccess) return FG_OK;
+    fg::set_last_error_fmt("CUDA error %d (%s): %s", int(err),
+                           cudaGetErrorName(err), cudaGetErrorString(err));
+    return err == cudaErrorMemoryAllocation ? FG_NO_MEMORY : FG_GPU_ERROR;
 }
 
 struct CudaContexts {
@@ -941,7 +945,11 @@ fg_status fg::gpu_create(GpuEncoder **encoder, fg_preset preset, int device) {
     int device_count = 0;
     auto result = cudaGetDeviceCount(&device_count);
     if (result != cudaSuccess) return status(result);
-    if (device < 0 || device >= device_count) return FG_GPU_ERROR;
+    if (device < 0 || device >= device_count) {
+        fg::set_last_error_fmt("CUDA device %d out of range (found %d device%s)",
+                               device, device_count, device_count == 1 ? "" : "s");
+        return FG_GPU_ERROR;
+    }
     int major = 0, minor = 0;
     result = cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device);
     if (result == cudaSuccess)
@@ -950,7 +958,24 @@ fg_status fg::gpu_create(GpuEncoder **encoder, fg_preset preset, int device) {
         if (result == cudaErrorInvalidDevice) cudaGetLastError();
         return status(result);
     }
-    if (major * 10 + minor < 75) return FG_UNSUPPORTED;
+    if (major * 10 + minor < 75) {
+        fg::set_last_error_fmt("CUDA device %d compute capability %d.%d is below minimum 7.5 (Turing)",
+                               device, major, minor);
+        return FG_UNSUPPORTED;
+    }
+    const uint64_t vram_cap = fg_get_vram_limit();
+    if (vram_cap > 0u) {
+        const uint64_t min_vram = fg::is_fbw(preset) ? (1536ULL << 20)
+            : preset == FG_FAST ? (128ULL << 20)
+            : preset == FG_BALANCED ? (480ULL << 20) : (540ULL << 20);
+        if (vram_cap < min_vram) {
+            fg::set_last_error_fmt(
+                "preset requires at least %llu MiB VRAM, exceeding VRAM limit of %llu MiB",
+                static_cast<unsigned long long>(min_vram >> 20),
+                static_cast<unsigned long long>(vram_cap >> 20));
+            return FG_NO_MEMORY;
+        }
+    }
     CudaContextScope current;
     CUcontext context = nullptr;
     const auto selected = current.select_primary(device, context);
@@ -976,6 +1001,7 @@ fg_status fg::gpu_create(GpuEncoder **encoder, fg_preset preset, int device) {
                 gpu_destroy(ctx);
                 return status(result);
             }
+            if (vram_cap > 0u && vram_cap < free_bytes) free_bytes = static_cast<size_t>(vram_cap);
             // libcubwt uses about 20.5 bytes per input byte. Leave room
             // for the optional LZ trial and allocations by other clients.
             if (free_bytes >= (14ull << 30)) ctx->extreme_limit = 1u << 30;
@@ -1493,7 +1519,7 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
             auto *const stats = reinterpret_cast<v16_reparse::Pass1Stats *>(arena + reparse.stats_offset);
             auto *const sub_stats = reinterpret_cast<v16_reparse::PilotSubStats *>(arena + reparse.sub_stats_offset);
             auto *const prices = reinterpret_cast<v16_reparse::Pass2Prices *>(arena + reparse.prices_offset);
-            v16_enc::collect_pass1_stats_v18<<<pilots, 128, 0, enc.stream>>>(
+            v16_enc::collect_pass1_stats_v18<<<pilots, 512, 0, enc.stream>>>(
                 lz_input, size, enc.keys[1], enc.keys[0], stats, sub_stats, count, pilot_stride);
             if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
             v16_enc::reduce_pass1_prices_v18<<<groups, 256, 0, enc.stream>>>(
@@ -1652,7 +1678,7 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
 #endif
     if (borrowed) {
         *borrowed = host_output;
-    } else if (host_output) {
+    } else if (host_output && host_output != dst) {
         std::memcpy(dst, host_output, total);
     }
     *written = total;

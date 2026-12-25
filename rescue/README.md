@@ -1,28 +1,28 @@
 # Recover a Fulgur file offline
 
-Keep this directory with your backups. From inside it, build with a C++20
-compiler and its standard runtime. No downloads or installed Fulgur needed.
-The two local headers contain the portable reader and xxHash with their licenses.
+Save `fulgur_rescue.cpp`, `decoder.h` and `xxhash.h` together with your
+backups. You need a C++20 compiler and its standard runtime. Recovery
+works offline without an installed copy of Fulgur.
+
+Run each example from the source root. Place `backup.fg` in `rescue/`
+and choose a **new output name** in a trusted directory.
 
 ```sh
-g++ -std=c++20 -O2 -pthread fulgur_rescue.cpp -o fulgur-rescue
+cd rescue &&
+  c++ -std=c++20 -O2 -pthread fulgur_rescue.cpp -o fulgur-rescue &&
+  ./fulgur-rescue --info backup.fg &&
+  ./fulgur-rescue --test backup.fg &&
+  ./fulgur-rescue backup.fg recovered &&
+  sha256sum recovered
 ```
 
-You can substitute `clang++`. In a Windows x64 Developer Command Prompt try
+On Windows, run `cd rescue` in an x64 Developer Command Prompt, then
 `cl /std:c++20 /O2 /EHsc fulgur_rescue.cpp /Fe:fulgur-rescue.exe`.
 
-```sh
-./fulgur-rescue --info backup.fg
-./fulgur-rescue --test backup.fg
-./fulgur-rescue backup.fg recovered
-./fulgur-rescue - - < backup.fg > recovered-from-pipe
-sha256sum recovered
-```
-
-Use a new output name in a trusted directory. Shell redirection can overwrite
-files. The reader refuses existing named outputs and attempts to remove failed
-ones. An interruption can leave a partial file. Discard **all** output unless
-the process exits with status zero. Pipe output can precede checksum verification.
+**Discard all output unless recovery exits with status zero.** Named
+output refuses existing files. Interruptions can leave partial files.
+For a pipe, use `cd rescue && ./fulgur-rescue - - < backup.fg > recovered-from-pipe`.
+Redirection can overwrite files and bytes can arrive before verification.
 
 `--info` scans framing and any FGIC checksum. Streaming means the format can
 be read sequentially. FBW size is reported as unknown. `--test` fully decodes
@@ -41,15 +41,18 @@ The rescue reader verifies compression and leaves tar validation to your tar
 tool. Inspect paths and links and extract only trusted contents in a new directory.
 
 ```sh
-./fulgur-rescue files.tar.fg files.tar
-tar -tf files.tar
-mkdir restored
-tar -xf files.tar -C restored
+cd rescue &&
+  ./fulgur-rescue files.tar.fg files.tar &&
+  tar -tvf files.tar
 ```
+
+After inspecting the listing, start again at the source root and run
+`cd rescue && mkdir restored && tar -xf files.tar -C restored` only if
+you trust the paths, link targets and contents.
 
 ## Compatibility and audit scope
 
-Reads FULG 1–7, 10, 12, 16–19, 35, 36, 49, 50 and 64, FBW 51, 53, 54 and 55,
+Reads FULG 1–7, 10, 12, 16–19, 35, 36, 49, 50 and 64, FBW 51, 53, 54, 55 and 56,
 FGIC 3 and FGAR 1. See the [wire specification](../docs/format.md) and
 [permanent examples](../tests/fixtures/). Only one complete stream per input
 is accepted. Keep the original if the version is newer or recovery fails.

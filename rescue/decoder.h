@@ -116,7 +116,7 @@ FG_API fg_status fg_encoder_trim(fg_encoder *encoder);
 FG_API void fg_encoder_destroy(fg_encoder *encoder);
 
 /* Reusable portable host decoder context. Keeps a lazily created worker pool
-   across repeated batch/stream decodes and releases idle workers on trim.
+   across repeated batch decodes and releases idle workers on trim.
    Use each context from one operation at a time; independent contexts are
    thread-safe. */
 FG_API fg_status fg_decoder_create(fg_decoder **decoder);
@@ -202,6 +202,23 @@ FG_API fg_status fg_decompress_stream_pipelined(fg_read_fn read, fg_write_fn wri
 FG_API fg_status fg_decoder_decompress_stream(fg_decoder *decoder, fg_read_fn read,
                                               fg_write_fn write, void *user, int pipelined);
 FG_API const char *fg_status_string(fg_status status);
+/* Thread-local diagnostic detail from the most recent Fulgur failure on the
+   calling thread, or an empty string if no additional detail was recorded.
+   The returned pointer remains valid until the next Fulgur call on the same
+   thread and must not be freed. */
+FG_API const char *fg_last_error(void);
+/* Configure process-wide resource limits (0 restores automatic defaults).
+   Thread limit caps internal CPU worker pools (1..256; 0 respects
+   FULGUR_THREADS, Linux cgroup v2/v1 CPU quotas, and CPU affinity).
+   Decode memory limit bounds host RAM used by large FBW/Extreme blocks and
+   pipelined stream decoders. VRAM limit caps GPU workspace budgets
+   (0 respects FULGUR_MAX_VRAM_MIB or available device memory). */
+FG_API fg_status fg_set_thread_limit(unsigned threads);
+FG_API unsigned fg_get_thread_limit(void);
+FG_API fg_status fg_set_decode_memory_limit(uint64_t bytes);
+FG_API uint64_t fg_get_decode_memory_limit(void);
+FG_API fg_status fg_set_vram_limit(uint64_t bytes);
+FG_API uint64_t fg_get_vram_limit(void);
 
 #ifdef __cplusplus
 }
@@ -216,6 +233,9 @@ struct CUstream_st;
 
 namespace fg {
 using byte = uint8_t;
+void clear_last_error() noexcept;
+void set_last_error(const char *message) noexcept;
+void set_last_error_fmt(const char *fmt, ...) noexcept;
 // Optional two-slot accelerator, owned by the thread driving stream I/O.
 struct StreamAccelerator {
     virtual void set_version(unsigned) {}
@@ -350,7 +370,8 @@ void gpu_device_reset(int device);
 fg_status encoder_trim(fg_encoder *encoder);
 fg_status encoder_compress_batch_records(fg_encoder *encoder, unsigned lane,
                                          const byte *src, unsigned size,
-                                         byte *dst, size_t capacity, unsigned *written);
+                                         byte *dst, size_t capacity, unsigned *written,
+                                         bool pinned_io = false);
 fg_status encoder_prepare_lane(fg_encoder *encoder, unsigned lane);
 void gpu_destroy(GpuEncoder *encoder);
 fg_status gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
@@ -422,9 +443,197 @@ fg_status decompress_observed(const void *src, size_t size, void *dst, size_t ca
 #endif
 }
 
+// ----- src/runtime.cpp -----
+#include <algorithm>
+#include <atomic>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <thread>
+#if defined(__linux__)
+#include <sched.h>
+#endif
+
+namespace {
+std::atomic<unsigned> g_thread_limit{0};       // 0 = auto (env + cgroup + affinity)
+std::atomic<uint64_t> g_decode_memlimit{0};    // 0 = unlimited
+std::atomic<uint64_t> g_vram_limit{0};         // 0 = unlimited
+thread_local char g_last_error[256]{};
+
+unsigned parse_positive_env_uint(const char *name, unsigned cap) noexcept {
+    const char *raw = std::getenv(name);
+    if (!raw || !*raw) return 0u;
+    char *end = nullptr;
+    const unsigned long val = std::strtoul(raw, &end, 10);
+    if (end == raw || *end != '\0' || val == 0ul) return 0u;
+    return val > cap ? cap : static_cast<unsigned>(val);
+}
+
+#if defined(__linux__)
+unsigned read_cpu_max_file(const char *path) noexcept {
+    FILE *f = std::fopen(path, "r");
+    if (!f) return 0u;
+    char buf[128]{};
+    const size_t n = std::fread(buf, 1, sizeof(buf) - 1, f);
+    std::fclose(f);
+    if (!n) return 0u;
+    if (std::strncmp(buf, "max", 3) == 0) return 0u;
+    char *end = nullptr;
+    const long long quota = std::strtoll(buf, &end, 10);
+    if (end == buf || quota <= 0) return 0u;
+    while (*end == ' ' || *end == '\t') ++end;
+    char *end2 = nullptr;
+    const long long period = std::strtoll(end, &end2, 10);
+    if (end2 == end || period <= 0) return 0u;
+    const long long cpus = (quota + period - 1) / period;
+    return cpus < 1 ? 1u : (cpus > 1024 ? 1024u : static_cast<unsigned>(cpus));
+}
+
+unsigned read_v1_quota(const char *quota_path, const char *period_path) noexcept {
+    FILE *fq = std::fopen(quota_path, "r");
+    if (!fq) return 0u;
+    long long quota = -1, period = 0;
+    const int ok_q = std::fscanf(fq, "%lld", &quota);
+    std::fclose(fq);
+    if (ok_q != 1 || quota <= 0) return 0u;
+    FILE *fp = std::fopen(period_path, "r");
+    if (!fp) return 0u;
+    const int ok_p = std::fscanf(fp, "%lld", &period);
+    std::fclose(fp);
+    if (ok_p != 1 || period <= 0) return 0u;
+    const long long cpus = (quota + period - 1) / period;
+    return cpus < 1 ? 1u : (cpus > 1024 ? 1024u : static_cast<unsigned>(cpus));
+}
+
+unsigned detect_cgroup_cpu_quota() noexcept {
+    unsigned limit = 0u;
+    auto adopt = [&](unsigned v) {
+        if (v > 0u && (limit == 0u || v < limit)) limit = v;
+    };
+    adopt(read_cpu_max_file("/sys/fs/cgroup/cpu.max"));
+    if (FILE *f = std::fopen("/proc/self/cgroup", "r")) {
+        char line[512];
+        while (std::fgets(line, sizeof(line), f)) {
+            if (std::strncmp(line, "0::", 3) == 0) {
+                char *p = line + 3;
+                if (char *nl = std::strchr(p, '\n')) *nl = '\0';
+                std::string rel = (p[0] == '/') ? std::string(p) : std::string();
+                while (!rel.empty() && rel != "/") {
+                    std::string path = "/sys/fs/cgroup" + rel + "/cpu.max";
+                    adopt(read_cpu_max_file(path.c_str()));
+                    const size_t slash = rel.rfind('/');
+                    if (slash == std::string::npos || slash == 0) break;
+                    rel.resize(slash);
+                }
+            }
+        }
+        std::fclose(f);
+    }
+    if (limit == 0u) {
+        adopt(read_v1_quota("/sys/fs/cgroup/cpu/cpu.cfs_quota_us",
+                            "/sys/fs/cgroup/cpu/cpu.cfs_period_us"));
+        adopt(read_v1_quota("/sys/fs/cgroup/cpu,cpuacct/cpu.cfs_quota_us",
+                            "/sys/fs/cgroup/cpu,cpuacct/cpu.cfs_period_us"));
+    }
+    return limit;
+}
+
+unsigned cached_cgroup_quota() noexcept {
+    static const unsigned cached = detect_cgroup_cpu_quota();
+    return cached;
+}
+#endif
+} // namespace
+
+namespace fg {
+void clear_last_error() noexcept {
+    g_last_error[0] = '\0';
+}
+
+void set_last_error(const char *message) noexcept {
+    if (!message || !*message) {
+        g_last_error[0] = '\0';
+        return;
+    }
+    std::snprintf(g_last_error, sizeof(g_last_error), "%s", message);
+}
+
+void set_last_error_fmt(const char *fmt, ...) noexcept {
+    if (!fmt) {
+        g_last_error[0] = '\0';
+        return;
+    }
+    va_list args;
+    va_start(args, fmt);
+    std::vsnprintf(g_last_error, sizeof(g_last_error), fmt, args);
+    va_end(args);
+}
+} // namespace fg
+
+extern "C" {
+
+const char *fg_last_error(void) {
+    return g_last_error;
+}
+
+fg_status fg_set_thread_limit(unsigned threads) {
+    if (threads > 256u) {
+        fg::set_last_error("thread limit exceeds maximum of 256");
+        return FG_INVALID_ARGUMENT;
+    }
+    g_thread_limit.store(threads, std::memory_order_relaxed);
+    return FG_OK;
+}
+
+unsigned fg_get_thread_limit(void) {
+    const unsigned explicit_limit = g_thread_limit.load(std::memory_order_relaxed);
+    if (explicit_limit > 0u) return explicit_limit;
+    if (const unsigned env_limit = parse_positive_env_uint("FULGUR_THREADS", 256u))
+        return env_limit;
+    unsigned n = 0u;
+#if defined(__linux__)
+    cpu_set_t mask;
+    if (sched_getaffinity(0, sizeof(mask), &mask) == 0)
+        n = static_cast<unsigned>(CPU_COUNT(&mask));
+#endif
+    if (n == 0u) n = std::thread::hardware_concurrency();
+    if (n == 0u) n = 1u;
+#if defined(__linux__)
+    if (const unsigned quota = cached_cgroup_quota()) n = std::min(n, quota);
+#endif
+    return std::max(1u, n);
+}
+
+fg_status fg_set_decode_memory_limit(uint64_t bytes) {
+    g_decode_memlimit.store(bytes, std::memory_order_relaxed);
+    return FG_OK;
+}
+
+uint64_t fg_get_decode_memory_limit(void) {
+    return g_decode_memlimit.load(std::memory_order_relaxed);
+}
+
+fg_status fg_set_vram_limit(uint64_t bytes) {
+    g_vram_limit.store(bytes, std::memory_order_relaxed);
+    return FG_OK;
+}
+
+uint64_t fg_get_vram_limit(void) {
+    const uint64_t explicit_lim = g_vram_limit.load(std::memory_order_relaxed);
+    if (explicit_lim > 0u) return explicit_lim;
+    const unsigned env_mib = parse_positive_env_uint("FULGUR_MAX_VRAM_MIB", 1u << 20);
+    return uint64_t(env_mib) << 20;
+}
+
+} // extern "C"
+
 // ----- src/parallelism.h -----
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
+#include <cstdint>
 #include <functional>
 #include <mutex>
 #include <new>
@@ -432,23 +641,22 @@ fg_status decompress_observed(const void *src, size_t size, void *dst, size_t ca
 #include <system_error>
 #include <thread>
 #include <vector>
-#if defined(__linux__)
-#include <sched.h>
-#endif
 
 namespace fg {
 
 inline thread_local bool batch_worker = false;
 
-// Query the calling thread each time. Linux workers inherit its affinity mask.
+inline void set_thread_limit(unsigned threads) noexcept { (void)fg_set_thread_limit(threads); }
+inline void set_decode_memlimit(uint64_t bytes) noexcept { (void)fg_set_decode_memory_limit(bytes); }
+inline uint64_t decode_memlimit() noexcept { return fg_get_decode_memory_limit(); }
+inline void set_vram_limit(uint64_t bytes) noexcept { (void)fg_set_vram_limit(bytes); }
+inline uint64_t vram_limit() noexcept { return fg_get_vram_limit(); }
+
+// Query the calling thread each time. Respects explicit -T / fg_set_thread_limit,
+// FULGUR_THREADS, Linux cgroup v2/v1 CPU quotas, and CPU affinity.
 inline unsigned available_threads() noexcept {
     if (batch_worker) return 1;
-#if defined(__linux__)
-    cpu_set_t mask;
-    if (sched_getaffinity(0, sizeof(mask), &mask) == 0)
-        return static_cast<unsigned>(CPU_COUNT(&mask));
-#endif
-    return std::thread::hardware_concurrency();
+    return fg_get_thread_limit();
 }
 
 // Single outstanding job per worker. Wait before reusing the job's
@@ -5915,8 +6123,25 @@ struct Member {
         return word(primary);
     }
 
+    fg_status check_memlimit() const {
+        if (const uint64_t limit = fg::decode_memlimit()) {
+            const uint64_t need = uint64_t(size) + (filter ? uint64_t(size) : 0ULL) +
+                (primary && primary < verbatim_member ? uint64_t(size + 1u) * sizeof(unsigned) : 0ULL) +
+                uint64_t(raw);
+            if (need > limit) {
+                fg::set_last_error_fmt(
+                    "FBW member requires ~%llu MiB RAM, exceeding decode memory limit of %llu MiB",
+                    static_cast<unsigned long long>((need + (1ULL << 20) - 1) >> 20),
+                    static_cast<unsigned long long>((limit + (1ULL << 20) - 1) >> 20));
+                return FG_NO_MEMORY;
+            }
+        }
+        return FG_OK;
+    }
+
     fg_status decode(const byte *&input, const byte *end, byte *output, Workspace &work,
                      bool serial = false) const {
+        if (const auto lim = check_memlimit(); lim != FG_OK) return lim;
         auto status = decode_record(input, end, size, primary, filter ? nullptr : output,
                                     work, version, serial);
         if (status != FG_OK) return status;
@@ -6140,7 +6365,11 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
         std::array<StreamMember, 8> batch;
         // Deliver the first member without waiting for the rest of a batch.
         bool first_member = true, lz_batch = false;
-        const unsigned lz_limit = pipeline ? std::clamp(available_threads(), 1u, 3u) : 1u;
+        unsigned lz_limit = pipeline ? std::clamp(available_threads(), 1u, 3u) : 1u;
+        if (const uint64_t memlim = fg::decode_memlimit()) {
+            if (memlim < (192ULL << 20)) lz_limit = 1u;
+            else lz_limit = std::min(lz_limit, std::max(1u, unsigned(memlim / (128ULL << 20))));
+        }
         unsigned count = 0, head = 0;
         // Jobs finish before batch storage is released, including on
         // early return from either callback. Only the caller writes.
@@ -6214,11 +6443,14 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
             const unsigned slot = lz ? (head + count) % lz_limit : count;
             auto &entry = batch[slot];
             static_cast<Member &>(entry) = member;
-            try {
-                status = read_record(input, &entry.record, member.size, primary, member.version);
-            } catch (const std::bad_alloc &) {
-                // Pending members still precede this failure in archive order.
-                status = FG_NO_MEMORY;
+            status = member.check_memlimit();
+            if (status == FG_OK) {
+                try {
+                    status = read_record(input, &entry.record, member.size, primary, member.version);
+                } catch (const std::bad_alloc &) {
+                    // Pending members still precede this failure in archive order.
+                    status = FG_NO_MEMORY;
+                }
             }
             if (status != FG_OK) {
                 const auto pending = flush();

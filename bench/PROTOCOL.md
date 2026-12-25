@@ -113,6 +113,12 @@ Record executable SHA-256, clock, driver, operating-system and toolchain version
 
 Use the native distribution build for package startup results. Record linkage and optional features for each executable, including any nondefault reference builds. For Linux use the release linkage described in `release/linux.sh`. Report a system-libarchive build under its own label when evaluating that deployment. Keep startup inside elapsed time for every codec.
 
+### Statistical significance and permanent regression gates
+
+Report throughput comparisons with trial spread (min–max range or half-spread) alongside medians. Do not claim a throughput win or regression when the relative difference is below `2.0%` or when the compared min–max trial ranges overlap; describe those outcomes as parity or within measurement noise. Reserve "faster" or "slower" for strictly separated distributions (slowest repetition of the faster build beating the fastest repetition of the slower build) that also clear the `2.0%` noise floor. Exact compressed-size differences are deterministic and reported without a noise floor, while keeping the `0.5%` size-parity reporting threshold for cross-codec summaries.
+
+Permanent regression suites (`bench/regression_check.py`) enforce only sustainable non-regression thresholds (`min_ratio <= 1.0`, so comparing any healthy build against itself passes), paired interleaved rounds that alternate build order to cancel thermal and cache drift, exact compressed-size non-regression, and structural invariants (such as warm automatic parity with warm forced CUDA). Keep milestone-specific improvement targets in a separate opt-in JSON specification (`--targets-json`) rather than embedding one-off speedup targets in the permanent harness.
+
 `batch_compare.py` measures a separate CLI workload. Each timed process handles all development inputs and writes one archive per input. It checks the manifest hashes before the suite, rotates Fulgur high, Zstandard 3 `-T0` and `-T32` across three repetitions, and verifies every restored file. The reported throughput divides total input bytes by the time of each complete process. Batch results amortize initialization and are reported separately from fresh process per file results. The [beta replay commands](BETA-REPLAY.md) describe the available controls and measurement boundaries.
 
 The batch harness uses the unpacked Zstandard release on Windows and

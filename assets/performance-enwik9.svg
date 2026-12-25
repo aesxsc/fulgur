@@ -1,204 +1,102 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="911" viewBox="0 0 1120 911" role="img" aria-labelledby="title desc">
-<title id="title">enwik9 (1.00 GB): archive size, encode speed, and CPU restore</title>
-<desc id="desc">enwik9 archive size against log encode throughput and portable CPU restore throughput for Fulgur and peer codecs.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="620" viewBox="0 0 960 620" role="img" aria-labelledby="title desc">
+<title id="title">enwik9  /  1.00 GB</title>
+<desc id="desc">Verified on tmpfs (Ryzen 9 5900XT + RTX 4070 Ti SUPER). Everyday medians of 3; archival one run each. Bars start at zero.</desc>
 <style>
-text { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; fill: #0F172A }
-.mono, .val, .val-hi, .foot, .tick, .anno { font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-variant-numeric: tabular-nums }
-.title { font-size: 22px; font-weight: 700; letter-spacing: -0.015em; fill: #0F172A }
-.section { font-size: 15px; font-weight: 700; letter-spacing: -0.005em; fill: #0F172A }
-.sub { font-size: 13px; font-weight: 400; fill: #475569 }
-.head { font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em; fill: #64748B }
-.head-sub { font-size: 11.5px; font-weight: 500; fill: #64748B }
-.row { font-size: 13.5px; font-weight: 500; fill: #475569 }
-.row-hi { font-size: 13.5px; font-weight: 650; fill: #0F172A }
-.val { font-size: 12.5px; font-weight: 500; fill: #475569 }
-.val-hi { font-size: 12.5px; font-weight: 650; fill: #0F172A }
-.tag { font-size: 12px; font-weight: 600; fill: #64748B }
-.foot { font-size: 11.5px; font-weight: 400; fill: #64748B }
-.foot-sans { font-size: 12px; font-weight: 400; fill: #475569 }
-.tick { font-size: 11.5px; font-weight: 500; fill: #64748B }
-.anno { font-size: 11.5px; font-weight: 600; fill: #0F172A; paint-order: stroke; stroke: #FFFFFF; stroke-width: 4px; stroke-linejoin: round }
-.anno-peer { font-size: 11.5px; font-weight: 500; fill: #475569; paint-order: stroke; stroke: #FFFFFF; stroke-width: 4px; stroke-linejoin: round }
-.legend { font-size: 12px; font-weight: 500; fill: #475569 }
-.bg { fill: #FFFFFF; stroke: #DCE3EE; stroke-width: 1 }
-.plot-bg { fill: #F8FAFC; stroke: #E6ECF4; stroke-width: 1 }
-.row-fg { fill: #EFF5FF }
-.track { fill: #EDF2F8 }
-.fg-track { fill: #DCE8FA }
-.grid { fill: #E6ECF4 }
-.axis { fill: #64748B }
-.enc { fill: #2563EB }
-.dec { fill: #0D9488 }
-.sto { fill: #334155 }
-.peer-bar { fill: #CBD5E1 }
-.win { fill: #0F766E }
-.loss { fill: #C2410C }
-.dot-enc { fill: #2563EB; stroke: #FFFFFF; stroke-width: 1.75 }
-.dot-cpu { fill: #0D9488; stroke: #FFFFFF; stroke-width: 1.75 }
-.dot-peer { fill: #94A3B8; stroke: #FFFFFF; stroke-width: 1.4 }
-.frontier { fill: none; stroke: #2563EB; stroke-width: 2; stroke-dasharray: 5 4; stroke-linecap: round; opacity: 0.7 }
-.enc-text { fill: #2563EB }
-.dec-text { fill: #0D9488 }
-.sto-text { fill: #334155 }
-.peer-text { fill: #475569 }
-.win-text { fill: #0F766E }
-.loss-text { fill: #C2410C }
+text { font-family:Inter,'DejaVu Sans',sans-serif; font-size:16px; font-variant-numeric:tabular-nums; fill:#12223c }
+.title { font-size:23px; font-weight:700 }
+.head { font-size:14px; font-weight:700; letter-spacing:.6px }
+.note { font-size:14px }
+.value { font-size:18px; font-weight:700 }
+.bg { fill:#fafcff }
+.grid { fill:#dce4ef }
+.peer { fill:#78889f }
+.bar { fill:#165bd7 }
+.loss { fill:#b1471d }
+.hi { fill:#104db8; font-weight:700 }
+.note,.head { fill:#415773 }
 @media (prefers-color-scheme: dark) {
-text { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; fill: #E6EDF3 }
-.mono, .val, .val-hi, .foot, .tick, .anno { font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-variant-numeric: tabular-nums }
-.title { font-size: 22px; font-weight: 700; letter-spacing: -0.015em; fill: #E6EDF3 }
-.section { font-size: 15px; font-weight: 700; letter-spacing: -0.005em; fill: #E6EDF3 }
-.sub { font-size: 13px; font-weight: 400; fill: #9BA7B4 }
-.head { font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em; fill: #7D8794 }
-.head-sub { font-size: 11.5px; font-weight: 500; fill: #7D8794 }
-.row { font-size: 13.5px; font-weight: 500; fill: #9BA7B4 }
-.row-hi { font-size: 13.5px; font-weight: 650; fill: #E6EDF3 }
-.val { font-size: 12.5px; font-weight: 500; fill: #9BA7B4 }
-.val-hi { font-size: 12.5px; font-weight: 650; fill: #E6EDF3 }
-.tag { font-size: 12px; font-weight: 600; fill: #7D8794 }
-.foot { font-size: 11.5px; font-weight: 400; fill: #7D8794 }
-.foot-sans { font-size: 12px; font-weight: 400; fill: #9BA7B4 }
-.tick { font-size: 11.5px; font-weight: 500; fill: #7D8794 }
-.anno { font-size: 11.5px; font-weight: 600; fill: #E6EDF3; paint-order: stroke; stroke: #0D1117; stroke-width: 4px; stroke-linejoin: round }
-.anno-peer { font-size: 11.5px; font-weight: 500; fill: #9BA7B4; paint-order: stroke; stroke: #0D1117; stroke-width: 4px; stroke-linejoin: round }
-.legend { font-size: 12px; font-weight: 500; fill: #9BA7B4 }
-.bg { fill: #0D1117; stroke: #263143; stroke-width: 1 }
-.plot-bg { fill: #161B22; stroke: #212936; stroke-width: 1 }
-.row-fg { fill: #121D33 }
-.track { fill: #1A2230 }
-.fg-track { fill: #1C2C4A }
-.grid { fill: #212936 }
-.axis { fill: #7D8794 }
-.enc { fill: #58A6FF }
-.dec { fill: #2DD4BF }
-.sto { fill: #8FA6CE }
-.peer-bar { fill: #3B4659 }
-.win { fill: #2DD4BF }
-.loss { fill: #FB923C }
-.dot-enc { fill: #58A6FF; stroke: #0D1117; stroke-width: 1.75 }
-.dot-cpu { fill: #2DD4BF; stroke: #0D1117; stroke-width: 1.75 }
-.dot-peer { fill: #6E7B91; stroke: #0D1117; stroke-width: 1.4 }
-.frontier { fill: none; stroke: #58A6FF; stroke-width: 2; stroke-dasharray: 5 4; stroke-linecap: round; opacity: 0.7 }
-.enc-text { fill: #58A6FF }
-.dec-text { fill: #2DD4BF }
-.sto-text { fill: #8FA6CE }
-.peer-text { fill: #9BA7B4 }
-.win-text { fill: #2DD4BF }
-.loss-text { fill: #FB923C }
+  text { fill:#eff5ff }
+  .bg { fill:#101a2e }
+  .grid { fill:#293952 }
+  .peer { fill:#9babbe }
+  .bar { fill:#64b0ff }
+  .loss { fill:#ffad7f }
+  .hi { fill:#88c4ff }
+  .note,.head { fill:#bdcde3 }
 }
 </style>
-<rect x="0.5" y="0.5" width="1119.0" height="910.0" rx="12" class="bg"/>
-<text x="32.0" y="44.0" class="title" text-anchor="start">enwik9 (1.00 GB): archive size, encode speed, and CPU restore</text>
-<text x="32.0" y="66.0" class="sub" text-anchor="start">First billion bytes of English Wikipedia XML · fresh CLI process per direction on tmpfs</text>
-<rect x="32.0" y="80.0" width="1056.0" height="1.0" class="grid"/>
-<circle cx="778.0" cy="105.0" r="5.0" class="dot-enc"/>
-<text x="788.0" y="109.0" class="legend" text-anchor="start">Fulgur CUDA</text>
-<circle cx="896.0" cy="105.0" r="5.0" class="dot-cpu"/>
-<text x="906.0" y="109.0" class="legend" text-anchor="start">Fulgur CPU</text>
-<circle cx="1002.0" cy="105.0" r="4.5" class="dot-peer"/>
-<text x="1012.0" y="109.0" class="legend" text-anchor="start">Peer codec</text>
-<text x="88.0" y="112.0" class="head" text-anchor="start">ARCHIVE SIZE (MB, lower better)</text>
-<text x="1088.0" y="482.0" class="head" text-anchor="end">ENCODE SPEED (MB/s, log scale, higher better) →</text>
-<rect x="88.0" y="126.0" width="1000.0" height="318.0" rx="6" class="plot-bg"/>
-<rect x="169.4" y="126.0" width="1.0" height="318.0" class="grid"/>
-<text x="169.4" y="461.0" class="tick" text-anchor="middle">10</text>
-<rect x="279.7" y="126.0" width="1.0" height="318.0" class="grid"/>
-<text x="279.7" y="461.0" class="tick" text-anchor="middle">20</text>
-<rect x="425.7" y="126.0" width="1.0" height="318.0" class="grid"/>
-<text x="425.7" y="461.0" class="tick" text-anchor="middle">50</text>
-<rect x="536.1" y="126.0" width="1.0" height="318.0" class="grid"/>
-<text x="536.1" y="461.0" class="tick" text-anchor="middle">100</text>
-<rect x="646.4" y="126.0" width="1.0" height="318.0" class="grid"/>
-<text x="646.4" y="461.0" class="tick" text-anchor="middle">200</text>
-<rect x="792.4" y="126.0" width="1.0" height="318.0" class="grid"/>
-<text x="792.4" y="461.0" class="tick" text-anchor="middle">500</text>
-<rect x="902.8" y="126.0" width="1.0" height="318.0" class="grid"/>
-<text x="902.8" y="461.0" class="tick" text-anchor="middle">1,000</text>
-<rect x="1013.1" y="126.0" width="1.0" height="318.0" class="grid"/>
-<text x="1013.1" y="461.0" class="tick" text-anchor="middle">2,000</text>
-<rect x="88.0" y="392.3" width="1000.0" height="1.0" class="grid"/>
-<text x="78.0" y="396.3" class="tick" text-anchor="end">200</text>
-<rect x="88.0" y="352.6" width="1000.0" height="1.0" class="grid"/>
-<text x="78.0" y="356.6" class="tick" text-anchor="end">250</text>
-<rect x="88.0" y="312.8" width="1000.0" height="1.0" class="grid"/>
-<text x="78.0" y="316.8" class="tick" text-anchor="end">300</text>
-<rect x="88.0" y="273.1" width="1000.0" height="1.0" class="grid"/>
-<text x="78.0" y="277.1" class="tick" text-anchor="end">350</text>
-<rect x="88.0" y="233.3" width="1000.0" height="1.0" class="grid"/>
-<text x="78.0" y="237.3" class="tick" text-anchor="end">400</text>
-<rect x="88.0" y="193.6" width="1000.0" height="1.0" class="grid"/>
-<text x="78.0" y="197.6" class="tick" text-anchor="end">450</text>
-<rect x="88.0" y="153.8" width="1000.0" height="1.0" class="grid"/>
-<text x="78.0" y="157.8" class="tick" text-anchor="end">500</text>
-<path d="M 624.5 420.9 L 1018.7 335.0" class="frontier"/>
-<circle cx="1018.7" cy="335.0" r="6.0" class="dot-enc"/>
-<circle cx="624.5" cy="420.9" r="6.0" class="dot-enc"/>
-<circle cx="868.3" cy="305.6" r="6.0" class="dot-cpu"/>
-<circle cx="198.8" cy="403.2" r="6.0" class="dot-cpu"/>
-<circle cx="998.3" cy="303.2" r="4.5" class="dot-peer"/>
-<circle cx="308.6" cy="364.2" r="4.5" class="dot-peer"/>
-<circle cx="373.1" cy="365.8" r="4.5" class="dot-peer"/>
-<circle cx="297.4" cy="349.4" r="4.5" class="dot-peer"/>
-<circle cx="388.3" cy="293.9" r="4.5" class="dot-peer"/>
-<circle cx="1016.6" cy="148.8" r="4.5" class="dot-peer"/>
-<text x="1026.7" y="373.0" class="anno enc-text" text-anchor="end">High (CUDA) · 272 MB</text>
-<text x="636.5" y="432.9" class="anno enc-text" text-anchor="start">Extreme (CUDA) · 164 MB</text>
-<text x="856.3" y="309.6" class="anno dec-text" text-anchor="end">High (CPU) · 309 MB</text>
-<text x="210.8" y="407.2" class="anno dec-text" text-anchor="start">Extreme (CPU) · 186 MB</text>
-<text x="986.3" y="295.2" class="anno-peer" text-anchor="end">zstd -3</text>
-<text x="298.6" y="378.2" class="anno-peer" text-anchor="end">zstd -19</text>
-<text x="383.1" y="369.8" class="anno-peer" text-anchor="start">xz -6</text>
-<text x="287.4" y="345.4" class="anno-peer" text-anchor="end">bzip2 -9</text>
-<text x="398.3" y="297.9" class="anno-peer" text-anchor="start">gzip -6</text>
-<text x="1004.6" y="152.8" class="anno-peer" text-anchor="end">lz4 -1</text>
-<rect x="32.0" y="502.0" width="1056.0" height="1.0" class="grid"/>
-<text x="32.0" y="530.0" class="section" text-anchor="start">Portable CPU restore throughput</text>
-<text x="32.0" y="549.0" class="sub" text-anchor="start">All Fulgur archives restored with the static CPU-only executable · decimal MB/s</text>
-<rect x="32.0" y="564.0" width="1056.0" height="24.0" rx="5" class="row-fg"/>
-<text x="44.0" y="581.5" class="row-hi" text-anchor="start">Fulgur High (CPU)</text>
-<rect x="232.0" y="572.0" width="746.0" height="8.5" rx="4" class="fg-track"/>
-<rect x="232.0" y="572.0" width="746.0" height="8.5" rx="4" class="dec"/>
-<text x="1076.0" y="581.5" class="val-hi dec-text" text-anchor="end">2,429 MB/s</text>
-<rect x="32.0" y="592.0" width="1056.0" height="24.0" rx="5" class="row-fg"/>
-<text x="44.0" y="609.5" class="row-hi" text-anchor="start">Fulgur High (CUDA)</text>
-<rect x="232.0" y="600.0" width="746.0" height="8.5" rx="4" class="fg-track"/>
-<rect x="232.0" y="600.0" width="706.2" height="8.5" rx="4" class="dec"/>
-<text x="1076.0" y="609.5" class="val-hi dec-text" text-anchor="end">2,299 MB/s</text>
-<text x="44.0" y="637.5" class="row" text-anchor="start">lz4 -1</text>
-<rect x="232.0" y="628.0" width="746.0" height="8.5" rx="4" class="track"/>
-<rect x="232.0" y="628.0" width="679.8" height="8.5" rx="4" class="peer-bar"/>
-<text x="1076.0" y="637.5" class="val peer-text" text-anchor="end">2,213 MB/s</text>
-<text x="44.0" y="665.5" class="row" text-anchor="start">xz -6</text>
-<rect x="232.0" y="656.0" width="746.0" height="8.5" rx="4" class="track"/>
-<rect x="232.0" y="656.0" width="456.6" height="8.5" rx="4" class="peer-bar"/>
-<text x="1076.0" y="665.5" class="val peer-text" text-anchor="end">1,486 MB/s</text>
-<text x="44.0" y="693.5" class="row" text-anchor="start">zstd -19</text>
-<rect x="232.0" y="684.0" width="746.0" height="8.5" rx="4" class="track"/>
-<rect x="232.0" y="684.0" width="434.2" height="8.5" rx="4" class="peer-bar"/>
-<text x="1076.0" y="693.5" class="val peer-text" text-anchor="end">1,414 MB/s</text>
-<text x="44.0" y="721.5" class="row" text-anchor="start">zstd -3</text>
-<rect x="232.0" y="712.0" width="746.0" height="8.5" rx="4" class="track"/>
-<rect x="232.0" y="712.0" width="415.0" height="8.5" rx="4" class="peer-bar"/>
-<text x="1076.0" y="721.5" class="val peer-text" text-anchor="end">1,351 MB/s</text>
-<text x="44.0" y="749.5" class="row" text-anchor="start">gzip -6</text>
-<rect x="232.0" y="740.0" width="746.0" height="8.5" rx="4" class="track"/>
-<rect x="232.0" y="740.0" width="117.2" height="8.5" rx="4" class="peer-bar"/>
-<text x="1076.0" y="749.5" class="val peer-text" text-anchor="end">381 MB/s</text>
-<rect x="32.0" y="760.0" width="1056.0" height="24.0" rx="5" class="row-fg"/>
-<text x="44.0" y="777.5" class="row-hi" text-anchor="start">Fulgur Extreme (CUDA)</text>
-<rect x="232.0" y="768.0" width="746.0" height="8.5" rx="4" class="fg-track"/>
-<rect x="232.0" y="768.0" width="51.0" height="8.5" rx="4" class="dec"/>
-<text x="1076.0" y="777.5" class="val-hi dec-text" text-anchor="end">166 MB/s</text>
-<rect x="32.0" y="788.0" width="1056.0" height="24.0" rx="5" class="row-fg"/>
-<text x="44.0" y="805.5" class="row-hi" text-anchor="start">Fulgur Extreme (CPU)</text>
-<rect x="232.0" y="796.0" width="746.0" height="8.5" rx="4" class="fg-track"/>
-<rect x="232.0" y="796.0" width="31.5" height="8.5" rx="4" class="dec"/>
-<text x="1076.0" y="805.5" class="val-hi dec-text" text-anchor="end">103 MB/s</text>
-<text x="44.0" y="833.5" class="row" text-anchor="start">bzip2 -9</text>
-<rect x="232.0" y="824.0" width="746.0" height="8.5" rx="4" class="track"/>
-<rect x="232.0" y="824.0" width="14.4" height="8.5" rx="4" class="peer-bar"/>
-<text x="1076.0" y="833.5" class="val peer-text" text-anchor="end">47 MB/s</text>
-<rect x="32.0" y="854.0" width="1056.0" height="1.0" class="grid"/>
-<text x="32.0" y="876.0" class="foot-sans" text-anchor="start">Archive bytes exclude the decompressor. zstd 1.6.0 and xz 5.8.5 use -T0; gzip 1.15 and bzip2 1.0.8 are single-threaded.</text>
-<text x="32.0" y="895.0" class="foot" text-anchor="start">Fulgur 0.1.0-rc.2 · Ryzen 9 5900XT · RTX 4070 Ti SUPER · CUDA 13.5 · byte-verified · bench/public/rc2-*.json</text>
+<rect x="0.00" y="0" width="960.00" height="620" class="bg"/>
+<text x="24" y="36" class="title" text-anchor="start">enwik9  /  1.00 GB</text>
+<text x="936" y="35" class="note" text-anchor="end">tmpfs · byte-verified CPU restore</text>
+<text x="24" y="72" class="head" text-anchor="start">EVERYDAY  /  MEDIAN OF 3 RUNS</text>
+<text x="286" y="72" class="head" text-anchor="start">ARCHIVE SIZE</text>
+<text x="748" y="72" class="head" text-anchor="end">ENCODE</text>
+<text x="936" y="72" class="head" text-anchor="end">CPU RESTORE</text>
+<rect x="24.00" y="83" width="912.00" height="1" class="grid"/>
+<text x="24" y="118" class="hi" text-anchor="start">Fulgur High (warm session)</text>
+<rect x="286.00" y="104" width="126.81" height="15" class="bar"/>
+<text x="612" y="118" class="hi" text-anchor="end">272.1 MB</text>
+<text x="748" y="118" class="value" text-anchor="end">0.286 s</text>
+<text x="748" y="136" class="note" text-anchor="end">3,502 MB/s</text>
+<text x="936" y="118" class="value" text-anchor="end">0.437 s</text>
+<text x="936" y="136" class="note" text-anchor="end">2,288 MB/s</text>
+<text x="24" y="168" class="hi" text-anchor="start">Fulgur High (cold auto)</text>
+<rect x="286.00" y="154" width="127.54" height="15" class="bar"/>
+<text x="612" y="168" class="hi" text-anchor="end">273.6 MB</text>
+<text x="748" y="168" class="value" text-anchor="end">0.509 s</text>
+<text x="748" y="186" class="note" text-anchor="end">1,966 MB/s</text>
+<text x="936" y="168" class="value" text-anchor="end">0.463 s</text>
+<text x="936" y="186" class="note" text-anchor="end">2,160 MB/s</text>
+<text x="24" y="218" class="" text-anchor="start">zstd -3 -T0</text>
+<rect x="286.00" y="204" width="145.47" height="15" class="peer"/>
+<text x="612" y="218" class="" text-anchor="end">312.1 MB</text>
+<text x="748" y="218" class="value" text-anchor="end">0.557 s</text>
+<text x="748" y="236" class="note" text-anchor="end">1,794 MB/s</text>
+<text x="936" y="218" class="value" text-anchor="end">0.748 s</text>
+<text x="936" y="236" class="note" text-anchor="end">1,336 MB/s</text>
+<text x="24" y="268" class="" text-anchor="start">lz4 -1</text>
+<rect x="286.00" y="254" width="236.00" height="15" class="peer"/>
+<text x="612" y="268" class="" text-anchor="end">506.3 MB</text>
+<text x="748" y="268" class="value" text-anchor="end">0.509 s</text>
+<text x="748" y="286" class="note" text-anchor="end">1,965 MB/s</text>
+<text x="936" y="268" class="value" text-anchor="end">0.450 s</text>
+<text x="936" y="286" class="note" text-anchor="end">2,224 MB/s</text>
+<rect x="24.00" y="300" width="912.00" height="1" class="grid"/>
+<text x="24" y="326" class="head" text-anchor="start">ARCHIVAL DENSITY (BWT &amp; LZMA2)  /  ONE RUN EACH</text>
+<text x="936" y="326" class="note" text-anchor="end">All 32 CPU threads where supported</text>
+<text x="24" y="360" class="hi" text-anchor="start">Fulgur Extreme (CUDA)</text>
+<rect x="286.00" y="346" width="76.46" height="15" class="bar"/>
+<text x="612" y="360" class="hi" text-anchor="end">164.0 MB</text>
+<text x="748" y="360" class="value" text-anchor="end">5.38 s</text>
+<text x="748" y="378" class="note" text-anchor="end">186 MB/s</text>
+<text x="936" y="360" class="value" text-anchor="end">5.92 s</text>
+<text x="936" y="378" class="note" text-anchor="end">169 MB/s</text>
+<text x="24" y="410" class="" text-anchor="start">bzip3 -b 256 -j 32</text>
+<rect x="286.00" y="396" width="81.66" height="15" class="peer"/>
+<text x="612" y="410" class="" text-anchor="end">175.2 MB</text>
+<text x="748" y="410" class="value" text-anchor="end">21.60 s</text>
+<text x="748" y="428" class="note" text-anchor="end">46 MB/s</text>
+<text x="936" y="410" class="value" text-anchor="end">19.81 s</text>
+<text x="936" y="428" class="note" text-anchor="end">50 MB/s</text>
+<text x="24" y="460" class="" text-anchor="start">bsc -b128 -e2 -G (GPU)</text>
+<rect x="286.00" y="446" width="83.97" height="15" class="peer"/>
+<text x="612" y="460" class="" text-anchor="end">180.2 MB</text>
+<text x="748" y="460" class="value" text-anchor="end">2.53 s</text>
+<text x="748" y="478" class="note" text-anchor="end">395 MB/s</text>
+<text x="936" y="460" class="value" text-anchor="end">2.75 s</text>
+<text x="936" y="478" class="note" text-anchor="end">363 MB/s</text>
+<text x="24" y="510" class="" text-anchor="start">xz -6 -T0</text>
+<rect x="286.00" y="496" width="108.79" height="15" class="peer"/>
+<text x="612" y="510" class="" text-anchor="end">233.4 MB</text>
+<text x="748" y="510" class="value" text-anchor="end">27.39 s</text>
+<text x="748" y="528" class="note" text-anchor="end">37 MB/s</text>
+<text x="936" y="510" class="value" text-anchor="end">0.66 s</text>
+<text x="936" y="528" class="note" text-anchor="end">1,511 MB/s</text>
+<text x="24" y="560" class="" text-anchor="start">zstd -19 -T0</text>
+<rect x="286.00" y="546" width="109.69" height="15" class="peer"/>
+<text x="612" y="560" class="" text-anchor="end">235.3 MB</text>
+<text x="748" y="560" class="value" text-anchor="end">42.31 s</text>
+<text x="748" y="578" class="note" text-anchor="end">24 MB/s</text>
+<text x="936" y="560" class="value" text-anchor="end">0.73 s</text>
+<text x="936" y="578" class="note" text-anchor="end">1,378 MB/s</text>
 </svg>

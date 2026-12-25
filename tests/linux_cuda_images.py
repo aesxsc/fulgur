@@ -10,7 +10,7 @@ import sys
 
 # The release includes the encoder, decoder and all three Max Ratio objects.
 MODULES = ("gpu", "cuda_decoder", "fbw", "fbw_lz", "libcubwt")
-IMAGES = ("75.cubin", "80.cubin", "89.cubin", "90.cubin", "120.cubin", "75.ptx")
+IMAGES = ("75.cubin", "80.cubin", "89.cubin", "90.cubin", "100.cubin", "120.cubin", "75.ptx")
 
 
 def inventory(path, sdk):

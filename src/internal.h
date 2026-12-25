@@ -8,6 +8,9 @@ struct CUstream_st;
 
 namespace fg {
 using byte = uint8_t;
+void clear_last_error() noexcept;
+void set_last_error(const char *message) noexcept;
+void set_last_error_fmt(const char *fmt, ...) noexcept;
 // Optional two-slot accelerator, owned by the thread driving stream I/O.
 struct StreamAccelerator {
     virtual void set_version(unsigned) {}
@@ -142,7 +145,8 @@ void gpu_device_reset(int device);
 fg_status encoder_trim(fg_encoder *encoder);
 fg_status encoder_compress_batch_records(fg_encoder *encoder, unsigned lane,
                                          const byte *src, unsigned size,
-                                         byte *dst, size_t capacity, unsigned *written);
+                                         byte *dst, size_t capacity, unsigned *written,
+                                         bool pinned_io = false);
 fg_status encoder_prepare_lane(fg_encoder *encoder, unsigned lane);
 void gpu_destroy(GpuEncoder *encoder);
 fg_status gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,

@@ -1,175 +1,127 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="655" viewBox="0 0 1120 655" role="img" aria-labelledby="title desc">
-<title id="title">Modern 2026 workloads: archive size vs zstd -3 (10.37 GB suite)</title>
-<desc id="desc">Relative archive size comparison of Fulgur High (CUDA) against zstd -3 across representative 2026 production workloads.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="784" viewBox="0 0 1040 784" role="img" aria-labelledby="title desc">
+<title id="title">High vs zstd -3 -T0  /  18 production files</title>
+<desc id="desc">CLI archive bytes relative to zstd. Left is smaller. Gray indicates size parity within 0.5%.</desc>
 <style>
-text { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; fill: #0F172A }
-.mono, .val, .val-hi, .foot, .tick, .anno { font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-variant-numeric: tabular-nums }
-.title { font-size: 22px; font-weight: 700; letter-spacing: -0.015em; fill: #0F172A }
-.section { font-size: 15px; font-weight: 700; letter-spacing: -0.005em; fill: #0F172A }
-.sub { font-size: 13px; font-weight: 400; fill: #475569 }
-.head { font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em; fill: #64748B }
-.head-sub { font-size: 11.5px; font-weight: 500; fill: #64748B }
-.row { font-size: 13.5px; font-weight: 500; fill: #475569 }
-.row-hi { font-size: 13.5px; font-weight: 650; fill: #0F172A }
-.val { font-size: 12.5px; font-weight: 500; fill: #475569 }
-.val-hi { font-size: 12.5px; font-weight: 650; fill: #0F172A }
-.tag { font-size: 12px; font-weight: 600; fill: #64748B }
-.foot { font-size: 11.5px; font-weight: 400; fill: #64748B }
-.foot-sans { font-size: 12px; font-weight: 400; fill: #475569 }
-.tick { font-size: 11.5px; font-weight: 500; fill: #64748B }
-.anno { font-size: 11.5px; font-weight: 600; fill: #0F172A; paint-order: stroke; stroke: #FFFFFF; stroke-width: 4px; stroke-linejoin: round }
-.anno-peer { font-size: 11.5px; font-weight: 500; fill: #475569; paint-order: stroke; stroke: #FFFFFF; stroke-width: 4px; stroke-linejoin: round }
-.legend { font-size: 12px; font-weight: 500; fill: #475569 }
-.bg { fill: #FFFFFF; stroke: #DCE3EE; stroke-width: 1 }
-.plot-bg { fill: #F8FAFC; stroke: #E6ECF4; stroke-width: 1 }
-.row-fg { fill: #EFF5FF }
-.track { fill: #EDF2F8 }
-.fg-track { fill: #DCE8FA }
-.grid { fill: #E6ECF4 }
-.axis { fill: #64748B }
-.enc { fill: #2563EB }
-.dec { fill: #0D9488 }
-.sto { fill: #334155 }
-.peer-bar { fill: #CBD5E1 }
-.win { fill: #0F766E }
-.loss { fill: #C2410C }
-.dot-enc { fill: #2563EB; stroke: #FFFFFF; stroke-width: 1.75 }
-.dot-cpu { fill: #0D9488; stroke: #FFFFFF; stroke-width: 1.75 }
-.dot-peer { fill: #94A3B8; stroke: #FFFFFF; stroke-width: 1.4 }
-.frontier { fill: none; stroke: #2563EB; stroke-width: 2; stroke-dasharray: 5 4; stroke-linecap: round; opacity: 0.7 }
-.enc-text { fill: #2563EB }
-.dec-text { fill: #0D9488 }
-.sto-text { fill: #334155 }
-.peer-text { fill: #475569 }
-.win-text { fill: #0F766E }
-.loss-text { fill: #C2410C }
+text { font-family:Inter,'DejaVu Sans',sans-serif; font-size:16px; font-variant-numeric:tabular-nums; fill:#12223c }
+.title { font-size:23px; font-weight:700 }
+.head { font-size:14px; font-weight:700; letter-spacing:.6px }
+.note { font-size:14px }
+.value { font-size:18px; font-weight:700 }
+.bg { fill:#fafcff }
+.grid { fill:#dce4ef }
+.peer { fill:#78889f }
+.bar { fill:#165bd7 }
+.loss { fill:#b1471d }
+.hi { fill:#104db8; font-weight:700 }
+.note,.head { fill:#415773 }
 @media (prefers-color-scheme: dark) {
-text { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; fill: #E6EDF3 }
-.mono, .val, .val-hi, .foot, .tick, .anno { font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-variant-numeric: tabular-nums }
-.title { font-size: 22px; font-weight: 700; letter-spacing: -0.015em; fill: #E6EDF3 }
-.section { font-size: 15px; font-weight: 700; letter-spacing: -0.005em; fill: #E6EDF3 }
-.sub { font-size: 13px; font-weight: 400; fill: #9BA7B4 }
-.head { font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em; fill: #7D8794 }
-.head-sub { font-size: 11.5px; font-weight: 500; fill: #7D8794 }
-.row { font-size: 13.5px; font-weight: 500; fill: #9BA7B4 }
-.row-hi { font-size: 13.5px; font-weight: 650; fill: #E6EDF3 }
-.val { font-size: 12.5px; font-weight: 500; fill: #9BA7B4 }
-.val-hi { font-size: 12.5px; font-weight: 650; fill: #E6EDF3 }
-.tag { font-size: 12px; font-weight: 600; fill: #7D8794 }
-.foot { font-size: 11.5px; font-weight: 400; fill: #7D8794 }
-.foot-sans { font-size: 12px; font-weight: 400; fill: #9BA7B4 }
-.tick { font-size: 11.5px; font-weight: 500; fill: #7D8794 }
-.anno { font-size: 11.5px; font-weight: 600; fill: #E6EDF3; paint-order: stroke; stroke: #0D1117; stroke-width: 4px; stroke-linejoin: round }
-.anno-peer { font-size: 11.5px; font-weight: 500; fill: #9BA7B4; paint-order: stroke; stroke: #0D1117; stroke-width: 4px; stroke-linejoin: round }
-.legend { font-size: 12px; font-weight: 500; fill: #9BA7B4 }
-.bg { fill: #0D1117; stroke: #263143; stroke-width: 1 }
-.plot-bg { fill: #161B22; stroke: #212936; stroke-width: 1 }
-.row-fg { fill: #121D33 }
-.track { fill: #1A2230 }
-.fg-track { fill: #1C2C4A }
-.grid { fill: #212936 }
-.axis { fill: #7D8794 }
-.enc { fill: #58A6FF }
-.dec { fill: #2DD4BF }
-.sto { fill: #8FA6CE }
-.peer-bar { fill: #3B4659 }
-.win { fill: #2DD4BF }
-.loss { fill: #FB923C }
-.dot-enc { fill: #58A6FF; stroke: #0D1117; stroke-width: 1.75 }
-.dot-cpu { fill: #2DD4BF; stroke: #0D1117; stroke-width: 1.75 }
-.dot-peer { fill: #6E7B91; stroke: #0D1117; stroke-width: 1.4 }
-.frontier { fill: none; stroke: #58A6FF; stroke-width: 2; stroke-dasharray: 5 4; stroke-linecap: round; opacity: 0.7 }
-.enc-text { fill: #58A6FF }
-.dec-text { fill: #2DD4BF }
-.sto-text { fill: #8FA6CE }
-.peer-text { fill: #9BA7B4 }
-.win-text { fill: #2DD4BF }
-.loss-text { fill: #FB923C }
+  text { fill:#eff5ff }
+  .bg { fill:#101a2e }
+  .grid { fill:#293952 }
+  .peer { fill:#9babbe }
+  .bar { fill:#64b0ff }
+  .loss { fill:#ffad7f }
+  .hi { fill:#88c4ff }
+  .note,.head { fill:#bdcde3 }
 }
 </style>
-<rect x="0.5" y="0.5" width="1119.0" height="654.0" rx="12" class="bg"/>
-<text x="32.0" y="44.0" class="title" text-anchor="start">Modern 2026 workloads: archive size vs zstd -3 (10.37 GB suite)</text>
-<text x="32.0" y="66.0" class="sub" text-anchor="start">Fulgur High (CUDA) vs zstd -3 -T0 · 14 representative files from the 18-file frozen suite</text>
-<rect x="32.0" y="80.0" width="1056.0" height="1.0" class="grid"/>
-<text x="44.0" y="104.0" class="head" text-anchor="start">WORKLOAD</text>
-<text x="316.0" y="104.0" class="head" text-anchor="end">FULGUR</text>
-<text x="408.0" y="104.0" class="head" text-anchor="end">ZSTD -3</text>
-<text x="800.0" y="104.0" class="head-sub" text-anchor="end">← Fulgur smaller</text>
-<text x="816.0" y="104.0" class="head" text-anchor="middle">0%</text>
-<text x="832.0" y="104.0" class="head-sub" text-anchor="start">zstd smaller →</text>
-<rect x="32.0" y="114.0" width="1056.0" height="1.0" class="grid"/>
-<rect x="816.0" y="120.0" width="1.5" height="464.0" class="axis"/>
-<text x="44.0" y="144.0" class="row" text-anchor="start">Whisper Tiny (FP32)</text>
-<text x="316.0" y="144.0" class="val-hi" text-anchor="end">42.7%</text>
-<text x="408.0" y="144.0" class="val peer-text" text-anchor="end">58.4%</text>
-<rect x="540.0" y="134.0" width="276.0" height="10.0" rx="3" class="enc"/>
-<text x="532.0" y="144.0" class="val-hi enc-text" text-anchor="end">−26.9%</text>
-<text x="44.0" y="177.0" class="row" text-anchor="start">GHCN 2020 (CSV)</text>
-<text x="316.0" y="177.0" class="val-hi" text-anchor="end">10.7%</text>
-<text x="408.0" y="177.0" class="val peer-text" text-anchor="end">14.1%</text>
-<rect x="571.4" y="167.0" width="244.6" height="10.0" rx="3" class="enc"/>
-<text x="563.4" y="177.0" class="val-hi enc-text" text-anchor="end">−23.8%</text>
-<text x="44.0" y="210.0" class="row" text-anchor="start">HDFS (system logs)</text>
-<text x="316.0" y="210.0" class="val-hi" text-anchor="end">7.6%</text>
-<text x="408.0" y="210.0" class="val peer-text" text-anchor="end">9.6%</text>
-<rect x="597.0" y="200.0" width="219.0" height="10.0" rx="3" class="enc"/>
-<text x="589.0" y="210.0" class="val-hi enc-text" text-anchor="end">−21.3%</text>
-<text x="44.0" y="243.0" class="row" text-anchor="start">LibriSpeech (PCM16)</text>
-<text x="316.0" y="243.0" class="val-hi" text-anchor="end">65.7%</text>
-<text x="408.0" y="243.0" class="val peer-text" text-anchor="end">80.4%</text>
-<rect x="628.5" y="233.0" width="187.5" height="10.0" rx="3" class="enc"/>
-<text x="620.5" y="243.0" class="val-hi enc-text" text-anchor="end">−18.3%</text>
-<text x="44.0" y="276.0" class="row" text-anchor="start">Kodak (raw RGB)</text>
-<text x="316.0" y="276.0" class="val-hi" text-anchor="end">54.5%</text>
-<text x="408.0" y="276.0" class="val peer-text" text-anchor="end">66.4%</text>
-<rect x="632.5" y="266.0" width="183.5" height="10.0" rx="3" class="enc"/>
-<text x="624.5" y="276.0" class="val-hi enc-text" text-anchor="end">−17.9%</text>
-<text x="44.0" y="309.0" class="row" text-anchor="start">Linux 6.12 (source)</text>
-<text x="316.0" y="309.0" class="val-hi" text-anchor="end">12.0%</text>
-<text x="408.0" y="309.0" class="val peer-text" text-anchor="end">14.3%</text>
-<rect x="657.3" y="299.0" width="158.7" height="10.0" rx="3" class="enc"/>
-<text x="649.3" y="309.0" class="val-hi enc-text" text-anchor="end">−15.5%</text>
-<text x="44.0" y="342.0" class="row" text-anchor="start">Go 1.25.1 (toolchain)</text>
-<text x="316.0" y="342.0" class="val-hi" text-anchor="end">21.9%</text>
-<text x="408.0" y="342.0" class="val peer-text" text-anchor="end">25.7%</text>
-<rect x="660.8" y="332.0" width="155.2" height="10.0" rx="3" class="enc"/>
-<text x="652.8" y="342.0" class="val-hi enc-text" text-anchor="end">−15.1%</text>
-<text x="44.0" y="375.0" class="row" text-anchor="start">SmolLM2 135M (BF16)</text>
-<text x="316.0" y="375.0" class="val-hi" text-anchor="end">67.1%</text>
-<text x="408.0" y="375.0" class="val peer-text" text-anchor="end">78.2%</text>
-<rect x="669.6" y="365.0" width="146.4" height="10.0" rx="3" class="enc"/>
-<text x="661.6" y="375.0" class="val-hi enc-text" text-anchor="end">−14.3%</text>
-<text x="44.0" y="408.0" class="row" text-anchor="start">enwik9 (Wikipedia XML)</text>
-<text x="316.0" y="408.0" class="val-hi" text-anchor="end">27.2%</text>
-<text x="408.0" y="408.0" class="val peer-text" text-anchor="end">31.2%</text>
-<rect x="684.3" y="398.0" width="131.7" height="10.0" rx="3" class="enc"/>
-<text x="676.3" y="408.0" class="val-hi enc-text" text-anchor="end">−12.8%</text>
-<text x="44.0" y="441.0" class="row" text-anchor="start">Ubuntu 24.04 (OCI)</text>
-<text x="316.0" y="441.0" class="val-hi" text-anchor="end">28.0%</text>
-<text x="408.0" y="441.0" class="val peer-text" text-anchor="end">31.8%</text>
-<rect x="695.5" y="431.0" width="120.5" height="10.0" rx="3" class="enc"/>
-<text x="687.5" y="441.0" class="val-hi enc-text" text-anchor="end">−11.7%</text>
-<text x="44.0" y="474.0" class="row" text-anchor="start">Linux firmware (blobs)</text>
-<text x="316.0" y="474.0" class="val-hi" text-anchor="end">37.9%</text>
-<text x="408.0" y="474.0" class="val peer-text" text-anchor="end">42.6%</text>
-<rect x="702.7" y="464.0" width="113.3" height="10.0" rx="3" class="enc"/>
-<text x="694.7" y="474.0" class="val-hi enc-text" text-anchor="end">−11.0%</text>
-<text x="44.0" y="507.0" class="row" text-anchor="start">BERT Base (FP32)</text>
-<text x="316.0" y="507.0" class="val-hi" text-anchor="end">83.4%</text>
-<text x="408.0" y="507.0" class="val peer-text" text-anchor="end">92.5%</text>
-<rect x="714.6" y="497.0" width="101.4" height="10.0" rx="3" class="enc"/>
-<text x="706.6" y="507.0" class="val-hi enc-text" text-anchor="end">−9.9%</text>
-<text x="44.0" y="540.0" class="row" text-anchor="start">Qwen 2.5 0.5B (Q4)</text>
-<text x="316.0" y="540.0" class="val-hi" text-anchor="end">95.2%</text>
-<text x="408.0" y="540.0" class="val peer-text" text-anchor="end">97.2%</text>
-<rect x="795.1" y="530.0" width="20.9" height="10.0" rx="3" class="enc"/>
-<text x="787.1" y="540.0" class="val-hi enc-text" text-anchor="end">−2.0%</text>
-<text x="44.0" y="573.0" class="row-hi loss-text" text-anchor="start">LibriSpeech (FLAC)</text>
-<text x="316.0" y="573.0" class="val-hi" text-anchor="end">94.0%</text>
-<text x="408.0" y="573.0" class="val peer-text" text-anchor="end">93.8%</text>
-<rect x="816.0" y="563.0" width="3.0" height="10.0" rx="3" class="loss"/>
-<text x="826.0" y="573.0" class="val-hi loss-text" text-anchor="start">+0.2%</text>
-<rect x="32.0" y="598.0" width="1056.0" height="1.0" class="grid"/>
-<text x="32.0" y="620.0" class="foot-sans" text-anchor="start">Across all 18 files (10.37 GB): Fulgur High stored 36.43% vs zstd -3 40.71% (−443.5 MB) at 1,526 MB/s encode and 2,357 MB/s CPU restore.</text>
-<text x="32.0" y="639.0" class="foot" text-anchor="start">Fulgur 0.1.0-rc.2 · Ryzen 9 5900XT · RTX 4070 Ti SUPER · CUDA 13.5 · byte-verified · bench/public/rc2-*.json</text>
+<rect x="0.00" y="0" width="1040.00" height="784" class="bg"/>
+<text x="26" y="36" class="title" text-anchor="start">High vs zstd -3 -T0  /  18 production files</text>
+<text x="26" y="65" class="note" text-anchor="start">CLI archive bytes relative to zstd. Left is smaller. Gray indicates size parity within 0.5%.</text>
+<text x="26" y="103" class="head" text-anchor="start">FILE</text>
+<text x="512" y="103" class="head" text-anchor="middle">COLD AUTO</text>
+<rect x="512.00" y="116" width="1.00" height="612" class="grid"/>
+<text x="825" y="103" class="head" text-anchor="middle">WARM SESSION</text>
+<rect x="825.00" y="116" width="1.00" height="612" class="grid"/>
+<text x="26" y="138" class="note" text-anchor="start">whisper-tiny.safetensors</text>
+<rect x="418.35" y="126" width="93.65" height="12" class="bar"/>
+<text x="698" y="138" class="" text-anchor="end">-26.78%</text>
+<rect x="731.00" y="126" width="94.00" height="12" class="bar"/>
+<text x="1011" y="138" class="" text-anchor="end">-26.88%</text>
+<text x="26" y="172" class="note" text-anchor="start">ghcn-2020.csv</text>
+<rect x="433.50" y="160" width="78.50" height="12" class="bar"/>
+<text x="698" y="172" class="" text-anchor="end">-22.45%</text>
+<rect x="741.70" y="160" width="83.30" height="12" class="bar"/>
+<text x="1011" y="172" class="" text-anchor="end">-23.82%</text>
+<text x="26" y="206" class="note" text-anchor="start">HDFS.log</text>
+<rect x="444.90" y="194" width="67.10" height="12" class="bar"/>
+<text x="698" y="206" class="" text-anchor="end">-19.19%</text>
+<rect x="750.41" y="194" width="74.59" height="12" class="bar"/>
+<text x="1011" y="206" class="" text-anchor="end">-21.33%</text>
+<text x="26" y="240" class="note" text-anchor="start">librispeech-dev.s16le</text>
+<rect x="449.61" y="228" width="62.39" height="12" class="bar"/>
+<text x="698" y="240" class="" text-anchor="end">-17.84%</text>
+<rect x="761.15" y="228" width="63.85" height="12" class="bar"/>
+<text x="1011" y="240" class="" text-anchor="end">-18.26%</text>
+<text x="26" y="274" class="note" text-anchor="start">kodak-rgb.tar</text>
+<rect x="494.30" y="262" width="17.70" height="12" class="bar"/>
+<text x="698" y="274" class="" text-anchor="end">-5.06%</text>
+<rect x="762.64" y="262" width="62.36" height="12" class="bar"/>
+<text x="1011" y="274" class="" text-anchor="end">-17.83%</text>
+<text x="26" y="308" class="note" text-anchor="start">linux-6.12.tar</text>
+<rect x="461.04" y="296" width="50.96" height="12" class="bar"/>
+<text x="698" y="308" class="" text-anchor="end">-14.57%</text>
+<rect x="770.94" y="296" width="54.06" height="12" class="bar"/>
+<text x="1011" y="308" class="" text-anchor="end">-15.46%</text>
+<text x="26" y="342" class="note" text-anchor="start">go-1.25.1-linux.tar</text>
+<rect x="473.82" y="330" width="38.18" height="12" class="bar"/>
+<text x="698" y="342" class="" text-anchor="end">-10.92%</text>
+<rect x="772.13" y="330" width="52.87" height="12" class="bar"/>
+<text x="1011" y="342" class="" text-anchor="end">-15.12%</text>
+<text x="26" y="376" class="note" text-anchor="start">smollm2-135m-bf16.safetensors</text>
+<rect x="463.12" y="364" width="48.88" height="12" class="bar"/>
+<text x="698" y="376" class="" text-anchor="end">-13.98%</text>
+<rect x="775.15" y="364" width="49.85" height="12" class="bar"/>
+<text x="1011" y="376" class="" text-anchor="end">-14.26%</text>
+<text x="26" y="410" class="note" text-anchor="start">openalex-sources-2026-02-09.jsonl</text>
+<rect x="512.00" y="398" width="13.74" height="12" class="loss"/>
+<text x="698" y="410" class="" text-anchor="end">+3.93%</text>
+<rect x="777.37" y="398" width="47.63" height="12" class="bar"/>
+<text x="1011" y="410" class="" text-anchor="end">-13.62%</text>
+<text x="26" y="444" class="note" text-anchor="start">enwik9</text>
+<rect x="469.76" y="432" width="42.24" height="12" class="bar"/>
+<text x="698" y="444" class="" text-anchor="end">-12.08%</text>
+<rect x="780.14" y="432" width="44.86" height="12" class="bar"/>
+<text x="1011" y="444" class="" text-anchor="end">-12.83%</text>
+<text x="26" y="478" class="note" text-anchor="start">ubuntu-24.04-oci-amd64-root.tar</text>
+<rect x="508.38" y="466" width="3.62" height="12" class="bar"/>
+<text x="698" y="478" class="" text-anchor="end">-1.04%</text>
+<rect x="784.06" y="466" width="40.94" height="12" class="bar"/>
+<text x="1011" y="478" class="" text-anchor="end">-11.71%</text>
+<text x="26" y="512" class="note" text-anchor="start">linux-firmware.tar</text>
+<rect x="475.87" y="500" width="36.13" height="12" class="bar"/>
+<text x="698" y="512" class="" text-anchor="end">-10.33%</text>
+<rect x="786.33" y="500" width="38.67" height="12" class="bar"/>
+<text x="1011" y="512" class="" text-anchor="end">-11.06%</text>
+<text x="26" y="546" class="note" text-anchor="start">bert-base-uncased.safetensors</text>
+<rect x="478.10" y="534" width="33.90" height="12" class="bar"/>
+<text x="698" y="546" class="" text-anchor="end">-9.69%</text>
+<rect x="790.48" y="534" width="34.52" height="12" class="bar"/>
+<text x="1011" y="546" class="" text-anchor="end">-9.87%</text>
+<text x="26" y="580" class="note" text-anchor="start">qwen2.5-0.5b-instruct-q4_k_m.gguf</text>
+<rect x="505.68" y="568" width="6.32" height="12" class="bar"/>
+<text x="698" y="580" class="" text-anchor="end">-1.81%</text>
+<rect x="817.87" y="568" width="7.13" height="12" class="bar"/>
+<text x="1011" y="580" class="" text-anchor="end">-2.04%</text>
+<text x="26" y="614" class="note" text-anchor="start">nyc-yellow-2025-01.parquet</text>
+<rect x="512.00" y="602" width="1.19" height="12" class="peer"/>
+<text x="698" y="614" class="" text-anchor="end">+0.34%</text>
+<rect x="824.40" y="602" width="0.60" height="12" class="peer"/>
+<text x="1011" y="614" class="" text-anchor="end">-0.17%</text>
+<text x="26" y="648" class="note" text-anchor="start">ncep-air-2023.nc</text>
+<rect x="512.00" y="636" width="0.01" height="12" class="peer"/>
+<text x="698" y="648" class="" text-anchor="end">+0.00%</text>
+<rect x="824.75" y="636" width="0.25" height="12" class="peer"/>
+<text x="1011" y="648" class="" text-anchor="end">-0.07%</text>
+<text x="26" y="682" class="note" text-anchor="start">big-buck-bunny.ogv</text>
+<rect x="510.37" y="670" width="1.63" height="12" class="peer"/>
+<text x="698" y="682" class="" text-anchor="end">-0.47%</text>
+<rect x="825.00" y="670" width="0.07" height="12" class="peer"/>
+<text x="1011" y="682" class="" text-anchor="end">+0.02%</text>
+<text x="26" y="716" class="note" text-anchor="start">librispeech-dev.flac</text>
+<rect x="512.00" y="704" width="1.09" height="12" class="peer"/>
+<text x="698" y="716" class="" text-anchor="end">+0.31%</text>
+<rect x="825.00" y="704" width="0.68" height="12" class="peer"/>
+<text x="1011" y="716" class="" text-anchor="end">+0.20%</text>
+<text x="26" y="758" class="note" text-anchor="start">Fresh CLI per file · tmpfs outputs · largest complete round per configuration</text>
 </svg>

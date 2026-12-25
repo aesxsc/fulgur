@@ -127,8 +127,16 @@ fi
 tar -C "$staging" --sort=name --format=ustar --owner=0 --group=0 --numeric-owner \
     --mtime="@${SOURCE_DATE_EPOCH:-0}" -cf - "$name" |
     gzip -n > "$staging/$name.tar.gz"
+mv -- "$staging/$name.tar.gz" "$output_dir/"
 (
-    cd "$staging"
-    sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+    cd "$output_dir"
+    entry=$(sha256sum "$name.tar.gz")
+    if [[ -f SHA256SUMS ]]; then
+        grep -Fv "  $name.tar.gz" SHA256SUMS > "$staging/SHA256SUMS" || true
+    else
+        : > "$staging/SHA256SUMS"
+    fi
+    printf '%s\n' "$entry" >> "$staging/SHA256SUMS"
+    LC_ALL=C sort -k2,2 "$staging/SHA256SUMS" > "$staging/SHA256SUMS.sorted"
+    mv -- "$staging/SHA256SUMS.sorted" SHA256SUMS
 )
-mv -- "$staging/$name.tar.gz" "$staging/$name.tar.gz.sha256" "$output_dir/"

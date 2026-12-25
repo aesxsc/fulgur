@@ -78,7 +78,7 @@ FG_API fg_status fg_encoder_trim(fg_encoder *encoder);
 FG_API void fg_encoder_destroy(fg_encoder *encoder);
 
 /* Reusable portable host decoder context. Keeps a lazily created worker pool
-   across repeated batch/stream decodes and releases idle workers on trim.
+   across repeated batch decodes and releases idle workers on trim.
    Use each context from one operation at a time; independent contexts are
    thread-safe. */
 FG_API fg_status fg_decoder_create(fg_decoder **decoder);
@@ -164,6 +164,23 @@ FG_API fg_status fg_decompress_stream_pipelined(fg_read_fn read, fg_write_fn wri
 FG_API fg_status fg_decoder_decompress_stream(fg_decoder *decoder, fg_read_fn read,
                                               fg_write_fn write, void *user, int pipelined);
 FG_API const char *fg_status_string(fg_status status);
+/* Thread-local diagnostic detail from the most recent Fulgur failure on the
+   calling thread, or an empty string if no additional detail was recorded.
+   The returned pointer remains valid until the next Fulgur call on the same
+   thread and must not be freed. */
+FG_API const char *fg_last_error(void);
+/* Configure process-wide resource limits (0 restores automatic defaults).
+   Thread limit caps internal CPU worker pools (1..256; 0 respects
+   FULGUR_THREADS, Linux cgroup v2/v1 CPU quotas, and CPU affinity).
+   Decode memory limit bounds host RAM used by large FBW/Extreme blocks and
+   pipelined stream decoders. VRAM limit caps GPU workspace budgets
+   (0 respects FULGUR_MAX_VRAM_MIB or available device memory). */
+FG_API fg_status fg_set_thread_limit(unsigned threads);
+FG_API unsigned fg_get_thread_limit(void);
+FG_API fg_status fg_set_decode_memory_limit(uint64_t bytes);
+FG_API uint64_t fg_get_decode_memory_limit(void);
+FG_API fg_status fg_set_vram_limit(uint64_t bytes);
+FG_API uint64_t fg_get_vram_limit(void);
 
 #ifdef __cplusplus
 }

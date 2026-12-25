@@ -46,7 +46,7 @@ namespace fg_archive {
 namespace fs = std::filesystem;
 namespace {
 constexpr unsigned char signature[] = {'F', 'G', 'A', 'R', 1, 0, 0, 0};
-constexpr size_t block_size = 128u << 10;
+constexpr size_t block_size = 1u << 20;
 constexpr la_int64_t tar_end_size = 2 * 512;
 #ifdef _WIN32
 constexpr int64_t ticks_per_second = 10000000;
@@ -81,7 +81,7 @@ public:
 #endif
 
 class Pipe {
-    std::array<unsigned char, block_size> data;
+    std::vector<unsigned char> data = std::vector<unsigned char>(block_size);
     std::mutex mutex;
     std::condition_variable change;
     size_t begin = 0, end = 0;
@@ -250,7 +250,7 @@ public:
 
 struct Source {
     Pipe *pipe;
-    std::array<unsigned char, block_size> storage;
+    std::vector<unsigned char> storage = std::vector<unsigned char>(block_size);
     uint64_t delivered = 0;
     size_t last_count = 0;
 };
@@ -675,7 +675,7 @@ void emit_symlink_entry(archive *tar, const fs::path &source, const fs::path &re
 
 void emit_ordinary_entry(archive *tar, const fs::path &source, const fs::path &relative,
                          bool directory, bool dereference,
-                         std::array<char, block_size> &buffer, Stats &stats) {
+                         std::vector<char> &buffer, Stats &stats) {
     const auto name = archive_name(relative);
     pathname(name, directory);
     const std::unique_ptr<archive_entry, decltype(&archive_entry_free)> item(archive_entry_new(), archive_entry_free);
@@ -706,7 +706,7 @@ void emit_ordinary_entry(archive *tar, const fs::path &source, const fs::path &r
 }
 
 void archive_tree(archive *tar, const fs::path &source, const fs::path &relative,
-                  const Options &opt, std::array<char, block_size> &buffer,
+                  const Options &opt, std::vector<char> &buffer,
                   std::vector<DirKey> &ancestors, CreatedSymlinks &symlinks, Stats &stats) {
     const auto name = archive_name(relative);
     if (is_excluded(opt, name)) {
@@ -787,7 +787,7 @@ void encode_tar(TarInput &pipe, const std::vector<fs::path> &inputs, const Optio
     require(tar.get(), archive_write_set_format_pax_restricted(tar.get()));
     require(tar.get(), archive_write_set_bytes_per_block(tar.get(), 0));
     require(tar.get(), archive_write_open(tar.get(), &pipe, nullptr, tar_write, nullptr));
-    std::array<char, block_size> buffer;
+    std::vector<char> buffer(block_size);
     std::set<fs::path> names;
     std::vector<DirKey> ancestors;
     CreatedSymlinks symlinks;
@@ -914,7 +914,7 @@ void decode_tar(Pipe &pipe, Action action, const fs::path &staging,
 #ifdef __linux__
     const ArchiveLocale locale;
 #endif
-    Source source{&pipe, {}};
+    Source source{&pipe};
     const std::unique_ptr<archive, decltype(&archive_read_free)> tar(archive_read_new(), archive_read_free);
     if (!tar) throw std::bad_alloc();
     require(tar.get(), archive_read_support_format_tar(tar.get()));

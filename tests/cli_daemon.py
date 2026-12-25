@@ -26,13 +26,26 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def wait_until(predicate, timeout=10.0, interval=0.1):
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        last = predicate()
+        if last:
+            return last
+        time.sleep(interval)
+    return last
+
+
 def main() -> int:
     avail = subprocess.run([probe], capture_output=True)
-    if avail.returncode != 0:
+    if avail.returncode == 77:
         print("CUDA unavailable on this host; skipping cli_daemon test.")
-        return 0
+        return 77
+    assert avail.returncode == 0, f"Unexpected CUDA availability failure ({avail.returncode}): {avail.stderr}"
 
-    with tempfile.TemporaryDirectory(prefix="fg-daemon-test-") as td:
+    # Keep socket paths short so UNIX sun_path never overflows.
+    with tempfile.TemporaryDirectory(prefix="fgd-", dir="/tmp") as td:
         tmp = Path(td)
         xdg = tmp / "runtime"
         xdg.mkdir(mode=0o700)
@@ -129,16 +142,22 @@ def main() -> int:
             run(["daemon", "stop"], env=env)
             run(["daemon", "start", "--trim", "1", "--idle", "3"], env=env)
             run(["--backend", "cuda", "-l", "high", "-q", "-o", str(tmp / "t1.fg"), str(f2)], env=env)
-            time.sleep(1.5)
-            st = json.loads(run(["daemon", "status", "--json"], env=env).stdout)
-            assert st["running"] is True and st["trimmed"] is True, st
+            def is_trimmed():
+                r = run(["daemon", "status", "--json"], env=env, check=False)
+                if r.returncode != 0:
+                    return False
+                d = json.loads(r.stdout)
+                return d if (d.get("running") and d.get("trimmed")) else False
+            st = wait_until(is_trimmed, timeout=6.0, interval=0.1)
+            assert st and st["running"] is True and st["trimmed"] is True, st
             # Still works after trim
             run(["--backend", "cuda", "-l", "high", "-q", "-o", str(tmp / "t2.fg"), str(f2)], env=env)
             assert (tmp / "t1.fg").read_bytes() == (tmp / "t2.fg").read_bytes()
-            # Wait for idle exit
-            time.sleep(3.8)
-            st_after = run(["daemon", "status", "--json"], env=env, check=False)
-            assert st_after.returncode == 1, st_after.stdout
+            # Wait for idle exit via polling instead of a fixed sleep
+            def is_stopped():
+                r = run(["daemon", "status", "--json"], env=env, check=False)
+                return r.returncode == 1
+            assert wait_until(is_stopped, timeout=10.0, interval=0.15), "Worker did not auto-exit after idle timeout"
             assert not list((xdg / "fulgur").glob("*.sock")), "Stale socket remained after idle exit"
 
             # 8. SIGINT cancellation leaves no staged temp file and keeps worker healthy
@@ -160,9 +179,8 @@ def main() -> int:
             run(["daemon", "stop"], env=env)
             run(["daemon", "start", "--trim", "1", "--idle", "30"], env=env)
             run(["--backend", "cuda", "-l", "fast", "-q", "-o", str(tmp / "sw-fast.fg"), str(f2)], env=env)
-            time.sleep(1.4)
-            st = json.loads(run(["daemon", "status", "--json"], env=env).stdout)
-            assert st["trimmed"] is True, st
+            st = wait_until(is_trimmed, timeout=6.0, interval=0.1)
+            assert st and st["trimmed"] is True, st
             for preset in ("balanced", "high", "extreme", "high"):
                 sw_fg = tmp / f"sw-{preset}.fg"
                 sw_dec = tmp / f"sw-{preset}.dec"
@@ -231,9 +249,44 @@ def main() -> int:
                  "-o", str(tmp / "optout2.fg"), str(f2)], env=opt_env)
             assert run(["gpu", "status", "--json"], env=env, check=False).returncode == 1
 
-            #     c) Default invocation on a warm session transparently reuses GPU via shm
-            #        on files, pipes, and directory archives, producing exact output!
+            #     c) Default invocation on a warm session transparently reuses GPU
+            #        on regular files (including >= 256 KiB warm small files), pipes,
+            #        and directory archives, producing exact output!
             run(["gpu", "warm", "--trim", "5", "--idle", "30"], env=env)
+            r_warm2 = run(["--json", "-l", "high", "-f", "-o", str(tmp / "warm2.fg"), str(f2)], env=env)
+            j_warm2 = json.loads(r_warm2.stdout)
+            assert j_warm2["backend"] == "cuda", j_warm2
+            run(["-d", "--backend", "cpu", "-q", "-f", "-o", str(tmp / "warm2.dec"), str(tmp / "warm2.fg")], env=env)
+            assert sha256(tmp / "warm2.dec") == sha256(f2)
+
+            #        Warm GPU session direct-FD --rm preserves mode and mtime cleanly.
+            rm_src = tmp / "warm_meta.sh"
+            rm_src.write_bytes(pattern * ((1 << 20) // len(pattern)))
+            h_rm = sha256(rm_src)
+            old_mtime = 1718454896
+            os.utime(rm_src, (old_mtime, old_mtime))
+            rm_src.chmod(0o751)
+            run(["-q", "-l", "high", "--rm", str(rm_src)], env=env)
+            rm_fg = tmp / "warm_meta.sh.fg"
+            assert not rm_src.exists() and rm_fg.exists()
+            assert (rm_fg.stat().st_mode & 0o7777) == 0o751
+            assert abs(rm_fg.stat().st_mtime - old_mtime) < 2.0
+            run(["-q", "-d", "--backend", "cpu", "--rm", str(rm_fg)], env=env)
+            assert rm_src.exists() and not rm_fg.exists()
+            assert sha256(rm_src) == h_rm
+            assert (rm_src.stat().st_mode & 0o7777) == 0o751
+            assert abs(rm_src.stat().st_mtime - old_mtime) < 2.0
+
+            #        CI=true disables automatic GPU session spawning unless opted in.
+            run(["gpu", "stop"], env=env)
+            ci_env = dict(env)
+            ci_env.pop("FULGUR_GPU_SESSION", None)
+            ci_env.pop("FULGUR_DAEMON", None)
+            ci_env["CI"] = "true"
+            run(["-q", "-l", "high", "-f", "-o", str(tmp / "ci.fg"), str(f2)], env=ci_env)
+            assert run(["gpu", "status", "--json"], env=ci_env, check=False).returncode == 1
+            run(["gpu", "warm", "--trim", "5", "--idle", "30"], env=env)
+
             f8 = tmp / "eight.bin"
             f8.write_bytes(pattern * ((8 << 20) // len(pattern)))
             h8 = sha256(f8)
@@ -243,7 +296,7 @@ def main() -> int:
             run(["-d", "--backend", "cpu", "-q", "-f", "-o", str(tmp / "warm8.dec"), str(tmp / "warm8.fg")], env=env)
             assert sha256(tmp / "warm8.dec") == h8
 
-            #        Pipe through warm GPU session (unknown size)
+            #        Pipe through warm GPU session (unknown size, uses pinned SHM + eventfd)
             p_warm = subprocess.run(
                 [exe, "-l", "high", "-q", "-f", "-o", str(tmp / "warm_pipe.fg"), "-"],
                 input=f8.read_bytes(), env=env, capture_output=True, check=True, timeout=30,
@@ -251,7 +304,7 @@ def main() -> int:
             run(["-d", "--backend", "cpu", "-q", "-f", "-o", str(tmp / "warm_pipe.dec"), str(tmp / "warm_pipe.fg")], env=env)
             assert sha256(tmp / "warm_pipe.dec") == h8
 
-            #        Mid-stream SIGKILL during shm-backed auto compression falls back to CPU seamlessly!
+            #        Mid-stream SIGKILL during warm auto compression falls back to CPU seamlessly!
             st_kill = json.loads(run(["gpu", "status", "--json"], env=env).stdout)
             shm_out = tmp / "shm_sigkill.fg"
             kproc2 = subprocess.Popen(

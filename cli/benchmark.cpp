@@ -74,7 +74,8 @@ struct Options {
     std::vector<std::string> inputs, peers;
     int runs = 0;
     int level = 0, device = -1, duration = 0;
-    bool help = false, extended = false, json = false, verbose = false;
+    bool help = false, extended = false, json = false, verbose = false, quiet = false;
+    bool cold = false, warm = false;
     bool retired_alias = false;
     std::string color = "auto";
 };
@@ -95,10 +96,13 @@ const char usage[] =
     "  --duration SECONDS        Total target, 1..600 (22 s, extreme 90 s)\n"
     "  --extended                Larger workload including Extreme (180 s)\n"
     "  -v, --verbose             Per-workload sizes and rates for every row\n"
+    "  -q, --quiet               Suppress progress and non-error notes\n"
     "  --color MODE              auto (default), always or never\n"
     "  --json                    Write only versioned JSON to stdout\n"
     "  PATH...                   Benchmark files and directories recursively (POSIX)\n"
     "  --compare LIST            Fresh CLI runs with zstd,lz4,xz or all (POSIX)\n"
+    "  --cold                    Force fresh CUDA init per CLI run (POSIX)\n"
+    "  --warm                    Pre-warm the GPU session before CLI runs (POSIX)\n"
     "  --quick                   Run one CLI pass (POSIX)\n"
     "  --runs N                  Run 1..100 CLI passes (default adaptive, POSIX)\n"
     "Use -lfast or -l fast. Long options also accept --name=value.\n"
@@ -184,12 +188,19 @@ Options parse(const std::vector<std::string> &args) {
         } else if (arg == "--extended") opt.extended = true;
         else if (arg == "--json") opt.json = true;
         else if (arg == "--verbose" || arg == "-v") opt.verbose = true;
+        else if (arg == "--quiet" || arg == "-q") opt.quiet = true;
+        else if (arg == "--cold") opt.cold = true;
+        else if (arg == "--warm") opt.warm = true;
         else if (!arg.empty() && arg.front() != '-') opt.inputs.push_back(arg);
         else throw std::invalid_argument("unexpected argument: " + arg);
     }
+    if (opt.cold && opt.warm)
+        throw std::invalid_argument("--cold conflicts with --warm");
+    if (opt.warm && opt.backend == FG_BACKEND_CPU)
+        throw std::invalid_argument("--warm requires auto or cuda backend");
     if (opt.device >= 0 && opt.backend == FG_BACKEND_CPU)
         throw std::invalid_argument("--device cannot be used with --backend cpu");
-    if (opt.runs || !opt.inputs.empty() || !opt.peers.empty()) {
+    if (opt.runs || !opt.inputs.empty() || !opt.peers.empty() || opt.cold || opt.warm) {
         if (opt.duration) throw std::invalid_argument("use --runs instead of --duration for CLI benchmarks");
         return opt;
     }
@@ -706,7 +717,7 @@ struct Input {
     uint64_t size;
 };
 
-std::vector<Input> collect(const Args &roots, const std::atomic<int> &stop) {
+std::vector<Input> collect(const Args &roots, bool quiet, const std::atomic<int> &stop) {
     std::vector<Input> files;
     std::vector<fs::path> pending;
     for (auto &root : roots) {
@@ -737,7 +748,7 @@ std::vector<Input> collect(const Args &roots, const std::atomic<int> &stop) {
                 continue;
             }
         }
-        std::cerr << "Skipping unreadable or special entry " << path << '\n';
+        if (!quiet) std::cerr << "Skipping unreadable or special entry " << path << '\n';
     }
     std::sort(files.begin(), files.end(), [](auto &a, auto &b) { return a.path < b.path; });
     return files;
@@ -913,14 +924,23 @@ void measure(std::vector<Entry> &rows, const std::vector<Input> &files, const Op
     }
 }
 
-const char boundary[] = "Fresh CLI per file and direction, regular-file stdin/stdout, temp I/O, "
-                        "no warm-up, decimal MB/s, byte-verified restore";
+const char *cli_boundary(const Options &opt, bool warmed) {
+    if (opt.cold)
+        return "Cold CLI per file and direction (--no-gpu-session), regular-file stdin/stdout, "
+               "temp I/O, no warm-up, decimal MB/s, byte-verified restore";
+    if (warmed)
+        return "Warm GPU-session CLI per file and direction (pre-warmed), regular-file stdin/stdout, "
+               "temp I/O, decimal MB/s, byte-verified restore";
+    return "Fresh CLI per file and direction, regular-file stdin/stdout, temp I/O, "
+           "no warm-up, decimal MB/s, byte-verified restore";
+}
 
 void show_cli(const Report &r, const std::vector<Tool> &tools, const std::vector<Entry> &rows,
-              size_t files, uint64_t raw) {
+              size_t files, uint64_t raw, bool warmed) {
     auto &out = std::cout;
     auto &roots = r.opt.inputs;
     auto dataset = roots.empty() ? std::string("corpus v1") : roots.front();
+    const char *boundary = cli_boundary(r.opt, warmed);
     bool json_mode = r.opt.json;
     if (json_mode) {
         out << std::setprecision(12) << std::boolalpha
@@ -1048,7 +1068,7 @@ void show_cli(const Report &r, const std::vector<Tool> &tools, const std::vector
 
 void compare(Report &r, std::string self, const std::atomic<int> &stop) {
     const auto &o = r.opt;
-    auto files = collect(o.inputs, stop);
+    auto files = collect(o.inputs, o.quiet, stop);
     // Keep environment-supplied peer defaults out of the displayed commands.
     for (auto key : {"XZ_OPT", "XZ_DEFAULTS", "ZSTD_CLEVEL", "ZSTD_NBTHREADS", "LZ4_CLEVEL"})
         unsetenv(key);
@@ -1084,13 +1104,15 @@ void compare(Report &r, std::string self, const std::atomic<int> &stop) {
         Args enc{self, "-c", "--level", levels[level], "--backend",
                  o.backend == FG_BACKEND_AUTO ? "auto" : o.backend == FG_BACKEND_CPU ? "cpu" : "cuda"};
         if (o.device >= 0) enc.insert(enc.end(), {"--device", std::to_string(o.device)});
+        if (o.cold) enc.emplace_back("--no-gpu-session");
+        else if (o.warm) enc.emplace_back("--gpu-session");
         rows.push_back({"fulgur", enc, {self, "-d", "-c", "--backend", "cpu"}, {}, {}});
     }
     for (auto &name : o.peers) {
         auto cmd = command_path(name);
         tools.push_back({name, cmd, {}});
         if (cmd.empty()) {
-            std::cerr << name << " not found (skipped)\n";
+            if (!o.quiet) std::cerr << name << " not found (skipped)\n";
             r.skipped.push_back(name);
             continue;
         }
@@ -1105,9 +1127,22 @@ void compare(Report &r, std::string self, const std::atomic<int> &stop) {
     }
     if (!o.peers.empty() && r.skipped.size() == o.peers.size())
         throw std::runtime_error("install a requested comparison tool in PATH");
+    bool warmed = false;
+#if defined(__linux__) && defined(FG_CUDA)
+    if (o.warm && o.backend != FG_BACKEND_CPU) {
+        Args warm_cmd{self, "gpu", "warm"};
+        if (o.device >= 0) warm_cmd.insert(warm_cmd.end(), {"--device", std::to_string(o.device)});
+        try {
+            launch(warm_cmd, "/dev/null", {}, dir / "log", stop);
+            warmed = true;
+        } catch (const std::exception &) {
+            if (o.backend == FG_BACKEND_CUDA || o.device >= 0) throw;
+        }
+    }
+#endif
     measure(rows, files, o, dir, stop);
     poll(stop);
-    show_cli(r, tools, rows, files.size(), raw);
+    show_cli(r, tools, rows, files.size(), raw, warmed);
 }
 #endif
 void present(const Report &r);
@@ -1122,7 +1157,7 @@ int run(const std::vector<std::string> &args, const std::atomic<int> &stop) {
         bench_out_caps = fg_term::detect(stdout, r.opt.color, false, r.opt.json, false);
         bench_out_style = fg_term::style(bench_out_caps);
         bench_out_glyphs = fg_term::glyphs(bench_out_caps);
-        bench_err_caps = fg_term::detect(stderr, r.opt.color, false, r.opt.json, false);
+        bench_err_caps = fg_term::detect(stderr, r.opt.color, r.opt.quiet, r.opt.json, false);
         bench_err_style = fg_term::style(bench_err_caps);
         bench_err_glyphs = fg_term::glyphs(bench_err_caps);
         if (r.opt.help) {
@@ -1136,7 +1171,7 @@ int run(const std::vector<std::string> &args, const std::atomic<int> &stop) {
             }
             return 0;
         }
-        if (r.opt.retired_alias && !r.opt.json)
+        if (r.opt.retired_alias && !r.opt.json && !r.opt.quiet)
             std::fprintf(stderr, "fulgur: %snote:%s preset max-ratio is retired; using extreme\n",
                          bench_err_style.warn, bench_err_style.reset);
         if (!r.opt.duration) {
@@ -1197,9 +1232,9 @@ void json(const Report &r) {
 #endif
         << ",\"cpu_v10\":true"
 #ifdef FG_CUDA
-        << ",\"cuda_v12\":true"
+        << ",\"cuda_v12\":true,\"cuda_v19\":true"
 #else
-        << ",\"cuda_v12\":false"
+        << ",\"cuda_v12\":false,\"cuda_v19\":false"
 #endif
         << "},\"corpus_version\":1,\"profile\":" << quote(r.opt.extended ? "extended" : "standard")
         << ",\"target_s\":" << r.opt.duration << ",\"generation_s\":" << r.generation

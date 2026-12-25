@@ -1,0 +1,1472 @@
+{
+  "boundary": "Fresh CLI processes on /dev/shm tmpfs; --no-gpu-session for isolated cold trials; default transparent GPU session for warm and cold-to-warm sequence trials; CPU decoder verification outside timing.",
+  "cuda_sha256": "cfeba13de40cd6a8c12a620eaa6628b9053dd65fc257792294e5dac575b83108",
+  "cpu_sha256": "2019dbc385b77d8d8f1233e6ceec725185a1136784fa65c962b6b361609401b2",
+  "crossover": [
+    {
+      "label": "go-1MB",
+      "raw_bytes": 1000000,
+      "modes": {
+        "daemonless-auto": {
+          "encode_s": 0.005379202,
+          "encode_ms": 5.379201999999999,
+          "encode_mb_s": 185.90118013787176,
+          "decode_cpu_s": 0.004344773,
+          "decode_cpu_mb_s": 230.1616217924389,
+          "compressed_bytes": 118130,
+          "ratio_pct": 11.813,
+          "backend": "cpu",
+          "trials_s": [
+            0.006298252,
+            0.005379202,
+            0.005353463
+          ],
+          "verified": true
+        },
+        "daemonless-cuda": {
+          "encode_s": 0.16490026,
+          "encode_ms": 164.90026,
+          "encode_mb_s": 6.0642718210389726,
+          "decode_cpu_s": 0.00472962,
+          "decode_cpu_mb_s": 211.43347668523052,
+          "compressed_bytes": 95672,
+          "ratio_pct": 9.5672,
+          "backend": "cuda",
+          "trials_s": [
+            0.199629367,
+            0.158543107,
+            0.16490026
+          ],
+          "verified": true
+        },
+        "cpu-high": {
+          "encode_s": 0.005295954,
+          "encode_ms": 5.295954,
+          "encode_mb_s": 188.82339234819636,
+          "decode_cpu_s": 0.003880398,
+          "decode_cpu_mb_s": 257.70552402098957,
+          "compressed_bytes": 118130,
+          "ratio_pct": 11.813,
+          "backend": "cpu",
+          "trials_s": [
+            0.004991737,
+            0.005718148,
+            0.005295954
+          ],
+          "verified": true
+        },
+        "zstd3": {
+          "encode_s": 0.004251844,
+          "encode_ms": 4.251844,
+          "encode_mb_s": 235.19207195748479,
+          "decode_cpu_s": 0.002697442,
+          "decode_cpu_mb_s": 370.72159475532743,
+          "compressed_bytes": 112028,
+          "ratio_pct": 11.2028,
+          "trials_s": [
+            0.004024747,
+            0.004251844,
+            0.004353283
+          ],
+          "verified": true
+        },
+        "lz4": {
+          "encode_s": 0.001773051,
+          "encode_ms": 1.7730510000000002,
+          "encode_mb_s": 563.9995691043292,
+          "decode_cpu_s": 0.00188999,
+          "decode_cpu_mb_s": 529.1033285890402,
+          "compressed_bytes": 222172,
+          "ratio_pct": 22.2172,
+          "trials_s": [
+            0.00182778,
+            0.001773051,
+            0.001747021
+          ],
+          "verified": true
+        },
+        "resident-auto": {
+          "encode_s": 0.004593361,
+          "encode_ms": 4.593361,
+          "encode_mb_s": 217.7055101917746,
+          "decode_cpu_s": 0.004430253,
+          "decode_cpu_mb_s": 225.72074326229222,
+          "compressed_bytes": 95672,
+          "ratio_pct": 9.5672,
+          "backend": "cuda",
+          "trials_s": [
+            0.005032606,
+            0.004593361,
+            0.003795209
+          ],
+          "verified": true
+        },
+        "resident-cuda": {
+          "encode_s": 0.004019157,
+          "encode_ms": 4.019157,
+          "encode_mb_s": 248.80839439713355,
+          "decode_cpu_s": 0.004270284,
+          "decode_cpu_mb_s": 234.17646226808333,
+          "compressed_bytes": 95672,
+          "ratio_pct": 9.5672,
+          "backend": "cuda",
+          "trials_s": [
+            0.004033996,
+            0.004005637,
+            0.004019157
+          ],
+          "verified": true
+        }
+      }
+    },
+    {
+      "label": "go-8MB",
+      "raw_bytes": 8000000,
+      "modes": {
+        "daemonless-auto": {
+          "encode_s": 0.013372716,
+          "encode_ms": 13.372716,
+          "encode_mb_s": 598.2329991902916,
+          "decode_cpu_s": 0.008724196,
+          "decode_cpu_mb_s": 916.9899438297809,
+          "compressed_bytes": 783687,
+          "ratio_pct": 9.7960875,
+          "backend": "cpu",
+          "trials_s": [
+            0.014942879,
+            0.01308954,
+            0.013372716
+          ],
+          "verified": true
+        },
+        "daemonless-cuda": {
+          "encode_s": 0.174291828,
+          "encode_ms": 174.291828,
+          "encode_mb_s": 45.900029231433614,
+          "decode_cpu_s": 0.013077919,
+          "decode_cpu_mb_s": 611.718118150143,
+          "compressed_bytes": 628421,
+          "ratio_pct": 7.8552625,
+          "backend": "cuda",
+          "trials_s": [
+            0.179098607,
+            0.168242254,
+            0.174291828
+          ],
+          "verified": true
+        },
+        "cpu-high": {
+          "encode_s": 0.013910971,
+          "encode_ms": 13.910971,
+          "encode_mb_s": 575.0856644011407,
+          "decode_cpu_s": 0.008565388,
+          "decode_cpu_mb_s": 933.9915483104793,
+          "compressed_bytes": 783687,
+          "ratio_pct": 9.7960875,
+          "backend": "cpu",
+          "trials_s": [
+            0.013457226,
+            0.013910971,
+            0.014016029
+          ],
+          "verified": true
+        },
+        "zstd3": {
+          "encode_s": 0.01583993,
+          "encode_ms": 15.839929999999999,
+          "encode_mb_s": 505.0527369754791,
+          "decode_cpu_s": 0.007166453,
+          "decode_cpu_mb_s": 1116.3123514519666,
+          "compressed_bytes": 767690,
+          "ratio_pct": 9.596125,
+          "trials_s": [
+            0.015701701,
+            0.016287095,
+            0.01583993
+          ],
+          "verified": true
+        },
+        "lz4": {
+          "encode_s": 0.007916545,
+          "encode_ms": 7.916545,
+          "encode_mb_s": 1010.5418462220576,
+          "decode_cpu_s": 0.007135034,
+          "decode_cpu_mb_s": 1121.2280137698012,
+          "compressed_bytes": 1503943,
+          "ratio_pct": 18.7992875,
+          "trials_s": [
+            0.007916545,
+            0.007831806,
+            0.008339291
+          ],
+          "verified": true
+        },
+        "resident-auto": {
+          "encode_s": 0.007192693,
+          "encode_ms": 7.192693,
+          "encode_mb_s": 1112.2398801116633,
+          "decode_cpu_s": 0.012482296,
+          "decode_cpu_mb_s": 640.9077304367722,
+          "compressed_bytes": 628421,
+          "ratio_pct": 7.8552625,
+          "backend": "cuda",
+          "trials_s": [
+            0.008300661,
+            0.007048094,
+            0.007192693
+          ],
+          "verified": true
+        },
+        "resident-cuda": {
+          "encode_s": 0.006664858,
+          "encode_ms": 6.664858,
+          "encode_mb_s": 1200.325648348397,
+          "decode_cpu_s": 0.012438626,
+          "decode_cpu_mb_s": 643.1578536085899,
+          "compressed_bytes": 628421,
+          "ratio_pct": 7.8552625,
+          "backend": "cuda",
+          "trials_s": [
+            0.006589509,
+            0.008139533,
+            0.006664858
+          ],
+          "verified": true
+        }
+      }
+    },
+    {
+      "label": "go-16MB",
+      "raw_bytes": 16000000,
+      "modes": {
+        "daemonless-auto": {
+          "encode_s": 0.031188375,
+          "encode_ms": 31.188375,
+          "encode_mb_s": 513.0116589915312,
+          "decode_cpu_s": 0.013571685,
+          "decode_cpu_mb_s": 1178.9250929416648,
+          "compressed_bytes": 3704983,
+          "ratio_pct": 23.15614375,
+          "backend": "cpu",
+          "trials_s": [
+            0.031857658,
+            0.030165136,
+            0.031188375
+          ],
+          "verified": true
+        },
+        "daemonless-cuda": {
+          "encode_s": 0.16761764,
+          "encode_ms": 167.61764000000002,
+          "encode_mb_s": 95.45534706251681,
+          "decode_cpu_s": 0.032127565,
+          "decode_cpu_mb_s": 498.01471104330506,
+          "compressed_bytes": 3045968,
+          "ratio_pct": 19.0373,
+          "backend": "cuda",
+          "trials_s": [
+            0.16761764,
+            0.166363194,
+            0.18816082
+          ],
+          "verified": true
+        },
+        "cpu-high": {
+          "encode_s": 0.02978832,
+          "encode_ms": 29.78832,
+          "encode_mb_s": 537.1232751628826,
+          "decode_cpu_s": 0.014362846,
+          "decode_cpu_mb_s": 1113.9853480292136,
+          "compressed_bytes": 3704983,
+          "ratio_pct": 23.15614375,
+          "backend": "cpu",
+          "trials_s": [
+            0.02978832,
+            0.03349867,
+            0.026307767
+          ],
+          "verified": true
+        },
+        "zstd3": {
+          "encode_s": 0.039665064,
+          "encode_ms": 39.665064,
+          "encode_mb_s": 403.37764235045734,
+          "decode_cpu_s": 0.013894861,
+          "decode_cpu_mb_s": 1151.5048621213268,
+          "compressed_bytes": 3790406,
+          "ratio_pct": 23.6900375,
+          "trials_s": [
+            0.039665064,
+            0.039741793,
+            0.038857323
+          ],
+          "verified": true
+        },
+        "lz4": {
+          "encode_s": 0.015159417,
+          "encode_ms": 15.159417,
+          "encode_mb_s": 1055.449559834656,
+          "decode_cpu_s": 0.014577094,
+          "decode_cpu_mb_s": 1097.612459657597,
+          "compressed_bytes": 5830315,
+          "ratio_pct": 36.43946875,
+          "trials_s": [
+            0.015159417,
+            0.01491475,
+            0.015191207
+          ],
+          "verified": true
+        },
+        "resident-auto": {
+          "encode_s": 0.013818101,
+          "encode_ms": 13.818100999999999,
+          "encode_mb_s": 1157.9015090423786,
+          "decode_cpu_s": 0.030035418,
+          "decode_cpu_mb_s": 532.7044224921391,
+          "compressed_bytes": 3045968,
+          "ratio_pct": 19.0373,
+          "backend": "cuda",
+          "trials_s": [
+            0.01583338,
+            0.013818101,
+            0.012446607
+          ],
+          "verified": true
+        },
+        "resident-cuda": {
+          "encode_s": 0.012798972,
+          "encode_ms": 12.798972000000001,
+          "encode_mb_s": 1250.1003986882697,
+          "decode_cpu_s": 0.031151826,
+          "decode_cpu_mb_s": 513.6135518990122,
+          "compressed_bytes": 3045968,
+          "ratio_pct": 19.0373,
+          "backend": "cuda",
+          "trials_s": [
+            0.012898982,
+            0.012798972,
+            0.012241009
+          ],
+          "verified": true
+        }
+      }
+    },
+    {
+      "label": "go-32MB",
+      "raw_bytes": 32000000,
+      "modes": {
+        "daemonless-auto": {
+          "encode_s": 0.053631494,
+          "encode_ms": 53.631494,
+          "encode_mb_s": 596.664340545874,
+          "decode_cpu_s": 0.023762355,
+          "decode_cpu_mb_s": 1346.6678702510758,
+          "compressed_bytes": 9930226,
+          "ratio_pct": 31.03195625,
+          "backend": "cpu",
+          "trials_s": [
+            0.053631494,
+            0.052689014,
+            0.054742733
+          ],
+          "verified": true
+        },
+        "daemonless-cuda": {
+          "encode_s": 0.181463751,
+          "encode_ms": 181.463751,
+          "encode_mb_s": 176.34375914559376,
+          "decode_cpu_s": 0.037439118,
+          "decode_cpu_mb_s": 854.720989954945,
+          "compressed_bytes": 8512051,
+          "ratio_pct": 26.600159375,
+          "backend": "cuda",
+          "trials_s": [
+            0.180407773,
+            0.187382988,
+            0.181463751
+          ],
+          "verified": true
+        },
+        "cpu-high": {
+          "encode_s": 0.05495998,
+          "encode_ms": 54.95998,
+          "encode_mb_s": 582.2418421549644,
+          "decode_cpu_s": 0.023431689,
+          "decode_cpu_mb_s": 1365.671932569607,
+          "compressed_bytes": 9930226,
+          "ratio_pct": 31.03195625,
+          "backend": "cpu",
+          "trials_s": [
+            0.051749494,
+            0.05495998,
+            0.055562304
+          ],
+          "verified": true
+        },
+        "zstd3": {
+          "encode_s": 0.047603049,
+          "encode_ms": 47.603049,
+          "encode_mb_s": 672.2258483905096,
+          "decode_cpu_s": 0.028585073,
+          "decode_cpu_mb_s": 1119.4653937039097,
+          "compressed_bytes": 10226113,
+          "ratio_pct": 31.956603125,
+          "trials_s": [
+            0.046967566,
+            0.047603049,
+            0.047751187
+          ],
+          "verified": true
+        },
+        "lz4": {
+          "encode_s": 0.022960904,
+          "encode_ms": 22.960904,
+          "encode_mb_s": 1393.6733501433566,
+          "decode_cpu_s": 0.021949815,
+          "decode_cpu_mb_s": 1457.8710572275893,
+          "compressed_bytes": 14746877,
+          "ratio_pct": 46.083990625,
+          "trials_s": [
+            0.021999034,
+            0.022960904,
+            0.023194371
+          ],
+          "verified": true
+        },
+        "resident-auto": {
+          "encode_s": 0.016569592,
+          "encode_ms": 16.569592,
+          "encode_mb_s": 1931.2485183702772,
+          "decode_cpu_s": 0.037575147,
+          "decode_cpu_mb_s": 851.6267414735596,
+          "compressed_bytes": 8512051,
+          "ratio_pct": 26.600159375,
+          "backend": "cuda",
+          "trials_s": [
+            0.020329481,
+            0.016391434,
+            0.016569592
+          ],
+          "verified": true
+        },
+        "resident-cuda": {
+          "encode_s": 0.016085557,
+          "encode_ms": 16.085557,
+          "encode_mb_s": 1989.362258329009,
+          "decode_cpu_s": 0.036990733,
+          "decode_cpu_mb_s": 865.0815327179378,
+          "compressed_bytes": 8512051,
+          "ratio_pct": 26.600159375,
+          "backend": "cuda",
+          "trials_s": [
+            0.015341605,
+            0.016085557,
+            0.016729831
+          ],
+          "verified": true
+        }
+      }
+    },
+    {
+      "label": "go-64MB",
+      "raw_bytes": 64000000,
+      "modes": {
+        "daemonless-auto": {
+          "encode_s": 0.094339627,
+          "encode_ms": 94.339627,
+          "encode_mb_s": 678.3999686579215,
+          "decode_cpu_s": 0.038566166,
+          "decode_cpu_mb_s": 1659.4856745677027,
+          "compressed_bytes": 21251935,
+          "ratio_pct": 33.2061484375,
+          "backend": "cpu",
+          "trials_s": [
+            0.094306337,
+            0.094339627,
+            0.098692731
+          ],
+          "verified": true
+        },
+        "daemonless-cuda": {
+          "encode_s": 0.202238678,
+          "encode_ms": 202.238678,
+          "encode_mb_s": 316.4577648198432,
+          "decode_cpu_s": 0.049014574,
+          "decode_cpu_mb_s": 1305.7340863556215,
+          "compressed_bytes": 18174842,
+          "ratio_pct": 28.398190625,
+          "backend": "cuda",
+          "trials_s": [
+            0.195675869,
+            0.209683069,
+            0.202238678
+          ],
+          "verified": true
+        },
+        "cpu-high": {
+          "encode_s": 0.0949421,
+          "encode_ms": 94.9421,
+          "encode_mb_s": 674.095053722216,
+          "decode_cpu_s": 0.039288048,
+          "decode_cpu_mb_s": 1628.9941409153237,
+          "compressed_bytes": 21251935,
+          "ratio_pct": 33.2061484375,
+          "backend": "cpu",
+          "trials_s": [
+            0.09124802,
+            0.0949421,
+            0.1006018
+          ],
+          "verified": true
+        },
+        "zstd3": {
+          "encode_s": 0.060970415,
+          "encode_ms": 60.970415,
+          "encode_mb_s": 1049.6894272410643,
+          "decode_cpu_s": 0.053380496,
+          "decode_cpu_mb_s": 1198.9397775547084,
+          "compressed_bytes": 22003726,
+          "ratio_pct": 34.380821875,
+          "trials_s": [
+            0.059088155,
+            0.06148813,
+            0.060970415
+          ],
+          "verified": true
+        },
+        "lz4": {
+          "encode_s": 0.037894553,
+          "encode_ms": 37.894552999999995,
+          "encode_mb_s": 1688.897082385429,
+          "decode_cpu_s": 0.048102043,
+          "decode_cpu_mb_s": 1330.5048186830652,
+          "compressed_bytes": 31657751,
+          "ratio_pct": 49.4652359375,
+          "trials_s": [
+            0.034711767,
+            0.037929753,
+            0.037894553
+          ],
+          "verified": true
+        },
+        "resident-auto": {
+          "encode_s": 0.026464726,
+          "encode_ms": 26.464726000000002,
+          "encode_mb_s": 2418.3133428247093,
+          "decode_cpu_s": 0.049052763,
+          "decode_cpu_mb_s": 1304.7175344638588,
+          "compressed_bytes": 18174842,
+          "ratio_pct": 28.398190625,
+          "backend": "cuda",
+          "trials_s": [
+            0.024419608,
+            0.026464726,
+            0.026855112
+          ],
+          "verified": true
+        },
+        "resident-cuda": {
+          "encode_s": 0.025883752,
+          "encode_ms": 25.883752,
+          "encode_mb_s": 2472.5936178031684,
+          "decode_cpu_s": 0.049692686,
+          "decode_cpu_mb_s": 1287.9158916867566,
+          "compressed_bytes": 18174842,
+          "ratio_pct": 28.398190625,
+          "backend": "cuda",
+          "trials_s": [
+            0.024774554,
+            0.026750952,
+            0.025883752
+          ],
+          "verified": true
+        }
+      }
+    },
+    {
+      "label": "go-128MB",
+      "raw_bytes": 128000000,
+      "modes": {
+        "daemonless-auto": {
+          "encode_s": 0.164744511,
+          "encode_ms": 164.74451100000002,
+          "encode_mb_s": 776.9606357325009,
+          "decode_cpu_s": 0.075542669,
+          "decode_cpu_mb_s": 1694.406640570245,
+          "compressed_bytes": 35331941,
+          "ratio_pct": 27.60307890625,
+          "backend": "cpu",
+          "trials_s": [
+            0.157276862,
+            0.164744511,
+            0.166245675
+          ],
+          "verified": true
+        },
+        "daemonless-cuda": {
+          "encode_s": 0.232098948,
+          "encode_ms": 232.098948,
+          "encode_mb_s": 551.4889279032838,
+          "decode_cpu_s": 0.070473593,
+          "decode_cpu_mb_s": 1816.2831572955276,
+          "compressed_bytes": 29777953,
+          "ratio_pct": 23.26402578125,
+          "backend": "cuda",
+          "trials_s": [
+            0.238619538,
+            0.232098948,
+            0.212264341
+          ],
+          "verified": true
+        },
+        "cpu-high": {
+          "encode_s": 0.165149947,
+          "encode_ms": 165.149947,
+          "encode_mb_s": 775.0532308678247,
+          "decode_cpu_s": 0.06517063,
+          "decode_cpu_mb_s": 1964.0749214792002,
+          "compressed_bytes": 35331941,
+          "ratio_pct": 27.60307890625,
+          "backend": "cpu",
+          "trials_s": [
+            0.15930808,
+            0.165149947,
+            0.169040765
+          ],
+          "verified": true
+        },
+        "zstd3": {
+          "encode_s": 0.091680775,
+          "encode_ms": 91.68077500000001,
+          "encode_mb_s": 1396.1487563777682,
+          "decode_cpu_s": 0.092897192,
+          "decode_cpu_mb_s": 1377.8672664293233,
+          "compressed_bytes": 36395579,
+          "ratio_pct": 28.43404609375,
+          "trials_s": [
+            0.093283668,
+            0.089533899,
+            0.091680775
+          ],
+          "verified": true
+        },
+        "lz4": {
+          "encode_s": 0.069918039,
+          "encode_ms": 69.91803900000001,
+          "encode_mb_s": 1830.7149604124338,
+          "decode_cpu_s": 0.063009953,
+          "decode_cpu_mb_s": 2031.4250988252604,
+          "compressed_bytes": 54636958,
+          "ratio_pct": 42.6851234375,
+          "trials_s": [
+            0.065953042,
+            0.070401194,
+            0.069918039
+          ],
+          "verified": true
+        },
+        "resident-auto": {
+          "encode_s": 0.045055996,
+          "encode_ms": 45.055996,
+          "encode_mb_s": 2840.909343120503,
+          "decode_cpu_s": 0.069544343,
+          "decode_cpu_mb_s": 1840.5522933763284,
+          "compressed_bytes": 29777953,
+          "ratio_pct": 23.26402578125,
+          "backend": "cuda",
+          "trials_s": [
+            0.04288194,
+            0.046067005,
+            0.045055996
+          ],
+          "verified": true
+        },
+        "resident-cuda": {
+          "encode_s": 0.04380313,
+          "encode_ms": 43.80313,
+          "encode_mb_s": 2922.165607800173,
+          "decode_cpu_s": 0.070342495,
+          "decode_cpu_mb_s": 1819.6681820853807,
+          "compressed_bytes": 29777953,
+          "ratio_pct": 23.26402578125,
+          "backend": "cuda",
+          "trials_s": [
+            0.041318416,
+            0.044150456,
+            0.04380313
+          ],
+          "verified": true
+        }
+      }
+    },
+    {
+      "label": "go-200MB",
+      "raw_bytes": 200000000,
+      "modes": {
+        "daemonless-auto": {
+          "encode_s": 0.259452045,
+          "encode_ms": 259.452045,
+          "encode_mb_s": 770.8553617297562,
+          "decode_cpu_s": 0.094655214,
+          "decode_cpu_mb_s": 2112.931676431475,
+          "compressed_bytes": 48521224,
+          "ratio_pct": 24.260612,
+          "backend": "cuda",
+          "trials_s": [
+            0.26084442,
+            0.256235468,
+            0.259452045
+          ],
+          "verified": true
+        },
+        "daemonless-cuda": {
+          "encode_s": 0.240645947,
+          "encode_ms": 240.645947,
+          "encode_mb_s": 831.0964821693008,
+          "decode_cpu_s": 0.098423213,
+          "decode_cpu_mb_s": 2032.0409576549794,
+          "compressed_bytes": 46169156,
+          "ratio_pct": 23.084578,
+          "backend": "cuda",
+          "trials_s": [
+            0.236999585,
+            0.251146533,
+            0.240645947
+          ],
+          "verified": true
+        },
+        "cpu-high": {
+          "encode_s": 0.241072592,
+          "encode_ms": 241.07259200000001,
+          "encode_mb_s": 829.6256257949058,
+          "decode_cpu_s": 0.090782855,
+          "decode_cpu_mb_s": 2203.0591569300173,
+          "compressed_bytes": 53255399,
+          "ratio_pct": 26.6276995,
+          "backend": "cpu",
+          "trials_s": [
+            0.232741971,
+            0.248883198,
+            0.241072592
+          ],
+          "verified": true
+        },
+        "zstd3": {
+          "encode_s": 0.130152512,
+          "encode_ms": 130.152512,
+          "encode_mb_s": 1536.65877766539,
+          "decode_cpu_s": 0.138951848,
+          "decode_cpu_mb_s": 1439.3475357017203,
+          "compressed_bytes": 54484748,
+          "ratio_pct": 27.242374,
+          "trials_s": [
+            0.128153314,
+            0.130152512,
+            0.133822643
+          ],
+          "verified": true
+        },
+        "lz4": {
+          "encode_s": 0.108089289,
+          "encode_ms": 108.08928900000001,
+          "encode_mb_s": 1850.3220980572828,
+          "decode_cpu_s": 0.096389976,
+          "decode_cpu_mb_s": 2074.9045523156888,
+          "compressed_bytes": 83041308,
+          "ratio_pct": 41.520654,
+          "trials_s": [
+            0.100203494,
+            0.108089289,
+            0.109697283
+          ],
+          "verified": true
+        },
+        "resident-auto": {
+          "encode_s": 0.065078902,
+          "encode_ms": 65.078902,
+          "encode_mb_s": 3073.1925993465597,
+          "decode_cpu_s": 0.102721197,
+          "decode_cpu_mb_s": 1947.0178097710445,
+          "compressed_bytes": 46169156,
+          "ratio_pct": 23.084578,
+          "backend": "cuda",
+          "trials_s": [
+            0.061346741,
+            0.065078902,
+            0.065776814
+          ],
+          "verified": true
+        },
+        "resident-cuda": {
+          "encode_s": 0.066157189,
+          "encode_ms": 66.157189,
+          "encode_mb_s": 3023.10305233797,
+          "decode_cpu_s": 0.101106163,
+          "decode_cpu_mb_s": 1978.1187819381496,
+          "compressed_bytes": 46169156,
+          "ratio_pct": 23.084578,
+          "backend": "cuda",
+          "trials_s": [
+            0.06150013,
+            0.066157189,
+            0.066299429
+          ],
+          "verified": true
+        }
+      }
+    },
+    {
+      "label": "whisper-151MB",
+      "raw_bytes": 151061672,
+      "modes": {
+        "daemonless-auto": {
+          "encode_s": 0.095597703,
+          "encode_ms": 95.59770300000001,
+          "encode_mb_s": 1580.1809798714512,
+          "decode_cpu_s": 0.075717937,
+          "decode_cpu_mb_s": 1995.0579477621002,
+          "compressed_bytes": 64565129,
+          "ratio_pct": 42.74090717068192,
+          "backend": "cpu",
+          "trials_s": [
+            0.090459359,
+            0.095597703,
+            0.096935019
+          ],
+          "verified": true
+        },
+        "daemonless-cuda": {
+          "encode_s": 0.233351844,
+          "encode_ms": 233.351844,
+          "encode_mb_s": 647.3558100530802,
+          "decode_cpu_s": 0.086534631,
+          "decode_cpu_mb_s": 1745.6788138381266,
+          "compressed_bytes": 64476478,
+          "ratio_pct": 42.682221867635626,
+          "backend": "cuda",
+          "trials_s": [
+            0.241913362,
+            0.217507605,
+            0.233351844
+          ],
+          "verified": true
+        },
+        "cpu-high": {
+          "encode_s": 0.096649063,
+          "encode_ms": 96.649063,
+          "encode_mb_s": 1562.9915832707038,
+          "decode_cpu_s": 0.073655939,
+          "decode_cpu_mb_s": 2050.9095946764046,
+          "compressed_bytes": 64565129,
+          "ratio_pct": 42.74090717068192,
+          "backend": "cpu",
+          "trials_s": [
+            0.092998181,
+            0.098212835,
+            0.096649063
+          ],
+          "verified": true
+        },
+        "zstd3": {
+          "encode_s": 0.139337745,
+          "encode_ms": 139.337745,
+          "encode_mb_s": 1084.140352637399,
+          "decode_cpu_s": 0.147307239,
+          "decode_cpu_mb_s": 1025.4870909636693,
+          "compressed_bytes": 88181839,
+          "ratio_pct": 58.374727243850444,
+          "trials_s": [
+            0.133885362,
+            0.149280347,
+            0.139337745
+          ],
+          "verified": true
+        },
+        "lz4": {
+          "encode_s": 0.11450129,
+          "encode_ms": 114.50129000000001,
+          "encode_mb_s": 1319.3010489226801,
+          "decode_cpu_s": 0.077765495,
+          "decode_cpu_mb_s": 1942.5282639813452,
+          "compressed_bytes": 142140704,
+          "ratio_pct": 94.09448612484576,
+          "trials_s": [
+            0.102206683,
+            0.11450129,
+            0.114767158
+          ],
+          "verified": true
+        },
+        "resident-auto": {
+          "encode_s": 0.048746903,
+          "encode_ms": 48.746903,
+          "encode_mb_s": 3098.897831519676,
+          "decode_cpu_s": 0.08926088,
+          "decode_cpu_mb_s": 1692.361446582198,
+          "compressed_bytes": 64476478,
+          "ratio_pct": 42.682221867635626,
+          "backend": "cuda",
+          "trials_s": [
+            0.04413517,
+            0.048746903,
+            0.048917782
+          ],
+          "verified": true
+        },
+        "resident-cuda": {
+          "encode_s": 0.048629585,
+          "encode_ms": 48.629585000000006,
+          "encode_mb_s": 3106.3738668549195,
+          "decode_cpu_s": 0.081914656,
+          "decode_cpu_mb_s": 1844.1348517657204,
+          "compressed_bytes": 64476478,
+          "ratio_pct": 42.682221867635626,
+          "backend": "cuda",
+          "trials_s": [
+            0.044454017,
+            0.048831942,
+            0.048629585
+          ],
+          "verified": true
+        }
+      }
+    },
+    {
+      "label": "enwik9-1000MB",
+      "raw_bytes": 1000000000,
+      "modes": {
+        "daemonless-auto": {
+          "encode_s": 0.491360814,
+          "encode_ms": 491.360814,
+          "encode_mb_s": 2035.1643263111332,
+          "decode_cpu_s": 0.424429533,
+          "decode_cpu_mb_s": 2356.1037162793286,
+          "compressed_bytes": 273641579,
+          "ratio_pct": 27.3641579,
+          "backend": "cuda",
+          "trials_s": [
+            0.460257439,
+            0.491360814,
+            0.496815435
+          ],
+          "verified": true
+        },
+        "daemonless-cuda": {
+          "encode_s": 0.477835519,
+          "encode_ms": 477.835519,
+          "encode_mb_s": 2092.770336731707,
+          "decode_cpu_s": 0.425052306,
+          "decode_cpu_mb_s": 2352.651628715079,
+          "compressed_bytes": 272066300,
+          "ratio_pct": 27.20663,
+          "backend": "cuda",
+          "trials_s": [
+            0.458533647,
+            0.501916691,
+            0.477835519
+          ],
+          "verified": true
+        },
+        "cpu-high": {
+          "encode_s": 1.270635657,
+          "encode_ms": 1270.6356569999998,
+          "encode_mb_s": 787.007663834197,
+          "decode_cpu_s": 0.425522181,
+          "decode_cpu_mb_s": 2350.0537566571647,
+          "compressed_bytes": 309150001,
+          "ratio_pct": 30.9150001,
+          "backend": "cpu",
+          "trials_s": [
+            1.223872709,
+            1.275249098,
+            1.270635657
+          ],
+          "verified": true
+        },
+        "zstd3": {
+          "encode_s": 0.546122207,
+          "encode_ms": 546.122207,
+          "encode_mb_s": 1831.0919921994675,
+          "decode_cpu_s": 0.743624216,
+          "decode_cpu_mb_s": 1344.7652436321414,
+          "compressed_bytes": 312109709,
+          "ratio_pct": 31.2109709,
+          "trials_s": [
+            0.516935759,
+            0.546122207,
+            0.558183676
+          ],
+          "verified": true
+        },
+        "lz4": {
+          "encode_s": 0.526276869,
+          "encode_ms": 526.276869,
+          "encode_mb_s": 1900.1405133008038,
+          "decode_cpu_s": 0.454697528,
+          "decode_cpu_mb_s": 2199.2642106468634,
+          "compressed_bytes": 506335921,
+          "ratio_pct": 50.6335921,
+          "trials_s": [
+            0.476707862,
+            0.526276869,
+            0.526859763
+          ],
+          "verified": true
+        },
+        "resident-auto": {
+          "encode_s": 0.28558196,
+          "encode_ms": 285.58196000000004,
+          "encode_mb_s": 3501.6217410931695,
+          "decode_cpu_s": 0.437058636,
+          "decode_cpu_mb_s": 2288.022516045193,
+          "compressed_bytes": 272066300,
+          "ratio_pct": 27.20663,
+          "backend": "cuda",
+          "trials_s": [
+            0.261485935,
+            0.28558196,
+            0.287260272
+          ],
+          "verified": true
+        },
+        "resident-cuda": {
+          "encode_s": 0.28648619,
+          "encode_ms": 286.48618999999997,
+          "encode_mb_s": 3490.5696501461384,
+          "decode_cpu_s": 0.420805942,
+          "decode_cpu_mb_s": 2376.3922991372588,
+          "compressed_bytes": 272066300,
+          "ratio_pct": 27.20663,
+          "backend": "cuda",
+          "trials_s": [
+            0.26106671,
+            0.28648619,
+            0.287620129
+          ],
+          "verified": true
+        }
+      }
+    }
+  ],
+  "narrow_4t": [
+    {
+      "label": "go-16MB",
+      "raw_bytes": 16000000,
+      "auto_ms": 64.097882,
+      "auto_ratio_pct": 23.15614375,
+      "auto_backend": "cpu",
+      "cpu_ms": 62.469229,
+      "cpu_ratio_pct": 23.15614375
+    },
+    {
+      "label": "go-32MB",
+      "raw_bytes": 32000000,
+      "auto_ms": 154.810428,
+      "auto_ratio_pct": 31.03195625,
+      "auto_backend": "cpu",
+      "cpu_ms": 150.89945,
+      "cpu_ratio_pct": 31.03195625
+    },
+    {
+      "label": "go-64MB",
+      "raw_bytes": 64000000,
+      "auto_ms": 235.098566,
+      "auto_ratio_pct": 30.0277546875,
+      "auto_backend": "cuda",
+      "cpu_ms": 317.149085,
+      "cpu_ratio_pct": 33.2061484375
+    },
+    {
+      "label": "go-128MB",
+      "raw_bytes": 128000000,
+      "auto_ms": 237.002515,
+      "auto_ratio_pct": 24.0788078125,
+      "auto_backend": "cuda",
+      "cpu_ms": 558.034858,
+      "cpu_ratio_pct": 27.60307890625
+    }
+  ],
+  "folders": [
+    {
+      "label": "real-dev-tar",
+      "mode": "archive",
+      "raw_bytes": 38741622,
+      "file_count": 16,
+      "codecs": {
+        "daemonless-auto": {
+          "encode_s": 0.070226026,
+          "encode_ms": 70.22602599999999,
+          "encode_mb_s": 551.6704305608864,
+          "compressed_bytes": 20912431,
+          "ratio_pct": 53.97923452972619,
+          "backend": "cpu",
+          "trials_s": [
+            0.075613649,
+            0.069129878,
+            0.070226026
+          ],
+          "verified": true
+        },
+        "daemonless-cuda": {
+          "encode_s": 0.190752132,
+          "encode_ms": 190.752132,
+          "encode_mb_s": 203.09928698464037,
+          "compressed_bytes": 20074203,
+          "ratio_pct": 51.815597705227724,
+          "backend": "cuda",
+          "trials_s": [
+            0.211521009,
+            0.187690115,
+            0.190752132
+          ],
+          "verified": true
+        },
+        "cpu-high": {
+          "encode_s": 0.08571343,
+          "encode_ms": 85.71342999999999,
+          "encode_mb_s": 451.99010236785534,
+          "compressed_bytes": 20690846,
+          "ratio_pct": 53.407278611102036,
+          "backend": "cpu",
+          "trials_s": [
+            0.057937858,
+            0.096778661,
+            0.08571343
+          ],
+          "verified": true
+        },
+        "tar-zstd3": {
+          "encode_s": 0.044862318,
+          "encode_ms": 44.862317999999995,
+          "encode_mb_s": 863.5671032424139,
+          "compressed_bytes": 20788519,
+          "ratio_pct": 53.65939247458457,
+          "trials_s": [
+            0.044031497,
+            0.045574331,
+            0.044862318
+          ],
+          "verified": true
+        },
+        "tar-lz4": {
+          "encode_s": 0.047755668,
+          "encode_ms": 47.755668,
+          "encode_mb_s": 811.2465728675389,
+          "compressed_bytes": 23996647,
+          "ratio_pct": 61.94022284353505,
+          "trials_s": [
+            0.046160334,
+            0.047755668,
+            0.048191972
+          ],
+          "verified": true
+        }
+      }
+    },
+    {
+      "label": "cpython-1x-tar",
+      "mode": "archive",
+      "raw_bytes": 106156928,
+      "file_count": 4882,
+      "codecs": {
+        "daemonless-auto": {
+          "encode_s": 0.180886898,
+          "encode_ms": 180.886898,
+          "encode_mb_s": 586.8690832433867,
+          "compressed_bytes": 29010895,
+          "ratio_pct": 27.328310593162605,
+          "backend": "cpu",
+          "trials_s": [
+            0.180886898,
+            0.180066086,
+            0.187876033
+          ],
+          "verified": true
+        },
+        "daemonless-cuda": {
+          "encode_s": 0.260496913,
+          "encode_ms": 260.496913,
+          "encode_mb_s": 407.5170288102416,
+          "compressed_bytes": 25413244,
+          "ratio_pct": 23.93931746027918,
+          "backend": "cuda",
+          "trials_s": [
+            0.288233705,
+            0.260496913,
+            0.247587002
+          ],
+          "verified": true
+        },
+        "cpu-high": {
+          "encode_s": 0.174877142,
+          "encode_ms": 174.87714200000002,
+          "encode_mb_s": 607.0371849969963,
+          "compressed_bytes": 28107146,
+          "ratio_pct": 26.476977555341467,
+          "backend": "cpu",
+          "trials_s": [
+            0.168060705,
+            0.179508803,
+            0.174877142
+          ],
+          "verified": true
+        },
+        "tar-zstd3": {
+          "encode_s": 0.118033623,
+          "encode_ms": 118.033623,
+          "encode_mb_s": 899.3787134704828,
+          "compressed_bytes": 28732924,
+          "ratio_pct": 27.06646145600596,
+          "trials_s": [
+            0.115094485,
+            0.12011765,
+            0.118033623
+          ],
+          "verified": true
+        },
+        "tar-lz4": {
+          "encode_s": 0.134798493,
+          "encode_ms": 134.79849299999998,
+          "encode_mb_s": 787.523106805059,
+          "compressed_bytes": 42893748,
+          "ratio_pct": 40.405980851292156,
+          "trials_s": [
+            0.133451658,
+            0.139089216,
+            0.134798493
+          ],
+          "verified": true
+        }
+      }
+    },
+    {
+      "label": "cpython-2x-tar",
+      "mode": "archive",
+      "raw_bytes": 212313856,
+      "file_count": 9764,
+      "codecs": {
+        "daemonless-auto": {
+          "encode_s": 0.373963125,
+          "encode_ms": 373.963125,
+          "encode_mb_s": 567.7400839989236,
+          "compressed_bytes": 52062985,
+          "ratio_pct": 24.521708559614687,
+          "backend": "cuda",
+          "trials_s": [
+            0.376116961,
+            0.361886485,
+            0.373963125
+          ],
+          "verified": true
+        },
+        "daemonless-cuda": {
+          "encode_s": 0.340754622,
+          "encode_ms": 340.754622,
+          "encode_mb_s": 623.0696292653662,
+          "compressed_bytes": 50804476,
+          "ratio_pct": 23.928949790257683,
+          "backend": "cuda",
+          "trials_s": [
+            0.335987363,
+            0.344627759,
+            0.340754622
+          ],
+          "verified": true
+        },
+        "cpu-high": {
+          "encode_s": 0.330720539,
+          "encode_ms": 330.720539,
+          "encode_mb_s": 641.973602976016,
+          "compressed_bytes": 56107617,
+          "ratio_pct": 26.426733543005312,
+          "backend": "cpu",
+          "trials_s": [
+            0.330399813,
+            0.330720539,
+            0.334516788
+          ],
+          "verified": true
+        },
+        "tar-zstd3": {
+          "encode_s": 0.20489232,
+          "encode_ms": 204.89231999999998,
+          "encode_mb_s": 1036.221640713522,
+          "compressed_bytes": 57364101,
+          "ratio_pct": 27.018538535704423,
+          "trials_s": [
+            0.20489232,
+            0.204332346,
+            0.205168447
+          ],
+          "verified": true
+        },
+        "tar-lz4": {
+          "encode_s": 0.263508241,
+          "encode_ms": 263.508241,
+          "encode_mb_s": 805.7199850535225,
+          "compressed_bytes": 85779170,
+          "ratio_pct": 40.40205929847556,
+          "trials_s": [
+            0.259472104,
+            0.263508241,
+            0.26453497
+          ],
+          "verified": true
+        }
+      }
+    },
+    {
+      "label": "mixed-60x4MB-recursive",
+      "mode": "recursive",
+      "raw_bytes": 240000000,
+      "file_count": 60,
+      "codecs": {
+        "daemonless-auto": {
+          "encode_s": 0.35391482,
+          "encode_ms": 353.91482,
+          "encode_mb_s": 678.1292741569849,
+          "compressed_bytes": 61027537,
+          "ratio_pct": 25.42814041666667,
+          "cuda_files": 51,
+          "cpu_files": 9,
+          "verified": true,
+          "verified_files": 60
+        },
+        "daemonless-cuda": {
+          "encode_s": 0.336752634,
+          "encode_ms": 336.752634,
+          "encode_mb_s": 712.6893029736481,
+          "compressed_bytes": 59716416,
+          "ratio_pct": 24.88184,
+          "cuda_files": 60,
+          "cpu_files": 0,
+          "verified": true,
+          "verified_files": 60
+        },
+        "cpu-high": {
+          "encode_s": 0.673115923,
+          "encode_ms": 673.115923,
+          "encode_mb_s": 356.55076904190247,
+          "compressed_bytes": 66520045,
+          "ratio_pct": 27.716685416666667,
+          "cuda_files": 0,
+          "cpu_files": 60,
+          "verified": true,
+          "verified_files": 60
+        }
+      }
+    },
+    {
+      "label": "cpython-2x-recursive",
+      "mode": "recursive",
+      "raw_bytes": 212313856,
+      "file_count": 9764,
+      "codecs": {
+        "daemonless-auto": {
+          "encode_s": 1.837989606,
+          "encode_ms": 1837.989606,
+          "encode_mb_s": 115.51417663457667,
+          "compressed_bytes": 63029506,
+          "ratio_pct": 29.686948929042106,
+          "cuda_files": 0,
+          "cpu_files": 9764,
+          "verified": false,
+          "verified_files": 3
+        },
+        "daemonless-cuda": {
+          "encode_s": 2.037344125,
+          "encode_ms": 2037.344125,
+          "encode_mb_s": 104.21109197740464,
+          "compressed_bytes": 64183022,
+          "ratio_pct": 30.230255909440032,
+          "cuda_files": 9764,
+          "cpu_files": 0,
+          "verified": false,
+          "verified_files": 3
+        },
+        "cpu-high": {
+          "encode_s": 1.861315275,
+          "encode_ms": 1861.315275,
+          "encode_mb_s": 114.06657370283494,
+          "compressed_bytes": 63029506,
+          "ratio_pct": 29.686948929042106,
+          "cuda_files": 0,
+          "cpu_files": 9764,
+          "verified": false,
+          "verified_files": 3
+        }
+      }
+    }
+  ],
+  "mixed6": {
+    "raw_bytes": 528679720,
+    "files": 6,
+    "modes": {
+      "default-cold-to-warm": {
+        "encode_s": 0.37388927899999996,
+        "encode_ms": 373.889279,
+        "encode_mb_s": 1414.0007475314637,
+        "compressed_bytes": 152197054,
+        "ratio_pct": 28.788139253762182,
+        "trials_s": [
+          0.345140521,
+          0.37388927899999996,
+          0.37910950500000007
+        ],
+        "verified": true
+      },
+      "default-warm": {
+        "encode_s": 0.169290315,
+        "encode_ms": 169.290315,
+        "encode_mb_s": 3122.9176931946754,
+        "compressed_bytes": 149239172,
+        "ratio_pct": 28.228654581265193,
+        "trials_s": [
+          0.169290315,
+          0.16881194100000002,
+          0.169466863
+        ],
+        "verified": true
+      },
+      "optout-cold": {
+        "encode_s": 0.5815538429999999,
+        "encode_ms": 581.5538429999999,
+        "encode_mb_s": 909.0812937848647,
+        "compressed_bytes": 156677543,
+        "ratio_pct": 29.635625705483843,
+        "trials_s": [
+          0.614890253,
+          0.5815538429999999,
+          0.578980661
+        ],
+        "verified": true
+      },
+      "zstd3": {
+        "encode_s": 0.40715464100000004,
+        "encode_ms": 407.154641,
+        "encode_mb_s": 1298.474011499724,
+        "compressed_bytes": 187360513,
+        "ratio_pct": 35.43932288531892,
+        "trials_s": [
+          0.404925673,
+          0.40774459499999993,
+          0.40715464100000004
+        ],
+        "verified": true
+      },
+      "lz4": {
+        "encode_s": 0.28942512,
+        "encode_ms": 289.42512,
+        "encode_mb_s": 1826.6545764928767,
+        "compressed_bytes": 293215875,
+        "ratio_pct": 55.461910852188545,
+        "trials_s": [
+          0.28942512,
+          0.290705266,
+          0.28622178200000004
+        ],
+        "verified": true
+      }
+    }
+  }
+}

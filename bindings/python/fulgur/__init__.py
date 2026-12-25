@@ -98,6 +98,7 @@ __all__ = [
 _AUTO_SMALL_BYTES = 256 << 10
 _CACHE_LOCK = _threading.Lock()
 _ENCODER_POOL: dict[tuple[str, str, int], list[Encoder]] = {}
+_FORK_ORPHANS: list[object] = []
 _CACHE_MAX_PER_KEY = 2
 _CACHE_MAX_KEYS = 6
 
@@ -115,14 +116,32 @@ def clear_cache() -> None:
                 pass
 
 
+def _lock_cache_before_fork() -> None:
+    _CACHE_LOCK.acquire()
+
+
+def _unlock_cache_after_parent() -> None:
+    _CACHE_LOCK.release()
+
+
 def _reset_cache_in_child() -> None:
-    # Do not call CUDA cleanup on inherited contexts after fork().
-    _ENCODER_POOL.clear()
+    # Never destroy inherited native/CUDA encoders or reuse an inherited lock
+    # after fork(); detach old references so refcounts never hit zero in the
+    # child and rebind fresh lock/pool state.
+    global _CACHE_LOCK, _ENCODER_POOL
+    if _ENCODER_POOL:
+        _FORK_ORPHANS.append(_ENCODER_POOL)
+    _CACHE_LOCK = _threading.Lock()
+    _ENCODER_POOL = {}
 
 
 _atexit.register(clear_cache)
 if hasattr(_os, "register_at_fork"):
-    _os.register_at_fork(after_in_child=_reset_cache_in_child)
+    _os.register_at_fork(
+        before=_lock_cache_before_fork,
+        after_in_parent=_unlock_cache_after_parent,
+        after_in_child=_reset_cache_in_child,
+    )
 
 
 def _should_cache(level: str, backend: str, device: int) -> bool:

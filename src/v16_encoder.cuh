@@ -574,8 +574,8 @@ __global__ void collect_pass1_stats_v18(const byte *input, unsigned size,
     __shared__ uint32_t s_pred_lits, s_overlap_lits;
     __shared__ ResolvedTileTrace trace;
     __shared__ unsigned s_greedy, s_seg_mask;
-    for (unsigned i = tid; i < pass1_counters; i += 128u) pass1_counter(hist, i) = 0u;
-    for (unsigned i = tid; i < 1024u; i += 128u) {
+    for (unsigned i = tid; i < pass1_counters; i += 512u) pass1_counter(hist, i) = 0u;
+    for (unsigned i = tid; i < 1024u; i += 512u) {
         raw_h[i >> 8][i & 255u] = 0u;
         sub_h[i >> 8][i & 255u] = 0u;
     }
@@ -592,14 +592,14 @@ __global__ void collect_pass1_stats_v18(const byte *input, unsigned size,
     if (s_greedy) {
         const unsigned at = (s_greedy >> distance_bits) - 1u;
         const unsigned dist = s_greedy & (fg::group_size - 1u);
-        for (unsigned i = tid; i < at; i += 128u) atomicAdd(&hist.lit[__ldg(src + i)], 1u);
+        for (unsigned i = tid; i < at; i += 512u) atomicAdd(&hist.lit[__ldg(src + i)], 1u);
         if (tid == 0u) count_pass1_sequence(hist, at, raw - at, dist + 2u);
         tail = raw; // The greedy match extends to the tile end.
     } else if (raw >= 3u && s_seg_mask) {
         resolve_tile_trace<3u>(input, start, raw, tile, choices, wf, s_seg_mask, trace);
         tail = trace.final_anchor;
         if (tail) {
-            for (unsigned seg = warp; seg < 32u; seg += 4u) {
+            for (unsigned seg = warp; seg < 32u; seg += 16u) {
                 const unsigned count = trace.match_count[seg];
                 const uint2 *const tr_base = wf.seg_trace + (tile * 32u + seg) * WavefrontScratch::seg_trace_cap;
                 recent_distances recent{trace.recent_first[seg], trace.recent_second[seg], trace.recent_third[seg]};
@@ -678,9 +678,9 @@ __global__ void collect_pass1_stats_v18(const byte *input, unsigned size,
                         local_pred += tail_lit;
                         if (tail_lit > tail_pred) local_overlap += tail_lit - tail_pred;
                     }
-                    // Parallelize tail SUB sampling across all 128 threads using previous-byte context.
+                    // Parallelize tail SUB sampling across all 512 threads using previous-byte context.
                     const unsigned step_j = tail_lit > 256u ? (tail_lit >> 8) : 1u;
-                    for (unsigned j = tid * step_j; j < tail_lit; j += 128u * step_j) {
+                    for (unsigned j = tid * step_j; j < tail_lit; j += 512u * step_j) {
                         const byte rb = __ldg(src + tail + j);
                         const byte sb = byte(rb - __ldg(src + tail + j - tail_pred));
                         unsigned r_ctx = 2u, s_ctx = 2u;
@@ -697,15 +697,17 @@ __global__ void collect_pass1_stats_v18(const byte *input, unsigned size,
             }
         }
     }
-    if (local_pred) atomicAdd(&s_pred_lits, local_pred);
-    if (local_overlap) atomicAdd(&s_overlap_lits, local_overlap);
-    for (unsigned i = tail + tid; i < raw; i += 128u) atomicAdd(&hist.lit[__ldg(src + i)], 1u);
+    const unsigned warp_pred = model_sum(local_pred);
+    const unsigned warp_overlap = model_sum(local_overlap);
+    if (lane == 0u && warp_pred) atomicAdd(&s_pred_lits, warp_pred);
+    if (lane == 0u && warp_overlap) atomicAdd(&s_overlap_lits, warp_overlap);
+    for (unsigned i = tail + tid; i < raw; i += 512u) atomicAdd(&hist.lit[__ldg(src + i)], 1u);
     __syncthreads();
-    for (unsigned i = tid; i < pass1_counters; i += 128u)
+    for (unsigned i = tid; i < pass1_counters; i += 512u)
         pass1_counter(stats[pilot], i) = pass1_counter(hist, i);
     auto &sub_out = sub_stats[pilot];
     if (s_pred_lits) {
-        for (unsigned i = tid; i < 1024u; i += 128u) {
+        for (unsigned i = tid; i < 1024u; i += 512u) {
             sub_out.raw_h[i >> 8][i & 255u] = uint16_t(min(65535u, raw_h[i >> 8][i & 255u]));
             sub_out.sub_h[i >> 8][i & 255u] = uint16_t(min(65535u, sub_h[i >> 8][i & 255u]));
         }

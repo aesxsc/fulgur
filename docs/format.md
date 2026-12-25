@@ -33,7 +33,8 @@ describes the full utility.
 | 12, 64 | FULG | Earlier CUDA High | Shared striped rANS | Yes |
 | 16 | FULG | Earlier CUDA | Super-block rANS | Yes |
 | 17 | FULG | CUDA Balanced | Adds WPPE and BCJ | Yes |
-| 18 | FULG | CUDA High | Adds short matches and conditional controls | Yes |
+| 18 | FULG | Earlier CUDA High | Adds short matches and conditional controls | Yes |
+| 19 | FULG | CUDA High | Adds optional SUB-rep0 literal prediction | Yes |
 | 35, 36, 49, 50 | FULG | Adaptive variants, including nested 49 | LZ and range coding | Yes |
 | 51 | FBW3 | Legacy | Block sort and learned mixing | Yes |
 | 53 | FBW5 | CPU/CUDA Max Ratio | Block sort and fixed mixing | Yes |
@@ -57,6 +58,8 @@ Concatenated frames are invalid. One frame can contain many data records.
 | Optional checked | FGIC | u32 3 | At 8, bare stream | 16-byte digest |
 | Bare LZ | FULG | u32 version | At 8, records | 12 zero bytes |
 | Bare block sort | FBW + u8 version | u8 tile log, u8 block log (see below) | At 6, members | 4 zero bytes |
+
+![FGAR followed by FGIC, a FULG or FBW stream with its terminator, and the FGIC checksum](../assets/archive-flow.svg)
 
 EOF after an inner terminator means the end of that layer. For checked
 frames the digest follows immediately. At digest offsets 0 and 8 store
@@ -288,7 +291,7 @@ for WPPE below. Transform IDs 0..7 use 1,2,4,2,4,4,1,3 models respectively.
 Require R at least the model count. Lookup by byte position modulo model
 count. IDs 0..2 are identity. IDs 3,4,6 undo delta with strides 2,4,1.
 ID 5 undoes XOR with stride 4. Start each scan at the stride. ID 7 requires
-interleaved v16–18 and is described below.
+interleaved v16–19 and is described below.
 
 For each model in order, read u8 tag 0 and one constant byte, tag 1 and
 256 unsigned varint frequencies, or tag 2 and a 32-byte v4 bitmap followed
@@ -346,18 +349,18 @@ records retain the ordinary Adler-32 check and the stream terminator.
 
 ## Version 16 warp-parallel super-block records
 
-Versions 16–18 use bit 21 for super-blocks. R ≤ 262144. An installation
+Versions 16–19 use bit 21 for super-blocks. R ≤ 262144. An installation
 (bit 20) precedes the super-block header. Use the v12 table scheme with
 a nonzero present mask, bitmap mask contained in it, no unknown bits,
 and bitmap sizes rounded up to whole bytes for each alphabet. Sparse
 entries interleave each u8 symbol with its positive varint frequency.
 Versions 16–17 have a three-byte installation header and alphabets
-256,256,256,256,40,40,176. Version 18 **always** uses the five-byte
+256,256,256,256,40,40,176. Versions 18 and 19 always use the five-byte
 installation and alphabets below. Readers accept spans 1..32 including
 the installation record. Writers typically group two super-blocks.
 Subsequent records in the span must be linked and cannot reinstall.
-Installed record P ≤ R + 2723 (3966 in v18). Without installation,
-P < R in v16 and P ≤ R + 144 in v17–18. Every shared P is at least 16.
+Installed record P ≤ R + 2723 (3966 in v18–19). Without installation,
+P < R in v16 and P ≤ R + 144 in v17–19. Every shared P is at least 16.
 
 | Super-block offset | Type | Meaning |
 | --- | --- | --- |
@@ -384,10 +387,11 @@ interleaving. Divide L literals or S sequences into contiguous groups by
 the v2 floor formula, **then** divide each group into 32 contiguous lanes
 by that formula. Process one item per active lane per round, skipping
 exhausted lanes. Literal context starts at model 2 per lane and changes
-to the last decoded literal in that lane shifted right by six. Control
+to the last decoded literal in that lane shifted right by six, except
+when v19 SUB-rep0 selects residual contexts. Control
 rounds decode all active literal-count slots (model 4), then all match
 slots (5), then all distance slots (6), in ascending lane order within
-each field. Apply v18 conditioning when selected. Only present models
+each field. In v18–19 apply conditional models when bit 2 is set. Only present models
 may be referenced.
 
 Reassemble both planes in logical order, then expand tiles sequentially.
@@ -406,9 +410,8 @@ first and third modulo 256 in each complete RGB triple.
 
 ## Version 17 WPPE and 4 KiB-parallel x86 BCJ records
 
-The portable reader accepts version 17 streams.
-CUDA `balanced` writes version 17 by default and CUDA `high` writes version 18
-with the additional extension below. Older readers return `FG_UNSUPPORTED`.
+CUDA `balanced` writes version 17. CUDA `high` writes version 19, which
+retains these features and the version 18 extensions below.
 
 Version 17 extends version 16 with two GPU-native features:
 
@@ -438,8 +441,7 @@ Version 17 extends version 16 with two GPU-native features:
 
 ## Version 18 and 19 match length 3, conditional sequence entropy, and SUB-rep0
 
-The portable reader accepts version 18 and 19 streams. CUDA
-`high` writes version 19 by default; Fast and Balanced keep versions 7 and 17.
+The portable reader accepts both versions.
 Version 18 keeps the version 16 super-block layout and version 17 flags plus
 two extension bits in reserved super-block header byte 15, and version 19 adds
 bit 3 (`0x08`) for rep0 literal prediction (`SUB-rep0`):
@@ -458,21 +460,24 @@ bit 3 (`0x08`) for rep0 literal prediction (`SUB-rep0`):
   serialization; dense symbol bitmaps are 32 bytes for literals, 5 bytes for
   models 4–6, 22 bytes for models 7–10, and 2 bytes for model 11.
 - **Bit 3 (`0x08`, version 19 only) selects `SUB-rep0` literal prediction.**
-  When set, each literal byte at tile position `p` with active nonzero `rep0`
-  distance `d` (`d <= p - restart`) stores `(raw[p] - raw[p - d]) & 0xff`, and
-  the literal context uses `v16::lit_ctx(sym, true)` (zero-centered residual
-  magnitude buckets). When `rep0 == 0` (before the first match in a tile), the
-  literal is stored verbatim. Version 18 streams with bit 3 set are rejected
-  with `FG_BAD_DATA`.
+  Reset the recent-distance list at each tile. Copy literals verbatim
+  until the first match. Thereafter, for each literal (including trailing
+  literals), add the byte at the most recent match distance to the stored
+  residual modulo 256. Use the distance in effect **before** resolving
+  the next match. After each match, move its resolved distance to the
+  front, including for repeat codes. The predictor may read linked history.
+  Each literal lane starts with context 2. For the previous stored byte
+  `s`, map `min(s, 256 - s)` to contexts 0, 1, 2 or 3 for magnitudes
+  0, 1–8, 9–32 or 33–128 respectively. Version 18 rejects bit 3.
 
 With bit 2 clear, use model IDs 4, 5 and 6 for controls as in v16,
-retaining the v18 installation alphabets and minimum-match flag. When bit 2 is
+retaining the v18–19 installation alphabets and independent minimum-match flag. When bit 2 is
 set, each sequence stores literal-count, match-length and distance slots in the
 first three bytes of its decoded control word. If the distance slot is 43 or greater,
 the low four bits of its extra-bit value are removed from the extra-bit stream
 and decoded as align4 in a fourth round for just those lanes and placed in the fourth control byte. During expansion, decoding reconstructs
 `(distance_ex << 4) | align4`. All other rANS lane, stripe, checksum and
-history rules match version 16/17. The v18 installation record permits
+history rules match version 16/17. Each v18 or v19 installation record permits
 3,966 bytes of overhead including its five-byte installation header.
 
 ## Version 64 CUDA High records

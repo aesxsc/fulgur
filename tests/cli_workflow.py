@@ -676,6 +676,113 @@ with tempfile.TemporaryDirectory() as temporary:
         assert output.stat().st_mode & 0o077 == 0
         assert restored_path.stat().st_mode & 0o077 == 0
 
+    # Single-file permissions and modification timestamps survive compress -> --rm -> decompress.
+    meta_src = root / "tool.sh"
+    meta_src.write_bytes(b"#!/bin/sh\necho fulgur metadata test\n" * 64)
+    old_mtime = 1718454896  # 2024-06-15 12:34:56 UTC
+    os.utime(meta_src, (old_mtime, old_mtime))
+    if POSIX_TARGET:
+        meta_src.chmod(0o751)
+    run("-q", "--backend", "cpu", "--rm", meta_src)
+    meta_fg = root / "tool.sh.fg"
+    assert not meta_src.exists() and meta_fg.exists()
+    if POSIX_TARGET:
+        assert meta_fg.stat().st_mode & 0o7777 == 0o751, oct(meta_fg.stat().st_mode)
+    assert abs(meta_fg.stat().st_mtime - old_mtime) < 2.0
+    run("-q", "-d", "--rm", meta_fg)
+    assert meta_src.exists() and not meta_fg.exists()
+    assert meta_src.read_bytes() == b"#!/bin/sh\necho fulgur metadata test\n" * 64
+    if POSIX_TARGET:
+        assert meta_src.stat().st_mode & 0o7777 == 0o751, oct(meta_src.stat().st_mode)
+    assert abs(meta_src.stat().st_mtime - old_mtime) < 2.0
+
+    if POSIX_TARGET:
+        # Read-only file survives --verify --rm roundtrip; sticky/setgid/setuid bits are stripped.
+        ro = root / "readonly.txt"
+        ro.write_bytes(payload)
+        os.utime(ro, (old_mtime, old_mtime))
+        ro.chmod(0o444)
+        run("-q", "--backend", "cpu", "--rm", ro)
+        ro_fg = root / "readonly.txt.fg"
+        assert not ro.exists() and ro_fg.stat().st_mode & 0o7777 == 0o444
+        assert abs(ro_fg.stat().st_mtime - old_mtime) < 2.0
+        run("-q", "-d", "--rm", ro_fg)
+        assert ro.exists() and ro.stat().st_mode & 0o7777 == 0o444
+        assert abs(ro.stat().st_mtime - old_mtime) < 2.0
+        ro.chmod(0o644)
+
+        priv = root / "priv.sh"
+        priv.write_bytes(payload)
+        try:
+            priv.chmod(0o1755)
+            has_sticky = bool(priv.stat().st_mode & 0o1000)
+        except OSError:
+            has_sticky = False
+        if has_sticky:
+            priv_fg = root / "priv.sh.fg"
+            run("-q", "--backend", "cpu", "-o", priv_fg, priv)
+            assert priv_fg.stat().st_mode & 0o7777 == 0o755
+
+        # --rm refuses symbolic links and leaves both link and target untouched.
+        sym_target = root / "sym_real.txt"
+        sym_target.write_bytes(payload)
+        sym_link = root / "sym_link.txt"
+        sym_link.symlink_to(sym_target.name)
+        sym_fail = run("-q", "--backend", "cpu", "--rm", sym_link, expected=1)
+        assert b"symbolic links" in sym_fail.stderr
+        assert sym_link.is_symlink() and sym_target.read_bytes() == payload
+
+        # Small-file -r batch path preserves mode and mtime too.
+        batch_meta = root / "batch_meta"
+        batch_meta.mkdir()
+        for i in range(10):
+            bf = batch_meta / f"s_{i:02d}.sh"
+            bf.write_bytes(b"batch metadata " * 128)
+            os.utime(bf, (old_mtime, old_mtime))
+            bf.chmod(0o750)
+        run("-q", "--backend", "cpu", "-r", batch_meta)
+        for i in range(10):
+            bfg = batch_meta / f"s_{i:02d}.sh.fg"
+            assert bfg.stat().st_mode & 0o7777 == 0o750
+            assert abs(bfg.stat().st_mtime - old_mtime) < 2.0
+
+        # Batch --rm decompression with 10+ files must still reject symbolic links cleanly.
+        batch_sym = root / "batch_sym"
+        batch_sym.mkdir()
+        batch_sym_args = []
+        for i in range(9):
+            sf = batch_sym / f"f_{i:02d}.bin"
+            sf.write_bytes(b"batch rm payload " * 64)
+            run("-q", "--backend", "cpu", "--rm", sf)
+            batch_sym_args.append(batch_sym / f"f_{i:02d}.bin.fg")
+        sym_fg = batch_sym / "link.bin.fg"
+        sym_fg.symlink_to(batch_sym_args[0].name)
+        batch_sym_args.append(sym_fg)
+        batch_sym_res = run("-q", "-d", "--rm", *batch_sym_args, expected=1)
+        assert b"symbolic links" in batch_sym_res.stderr
+        assert sym_fg.is_symlink()
+
+    # Thread control (-T / --threads), --sync, and --memlimit validation.
+    sync_src = root / "sync_src.bin"
+    sync_src.write_bytes(payload)
+    sync_fg = root / "sync_src.bin.fg"
+    sync_out = root / "sync_restored.bin"
+    run("-q", "--backend", "cpu", "-T", "2", "--sync", "-o", sync_fg, sync_src)
+    run("-q", "-d", "--threads=1", "--memlimit=32M", "--sync", "-o", sync_out, sync_fg)
+    assert sync_out.read_bytes() == payload
+    # Extreme member rejected cleanly when --memlimit is below its working set.
+    ext_src = root / "ext_lim.bin"
+    ext_src.write_bytes(b"extreme memlimit payload 0123456789\n" * 2000)
+    ext_fg = root / "ext_lim.fg"
+    run("-q", "--backend", "cpu", "-l", "extreme", "-o", ext_fg, ext_src)
+    mem_fail = run("-q", "-d", "--memlimit=64K", "-o", root / "ext_lim.out", ext_fg, expected=1)
+    assert b"memory limit" in mem_fail.stderr.lower() or b"out of memory" in mem_fail.stderr.lower()
+    assert not (root / "ext_lim.out").exists()
+    # Invalid resource option values return exit code 2.
+    run("--threads=999", sync_src, expected=2)
+    run("--memlimit=bogus", sync_src, expected=2)
+    run("--vram-limit=bogus", sync_src, expected=2)
+
     truncated = root / "truncated.fg"
     truncated.write_bytes(original_archive[:-1])
     batch = run("--test", "-v", truncated, output, expected=1)
@@ -963,14 +1070,18 @@ with tempfile.TemporaryDirectory() as temporary:
     assert isinstance(j_batch, list) and len(j_batch) == 2
     missing = root / "missing.fg"
     failed = run("--test", "--json", missing, expected=1)
-    failure = {"path": str(missing), "ok": False}
-    assert json.loads(failed.stdout) == failure and b"cannot open input" in failed.stderr
+    failed_obj = json.loads(failed.stdout)
+    assert failed_obj["path"] == str(missing) and failed_obj["ok"] is False
+    assert "cannot open input" in failed_obj["error"] and b"cannot open input" in failed.stderr
     another = root / "another-missing.fg"
     batch = json.loads(run("--test", "--json", missing, checked_file, another, expected=1).stdout)
-    assert batch[0] == failure and batch[2] == {"path": str(another), "ok": False}
+    assert batch[0]["path"] == str(missing) and batch[0]["ok"] is False and "cannot open input" in batch[0]["error"]
+    assert batch[2]["path"] == str(another) and batch[2]["ok"] is False and "cannot open input" in batch[2]["error"]
     assert batch[1]["ok"] is True and batch[1]["path"] == str(checked_file)
     failed = run("--backend", "cpu", "--json", missing, expected=1)
-    assert json.loads(failed.stdout) == failure and b"cannot open input" in failed.stderr
+    failed_obj = json.loads(failed.stdout)
+    assert failed_obj["path"] == str(missing) and failed_obj["ok"] is False
+    assert "cannot open input" in failed_obj["error"] and b"cannot open input" in failed.stderr
 
     if POSIX_TARGET:
         original_name = b'bytes-\xc0\xaf-\xed\xa0\x80-\xf4\x90\x80\x80-\xff-"\\\t\x01-' + "東京⚡🗜".encode("utf-8")

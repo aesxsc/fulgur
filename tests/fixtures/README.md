@@ -1,15 +1,29 @@
 # Frozen decoder examples
 
-Keep these bytes unchanged across releases. Add new vectors for extensions.
-The manifest pins the original and compressed SHA-256, decoded byte count,
-inner magic/version, FGIC and FGAR status and generation flags. All frames
-support streaming. The test creates negative cases in memory. Run
-`python3 tests/rescue_compat.py PATH_TO_FULGUR c++` from the source root.
+The [manifest](manifest.json) pins 25 archives, their SHA-256 hashes,
+decoded lengths and hashes, framing and generation flags. Coverage is
+sparse. The [reader](../../docs/format.md) supports additional versions.
+
+| Inner format | Version (fixture count) |
+| --- | --- |
+| FULG | 7 (5), 10 (7), 12 (1), 16 (1), 17 (1), 18 (2), 19 (1), 64 (1) |
+| FBW | 51 (1), 53 (1), 54 (2), 55 (1), 56 (1) |
+
+Nineteen fixtures have an FGIC checksum. One has an FGAR directory
+wrapper. Keep existing bytes and hashes frozen. Add vectors for extensions.
+From the source root, replace `PATH_TO_FULGUR` with the built CLI path
+to check both readers and the negative cases generated in memory.
+
+```sh
+python3 tests/rescue_compat.py PATH_TO_FULGUR c++
+```
 
 ## Generation notes
 
-The CLI samples used the manifest's encoder release with explicit CPU or
-CUDA backend, including CUDA BWT support. Supply the flags as recorded with
+The manifest's encoder field describes the original beta.6 set. The
+FULG v19 and FBW v55 and v56 examples were added during rc.1 development.
+For CLI samples, use the recorded CPU or CUDA flags (including CUDA BWT
+support for GPU Extreme) with
 binary stdin/stdout. Inputs are synthetic. In Python notation they are
 
 - `empty`, `one`, `tiny` use `b""`, `b"x"`, `b"Hello, world!"` respectively.

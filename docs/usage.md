@@ -1,9 +1,28 @@
 # Fulgur on the command line
 
-`fulgur FILE` writes `FILE.fg` and keeps the original. Named output is
-published after success. For a quick option list, run `fulgur --help`.
+## Compress and restore files
+
+With an existing `report.bin` and two unused output names, run
+
+```sh
+fulgur --verify report.bin &&
+  fulgur -d -o report.restored report.bin.fg &&
+  cmp report.bin report.restored
+```
+
+Fulgur keeps the original. It reads back the staged archive before publishing
+`report.bin.fg`. The separate restore lets you compare the result yourself.
+
+| To check an existing archive | Command |
+| --- | --- |
+| Inspect framing, sizes and the FGIC checksum if present, without decoding | `fulgur --info report.bin.fg` |
+| Decode fully and check integrity without writing restored data | `fulgur --test report.bin.fg` |
+
+For a quick option list, run `fulgur --help`.
 The installed Linux reference is `man fulgur`.
-Run `fulgur -V` or `fulgur --version` to check the build version.
+Run `fulgur -V` or `fulgur --version` to check the build version. Combine with
+`-v` (`fulgur -V -v`) for compiled feature lines or `--json` (`fulgur -V --json`)
+for machine-readable capabilities without initializing CUDA.
 
 Long options that take a value accept a space or an equals sign, including
 in `fulgur bench`. For example, `--level high`, `--preset high`, `--level=high`
@@ -19,21 +38,6 @@ to stdout and `fulgur -doresult input.fg` restores to `result`.
 [Integrity](#verify-an-archive) · [Pipes](#streams-and-scripts) ·
 [Presets and backends](#compression-choices)
 
-## Compress and restore files
-
-```text
-fulgur -l high report.bin
-fulgur --info report.bin.fg
-fulgur --test report.bin.fg
-fulgur -d -o report.restored report.bin.fg
-cmp report.bin report.restored
-```
-
-Compression leaves source files in place (`-k`/`--keep`, the default). Pass
-`--rm` to remove regular source files after Fulgur syncs and publishes the
-replacement. If syncing fails, Fulgur reports the error and keeps the source.
-`--rm` requires regular files. Directory archiving and extraction keep their inputs.
-
 ### Verify before publishing
 
 Run `fulgur --verify report.bin` to reopen the closed staging file and decode
@@ -43,17 +47,32 @@ compares every byte and the exact length with the open source file using a
 times. A mismatch or decode failure discards the staged output and preserves
 the source and any previous destination, even with `--force`.
 
-Compression with `--rm` always performs this check for each file, including
-recursive and batch jobs. Decompression with `--rm` relies on successful
-decoding and the checksums present in the stream. Use `--test` to check an
-existing archive. `--verify` requires compression with named input and output
-files. Save stdin to a file first and use `-o FILE` instead of stdout.
+Use `--verify` with named inputs and a named output. Save stdin to a file
+first. For an existing archive use `--test`.
 
 For `fulgur --verify logs/` or `-a --verify`, Fulgur compares the decoded
 tar stream's length and XXH3-128 digest with those of the exact tar bytes
 fed to the encoder. It uses bounded memory and creates no temporary tar.
 This checks the generated stream without rereading the directory or comparing
-each member to disk. Directory archives do not support `--rm`.
+each member to disk.
+
+### Remove regular files after success
+
+Fulgur keeps sources by default (`-k`, `--keep`). With `--rm`, it syncs and
+publishes each named output, checks that the published output inode matches the
+staged file, and verifies the source did not change before removing it. A sync
+or verification failure leaves the source in place.
+
+- Compression automatically performs the full readback verification above for
+  every file, including batch and recursive jobs.
+- Decompression requires a successful decode and checks all integrity metadata
+  present in the stream (`FGIC` whole-stream checksum and per-record checksums).
+- Single-file permissions and timestamps are preserved across both compression
+  and decompression (see [Permissions and timestamps](#permissions-and-timestamps)).
+- Symbolic links, directory archives, stdin, and stdout are rejected by `--rm`
+  (both the symlink and its target remain untouched).
+- Destructive operations assume the source and destination directories are not
+  concurrently modified by other processes.
 
 ### Terminal output
 
@@ -67,7 +86,7 @@ Fulgur detects terminal capabilities once per stream and renders the CLI and
 | Color auto | Stream is a TTY, `NO_COLOR` is unset or empty, and `TERM` is not `dumb` |
 | Truecolor | Color is on and `COLORTERM` is `truecolor` or `24bit`; otherwise ANSI-16 |
 | UTF-8 glyphs | POSIX: UTF-8 `LC_CTYPE` with `TERM` not `linux`; Windows: console code page 65001. `FULGUR_ASCII=1` forces ASCII |
-| Progress | stderr is a TTY, `TERM` is not `dumb`, and neither `-q` nor `--json` is set; independent of color and `NO_COLOR` |
+| Progress | `--progress=auto` (default): stderr is a TTY, `TERM` is not `dumb`, and neither `-q` nor `--json`/`--jsonl` is set. `--progress=always` forces progress unless `-q` is set; `--progress=never` disables it |
 | Width | Terminal size from `ioctl` or the console API, then `COLUMNS`, then 80; clamped to 60–160 columns |
 
 `--color=auto` styles each terminal stream independently. Redirected
@@ -81,12 +100,11 @@ progress. Binary output and `--version` stay plain.
 
 ### Multiple files
 
-Use `-r`/`--recursive` to compress, inspect, test, or restore files in a tree
-individually instead of bundling them into a `.tar.fg` archive. Pass multiple
-files to process each in one invocation. Use `--info` to inspect archive
-metadata without decompressing, and `--json` for machine-readable output across
-`--info`, `--list`, `--test`, compression, decompression, archiving, and
-extraction.
+Pass several files to process them in one invocation. Use `--json` for
+a JSON object or array on stdout,
+or `--jsonl` for streaming newline-delimited JSON (one object per completed
+item in constant memory) across `--info`, `--list`, `--test`, compression,
+decompression, archiving, and extraction.
 
 `--info` reads files and pipes through EOF with bounded memory. It checks
 framing and verifies the whole-stream checksum when present. For FGAR it
@@ -101,24 +119,46 @@ The existing `ratio_pct` uses output divided by input for codec operations
 and compressed divided by decoded for inspection. Verbose decompression
 reports restored bytes, elapsed time and throughput.
 
-When an attempted operation fails, its JSON record contains `path` and
-`"ok": false`. Preflight validation errors (such as missing trees or colliding
-`--output-dir-flat` destination names) abort before processing, writing the
-diagnostic to stderr and exiting non-zero with no per-file JSON records. Batch
-results stay in input order. Error messages still go to stderr, and the exit
-status signals failure.
+When an attempted operation fails, its JSON/JSONL record contains `path`,
+`"ok": false`, and an `"error"` reason string when available. Preflight
+validation errors (such as missing trees or colliding `--output-dir-flat`
+destination names) abort before processing, writing the diagnostic to stderr
+and exiting non-zero with no per-file JSON records. Batch results stay in input
+order. Error messages still go to stderr, and the exit status signals failure.
 Replacing an existing output file requires `--force`.
 Files named as inputs in the same batch are protected even with `--force`.
-On POSIX filesystems that support permission bits, named output files
-start at mode `0600` and honor a more restrictive umask. This also applies
-to files replaced by `--force`. Set sharing permissions after the command
-succeeds if other users need access.
+### Permissions and timestamps
+
+Staging files are always created privately at mode `0600` during writes and
+readback verification, then finalized on the open file descriptor before
+publication:
+
+- **Single regular files (compress and decompress, including `-r` batches):**
+  Fulgur preserves the input file's permission bits (`st_mode & 0777`,
+  deliberately stripping setuid, setgid, and sticky bits) and access and
+  modification timestamps (`futimens` on POSIX; creation, access, and write
+  timestamps via `SetFileTime` on Windows). This ensures a `--rm` compress and
+  decompress round trip keeps executable scripts (`0755`), read-only files
+  (`0444`), and historical mtimes intact. Note that `.fg` single-file streams
+  themselves do not store POSIX metadata internally; permissions and timestamps
+  travel on the filesystem inode (use `-a` directory archives when metadata
+  must survive transfer across filesystems that strip attributes).
+- **Directory archives (`-a`), stdin-to-file, and single-file SFX extraction:**
+  Named output files default to mode `0600` (honoring a stricter umask) so
+  archive payloads cannot transiently expose private files. `--sfx` launchers
+  apply `(0755 & ~umask) | 0100`.
+- **Filesystems without POSIX modes:** Metadata preservation is best-effort so
+  compression still succeeds on FAT32/exFAT mounts.
+
 Compress stable files or use a filesystem snapshot. Fulgur aborts if it
-detects a named source file changing during compression. Standalone sparse
+detects a named source file changing during compression. If a process is
+abruptly killed (`SIGKILL` or power loss), look for leftover `.fulgur-*.tmp`
+files in the destination directory and remove them safely. Standalone sparse
 files (such as VM disk images) are read and restored as ordinary byte streams,
 allocating zero ranges on restore.
 
-Use `-r` to process a directory one file at a time. Compression skips
+Use `-r`/`--recursive` for individual files in a tree. It cannot be combined
+with `-a`, `-x`, `--list`, `-o` or `-c`. Compression skips
 `.fg` files in the tree. Restoration, inspection and testing select them.
 Use `--include GLOB` and `--exclude GLOB` to select files by path relative
 to each input directory. Explicit file arguments match by basename. An
@@ -193,15 +233,16 @@ fulgur --list -v project.tar.fg
 fulgur --test project.tar.fg
 fulgur -x -o restored project.tar.fg
 fulgur -x --include '**/*.c' --strip-components 1 -o subset project.tar.fg
-fulgur -x -O --include 'README.md' project.tar.fg > README.md
+fulgur -x -O --include 'project/README.md' project.tar.fg > project-readme.txt
 ```
 
-Use `-a` with `-o` to bundle multiple paths in one archive. Filter members on
+A single directory defaults to a `.tar.fg` archive. Use `-a` to bundle
+paths into one archive. Multiple inputs require `-o PATH` or `-c`.
+Extraction requires a new directory, even with `--force`. Filter members on
 creation, listing, or extraction with repeatable `--include GLOB` and
 `--exclude GLOB` patterns (`*`, `?`, `**`). Use `--strip-components N` to drop
 leading directory prefixes during extraction or listing, and `-O`/`--to-stdout`
-to stream selected regular members directly to standard output. Directory
-extraction requires a new destination and keeps the archived names. In the
+to stream selected regular members directly to standard output. In the
 example, the original files appear under `restored/project`.
 
 ## Archive contents and metadata
@@ -263,8 +304,8 @@ Compression and decompression then write to stdout by default. Use `-o PATH`
 to write to a file, or `-c` or `-o -` to write to stdout. With `-d`, these
 stdout options restore inputs in argument order and stop at the first error.
 A `-` in the list reads stdin at that position. Diagnostics go to stderr.
-Check the exit status before using output from an operation. A failed stream can leave
-partial data in a pipe or shell redirection. If a downstream reader closes
+Treat pipe and redirected output as provisional until Fulgur exits
+successfully. A late checksum failure can leave partial or corrupt bytes. If a downstream reader closes
 early, Fulgur reports an output error and exits with status 1. A failed or
 interrupted archive listing can also leave partial output. For a staged file output, give
 Fulgur the destination path using `-o`. Choose a separate output path when
@@ -298,11 +339,20 @@ arguments. A handled interrupt returns 130. A handled SIGTERM on Linux returns
 | `extreme` | Spend more time on compression to reduce storage |
 
 `extreme` restores on the CPU and uses reversible filters and adaptive
-joint coding (FBW v56). On GPUs with enough free memory, a block can
-cover up to 1 GiB when a dictionary learned from that block reduces it
-to at most 640 MiB. Other blocks cover up to 512 MiB. Restoring a large
-block can require several GiB of RAM, including up to 2.5 GiB for inverse
-sort links. CPU encoding keeps the 64 MiB block limit.
+joint coding (FBW v56). On GPUs, the encoder automatically selects its maximum
+block size based on available free VRAM at encoding time (other GPU workloads
+reduce free VRAM and lower the selected tier):
+
+| Free GPU VRAM | Maximum `extreme` block size |
+| --- | --- |
+| Below 3 GiB | 64 MiB |
+| 3–6 GiB | 128 MiB |
+| 6–12 GiB | 256 MiB |
+| 12–14 GiB | 512 MiB |
+| 14 GiB or more | 1,024 MiB (when block dictionary shrinks to ≤ 640 MiB; otherwise 512 MiB) |
+
+Restoring a 1 GiB block on CPU can require several GiB of RAM (including up to
+2.5 GiB for inverse sort links). CPU encoding keeps a 64 MiB block limit.
 Older readers need an upgrade to decode v56. To measure the tradeoff on a
 representative archive, compare its size and time a restore.
 
@@ -316,8 +366,7 @@ time fulgur -dc extreme.fg > /dev/null
 
 `max-ratio` is retired on the command line. `fulgur -l max-ratio` maps to
 `extreme` and prints one note to stderr (suppressed by `-q` and `--json`).
-Archives written by the retired preset (FBW v53) restore forever with current
-readers. The C ABI value `FG_MAX_RATIO` and Python `level="max-ratio"` remain
+Archives written by the retired preset (FBW v53) remain readable. The C ABI value `FG_MAX_RATIO` and Python `level="max-ratio"` remain
 deprecated ABI-compatible interfaces with their existing FBW v53 semantics.
 
 Use `-v` to see which backend handled a compression job and how many bytes were processed.
@@ -325,33 +374,16 @@ In CUDA builds, `-v` also explains automatic encoder selection on stderr,
 including when small inputs favor the CPU or CUDA is unavailable. Both `-q` and
 `--json` suppress this explanation.
 
-Run `fulgur --help` to see which backends your build supports. CPU builds
+Run `fulgur -V -v` to see which backends your build supports. CPU builds
 accept `auto` and `cpu` for all four presets. CUDA encoding at `extreme`
 requires a build with `FULGUR_BWT=ON`.
 
-In CUDA builds with `--backend auto` (without a resident worker), Fulgur uses
-adaptive daemonless hybrid execution for `high`, `balanced`, and `fast` instead
-of fixed size cutoffs:
+### Backend selection
 
-- **Immediate CPU start & mid-stream GPU handoff.** Compression starts
-  immediately on the CPU without waiting for CUDA initialization. A
-  hardware-aware cost model (using the calling process's CPU affinity and
-  measured live per-batch CPU throughput) starts CUDA initialization
-  asynchronously only when remaining work justifies the cold driver setup cost.
-  Small inputs finish on the CPU (`FULG v10`/`v7`) without ever initializing
-  CUDA; larger files, pipes, and directory archives hand off seamlessly
-  mid-stream into wire-compatible `FULG v19`/`v17`/`v7` records within the same
-  single archive.
-- **Directory archives (`-a`) and recursive trees (`-r`).** Directory archives
-  stream straight into the hybrid compressor without an 8 MiB blocking probe
-  stall. Recursive `-r` runs initialize CUDA at most once per invocation: early
-  medium/large files compress on the CPU while CUDA initializes, subsequent
-  eligible files offload to the shared GPU encoder, and tiny standalone files
-  (`< 128 KiB` average per batch) stay on multi-core CPU `v10`.
-- **Overlapped teardown.** On the final job of a standalone CLI run, GPU
-  teardown overlaps with CPU tail encoding or `--verify`/`--rm` post-processing.
-- **Graceful fallback.** If CUDA is unavailable or fails mid-stream, encoding
-  continues or retries cleanly on the CPU.
+With `--backend auto`, Fast, Balanced and High can start on the CPU while
+CUDA initializes. Small jobs can finish entirely on the CPU. Larger jobs
+can switch to GPU encoding mid-stream. The resulting archive still restores
+on the CPU.
 
 Use `--backend cuda` to require accelerated encoding or `--backend cpu` to
 select software explicitly. Set `FULGUR_AUTO_LIMIT_MIB` to bypass adaptive
@@ -360,48 +392,48 @@ or deterministic testing. With GPU decoding enabled, auto tries CUDA on restore
 for regular compressed inputs of at least 1,280 MiB, including regular files
 redirected to stdin. If CUDA fails with a device or allocation error, auto
 can retry on the CPU for named output, integrity tests and JSON listings.
-Retry requires a seekable regular input. Text listings and extracted bytes
-sent directly to stdout are emitted in a single pass. Use
-`fulgur -d -v --backend cuda file.fg` to request it explicitly. The CUDA
-decoder copies and verifies verbatim ranges on the CPU. The reported
-backend is `cuda` if any range ran on the GPU.
+Retry requires a seekable regular input and a staged named output; non-seekable
+stdin streams, direct stdout output (`-c` / `-o -`), and text archive listings
+emit bytes in a single pass and cannot automatically rewind after a mid-stream
+CUDA error. Use `fulgur -d -v --backend cuda file.fg` to request GPU decode
+explicitly. The CUDA decoder copies and verifies verbatim ranges on the CPU.
+The reported backend is `cuda` if any range ran on the GPU.
 
-Portable pipelined restore processes up to eight 8 MiB striped ranges
-at once. For archival streams it delivers the first member immediately,
-then can decode up to three independent unfiltered LZ members together.
-Each can hold 64 MiB of restored data plus its compressed record.
-The decoder calls the writer in archive order. Applications that need
-to minimize buffering can use `fg_decompress_stream` to process one
-member at a time.
+Portable pipelined restore processes up to sixteen 8 MiB striped ranges
+at once (including on unknown-size pipes). For archival streams it delivers the
+first member immediately, then can decode up to three independent unfiltered LZ
+members together. Each can hold 64 MiB of restored data plus its compressed
+record. The decoder calls the writer in archive order. Applications that need
+to minimize buffering can use `fg_decompress_stream` to process one member at a
+time.
 
-### Resident CUDA worker (Linux)
+### Transparent GPU session (Linux)
 
-Cold CUDA process initialization is dominated by NVIDIA driver and primary
-context setup (~130–200 ms per fresh process). On Linux CUDA builds, Fulgur
-includes a per-user resident GPU worker that keeps one initialized primary
-CUDA context warm across independent CLI invocations:
+Linux CUDA builds reuse a per-user GPU session across invocations.
+By default, an automatic session trims idle workspaces after 5 seconds
+and exits after 60 seconds of inactivity. A session started by
+`fulgur gpu warm` defaults to a 300-second idle timeout. Use
+`--trim SECONDS` and `--idle SECONDS` with `warm` to change these timers
+for a new session. `--idle 0` disables idle exit.
+
+`--no-gpu-session` disables reuse for one command. CUDA remains eligible
+and runs in the calling process if selected.
 
 ```sh
-fulgur daemon start                 # start per-user worker (trim 5 s, idle exit 300 s)
-fulgur daemon status                # inspect PID, device, state, and timers
-fulgur daemon stop                  # shut down cleanly
+fulgur gpu status                   # inspect PID, device, state, and timers
+fulgur gpu warm                     # pre-warm the GPU session explicitly
+fulgur gpu stop                     # stop the session cleanly
+fulgur --no-gpu-session file.bin    # opt out and run CUDA in-process
 ```
 
-The worker listens on a private `0600` UNIX domain socket inside a `0700`
-`$XDG_RUNTIME_DIR/fulgur/` directory, verifies peer credentials (`SO_PEERCRED`)
-and binary/CUDA environment compatibility, and receives open file descriptors
-via `SCM_RIGHTS`. All path validation, staging files, `--verify`, atomic
-publication, and `--rm` remain inside the invoking CLI process.
+Set `FULGUR_GPU_SESSION=0` to disable transparent GPU sessions globally (or `1`
+to enable). The legacy `fulgur daemon start|status|stop`, `--daemon`,
+`--no-daemon`, and `FULGUR_DAEMON` spellings remain accepted aliases. The
+session socket uses mode `0600` inside a `0700` `$XDG_RUNTIME_DIR/fulgur/`
+directory (falling back to `/run/user/<uid>/fulgur` or `0700`
+`/tmp/fulgur-<uid>/fulgur`) and verifies `SO_PEERCRED`, binary identity, and
+CUDA environment compatibility.
 
-- Plain `fulgur` connects to an already-running compatible worker automatically
-  without ever spawning one in the background.
-- Pass `--daemon` (or set `FULGUR_DAEMON=1`) to auto-start the worker on demand
-  with a 60 s idle timeout (`FULGUR_DAEMON_IDLE_SECONDS`, `FULGUR_DAEMON_TRIM_SECONDS`).
-- Pass `--no-daemon` (or set `FULGUR_DAEMON=0`) to bypass any running worker.
-- When a warm worker is running, `--backend auto` lowers regular-file GPU
-  cutoffs to 16 / 32 / 128 MiB (`high` / `balanced` / `fast`) on 16+ threads
-  and 4 / 8 / 32 MiB on fewer threads, unless `FULGUR_AUTO_LIMIT_MIB` is set.
-- Idle GPU workspaces are trimmed after 5 seconds (and immediately after
-  `extreme` jobs) while keeping the CUDA context warm.
+See the [benchmark guide](benchmark.md) for cold and warm comparisons.
 
 See the [format guide](format.md) for stream and directory archive details.

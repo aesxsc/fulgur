@@ -38,10 +38,11 @@ def run(*args, status=0, **kwargs):
 for name in ("bench", "-b", "--benchmark"):
     assert b"--duration" in run(name, "--help").stdout
 for arg in ("--duration 0", "--duration 3s", "--level other", "--backend bad",
-            "--backend cpu --device 0", "--device -1", "extra", "--json -o file"):
+            "--backend cpu --device 0", "--device -1", "extra", "--json -o file",
+            "--cold --warm", "--cold --duration 2"):
     assert not run("bench", *arg.split(), status=2).stdout
 for flag in ("--duration=", "--device=", "--backend=", "--level=", "--preset=", "--json=1",
-             "--extended=yes", "--verbose=", "--help=true", "-l"):
+             "--extended=yes", "--verbose=", "--quiet=1", "--cold=1", "--warm=1", "--help=true", "-l"):
     assert not run("bench", "--help", flag, status=2).stdout
 for flag in ("-1", "-19"):
     error = run("bench", flag, status=2)
@@ -67,7 +68,7 @@ assert doc["schema"] == doc["corpus_version"] == 1 and doc["verified"]
 assert run("--version").stdout.decode().strip() == f"fulgur {doc['version']}"
 if args.expect_build:
     cuda = args.expect_build == "cuda"
-    expected = dict(cpu=True, cpu_v10=True, cuda=cuda, cuda_v12=cuda,
+    expected = dict(cpu=True, cpu_v10=True, cuda=cuda, cuda_v12=cuda, cuda_v19=cuda,
                     device_api=cuda, cuda_max_ratio=cuda)
     for feature, enabled in expected.items():
         assert doc["build"][feature] is enabled, (feature, doc["build"])
@@ -158,6 +159,11 @@ with tempfile.TemporaryDirectory() as tmp:
     result = run(*base, "--json", dataset)
     assert result.stderr.count(b"Skipping") == 2
     assert json.loads(result.stdout)["dataset"]["files"] == 2
+    quiet_res = run(*base, "-q", "--cold", "--json", dataset)
+    assert quiet_res.stderr == b""
+    quiet_doc = json.loads(quiet_res.stdout)
+    assert "Cold CLI" in quiet_doc["boundary"]
+    assert "--no-gpu-session" in quiet_doc["results"][0]["flags"]
     repeated = json.loads(run("bench", "--runs=2", "-lfast", "--json", "--", second, first).stdout)
     assert repeated["results"][0]["runs"] == 2 and repeated["dataset"]["files"] == 2
 

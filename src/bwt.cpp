@@ -253,8 +253,25 @@ struct Member {
         return word(primary);
     }
 
+    fg_status check_memlimit() const {
+        if (const uint64_t limit = fg::decode_memlimit()) {
+            const uint64_t need = uint64_t(size) + (filter ? uint64_t(size) : 0ULL) +
+                (primary && primary < verbatim_member ? uint64_t(size + 1u) * sizeof(unsigned) : 0ULL) +
+                uint64_t(raw);
+            if (need > limit) {
+                fg::set_last_error_fmt(
+                    "FBW member requires ~%llu MiB RAM, exceeding decode memory limit of %llu MiB",
+                    static_cast<unsigned long long>((need + (1ULL << 20) - 1) >> 20),
+                    static_cast<unsigned long long>((limit + (1ULL << 20) - 1) >> 20));
+                return FG_NO_MEMORY;
+            }
+        }
+        return FG_OK;
+    }
+
     fg_status decode(const byte *&input, const byte *end, byte *output, Workspace &work,
                      bool serial = false) const {
+        if (const auto lim = check_memlimit(); lim != FG_OK) return lim;
         auto status = decode_record(input, end, size, primary, filter ? nullptr : output,
                                     work, version, serial);
         if (status != FG_OK) return status;
@@ -478,7 +495,11 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
         std::array<StreamMember, 8> batch;
         // Deliver the first member without waiting for the rest of a batch.
         bool first_member = true, lz_batch = false;
-        const unsigned lz_limit = pipeline ? std::clamp(available_threads(), 1u, 3u) : 1u;
+        unsigned lz_limit = pipeline ? std::clamp(available_threads(), 1u, 3u) : 1u;
+        if (const uint64_t memlim = fg::decode_memlimit()) {
+            if (memlim < (192ULL << 20)) lz_limit = 1u;
+            else lz_limit = std::min(lz_limit, std::max(1u, unsigned(memlim / (128ULL << 20))));
+        }
         unsigned count = 0, head = 0;
         // Jobs finish before batch storage is released, including on
         // early return from either callback. Only the caller writes.
@@ -552,11 +573,14 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
             const unsigned slot = lz ? (head + count) % lz_limit : count;
             auto &entry = batch[slot];
             static_cast<Member &>(entry) = member;
-            try {
-                status = read_record(input, &entry.record, member.size, primary, member.version);
-            } catch (const std::bad_alloc &) {
-                // Pending members still precede this failure in archive order.
-                status = FG_NO_MEMORY;
+            status = member.check_memlimit();
+            if (status == FG_OK) {
+                try {
+                    status = read_record(input, &entry.record, member.size, primary, member.version);
+                } catch (const std::bad_alloc &) {
+                    // Pending members still precede this failure in archive order.
+                    status = FG_NO_MEMORY;
+                }
             }
             if (status != FG_OK) {
                 const auto pending = flush();

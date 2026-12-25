@@ -1,17 +1,20 @@
 pkgname=fulgur
-# The adjacent beta suffix sorts before the final 0.1.0 release in pacman.
-pkgver=0.1.0beta.9
+# Adjacent prerelease suffix sorts before 0.1.0 in pacman (vercmp 0.1.0rc4 < 0.1.0).
+pkgver=0.1.0rc4
+_ver=0.1.0-rc.4
 pkgrel=1
-pkgdesc='Lossless compression CLI and C library with a software encoder and decoder'
+pkgdesc='Lossless compression CLI and C library with portable CPU encoding and decoding'
 arch=('x86_64')
+url='https://github.com/aesxsc/fulgur'
 license=('BSD-3-Clause' 'BSD-2-Clause')
 depends=('glibc' 'libarchive>=3.8' 'libgcc' 'libstdc++')
 makedepends=('cmake>=3.26' 'ninja')
 checkdepends=('python')
 provides=("fulgur-cli=$pkgver" 'libfulgur.so')
-_source_dir="${pkgname}-0.1.0-beta.9"
-source=("${_source_dir}.tar.gz")
-sha256sums=('c170d68eb058cb8e21f21e1c97ff7f7dbdb9b212ff155bd690a2ac16c46f1fb9')
+conflicts=('fulgur-bin' 'fulgur-cuda' 'fulgur-cuda-bin')
+_source_dir="${pkgname}-${_ver}"
+source=("${_source_dir}.tar.gz::${url}/releases/download/v${_ver}/${_source_dir}.tar.gz")
+sha256sums=('SKIP')
 
 build() {
     cmake -S "$srcdir/$_source_dir" -B "$srcdir/build" -G Ninja \

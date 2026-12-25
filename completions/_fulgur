@@ -6,14 +6,26 @@ _fulgur_bench() {
         '--backend=[Select encoder backend]:backend:(auto cpu cuda)' \
         '--device=[Select CUDA device index]:device:(0 1 2 3)' \
         '--compare=[Compare CLI codecs]:codecs:(zstd lz4 xz all)' \
+        '--cold[Force fresh CUDA init per CLI run]' \
+        '--warm[Pre-warm the GPU session before CLI runs]' \
         '--quick[Run one CLI pass]' \
         '--runs=[Run 1 to 100 CLI passes]:passes:' \
         '--duration=[Target benchmark duration in seconds]:seconds:(5 10 22 60 90 180)' \
         '--extended[Run larger workload including extreme]' \
         '--color=[Select terminal colors]:mode:(auto always never)' \
+        '(-q --quiet)'{-q,--quiet}'[Suppress progress and non-error notes]' \
         '(-v --verbose)'{-v,--verbose}'[Show per-workload sizes and rates]' \
         '--json[Emit versioned JSON to stdout]' \
         '(-h --help)'{-h,--help}'[Show benchmark help]'
+}
+
+_fulgur_gpu() {
+    _arguments -s -S \
+        '--device=[Select CUDA device index]:device:(0 1 2 3)' \
+        '--idle=[Idle exit timeout in seconds]:seconds:(30 60 120 300)' \
+        '--trim=[Idle workspace trim timeout in seconds]:seconds:(15 30 60)' \
+        '(-h --help)'{-h,--help}'[Show GPU session help]' \
+        '1:action:(status stop warm)'
 }
 
 _fulgur() {
@@ -25,6 +37,13 @@ _fulgur() {
         shift words
         (( CURRENT-- ))
         _fulgur_bench
+        return
+    fi
+
+    if (( CURRENT >= 2 )) && [[ ${words[2]} == (gpu|daemon) ]]; then
+        shift words
+        (( CURRENT-- ))
+        _fulgur_gpu
         return
     fi
 
@@ -56,7 +75,9 @@ _fulgur() {
         '--sfx[Create a self-extracting executable]' \
         '--sfx-stub=[Select a trusted Fulgur stub]:stub:_files' \
         '--verify[Read back compressed output before publication]' \
+        '--sync[Flush output file and parent directory to disk]' \
         '--color=[Select terminal colors]:mode:(auto always never)' \
+        '--progress=[Control progress reporting]:mode:(auto always never)' \
         '--rm[Sync and publish output before removing source]' \
         '(-r --recursive)'{-r,--recursive}'[Process regular files inside directories individually]' \
         '*--include=[Include only matching paths]:glob:' \
@@ -64,11 +85,17 @@ _fulgur() {
         '(-l --level --preset)'{-l+,--level=,--preset=}"[Compression preset]:preset:(${presets[*]})" \
         "--backend=[Select encoder backend]:backend:(${backends[*]})" \
         '--device=[Require CUDA on selected device]:device:(0 1 2 3)' \
-        '--daemon[Use or start the per-user resident CUDA worker]' \
-        '--no-daemon[Disable the resident CUDA worker for this invocation]' \
+        '(-T --threads)'{-T+,--threads=}'[Cap CPU worker threads (0 = auto)]:threads:(0 1 2 4 8 16 32)' \
+        '--memlimit=[Cap decode RAM budget]:size:(0 256M 512M 1G 2G 4G 8G)' \
+        '--vram-limit=[Cap CUDA workspace budget]:size:(0 512M 1G 2G 4G 8G)' \
+        '--gpu-session[Use or start the per-user GPU session]' \
+        '--no-gpu-session[Run CUDA in-process without the GPU session]' \
+        '--daemon[Alias for --gpu-session]' \
+        '--no-daemon[Alias for --no-gpu-session]' \
         '--stream-checksum[Verify record order with whole-stream checksum]' \
         '--no-stream-checksum[Write without whole-stream checksum]' \
         '--json[Emit JSON summary]' \
+        '--jsonl[Emit one JSON object per line]' \
         '(-q --quiet)'{-q,--quiet}'[Suppress verbose and progress reporting]' \
         '(-v --verbose)'{-v,--verbose}'[Show backend, sizes, speed, time and ratio]' \
         '(-h --help)'{-h,--help}'[Show help]' \
@@ -79,7 +106,10 @@ _fulgur() {
 
     case $state in
         first)
-            local -a subcmds=('bench:Run built-in codec benchmark')
+            local -a subcmds=(
+                'bench:Run built-in codec benchmark'
+                'gpu:Inspect, stop or warm the GPU session'
+            )
             _describe -t subcommands 'fulgur subcommand' subcmds
             if (( archive_input )); then
                 _files -g '*.(fg|tar.fg)(-.)'

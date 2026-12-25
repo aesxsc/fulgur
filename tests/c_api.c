@@ -605,5 +605,18 @@ int main(int argc, char **argv) {
         return 3;
     }
     if (restored_size != sizeof(input) || memcmp(input, restored, sizeof(input)) != 0) return 4;
+
+    /* Resource control & last-error API checks */
+    if (!fg_last_error()) return 16;
+    if (fg_set_thread_limit(257) != FG_INVALID_ARGUMENT || !fg_last_error()[0]) return 17;
+    if (fg_set_thread_limit(2) != FG_OK || fg_get_thread_limit() != 2) return 18;
+    if (fg_set_thread_limit(0) != FG_OK || fg_get_thread_limit() < 1) return 19;
+    if (fg_set_decode_memory_limit(128ULL << 20) != FG_OK ||
+        fg_get_decode_memory_limit() != (128ULL << 20)) return 20;
+    if (fg_set_decode_memory_limit(0) != FG_OK || fg_get_decode_memory_limit() != 0) return 21;
+    if (fg_set_vram_limit(256ULL << 20) != FG_OK ||
+        fg_get_vram_limit() != (256ULL << 20)) return 22;
+    if (fg_set_vram_limit(0) != FG_OK) return 23;
+
     return retry_large_checked_stream(FG_BACKEND_CPU);
 }

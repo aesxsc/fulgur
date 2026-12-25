@@ -151,6 +151,8 @@ __global__ void restore(const byte *archive, const Span *spans, unsigned rows,
 
 inline fg_status gpu_status(cudaError_t e) {
     if (e == cudaSuccess) return FG_OK;
+    fg::set_last_error_fmt("CUDA error %d (%s): %s", int(e),
+                           cudaGetErrorName(e), cudaGetErrorString(e));
     return e == cudaErrorMemoryAllocation ? FG_NO_MEMORY : FG_GPU_ERROR;
 }
 

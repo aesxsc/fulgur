@@ -102,4 +102,4 @@ cp standalone/*-NOTICES.txt relink/NOTICES
 tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner \
     --mode='a=r,u+w,a+X' -cf - relink | gzip -n >standalone/Fulgur-0.1.0-beta.9-linux-relink.tar.gz
 cd standalone
-for file in fulgur-* *.txt *.tar.gz; do sha256sum "$file" >"$file.sha256"; done
+sha256sum $(ls -1 fulgur-* *.txt *.tar.gz | LC_ALL=C sort) >SHA256SUMS

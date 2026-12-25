@@ -32,6 +32,9 @@ def check_stream(result, backend, expected):
 
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
+    rt_dir = root / "rt"
+    rt_dir.mkdir(mode=0o700)
+    os.environ["XDG_RUNTIME_DIR"] = str(rt_dir)
     source = root / "input"
     # An impossible device distinguishes path preflight from CUDA startup failure.
     unavailable = ("--device", "2147483647")
@@ -78,6 +81,9 @@ with tempfile.TemporaryDirectory() as directory:
         assert within_limit(preset, limit_mib << 20, limit_mib), preset
         assert not within_limit(preset, (limit_mib << 20) + 1, limit_mib), preset
 
+    # Stop any GPU session spawned by the explicit-limit checks above before
+    # verifying cold default routing on a small 2 MiB file.
+    call("gpu", "stop", check=False)
     expected = bytes(2 << 20)
     source.write_bytes(expected)
     default = call("-v", "-c", source)
@@ -203,3 +209,4 @@ with tempfile.TemporaryDirectory() as directory:
                       no_device_source, check=False, env=no_device_env)
         assert forced.returncode == 1, forced.stderr
         assert protected.read_bytes() == b"keep this destination"
+        call("gpu", "stop", check=False)

@@ -2250,14 +2250,16 @@ __global__ void jump_dense_pass1_kernel(unsigned *edges_all, const BatchCounts *
     // Adjacent lanes read contiguous edges. Interleaving four independent
     // chains per lane hides part of the latency of each dependent load.
     unsigned values[dense_jump_stripes], positions[dense_jump_stripes];
-    unsigned references = 0u;
+    unsigned deltas[dense_jump_stripes];
+    unsigned dirty = 0u;
     bool invalid = false;
     #pragma unroll
     for (unsigned j = 0; j < dense_jump_stripes; ++j) {
         const unsigned i = t + j * dense_jump_threads;
         positions[j] = i;
         values[j] = i < n ? EdgeAtomic(src[i]).load(cuda::memory_order_relaxed) : Codec::literal(0u);
-        if (!Codec::terminal(values[j])) references |= 1u << j;
+        deltas[j] = 0u;
+        if (!Codec::terminal(values[j])) dirty |= 1u << j;
     }
     static_assert(dense_jump_stripes == 4u);
     for (unsigned depth = 0; depth < 12u; ++depth) {
@@ -2271,7 +2273,24 @@ __global__ void jump_dense_pass1_kernel(unsigned *edges_all, const BatchCounts *
                     invalid = true;
                 } else {
                     positions[j] = ref;
-                    values[j] = Codec::compose(v, EdgeAtomic(src[ref]).load(cuda::memory_order_relaxed));
+                    if constexpr (Affine) deltas[j] += v & Codec::delta_mask;
+                    values[j] = EdgeAtomic(src[ref]).load(cuda::memory_order_relaxed);
+                }
+            }
+        }
+        // Publish intermediate shortcuts at hops 2 and 6 so concurrently running
+        // downstream CTAs cascade exponentially through long SUB-rep0 chains.
+        // Clear dirty bit once a terminal value is published so we never store twice.
+        if ((depth == 1u || depth == 5u) && !invalid) {
+            #pragma unroll
+            for (unsigned j = 0; j < dense_jump_stripes; ++j) {
+                if (dirty & (1u << j)) {
+                    const unsigned i = t + j * dense_jump_threads;
+                    if (i < n) {
+                        const unsigned mid_v = Affine ? (values[j] + deltas[j]) : values[j];
+                        EdgeAtomic(src[i]).store(mid_v, cuda::memory_order_relaxed);
+                        if (Codec::terminal(mid_v)) dirty &= ~(1u << j);
+                    }
                 }
             }
         }
@@ -2286,11 +2305,10 @@ __global__ void jump_dense_pass1_kernel(unsigned *edges_all, const BatchCounts *
     for (unsigned j = 0; j < dense_jump_stripes; ++j) {
         const unsigned i = t + j * dense_jump_threads;
         if (i - lane >= n) break;
-        const unsigned v = values[j];
+        const unsigned v = Affine ? (values[j] + deltas[j]) : values[j];
         const bool terminal = __all_sync(0xffffffffu, Codec::terminal(v));
         if (i < n) {
-            // Every valid reference took at least one strictly descending hop.
-            if (references & (1u << j)) EdgeAtomic(src[i]).store(v, cuda::memory_order_relaxed);
+            if (dirty & (1u << j)) EdgeAtomic(src[i]).store(v, cuda::memory_order_relaxed);
             if (terminal) out[i] = byte(Codec::value(v));
         }
         if (!terminal) pending |= 1u << j;
@@ -2333,14 +2351,17 @@ __global__ void jump_sparse_kernel(unsigned *edges_all, const BatchCounts *count
 
         unsigned v = (i < n) ? EdgeAtomic(src[i]).load(cuda::memory_order_relaxed) : Codec::literal(0u);
         const unsigned initial = v;
+        unsigned delta = 0u;
         unsigned depth = 0u, pos = i;
         while (!Codec::terminal(v) && depth < 12u) {
             const unsigned ref = Codec::reference(v);
             if (ref >= pos) { atomicExch(error, 1u); break; }
             pos = ref;
-            v = Codec::compose(v, EdgeAtomic(src[pos]).load(cuda::memory_order_relaxed));
+            if constexpr (Affine) delta += v & Codec::delta_mask;
+            v = EdgeAtomic(src[pos]).load(cuda::memory_order_relaxed);
             ++depth;
         }
+        if constexpr (Affine) v += delta;
         const bool terminal = __all_sync(0xffffffffu, Codec::terminal(v));
         if (i < n) {
             if (initial != v && pass != jump_rounds)
@@ -3328,6 +3349,8 @@ __global__ void write_decode_result_kernel(fg_cuda_decode_result *out,
 // ============================================================================
 inline fg_status from_cuda(cudaError_t e) {
     if (e == cudaSuccess) return FG_OK;
+    fg::set_last_error_fmt("CUDA error %d (%s): %s", int(e),
+                           cudaGetErrorName(e), cudaGetErrorString(e));
     return e == cudaErrorMemoryAllocation ? FG_NO_MEMORY : FG_GPU_ERROR;
 }
 

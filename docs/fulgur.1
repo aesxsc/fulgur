@@ -13,17 +13,20 @@ fulgur \- lossless compression for files, directories and streams
 .br
 .B fulgur bench
 .RI [ options ]
-.SH BENCHMARK
-.B bench
-(also \-b or \-\-benchmark) measures verified CPU and available CUDA paths
-using generated inputs. Use \-\-backend cpu or cuda, \-\-device N,
-\-l PRESET, \-\-duration SECONDS (1 to 600), \-\-extended, \-\-color auto|always|never,
-\-v or \-\-json. Presets are fast, balanced, high (default) and extreme.
-The Decode column measures CPU restoration. Device rows also time GPU restoration.
-The standard run targets 22 seconds total. Extended adds Extreme.
-The terminal report uses aligned system, preset and footer lines; \-\-compare
-reports smallest archive, fastest encode and fastest restore margins.
-Use fulgur \-\- bench for a file named bench.
+.RI [ path " ..."]
+.br
+.B fulgur gpu
+.BR status | stop | warm
+.RI [ options ]
+.SH QUICK START
+Compress an existing file with readback verification, restore to a new
+name and compare the bytes. The original is kept.
+.PP
+.nf
+fulgur \-\-verify report.bin &&
+  fulgur \-d \-o report.restored report.bin.fg &&
+  cmp report.bin report.restored
+.fi
 .SH DESCRIPTION
 Fulgur compresses each input file to a separate
 .B .fg
@@ -70,8 +73,15 @@ A successful exit can occur before the output reaches persistent storage.
 Existing files are protected unless
 .B \-\-force
 is given.
-On POSIX filesystems that support permission bits, named output files
-use mode 0600, subject to umask. This includes replacements.
+Staging files are created privately at mode 0600. Before publication,
+single regular-file compression and decompression preserve the source's
+permission bits (masked to 0777, stripping setuid, setgid and sticky bits)
+and access/modification timestamps on POSIX (or file times on Windows).
+Directory archives, stdin-to-file outputs and single-file SFX extractions
+default to mode 0600, subject to umask.
+.B \-\-rm
+refuses symbolic links and verifies destination inode identity before removing
+the source.
 Compress stable files or use a filesystem snapshot.
 Fulgur aborts if it detects a named source file changing during compression.
 Extraction always requires a new directory under an existing,
@@ -90,11 +100,44 @@ On POSIX filesystems, it restores regular-file permission bits and gives
 the extracting user full access to restored directories.
 .PP
 Diagnostics go to standard error.
-Check the exit status before using data written to a pipe or redirected
-to a file.
+Pipe and redirected output remain provisional until successful exit.
+A late error can leave partial or corrupt data.
 Specify an output path with
 .B \-o
 to let Fulgur stage the output before publishing it.
+.SH BENCHMARK
+.B fulgur bench \-\-duration 2
+runs verified in-memory codec calls on generated data. The duration target
+is 1 to 600 seconds, normally 22 seconds, 90 for Extreme alone or 180 with
+.BR \-\-extended .
+Standard runs cover Fast, Balanced and High. Extended adds Extreme.
+Use \-l PRESET to select one. Decode measures portable CPU restoration.
+Device rows also time GPU restoration.
+.PP
+.B fulgur bench \-\-quick \-\-compare zstd,lz4 \-l high ./data/
+runs one verified CLI pass on local files (POSIX).
+Paths, \-\-compare, \-\-quick, \-\-runs, \-\-cold or \-\-warm select this mode.
+Without paths it writes generated inputs to temporary files.
+Each file and direction gets a fresh process. Times include startup and I/O.
+Fulgur restores on the CPU. Install requested peers (zstd, lz4, xz or all)
+on a trusted PATH. Missing peers are skipped. If all requested peers
+are missing, the command fails.
+.PP
+Use \-\-runs N for 1 to 100 passes instead of the adaptive default.
+Do not supply \-\-duration in this mode. Choose \-\-cold to disable session
+reuse per encode or \-\-warm to request GPU session warmup before timing
+(Linux CUDA builds, auto or cuda backend). Auto can proceed if warmup fails.
+.PP
+Run fulgur bench \-\-help for options. Aliases are \-b and \-\-benchmark.
+Use fulgur \-\- bench for a file named bench.
+.SH GPU SESSION
+Linux CUDA builds can reuse a per-user CUDA context across commands.
+Use fulgur gpu status to inspect it, fulgur gpu warm to initialize it
+and fulgur gpu stop to shut it down. By default, idle workspaces are
+trimmed after 5 seconds. Automatic sessions exit after 60 idle seconds.
+Sessions started by fulgur gpu warm default to 300 idle seconds.
+Use \-\-trim SECONDS and \-\-idle SECONDS with warm to set the delays
+for a new session. Use \-\-idle 0 to disable idle exit.
 .SH SELF-EXTRACTING ARCHIVES
 .B \-\-sfx
 creates a self-extracting executable with a .run suffix on POSIX or .exe on
@@ -127,14 +170,16 @@ A directory archive in a regular input file is extracted automatically
 when output goes to a named destination.
 .TP
 .BR \-a ", " \-\-archive
-Create one archive from the given paths.
+Create one archive from file or directory paths. Standard input and
+\-\-rm are unavailable here.
 For multiple inputs, specify the output with
 .B \-o
 or
 .BR \-c .
 .TP
 .BR \-x ", " \-\-extract
-Extract a directory archive.
+Extract a directory archive into a new directory, even with \-\-force.
+Extraction rejects \-\-rm.
 Use this option for archive input from standard input or a named pipe.
 Use
 .B \-o
@@ -146,7 +191,7 @@ For a named
 archive the default removes both suffixes.
 .TP
 .BR \-t ", " \-\-test
-Check record checksums, stream framing, and the stream checksum when present.
+Decode fully and check record checksums, framing and any stream checksum.
 With directory archive support, also check tar structure and the safety of
 each member path.
 Extraction additionally checks for conflicts between member paths on the
@@ -225,7 +270,7 @@ as the destination to write binary data to standard output.
 .BR \-l ", " \-\-level ", " \-\-preset " " \fIpreset\fR
 Choose
 .BR fast ", " balanced ", " high " (the default), or " extreme .
-Extreme writes FBW version 54 and restores on the CPU.
+Extreme writes FBW version 56 and restores on the CPU.
 All four presets support CPU compression and restoration.
 CUDA compression for extreme requires a build with FULGUR_BWT enabled.
 .TP
@@ -234,14 +279,9 @@ Choose
 .BR auto " (the default), " cpu ", or " cuda
 for compression and restoration.
 CPU builds accept auto and cpu. Run
-.B fulgur \-\-help
-to see whether the build supports CUDA encoding and GPU restoration.
-With
-.B auto
-and at least 16 available threads, regular-file compression uses the CPU
-for total input sizes up to 256 MiB at high or balanced and 1,024 MiB at fast.
-With fewer threads, the limits are 4 MiB at high, 32 MiB at balanced
-and 64 MiB at fast. Above these limits, CUDA builds try the GPU.
+.B fulgur \-V \-v
+to check build capabilities. With auto, Fast, Balanced and High can
+start on the CPU and switch to CUDA when enough work remains.
 File and directory compression can retry on the CPU after a GPU failure
 when the input paths and output are named.
 Use
@@ -256,8 +296,15 @@ override the regular-file software cutoff in MiB.
 .BI \-\-device " index"
 Select a CUDA device for compression or restoration.
 .TP
+.B \-\-no\-gpu\-session
+Disable session reuse for one invocation. CUDA remains eligible and runs
+in the calling process if selected.
+.RB ( \-\-gpu\-session ", " \-\-daemon ", and " \-\-no\-daemon
+remain accepted.)
+.TP
 .BR \-r ", " \-\-recursive
-Process files in a directory individually. Skip .fg files when compressing
+Process files in a directory individually. Incompatible with
+\-a, \-x, \-\-list, \-o and \-c. Skip .fg files when compressing
 and select them when restoring, inspecting or testing.
 Patterns apply to paths relative to each input directory and to basenames
 of explicit file arguments. Excluded directories are skipped.
@@ -278,8 +325,8 @@ Compression automatically enables
 for every file, including recursive jobs. Decompression relies on a successful
 decode and any checksums present in the stream.
 Sync and publish each output before removing its regular input file. If
-syncing fails, report the error and keep the source. Directory archiving
-and extraction keep their inputs.
+syncing fails, report the error and keep the source.
+Incompatible with archive creation, extraction, stdin and stdout.
 .TP
 .B \-\-verify
 During compression, reopen the staged output before publication and stream it
@@ -305,16 +352,21 @@ styling and progress. Binary output and version text remain plain.
 .B fulgur bench
 accepts the same values.
 .TP
+.BI \-\-progress= MODE
+Use auto (default), always or never. Auto shows live progress on interactive
+standard error unless quiet, JSON or TERM=dumb is active. Always forces
+progress unless quiet is set; never suppresses progress.
+.TP
 .B \-\-info
 Read files or pipes through EOF with bounded memory. Check framing and
 any FGIC checksum without restoring contents. Show the inner format and
-version of FGAR archives. Use
-.B \-\-test
-to verify decoded contents. On a terminal it prints an aligned layout with
-format, stored and decoded sizes, record count and integrity status;
-redirected output and
+version of FGAR archives. On a terminal, show format, stored and decoded
+sizes, record count and integrity status in aligned columns.
+Redirected output and
 .B \-\-json
-remain machine\-readable.
+remain machine\-readable. Use
+.B \-\-test
+to verify decoded contents.
 .TP
 .B \-\-json
 Print machine-readable results on standard output. Compression, archiving,
@@ -322,7 +374,12 @@ restoration and inspection report stored_pct as 100 times compressed bytes
 divided by decoded bytes, or null for empty or unknown decoded sizes.
 FGAR inspection includes inner_format and inner_version. Incompatible with
 binary output to the same stream. Failed operations include the input
-path and an ok value of false. Diagnostics go to standard error.
+path, an ok value of false, and an error string when available. Diagnostics go
+to standard error.
+.TP
+.B \-\-jsonl
+Emit one newline\-delimited JSON object per processed item on standard output
+as each item completes, using constant memory for large batches.
 .TP
 .BR \-f ", " \-\-force
 Replace an existing output file on success.
@@ -331,7 +388,7 @@ standard input.
 Files named as inputs in the same batch are protected.
 .TP
 .BR \-q ", " \-\-quiet
-Suppress verbose reporting.
+Suppress progress, summaries and verbose reporting.
 .TP
 .BR \-v ", " \-\-verbose
 Show the backend, byte counts, throughput and elapsed time.
@@ -347,7 +404,11 @@ is set.
 Show the available options.
 .TP
 .BR \-V ", " \-\-version
-Show the build version.
+Show the build version. Combine with
+.B \-v
+for compiled feature lines or
+.B \-\-json
+for machine\-readable build capabilities without initializing CUDA.
 .SH TERMINAL OUTPUT
 On a terminal, successful file compression and restoration print one aligned
 summary line per file: input arrow output, human\-readable sizes, stored
@@ -363,8 +424,7 @@ and prints one note to standard error unless
 .B \-q
 or
 .B \-\-json
-is set. Archives written by the former preset use FBW version 53 and decode
-forever. The C ABI value
+is set. Archives written by the former preset use FBW version 53 and remain readable. The C ABI value
 .B FG_MAX_RATIO
 (4) and Python
 .B level="max\-ratio"
@@ -392,6 +452,11 @@ Set to 1 to force 7\-bit ASCII glyphs, bars and separators.
 Fallback terminal width when the terminal size is unavailable; clamped to
 60\-160 columns. Below 60 columns the progress bar and ETA are omitted.
 .TP
+.B FULGUR_GPU_SESSION
+Set to 0 to disable the per\-user GPU session by default, or 1 to enable it.
+.RB ( FULGUR_DAEMON
+is accepted as a fallback alias.)
+.TP
 .B FULGUR_AUTO_LIMIT_MIB
 Override the regular\-file software cutoff in MiB for automatic backend
 selection.
@@ -412,13 +477,6 @@ Interrupted by SIGINT.
 .B 143
 Terminated by SIGTERM.
 .SH EXAMPLES
-.SS Verify a round trip
-.nf
-fulgur \-l high report.bin
-fulgur \-\-test report.bin.fg
-fulgur \-d \-o report.restored report.bin.fg
-cmp report.bin report.restored
-.fi
 .SS Pack a directory
 .nf
 fulgur \-\-archive \-o project.tar.fg project/

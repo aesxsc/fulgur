@@ -1,7 +1,18 @@
 # Built-in benchmark
 
+| What do you want to measure? | Command |
+| --- | --- |
+| In-memory codec calls on generated inputs | `fulgur bench --duration 2` |
+| Fresh CLI processes on your files, including startup and I/O (POSIX) | `fulgur bench --quick --compare zstd,lz4 -l high ./data/` |
+
+Both modes compare restored bytes with the input. For the [file comparison](#compare-local-tools-and-datasets-on-posix),
+install the `zstd` and `lz4` commands on a trusted PATH. The in-memory
+benchmark has no external tool dependencies.
+
+## Generated in-memory benchmark
+
 ```sh
-fulgur bench
+fulgur bench --duration 2
 fulgur bench --backend cpu -l high --duration 10
 fulgur bench --backend cuda --device 0 --json > gpu.json
 fulgur bench --extended -v
@@ -13,7 +24,7 @@ Use `fulgur -- bench` to compress a file called `bench`. `--color` accepts
 
 The standard run targets 22 seconds across all available paths. CPU and
 CUDA run sequentially. Auto skips absent CUDA hardware. A requested CUDA
-backend or device must be available. Run `fulgur bench --help` to check
+backend or device must be available. Run `fulgur -V -v` to check
 which encoders were compiled in. CUDA encoding for Extreme requires
 `FULGUR_BWT=ON`. Selecting Extreme alone defaults to 90
 seconds. The extended run targets 180 seconds and includes all four presets
@@ -33,40 +44,6 @@ preliminary. CUDA speedup divides encoding rates for the same preset and
 host path. The Decode column always measures portable CPU restoration.
 With the CUDA device API enabled, Fast, Balanced and High can also report
 a separate GPU decode rate. Extreme uses the CPU for restoration.
-
-## Sample report
-
-On a terminal, the in-memory benchmark prints aligned system, preset, round-trip
-and footer lines:
-
-```text
-fulgur bench · 0.1.0 · corpus v1 standard · 3 × 24.0 MiB
-cpu  AMD Ryzen 9 5900XT · 16 cores / 32 threads · 62.7 GiB (51.2 free)
-gpu  RTX 4070 Ti SUPER · 16.0 GiB · sm_89 · driver 13050 · init 91.4 ms
-
-preset    path       encode    restore   stored   ratio   n   spread      cuda×
-fast      buffer    2,941 MB/s 12,052    78.9%    1.27×   9   1.1 / 0.7%
-          device    13.2 GB/s  22.7 GB/s  ...      ...     5   ...
-balanced  buffer    ...
-high      buffer       878      2,547    31.3%    3.20×   5   0.9 / 1.4%   2.36×
-          checked      ...
-extreme   buffer        63        217    23.8%    4.21×   3   low count
-
-✓ 36 round trips verified · 22.4 s · peak RSS 812 MiB · device buffers 288 MiB
-```
-
-`--color=auto|always|never` controls styling on the terminal; auto follows
-the same rules as the CLI (`NO_COLOR`, `TERM=dumb`, and terminal detection).
-`-q`, `--json` and redirected output stay plain, and `--json` schema is
-unchanged.
-
-When `--compare` is used, the footer turns the table into margins:
-
-```text
-smallest         fulgur extreme   23.8%   (xz -6 +3.1 pts)
-fastest encode   lz4 -1           2,021 MB/s
-fastest restore  fulgur high      2,547 MB/s   (1.88× zstd -3)
-```
 
 - **buffer** measures synchronous memory calls including CUDA transfers.
 - **checked** uses pipelined checked streams and bounded memory callbacks.
@@ -143,14 +120,15 @@ up to report formatting. Exit status 2 means invalid options, 1 a runtime error.
 ## Compare local tools and datasets on POSIX
 
 ```sh
-fulgur bench --compare zstd,lz4,xz ./dataset/
+fulgur bench --quick --compare zstd,lz4 -l high ./data/
 fulgur bench --compare zstd,lz4
 fulgur bench --level high --backend cpu archive.tar ./logs/
 fulgur bench --quick --compare all --json ./dataset/ > results.json
 fulgur bench --runs 5 --level extreme --compare zstd -- -sample.bin
 ```
 
-A path, `--compare`, `--quick` or `--runs` selects a separate CLI benchmark.
+A path or any of `--compare`, `--quick`, `--runs`, `--cold` or `--warm`
+selects the subprocess benchmark. Omit `--duration` in this mode.
 Without paths it writes corpus v1 to a private temporary directory and reports
 each workload as well as the total. With paths it sorts regular files, recurses
 into directories and warns about skipped symlinks, special files and unreadable
@@ -168,9 +146,21 @@ Extreme is included. LZ4 uses `-1` with its installed threading default.
 XZ uses `-6 -T0`. Peers restore with `-d -c`. A missing peer is skipped
 with a warning. If all requested peers are missing the command exits 1.
 
+| Option | Effect on CLI trials |
+| --- | --- |
+| `--quick` | One pass for a first check. |
+| `--runs N` | Fix the number of passes from 1 to 100. |
+| `--cold` | Pass `--no-gpu-session` to each Fulgur encoder. Any CUDA setup happens in that process. Filesystem caches are unchanged. |
+| `--warm` | Request session reuse and run `fulgur gpu warm` before timing on Linux CUDA builds. Requires `auto` or `cuda`. |
+
+Choose at most one of `--cold` and `--warm`. With neither, normal session
+policy applies. If warming fails, `auto` can continue without prewarming.
+An explicit CUDA backend or device makes that failure fatal. Check the
+reported timing boundary before labeling a result warm.
+
 Every file gets a fresh process for each direction, with regular files
 connected to stdin and stdout. Wall time covers fork through process exit,
-including startup, file opens and buffered I/O. There is no warm-up, cache
+including startup, file opens and buffered I/O. There is no untimed file pass, cache
 flush or forced disk sync. Tiny files often measure startup. Allow space in
 `TMPDIR` (normally `/tmp`) for one compressed file and its restore, plus
 the generated corpus when applicable. The parent retains file metadata and
@@ -182,10 +172,9 @@ Each row uses the median of whole-pass encode and restore seconds separately.
 Rates divide input bytes by those times and by one million. Size is the first
 verified pass's total compressed bytes. Peak RSS is the largest child
 `wait4` reading in MiB per direction across all files and passes. It excludes
-GPU memory. All rows run three passes unless any first pass takes over five
+GPU memory. By default, all rows run three passes unless any first pass takes over five
 seconds of combined encode and restore time, in which case all use one.
-Use `--quick` for one pass or `--runs N` for 1–100. The SDK time budget
-`--duration` applies only to the in-memory benchmark.
+Either pass-count option overrides this adaptive default.
 
 CLI JSON includes `boundary`, `dataset` (first path or corpus label, all
 supplied paths, file count and total bytes), `tools`, `skipped_tools`,

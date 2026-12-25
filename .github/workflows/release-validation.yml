@@ -117,7 +117,7 @@ jobs:
           } else {
             $cli = Get-Item build/fulgur
           }
-          foreach ($preset in 'fast', 'balanced', 'high', 'max-ratio') {
+          foreach ($preset in 'fast', 'balanced', 'high', 'extreme') {
             & $cli.FullName -q --backend cpu -l $preset -o packed.fg README.md
             & $cli.FullName -q -d -o restored.md packed.fg
             cmake -E compare_files README.md restored.md
@@ -159,7 +159,7 @@ jobs:
           UBSAN_OPTIONS: halt_on_error=1
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          cmake -S . -B sanitized -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo -DFULGUR_ARCHIVE=OFF -DFULGUR_CPU_V10=ON -DFULGUR_FUZZ=ON
+          cmake -S . -B sanitized -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo -DFULGUR_ARCHIVE=OFF -DFULGUR_FUZZ=ON
           cmake --build sanitized --parallel 2
           ctest --test-dir sanitized --output-on-failure --no-tests=error
           python tests/fuzz_corpus.py ./sanitized/fulgur sanitized/fuzz-seeds
@@ -220,7 +220,7 @@ jobs:
           git -C deps/libbsc fetch --depth 1 https://github.com/IlyaGrebnov/libbsc.git $revision
           git -C deps/libbsc checkout --detach FETCH_HEAD
           if ((git -C deps/libbsc rev-parse HEAD) -ne $revision) { throw 'Unexpected libbsc revision' }
-      - name: Build and test native CUDA v12
+      - name: Build and test native CUDA
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $ErrorActionPreference = 'Stop'
@@ -232,7 +232,7 @@ jobs:
           $cubwt = (Resolve-Path deps/libbsc/libbsc/bwt/libcubwt).Path
           cmake -S . -B cuda-build -G Ninja -C deps/fulgur-libarchive.cmake -DCMAKE_BUILD_TYPE=Release `
               -DBUILD_SHARED_LIBS=OFF -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DCMAKE_CUDA_RUNTIME_LIBRARY=Static `
-              -DFULGUR_CUDA=ON -DFULGUR_CUDA_V12=ON -DFULGUR_CUDA_DEVICE_API=ON `
+              -DFULGUR_CUDA=ON -DFULGUR_CUDA_DEVICE_API=ON `
               -DFULGUR_BWT=ON "-DFULGUR_LIBCUBWT_SOURCE_DIR=$cubwt" `
               "-DFULGUR_CUDA_NOTICE=$env:CUDA_PATH/LICENSE" "-DCMAKE_CUDA_COMPILER=$env:CUDA_PATH/bin/nvcc.exe"
           cmake --build cuda-build --parallel 2
@@ -258,7 +258,7 @@ jobs:
           }
           $env:PATH = "$env:SystemRoot/System32;$env:SystemRoot"
           Remove-Item Env:CUDA_PATH
-          foreach ($preset in 'fast', 'balanced', 'high', 'max-ratio') {
+          foreach ($preset in 'fast', 'balanced', 'high', 'extreme') {
               & $cli.FullName -q --backend auto -l $preset -o packed.fg README.md
               & $cli.FullName -q -d -o restored.md packed.fg
               fc.exe /b README.md restored.md

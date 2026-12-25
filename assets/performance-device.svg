@@ -1,165 +1,109 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="393" viewBox="0 0 1120 393" role="img" aria-labelledby="title desc">
-<title id="title">GPU device memory (734 MB): VRAM-to-VRAM throughput and archive size</title>
-<desc id="desc">VRAM-resident comparison of Fulgur against nvCOMP 6.1 on encode throughput, GPU restore throughput, and stored size.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="505" viewBox="0 0 1040 505" role="img" aria-labelledby="title desc">
+<title id="title">Device buffers · 7 samples · 734 MB</title>
+<desc id="desc">Ready VRAM buffers to synchronized completion · PCIe excluded</desc>
 <style>
-text { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; fill: #0F172A }
-.mono, .val, .val-hi, .foot, .tick, .anno { font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-variant-numeric: tabular-nums }
-.title { font-size: 22px; font-weight: 700; letter-spacing: -0.015em; fill: #0F172A }
-.section { font-size: 15px; font-weight: 700; letter-spacing: -0.005em; fill: #0F172A }
-.sub { font-size: 13px; font-weight: 400; fill: #475569 }
-.head { font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em; fill: #64748B }
-.head-sub { font-size: 11.5px; font-weight: 500; fill: #64748B }
-.row { font-size: 13.5px; font-weight: 500; fill: #475569 }
-.row-hi { font-size: 13.5px; font-weight: 650; fill: #0F172A }
-.val { font-size: 12.5px; font-weight: 500; fill: #475569 }
-.val-hi { font-size: 12.5px; font-weight: 650; fill: #0F172A }
-.tag { font-size: 12px; font-weight: 600; fill: #64748B }
-.foot { font-size: 11.5px; font-weight: 400; fill: #64748B }
-.foot-sans { font-size: 12px; font-weight: 400; fill: #475569 }
-.tick { font-size: 11.5px; font-weight: 500; fill: #64748B }
-.anno { font-size: 11.5px; font-weight: 600; fill: #0F172A; paint-order: stroke; stroke: #FFFFFF; stroke-width: 4px; stroke-linejoin: round }
-.anno-peer { font-size: 11.5px; font-weight: 500; fill: #475569; paint-order: stroke; stroke: #FFFFFF; stroke-width: 4px; stroke-linejoin: round }
-.legend { font-size: 12px; font-weight: 500; fill: #475569 }
-.bg { fill: #FFFFFF; stroke: #DCE3EE; stroke-width: 1 }
-.plot-bg { fill: #F8FAFC; stroke: #E6ECF4; stroke-width: 1 }
-.row-fg { fill: #EFF5FF }
-.track { fill: #EDF2F8 }
-.fg-track { fill: #DCE8FA }
-.grid { fill: #E6ECF4 }
-.axis { fill: #64748B }
-.enc { fill: #2563EB }
-.dec { fill: #0D9488 }
-.sto { fill: #334155 }
-.peer-bar { fill: #CBD5E1 }
-.win { fill: #0F766E }
-.loss { fill: #C2410C }
-.dot-enc { fill: #2563EB; stroke: #FFFFFF; stroke-width: 1.75 }
-.dot-cpu { fill: #0D9488; stroke: #FFFFFF; stroke-width: 1.75 }
-.dot-peer { fill: #94A3B8; stroke: #FFFFFF; stroke-width: 1.4 }
-.frontier { fill: none; stroke: #2563EB; stroke-width: 2; stroke-dasharray: 5 4; stroke-linecap: round; opacity: 0.7 }
-.enc-text { fill: #2563EB }
-.dec-text { fill: #0D9488 }
-.sto-text { fill: #334155 }
-.peer-text { fill: #475569 }
-.win-text { fill: #0F766E }
-.loss-text { fill: #C2410C }
+text { font-family:Inter,'DejaVu Sans',sans-serif; font-size:16px; font-variant-numeric:tabular-nums; fill:#12223c }
+.title { font-size:23px; font-weight:700 }
+.head { font-size:14px; font-weight:700; letter-spacing:.6px }
+.note { font-size:14px }
+.value { font-size:18px; font-weight:700 }
+.bg { fill:#fafcff }
+.grid { fill:#dce4ef }
+.peer { fill:#78889f }
+.bar { fill:#165bd7 }
+.loss { fill:#b1471d }
+.hi { fill:#104db8; font-weight:700 }
+.note,.head { fill:#415773 }
 @media (prefers-color-scheme: dark) {
-text { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; fill: #E6EDF3 }
-.mono, .val, .val-hi, .foot, .tick, .anno { font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-variant-numeric: tabular-nums }
-.title { font-size: 22px; font-weight: 700; letter-spacing: -0.015em; fill: #E6EDF3 }
-.section { font-size: 15px; font-weight: 700; letter-spacing: -0.005em; fill: #E6EDF3 }
-.sub { font-size: 13px; font-weight: 400; fill: #9BA7B4 }
-.head { font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em; fill: #7D8794 }
-.head-sub { font-size: 11.5px; font-weight: 500; fill: #7D8794 }
-.row { font-size: 13.5px; font-weight: 500; fill: #9BA7B4 }
-.row-hi { font-size: 13.5px; font-weight: 650; fill: #E6EDF3 }
-.val { font-size: 12.5px; font-weight: 500; fill: #9BA7B4 }
-.val-hi { font-size: 12.5px; font-weight: 650; fill: #E6EDF3 }
-.tag { font-size: 12px; font-weight: 600; fill: #7D8794 }
-.foot { font-size: 11.5px; font-weight: 400; fill: #7D8794 }
-.foot-sans { font-size: 12px; font-weight: 400; fill: #9BA7B4 }
-.tick { font-size: 11.5px; font-weight: 500; fill: #7D8794 }
-.anno { font-size: 11.5px; font-weight: 600; fill: #E6EDF3; paint-order: stroke; stroke: #0D1117; stroke-width: 4px; stroke-linejoin: round }
-.anno-peer { font-size: 11.5px; font-weight: 500; fill: #9BA7B4; paint-order: stroke; stroke: #0D1117; stroke-width: 4px; stroke-linejoin: round }
-.legend { font-size: 12px; font-weight: 500; fill: #9BA7B4 }
-.bg { fill: #0D1117; stroke: #263143; stroke-width: 1 }
-.plot-bg { fill: #161B22; stroke: #212936; stroke-width: 1 }
-.row-fg { fill: #121D33 }
-.track { fill: #1A2230 }
-.fg-track { fill: #1C2C4A }
-.grid { fill: #212936 }
-.axis { fill: #7D8794 }
-.enc { fill: #58A6FF }
-.dec { fill: #2DD4BF }
-.sto { fill: #8FA6CE }
-.peer-bar { fill: #3B4659 }
-.win { fill: #2DD4BF }
-.loss { fill: #FB923C }
-.dot-enc { fill: #58A6FF; stroke: #0D1117; stroke-width: 1.75 }
-.dot-cpu { fill: #2DD4BF; stroke: #0D1117; stroke-width: 1.75 }
-.dot-peer { fill: #6E7B91; stroke: #0D1117; stroke-width: 1.4 }
-.frontier { fill: none; stroke: #58A6FF; stroke-width: 2; stroke-dasharray: 5 4; stroke-linecap: round; opacity: 0.7 }
-.enc-text { fill: #58A6FF }
-.dec-text { fill: #2DD4BF }
-.sto-text { fill: #8FA6CE }
-.peer-text { fill: #9BA7B4 }
-.win-text { fill: #2DD4BF }
-.loss-text { fill: #FB923C }
+  text { fill:#eff5ff }
+  .bg { fill:#101a2e }
+  .grid { fill:#293952 }
+  .peer { fill:#9babbe }
+  .bar { fill:#64b0ff }
+  .loss { fill:#ffad7f }
+  .hi { fill:#88c4ff }
+  .note,.head { fill:#bdcde3 }
 }
 </style>
-<rect x="0.5" y="0.5" width="1119.0" height="392.0" rx="12" class="bg"/>
-<text x="32.0" y="44.0" class="title" text-anchor="start">GPU device memory (734 MB): VRAM-to-VRAM throughput and archive size</text>
-<text x="32.0" y="66.0" class="sub" text-anchor="start">7 real samples (up to 128 MiB each) · zero host copies · vs nvCOMP 6.1</text>
-<rect x="32.0" y="80.0" width="1056.0" height="1.0" class="grid"/>
-<text x="44.0" y="104.0" class="head" text-anchor="start">ENCODER</text>
-<text x="232.0" y="104.0" class="head" text-anchor="start">ENCODE (higher better)</text>
-<text x="524.0" y="104.0" class="head" text-anchor="start">GPU RESTORE (higher better)</text>
-<text x="816.0" y="104.0" class="head" text-anchor="start">STORED (lower better)</text>
-<rect x="32.0" y="114.0" width="1056.0" height="1.0" class="grid"/>
-<rect x="32.0" y="122.0" width="1056.0" height="29.0" rx="6" class="row-fg"/>
-<text x="44.0" y="141.5" class="row-hi" text-anchor="start">Fulgur High</text>
-<rect x="232.0" y="132.5" width="172.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="232.0" y="132.5" width="67.3" height="8.0" rx="4" class="enc"/>
-<text x="488.0" y="141.5" class="val-hi enc-text" text-anchor="end">4.80 GB/s</text>
-<rect x="524.0" y="132.5" width="172.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="524.0" y="132.5" width="75.5" height="8.0" rx="4" class="dec"/>
-<text x="780.0" y="141.5" class="val-hi dec-text" text-anchor="end">17.16 GB/s</text>
-<rect x="816.0" y="132.5" width="186.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="816.0" y="132.5" width="98.3" height="8.0" rx="4" class="sto"/>
-<text x="1076.0" y="141.5" class="val-hi" text-anchor="end">52.8%</text>
-<rect x="32.0" y="156.0" width="1056.0" height="29.0" rx="6" class="row-fg"/>
-<text x="44.0" y="175.5" class="row-hi" text-anchor="start">Fulgur Balanced</text>
-<rect x="232.0" y="166.5" width="172.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="232.0" y="166.5" width="112.5" height="8.0" rx="4" class="enc"/>
-<text x="488.0" y="175.5" class="val-hi enc-text" text-anchor="end">8.03 GB/s</text>
-<rect x="524.0" y="166.5" width="172.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="524.0" y="166.5" width="78.6" height="8.0" rx="4" class="dec"/>
-<text x="780.0" y="175.5" class="val-hi dec-text" text-anchor="end">17.88 GB/s</text>
-<rect x="816.0" y="166.5" width="186.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="816.0" y="166.5" width="105.2" height="8.0" rx="4" class="sto"/>
-<text x="1076.0" y="175.5" class="val-hi" text-anchor="end">56.6%</text>
-<rect x="32.0" y="190.0" width="1056.0" height="29.0" rx="6" class="row-fg"/>
-<text x="44.0" y="209.5" class="row-hi" text-anchor="start">Fulgur Fast</text>
-<rect x="232.0" y="200.5" width="172.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="232.0" y="200.5" width="172.0" height="8.0" rx="4" class="enc"/>
-<text x="488.0" y="209.5" class="val-hi enc-text" text-anchor="end">12.29 GB/s</text>
-<rect x="524.0" y="200.5" width="172.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="524.0" y="200.5" width="100.6" height="8.0" rx="4" class="dec"/>
-<text x="780.0" y="209.5" class="val-hi dec-text" text-anchor="end">22.89 GB/s</text>
-<rect x="816.0" y="200.5" width="186.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="816.0" y="200.5" width="146.1" height="8.0" rx="4" class="sto"/>
-<text x="1076.0" y="209.5" class="val-hi" text-anchor="end">78.5%</text>
-<text x="44.0" y="243.5" class="row" text-anchor="start">nvCOMP Zstd-256k</text>
-<rect x="232.0" y="234.5" width="172.0" height="8.0" rx="4" class="track"/>
-<rect x="232.0" y="234.5" width="37.8" height="8.0" rx="4" class="peer-bar"/>
-<text x="488.0" y="243.5" class="val peer-text" text-anchor="end">2.70 GB/s</text>
-<rect x="524.0" y="234.5" width="172.0" height="8.0" rx="4" class="track"/>
-<rect x="524.0" y="234.5" width="65.0" height="8.0" rx="4" class="peer-bar"/>
-<text x="780.0" y="243.5" class="val peer-text" text-anchor="end">14.77 GB/s</text>
-<rect x="816.0" y="234.5" width="186.0" height="8.0" rx="4" class="track"/>
-<rect x="816.0" y="234.5" width="114.4" height="8.0" rx="4" class="peer-bar"/>
-<text x="1076.0" y="243.5" class="val peer-text" text-anchor="end">61.5%</text>
-<text x="44.0" y="277.5" class="row" text-anchor="start">nvCOMP GDeflate 1</text>
-<rect x="232.0" y="268.5" width="172.0" height="8.0" rx="4" class="track"/>
-<rect x="232.0" y="268.5" width="58.6" height="8.0" rx="4" class="peer-bar"/>
-<text x="488.0" y="277.5" class="val peer-text" text-anchor="end">4.18 GB/s</text>
-<rect x="524.0" y="268.5" width="172.0" height="8.0" rx="4" class="track"/>
-<rect x="524.0" y="268.5" width="135.3" height="8.0" rx="4" class="peer-bar"/>
-<text x="780.0" y="277.5" class="val peer-text" text-anchor="end">30.78 GB/s</text>
-<rect x="816.0" y="268.5" width="186.0" height="8.0" rx="4" class="track"/>
-<rect x="816.0" y="268.5" width="128.6" height="8.0" rx="4" class="peer-bar"/>
-<text x="1076.0" y="277.5" class="val peer-text" text-anchor="end">69.2%</text>
-<text x="44.0" y="311.5" class="row" text-anchor="start">nvCOMP LZ4</text>
-<rect x="232.0" y="302.5" width="172.0" height="8.0" rx="4" class="track"/>
-<rect x="232.0" y="302.5" width="71.8" height="8.0" rx="4" class="peer-bar"/>
-<text x="488.0" y="311.5" class="val peer-text" text-anchor="end">5.13 GB/s</text>
-<rect x="524.0" y="302.5" width="172.0" height="8.0" rx="4" class="track"/>
-<rect x="524.0" y="302.5" width="172.0" height="8.0" rx="4" class="peer-bar"/>
-<text x="780.0" y="311.5" class="val peer-text" text-anchor="end">39.11 GB/s</text>
-<rect x="816.0" y="302.5" width="186.0" height="8.0" rx="4" class="track"/>
-<rect x="816.0" y="302.5" width="144.0" height="8.0" rx="4" class="peer-bar"/>
-<text x="1076.0" y="311.5" class="val peer-text" text-anchor="end">77.4%</text>
-<rect x="32.0" y="336.0" width="1056.0" height="1.0" class="grid"/>
-<text x="32.0" y="358.0" class="foot-sans" text-anchor="start">Input, archive, and restored buffer remain in VRAM. nvCOMP LZ4 and GDeflate 1 lead device-side decode.</text>
-<text x="32.0" y="377.0" class="foot" text-anchor="start">Fulgur 0.1.0-rc.2 · Ryzen 9 5900XT · RTX 4070 Ti SUPER · CUDA 13.5 · byte-verified · bench/public/rc2-*.json</text>
+<rect x="0.00" y="0" width="1040.00" height="505" class="bg"/>
+<text x="26" y="38" class="title" text-anchor="start">Device buffers · 7 samples · 734 MB</text>
+<text x="26" y="65" class="note" text-anchor="start">Ready VRAM buffers to synchronized completion · PCIe excluded</text>
+<text x="26" y="102" class="head" text-anchor="start">ENCODER</text>
+<text x="520" y="102" class="head" text-anchor="end">ENCODE · GB/s</text>
+<text x="804" y="102" class="head" text-anchor="end">GPU DECODE · GB/s</text>
+<text x="1012" y="102" class="head" text-anchor="end">STORED</text>
+<rect x="26.00" y="112" width="986.00" height="1" class="grid"/>
+<text x="26" y="143" class="hi" text-anchor="start">Fulgur High</text>
+<rect x="293.00" y="132" width="142.00" height="9" class="grid"/>
+<rect x="293.00" y="132" width="60.16" height="9" class="bar"/>
+<text x="520" y="143" class="value" text-anchor="end">5.00</text>
+<text x="520" y="162" class="note" text-anchor="end">4.97–5.04</text>
+<rect x="577.00" y="132" width="142.00" height="9" class="grid"/>
+<rect x="577.00" y="132" width="66.09" height="9" class="bar"/>
+<text x="804" y="143" class="value" text-anchor="end">17.92</text>
+<text x="804" y="162" class="note" text-anchor="end">17.60–18.22</text>
+<rect x="845.00" y="132" width="82.00" height="9" class="grid"/>
+<rect x="845.00" y="132" width="43.34" height="9" class="bar"/>
+<text x="1012" y="143" class="value" text-anchor="end">52.85%</text>
+<text x="26" y="198" class="hi" text-anchor="start">Fulgur Balanced</text>
+<rect x="293.00" y="187" width="142.00" height="9" class="grid"/>
+<rect x="293.00" y="187" width="97.11" height="9" class="bar"/>
+<text x="520" y="198" class="value" text-anchor="end">8.07</text>
+<text x="520" y="217" class="note" text-anchor="end">7.79–8.10</text>
+<rect x="577.00" y="187" width="142.00" height="9" class="grid"/>
+<rect x="577.00" y="187" width="65.74" height="9" class="bar"/>
+<text x="804" y="198" class="value" text-anchor="end">17.83</text>
+<text x="804" y="217" class="note" text-anchor="end">17.78–17.87</text>
+<rect x="845.00" y="187" width="82.00" height="9" class="grid"/>
+<rect x="845.00" y="187" width="46.38" height="9" class="bar"/>
+<text x="1012" y="198" class="value" text-anchor="end">56.56%</text>
+<text x="26" y="253" class="hi" text-anchor="start">Fulgur Fast</text>
+<rect x="293.00" y="242" width="142.00" height="9" class="grid"/>
+<rect x="293.00" y="242" width="142.00" height="9" class="bar"/>
+<text x="520" y="253" class="value" text-anchor="end">11.80</text>
+<text x="520" y="272" class="note" text-anchor="end">11.63–11.96</text>
+<rect x="577.00" y="242" width="142.00" height="9" class="grid"/>
+<rect x="577.00" y="242" width="80.72" height="9" class="bar"/>
+<text x="804" y="253" class="value" text-anchor="end">21.89</text>
+<text x="804" y="272" class="note" text-anchor="end">21.70–22.60</text>
+<rect x="845.00" y="242" width="82.00" height="9" class="grid"/>
+<rect x="845.00" y="242" width="64.41" height="9" class="bar"/>
+<text x="1012" y="253" class="value" text-anchor="end">78.55%</text>
+<text x="26" y="308" class="" text-anchor="start">nvCOMP Zstd 256 KiB</text>
+<rect x="293.00" y="297" width="142.00" height="9" class="grid"/>
+<rect x="293.00" y="297" width="31.49" height="9" class="peer"/>
+<text x="520" y="308" class="value" text-anchor="end">2.62</text>
+<text x="520" y="327" class="note" text-anchor="end">2.60–2.64</text>
+<rect x="577.00" y="297" width="142.00" height="9" class="grid"/>
+<rect x="577.00" y="297" width="53.74" height="9" class="peer"/>
+<text x="804" y="308" class="value" text-anchor="end">14.57</text>
+<text x="804" y="327" class="note" text-anchor="end">14.42–14.78</text>
+<rect x="845.00" y="297" width="82.00" height="9" class="grid"/>
+<rect x="845.00" y="297" width="50.45" height="9" class="peer"/>
+<text x="1012" y="308" class="value" text-anchor="end">61.52%</text>
+<text x="26" y="363" class="" text-anchor="start">nvCOMP GDeflate 1</text>
+<rect x="293.00" y="352" width="142.00" height="9" class="grid"/>
+<rect x="293.00" y="352" width="48.05" height="9" class="peer"/>
+<text x="520" y="363" class="value" text-anchor="end">3.99</text>
+<text x="520" y="382" class="note" text-anchor="end">3.97–4.00</text>
+<rect x="577.00" y="352" width="142.00" height="9" class="grid"/>
+<rect x="577.00" y="352" width="111.59" height="9" class="peer"/>
+<text x="804" y="363" class="value" text-anchor="end">30.26</text>
+<text x="804" y="382" class="note" text-anchor="end">29.40–30.28</text>
+<rect x="845.00" y="352" width="82.00" height="9" class="grid"/>
+<rect x="845.00" y="352" width="56.71" height="9" class="peer"/>
+<text x="1012" y="363" class="value" text-anchor="end">69.16%</text>
+<text x="26" y="418" class="" text-anchor="start">nvCOMP LZ4</text>
+<rect x="293.00" y="407" width="142.00" height="9" class="grid"/>
+<rect x="293.00" y="407" width="59.40" height="9" class="peer"/>
+<text x="520" y="418" class="value" text-anchor="end">4.94</text>
+<text x="520" y="437" class="note" text-anchor="end">4.88–4.97</text>
+<rect x="577.00" y="407" width="142.00" height="9" class="grid"/>
+<rect x="577.00" y="407" width="142.00" height="9" class="peer"/>
+<text x="804" y="418" class="value" text-anchor="end">38.51</text>
+<text x="804" y="437" class="note" text-anchor="end">36.34–39.06</text>
+<rect x="845.00" y="407" width="82.00" height="9" class="grid"/>
+<rect x="845.00" y="407" width="63.49" height="9" class="peer"/>
+<text x="1012" y="418" class="value" text-anchor="end">77.43%</text>
+<text x="26" y="477" class="note" text-anchor="start">Ranges across warm iterations · first call excluded</text>
 </svg>

@@ -1,14 +1,14 @@
 # Fulgur build and SDK guide
 
-[Build from source](#software-build) · [Use the C SDK](#sdk-quick-start) ·
-[Link with pkg-config](#build-with-pkg-config) · [Build with CUDA](#cuda-build) ·
-[Build Linux packages](#linux-packages)
+[CPU build](#cpu-build) · [Installed C SDK](#sdk-quick-start) ·
+[CUDA build](#cuda-build) · [CUDA device consumer](#cuda-device-consumer) ·
+[Python](#python-bindings) · [Packaging](#packaging)
 
 Fulgur uses CMake 3.26+, a C++17 compiler and threads. The archive CLI needs
 libarchive 3.8 or later. Python enables the CLI workflow tests. Runtime
 packages need neither a compiler nor a CUDA Toolkit.
 
-## Software build
+## CPU build
 
 Use an x64 Developer PowerShell on Windows or a native terminal on Linux. Install
 libarchive with headers and make it visible to CMake, for example through a
@@ -67,7 +67,7 @@ Software High writes v10. It works without CUDA and encodes in
 batches of up to 8 MiB across the buffer, stream and archive interfaces.
 Fast and Balanced write v7. Choose either preset for a v7-only reader.
 
-## Library-only builds
+### Library-only builds
 
 Use `-DFULGUR_BUILD_CLI=OFF` to build and install the SDK without libarchive.
 Add `-DBUILD_TESTING=OFF` to skip the library tests.
@@ -102,11 +102,10 @@ The Linux shared library exports the functions declared in `fulgur.h`.
 CUDA builds with `FULGUR_CUDA_DEVICE_API=ON` also install
 `fulgur_cuda.h` and export its CUDA functions.
 
-On Windows, verify the software SDK ZIP against its SHA-256 file, extract it,
-and use the directory containing `include/fulgur.h` as the SDK prefix.
-Use x64 Visual Studio Developer PowerShell to build the application.
-You can also build Fulgur and install it with
-`cmake --install build --prefix out/install`.
+Native Windows validation is pending for rc.4. To try a local build,
+use x64 Visual Studio Developer PowerShell and install the SDK with
+`cmake --install build --prefix out/install`. Use `out/install` as the prefix.
+
 Create a separate directory for your application and save these two files there.
 
 `CMakeLists.txt`
@@ -191,13 +190,15 @@ cmake --build build
 ./build/roundtrip
 ```
 
-On Windows, replace the prefix below with the path to the extracted SDK.
+On Windows, use the installed SDK prefix. Only shared builds need the DLL.
 
 ```powershell
-$sdk = (Resolve-Path 'C:/path/to/Fulgur-windows-sdk').Path
+$sdk = (Resolve-Path 'C:/path/to/fulgur/out/install').Path
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$sdk"
 cmake --build build
-Copy-Item -LiteralPath "$sdk/bin/fulgur.dll" -Destination build
+if (Test-Path -LiteralPath "$sdk/bin/fulgur.dll") {
+    Copy-Item -LiteralPath "$sdk/bin/fulgur.dll" -Destination build
+}
 .\build\roundtrip.exe
 ```
 
@@ -206,24 +207,26 @@ roundtrip. The decoder gets the restored size from the frame and checks it
 against the application's 1 MiB limit before allocating memory. Use streaming
 when the frame has no declared size or the output is too large for one buffer.
 
-### Stream a file
+## Stream a file
 
-The [checked-stream example](../examples/stream/stream.c) uses file callbacks
-and bounded codec buffers. Current SDKs include the complete CMake project
-under `share/doc/Fulgur/examples/stream`. It also builds from `examples/stream`
-in the source tree.
+From the source root, try the [C11 stream consumer](../examples/stream/stream.c)
+with CMake 3.22+ and the CPU SDK installed above. For a downloaded SDK,
+set `prefix` to its absolute extraction directory instead.
 
 ```sh
-cmake -S "$sdk/share/doc/Fulgur/examples/stream" -B build/stream -DCMAKE_PREFIX_PATH="$sdk"
-cmake --build build/stream
-./build/stream/stream encode input.bin > input.fg
-./build/stream/stream decode input.fg > restored.bin
-cmp input.bin restored.bin
+prefix="$PWD/out/install"
+cmake -S examples/stream -B demo-stream -DCMAKE_PREFIX_PATH="$prefix" &&
+  cmake --build demo-stream &&
+  demo-stream/stream encode README.md > demo-stream/sample.fg &&
+  demo-stream/stream decode demo-stream/sample.fg > demo-stream/restored &&
+  cmp README.md demo-stream/restored
 ```
 
-Use the SDK prefix for `$sdk`. Native packages place the example under
-their own documentation directory. Confirm decoding succeeded before
-using the output.
+The example links `Fulgur::fulgur`, encodes a checked stream with CPU
+Balanced and restores it with the pipelined decoder. Read and write errors
+propagate through the callbacks to the program's exit status. Keep the
+output only if all steps succeed. The SDK also ships the project under
+`share/doc/Fulgur/examples/stream`.
 
 Set a suitable output limit in the write callback before accepting untrusted
 data. The callbacks are documented in `include/fulgur.h` under your SDK prefix.
@@ -287,13 +290,21 @@ fg_status restore_stream(FILE *input, FILE *staging, size_t limit) {
 
 For regular files or memory sources, use `fg_decompress_stream_pipelined`
 in place of `fg_decompress_stream` to decode independent ranges concurrently.
-For striped v7/v12/v16/v17/v18 records it stages up to eight 8 MiB linked
-chains (at most 64 MiB of output and about 68 MiB of encoded data), using
-the full worker window with at least eight available hardware threads. Short
-v10 grouped ranges start at four slots and widen up to eight 3 MiB slots
-within the same 32 MiB output / 34 MiB encoded budget. It delivers output in
-order on the calling thread. Keep the ordinary decoder for interactive pipes
-and low-memory readers.
+The portable pipeline uses at most 16 workers, limited by available
+threads. Each staging slot reserves its output limit plus a separate
+encoded buffer of 17/16 that size. These are buffer limits, excluding
+worker stacks, decoder state and caller storage.
+
+| FULG input | Maximum window | Output | Encoded input |
+| --- | --- | --- | --- |
+| v7 and striped v12, v16–19, v64 | 16 × 8 MiB | 128 MiB | 136 MiB |
+| v10 context groups, initial | 4 × 8 MiB | 32 MiB | 34 MiB |
+| v10 if the first range is at most 2 MiB and more than four workers are available | 1 × 8 MiB + 15 × 3 MiB | 53 MiB | 56.3125 MiB |
+
+Slots allocate on demand. A range exceeding the slot limits switches to
+serial decoding. The CUDA stream decoder uses two slots for GPU-eligible
+ranges and has separate device workspaces. Writers run in order on the
+calling thread. Use the ordinary decoder for low-memory readers.
 
 `FG_NO_SPACE` here means the output exceeded the application limit.
 `FG_IO_ERROR` reports a failed read or write. The decoder propagates these
@@ -323,21 +334,23 @@ roundtrip: roundtrip.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(shell pkg-config --cflags fulgur) $< -o $@ $(LDFLAGS) $(shell pkg-config --libs fulgur)
 ```
 
-## Python bindings
-
-`bindings/python/` builds a zero-dependency CPython extension (`fulgur`) via
-`scikit-build-core` and CMake, either directly from the repository tree or
-against an installed SDK (`-Ccmake.define.Fulgur_DIR=...`). See
-[bindings/python/README.md](../bindings/python/README.md) for host buffer,
-NumPy, batch, and `__cuda_array_interface__` usage.
-
 ## CUDA build
+
+With a compatible CUDA Toolkit and the CPU build prerequisites, run
+these commands from the source root for GPU Fast, Balanced and High.
+
+```sh
+cmake -S . -B build/cuda -G Ninja -DCMAKE_BUILD_TYPE=Release -DFULGUR_CUDA=ON &&
+  cmake --build build/cuda &&
+  ctest --test-dir build/cuda --output-on-failure &&
+  cmake --install build/cuda --prefix "$PWD/out/install-cuda"
+```
 
 The CUDA build supports compute capability 7.5 or higher. It includes native
 targets for 7.5, 8.0, 8.9, 9.0 and 12.0, and compute-7.5 PTX for driver JIT
-compilation on newer targets. Hardware validation used an RTX 4070 Ti SUPER
-(8.9) with CUDA Toolkit 13.3 on Windows and 13.5 on Arch Linux. Other targets
-are compiled coverage. Consult NVIDIA's driver compatibility tables for driver
+compilation on newer targets. Linux hardware validation used an RTX 4070 Ti SUPER
+(8.9) with CUDA Toolkit 13.5 on Arch Linux. The other targets have compile
+coverage. Native Windows validation is pending for rc.4. Consult NVIDIA's driver compatibility tables for driver
 requirements. GPU workloads and available VRAM vary by preset. With
 `--backend auto`, the CLI can select software if CUDA initialization fails
 and retry eligible staged operations on the CPU after an encoding failure.
@@ -367,9 +380,10 @@ instead bundle the matching redistributable via `FULGUR_CUDA_RUNTIME_DLL`.
 Both runtime packages support software compression and decompression on systems
 without NVIDIA hardware or a CUDA Toolkit.
 
-The CUDA encoder writes v7 for Fast, v17 for Balanced and v18 for
-High. CPU and CUDA decoders read all three as well as earlier v12 and v16
-files. Choose Fast for a v7-only reader.
+The CUDA encoder writes FULG v7 for Fast, v17 for Balanced and v19 for
+High. The portable reader also accepts earlier CUDA archives, including
+v12, v16, v18 and v64. Choose Fast for a v7-only reader and disable the
+outer stream checksum if the reader predates FGIC.
 
 For repeated CUDA High calls to `fg_compress` with host input, a CUDA
 application can allocate reusable page-locked input buffers with
@@ -383,6 +397,8 @@ and preserve the calling thread's CUDA context. Streaming callbacks can
 use or change the application's current CUDA context. Device-buffer
 encoding uses allocations and streams from the selected GPU's primary
 context.
+
+## CUDA device consumer
 
 CUDA builds enable the experimental device-buffer SDK by default. Set
 `-DFULGUR_CUDA_DEVICE_API=OFF` to omit it and the GPU decoder. In a CMake
@@ -401,20 +417,33 @@ the host-buffer or streaming API. Each active queue uses its own device workspac
 The header describes buffer alignment, ownership and completion. The ordinary
 `fulgur.h` API remains available in both software and CUDA builds.
 
-The [device round trip](../examples/cuda/roundtrip.c) keeps compressed data
-on the GPU and verifies all three presets. Installed CUDA SDKs place it under
-`share/doc/Fulgur/examples/cuda` (or `examples/cuda` in the source tree).
+Build the [C11 device round trip](../examples/cuda/roundtrip.c) from the
+source root with CMake 3.26+ and the CUDA SDK. For a downloaded SDK, set
+`prefix` to its absolute extraction directory instead.
 
 ```sh
-cmake -S "$sdk/share/doc/Fulgur/examples/cuda" -B build/device -DCMAKE_PREFIX_PATH="$sdk"
-cmake --build build/device
-./build/device/device_roundtrip
+prefix="$PWD/out/install-cuda"
+cmake -S examples/cuda -B demo-cuda -DCMAKE_PREFIX_PATH="$prefix" &&
+  cmake --build demo-cuda &&
+  demo-cuda/device_roundtrip
 ```
+
+The project requires `CUDADevice` and links `Fulgur::fulgur` and
+`CUDA::cudart_static`. The caller owns the device buffers and stream.
+It synchronizes before reading lengths and decode status, then checks
+the restored length and every byte for Fast, Balanced and High. Exit
+status **77** means the test was skipped because no suitable device or
+driver was available. Only status 0 confirms a successful round trip.
+The installed project is under `share/doc/Fulgur/examples/cuda`.
+
+### CUDA decoding
 
 For repeated host-buffer restoration, create a decoder with
 `fg_cuda_decoder_create`, call `fg_cuda_decompress_host` once per archive,
 then call `fg_cuda_decoder_destroy`. Keep the same device current throughout.
-GPU restoration supports eligible v7, v16, v17, v18 and v64 records.
+GPU restoration supports eligible FULG v7, v16, v17, v18, v19 and v64
+records. Host and callback APIs can fall back to portable decoding.
+Direct device-to-device decoding rejects unsupported frames.
 The decoder allocates workspaces on first use and keeps them for reuse.
 Independent v7 host-buffer restores use about 48 MiB of device memory and
 32 MiB of pinned host memory. Resident restores start at about 65 MiB on
@@ -425,7 +454,7 @@ restore can use about 454 MiB on the device. Checked streams can request
 about 132 MiB on the device and 35 MiB pinned.
 Host-buffer decoding also stages compressed input and can pin up to 138 MiB.
 Mixed workloads can retain multiple workspaces.
-Other records use the portable decoder. The optional backend output tells
+The optional backend output tells
 you which path ran. For occasional restores, `fg_decompress` avoids GPU setup.
 
 For device buffers, pass a device-side `fg_cuda_decode_result` to
@@ -440,16 +469,20 @@ reports CUDA if any range ran on the GPU. Keep the device current during
 callbacks and discard all output if the call fails. A checksum error can
 arrive after the writer has received data.
 
-## Release validation
+## Python bindings
 
-Run native build and test checks locally during development. Hosted checks
-are reserved for explicitly authorized major release milestones. Dispatch
-the native release validation workflow manually from `main` in the source
-repository and confirm the authorization input. Its default selection checks
-the software builds on Linux and Windows. Select `windows_cuda` for the
-separate Windows CUDA build and packaging checks.
+`bindings/python/` builds a zero-dependency CPython extension (`fulgur`) via
+`scikit-build-core` and CMake, either directly from the repository tree or
+against an installed SDK (`-Ccmake.define.Fulgur_DIR=...`). See
+[bindings/python/README.md](../bindings/python/README.md) for host buffer,
+NumPy, batch, and `__cuda_array_interface__` usage.
 
-## Windows packages
+## Packaging
+
+Use the [distribution guide](../release/distribution.md) for Linux release
+assets and package channels. Validate each platform on native hardware.
+
+### Windows packages
 
 Use x64 Visual Studio 2022 Developer PowerShell, PowerShell 7, CMake and Ninja.
 Build pinned libarchive with static MSVC runtime and without optional CLI tools
@@ -517,7 +550,7 @@ printed directory is the input to `winget validate --manifest`. Validate
 installation, command discovery and uninstallation on a clean Windows
 system using the final release bytes.
 
-## Linux packages
+### Linux packages
 
 For a standalone x86-64 runtime archive, run these Bash commands from the
 source directory. Use CMake, Ninja, a C/C++ toolchain, Python 3 and

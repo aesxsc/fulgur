@@ -183,15 +183,21 @@ with tempfile.TemporaryDirectory() as temporary:
     assert info_json["compressed_bytes"] == len(compressed.read_bytes())
     assert info_json["decoded_bytes"] == len(small_data) and info_json["records"] == 1
 
-    stdout_archive = run(["-q", "--backend", "cpu", "-a", "-o", root / "one.tar.fg", small]).stdout
-    assert stdout_archive == b""
-    listing = run(["--list", root / "one.tar.fg"])
-    assert listing.stdout == f"{len(small_data):12d} hello.txt\n".encode()
-    list_json = json.loads(run(["--list", "--json", root / "one.tar.fg"]).stdout)
-    assert list(list_json) == ["action", "archive", "backend", "members", "total_members",
-                               "total_bytes", "skipped", "seconds"]
-    assert list_json["action"] == "list" and list_json["total_members"] == 1
-    assert list_json["total_bytes"] == len(small_data)
+    version_info = json.loads(run(["-V", "--json"]).stdout)
+    has_archives = bool(version_info.get("features", {}).get("archives", False))
+    if has_archives:
+        stdout_archive = run(["-q", "--backend", "cpu", "-a", "-o", root / "one.tar.fg", small]).stdout
+        assert stdout_archive == b""
+        listing = run(["--list", root / "one.tar.fg"])
+        assert listing.stdout == f"{len(small_data):12d} hello.txt\n".encode()
+        list_json = json.loads(run(["--list", "--json", root / "one.tar.fg"]).stdout)
+        assert list(list_json) == ["action", "archive", "backend", "members", "total_members",
+                                   "total_bytes", "skipped", "seconds"]
+        assert list_json["action"] == "list" and list_json["total_members"] == 1
+        assert list_json["total_bytes"] == len(small_data)
+    else:
+        disabled = run(["-a", "-o", root / "disabled.tar.fg", small], status=2)
+        assert b"archive support is disabled" in disabled.stderr
     assert run(["--test", compressed]).stdout == b""
     test_json = json.loads(run(["--test", "--json", compressed]).stdout)
     assert list(test_json) == ["action", "path", "backend", "ok", "compressed_bytes", "seconds"]
@@ -243,7 +249,7 @@ with tempfile.TemporaryDirectory() as temporary:
     aligned = run_pty(["--info", compressed], tty_out=True, tty_err=False)
     aligned_text = aligned.stdout.decode()
     for key in ("format", "stored", "decoded", "records", "integrity",
-                "FGIC stream checksum valid"):
+                "FGIC stream checksum valid", "payload", "not decoded"):
         assert key in aligned_text, aligned_text
     assert "\u2713" in aligned_text and "\u00b7" in aligned_text
     random_source = root / "random.bin"
@@ -253,23 +259,24 @@ with tempfile.TemporaryDirectory() as temporary:
     random_info = run_pty(["--info", random_fg], tty_out=True, tty_err=False).stdout.decode()
     assert "2,048 bytes" in random_info, random_info
 
-    tree = root / "tree"
-    tree.mkdir()
-    (tree / "a.txt").write_bytes(b"archive member")
-    (tree / "link").symlink_to("a.txt")
-    archive = root / "styled.tar.fg"
-    run(["-q", "--backend", "cpu", "-a", "--symlinks", "-o", archive, tree])
-    tty_list = run_pty(["--list", archive], tty_out=True, tty_err=True)
-    assert tty_list.returncode == 0
-    list_text = tty_list.stdout.decode()
-    assert "\x1b[" in list_text and "tree/" in list_text
-    assert "\u2192 a.txt" in list_text
-    footer = strip_csi(tty_list.stderr).decode()
-    assert "members" in footer and "stream verified" in footer and "\u2713" in footer
-    assert "\u00b7" in footer
-    quiet_list = run_pty(["-q", "--list", archive], tty_out=True, tty_err=True)
-    assert quiet_list.stderr == b""
-    assert_machine_clean(quiet_list.stdout, "quiet list stdout")
+    if has_archives:
+        tree = root / "tree"
+        tree.mkdir()
+        (tree / "a.txt").write_bytes(b"archive member")
+        (tree / "link").symlink_to("a.txt")
+        archive = root / "styled.tar.fg"
+        run(["-q", "--backend", "cpu", "-a", "--symlinks", "-o", archive, tree])
+        tty_list = run_pty(["--list", archive], tty_out=True, tty_err=True)
+        assert tty_list.returncode == 0
+        list_text = tty_list.stdout.decode()
+        assert "\x1b[" in list_text and "tree/" in list_text
+        assert "\u2192 a.txt" in list_text
+        footer = strip_csi(tty_list.stderr).decode()
+        assert "members" in footer and "stream verified" in footer and "\u2713" in footer
+        assert "\u00b7" in footer
+        quiet_list = run_pty(["-q", "--list", archive], tty_out=True, tty_err=True)
+        assert quiet_list.stderr == b""
+        assert_machine_clean(quiet_list.stdout, "quiet list stdout")
 
     # Hint for already-compressed input on a TTY.
     copied = root / "copied.fg"
@@ -387,5 +394,28 @@ with tempfile.TemporaryDirectory() as temporary:
     assert b"38;2;" in forced_pipe.stdout or b"\x1b[" in forced_pipe.stdout
     forced_never = run(["--color=never", "--info", compressed], env=base_env(CLICOLOR_FORCE="1"))
     assert b"\x1b[" not in forced_never.stdout
+
+    # --progress=never suppresses live progress even on a PTY.
+    no_prog = run_pty(["--backend", "cpu", "-l", "extreme", "--progress=never", "-f",
+                       "-o", root / "noprog.fg", long_source],
+                      tty_out=False, tty_err=True, timeout=120)
+    assert no_prog.returncode == 0 and b"\r" not in no_prog.stderr
+    assert run(["--progress=invalid", small], status=2).stdout == b""
+
+    # --jsonl streams one JSON object per line and enriches failures with "error".
+    jsonl_a, jsonl_b = root / "jl-a.txt", root / "jl-b.txt"
+    jsonl_a.write_bytes(b"jsonl alpha" * 64)
+    jsonl_b.write_bytes(b"jsonl beta" * 64)
+    jsonl_res = run(["--jsonl", "--backend", "cpu", jsonl_a, root / "no-such-file.txt", jsonl_b],
+                    status=1)
+    lines = [json.loads(line) for line in jsonl_res.stdout.decode().splitlines() if line.strip()]
+    assert len(lines) == 3, lines
+    assert lines[0]["action"] == "compress" and lines[2]["action"] == "compress"
+    assert lines[1]["ok"] is False and "error" in lines[1] and lines[1]["error"]
+
+    # Friendly no-arg usage still includes missing input and exits 2.
+    no_args = run_pty([], tty_out=True, tty_err=True)
+    assert no_args.returncode == 2 and no_args.stdout == b""
+    assert b"missing input" in no_args.stderr and b"Usage:" in no_args.stderr
 
 print("Verified terminal detection, contracts, progress widths, and suggestions.")

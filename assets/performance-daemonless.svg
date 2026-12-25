@@ -1,231 +1,72 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="847" viewBox="0 0 1120 847" role="img" aria-labelledby="title desc">
-<title id="title">Everyday single-process CLI: daemonless adaptive hybrid vs resident &amp; peers</title>
-<desc id="desc">Wall-clock latency across 1 MB to 1,000 MB files and 33-file holdout throughput comparing daemonless Fulgur, resident Fulgur, zstd -3, and lz4 -1.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="439" viewBox="0 0 1040 439" role="img" aria-labelledby="title desc">
+<title id="title">Realistic 6-command CLI workflow  /  528.7 MB</title>
+<desc id="desc">Fresh CLI invocations on tmpfs · median of 3 full sequences · every output SHA-256 verified</desc>
 <style>
-text { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; fill: #0F172A }
-.mono, .val, .val-hi, .foot, .tick, .anno { font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-variant-numeric: tabular-nums }
-.title { font-size: 22px; font-weight: 700; letter-spacing: -0.015em; fill: #0F172A }
-.section { font-size: 15px; font-weight: 700; letter-spacing: -0.005em; fill: #0F172A }
-.sub { font-size: 13px; font-weight: 400; fill: #475569 }
-.head { font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em; fill: #64748B }
-.head-sub { font-size: 11.5px; font-weight: 500; fill: #64748B }
-.row { font-size: 13.5px; font-weight: 500; fill: #475569 }
-.row-hi { font-size: 13.5px; font-weight: 650; fill: #0F172A }
-.val { font-size: 12.5px; font-weight: 500; fill: #475569 }
-.val-hi { font-size: 12.5px; font-weight: 650; fill: #0F172A }
-.tag { font-size: 12px; font-weight: 600; fill: #64748B }
-.foot { font-size: 11.5px; font-weight: 400; fill: #64748B }
-.foot-sans { font-size: 12px; font-weight: 400; fill: #475569 }
-.tick { font-size: 11.5px; font-weight: 500; fill: #64748B }
-.anno { font-size: 11.5px; font-weight: 600; fill: #0F172A; paint-order: stroke; stroke: #FFFFFF; stroke-width: 4px; stroke-linejoin: round }
-.anno-peer { font-size: 11.5px; font-weight: 500; fill: #475569; paint-order: stroke; stroke: #FFFFFF; stroke-width: 4px; stroke-linejoin: round }
-.legend { font-size: 12px; font-weight: 500; fill: #475569 }
-.bg { fill: #FFFFFF; stroke: #DCE3EE; stroke-width: 1 }
-.plot-bg { fill: #F8FAFC; stroke: #E6ECF4; stroke-width: 1 }
-.row-fg { fill: #EFF5FF }
-.track { fill: #EDF2F8 }
-.fg-track { fill: #DCE8FA }
-.grid { fill: #E6ECF4 }
-.axis { fill: #64748B }
-.enc { fill: #2563EB }
-.dec { fill: #0D9488 }
-.sto { fill: #334155 }
-.peer-bar { fill: #CBD5E1 }
-.win { fill: #0F766E }
-.loss { fill: #C2410C }
-.dot-enc { fill: #2563EB; stroke: #FFFFFF; stroke-width: 1.75 }
-.dot-cpu { fill: #0D9488; stroke: #FFFFFF; stroke-width: 1.75 }
-.dot-peer { fill: #94A3B8; stroke: #FFFFFF; stroke-width: 1.4 }
-.frontier { fill: none; stroke: #2563EB; stroke-width: 2; stroke-dasharray: 5 4; stroke-linecap: round; opacity: 0.7 }
-.enc-text { fill: #2563EB }
-.dec-text { fill: #0D9488 }
-.sto-text { fill: #334155 }
-.peer-text { fill: #475569 }
-.win-text { fill: #0F766E }
-.loss-text { fill: #C2410C }
+text { font-family:Inter,'DejaVu Sans',sans-serif; font-size:16px; font-variant-numeric:tabular-nums; fill:#12223c }
+.title { font-size:23px; font-weight:700 }
+.head { font-size:14px; font-weight:700; letter-spacing:.6px }
+.note { font-size:14px }
+.value { font-size:18px; font-weight:700 }
+.bg { fill:#fafcff }
+.grid { fill:#dce4ef }
+.peer { fill:#78889f }
+.bar { fill:#165bd7 }
+.loss { fill:#b1471d }
+.hi { fill:#104db8; font-weight:700 }
+.note,.head { fill:#415773 }
 @media (prefers-color-scheme: dark) {
-text { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; fill: #E6EDF3 }
-.mono, .val, .val-hi, .foot, .tick, .anno { font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-variant-numeric: tabular-nums }
-.title { font-size: 22px; font-weight: 700; letter-spacing: -0.015em; fill: #E6EDF3 }
-.section { font-size: 15px; font-weight: 700; letter-spacing: -0.005em; fill: #E6EDF3 }
-.sub { font-size: 13px; font-weight: 400; fill: #9BA7B4 }
-.head { font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em; fill: #7D8794 }
-.head-sub { font-size: 11.5px; font-weight: 500; fill: #7D8794 }
-.row { font-size: 13.5px; font-weight: 500; fill: #9BA7B4 }
-.row-hi { font-size: 13.5px; font-weight: 650; fill: #E6EDF3 }
-.val { font-size: 12.5px; font-weight: 500; fill: #9BA7B4 }
-.val-hi { font-size: 12.5px; font-weight: 650; fill: #E6EDF3 }
-.tag { font-size: 12px; font-weight: 600; fill: #7D8794 }
-.foot { font-size: 11.5px; font-weight: 400; fill: #7D8794 }
-.foot-sans { font-size: 12px; font-weight: 400; fill: #9BA7B4 }
-.tick { font-size: 11.5px; font-weight: 500; fill: #7D8794 }
-.anno { font-size: 11.5px; font-weight: 600; fill: #E6EDF3; paint-order: stroke; stroke: #0D1117; stroke-width: 4px; stroke-linejoin: round }
-.anno-peer { font-size: 11.5px; font-weight: 500; fill: #9BA7B4; paint-order: stroke; stroke: #0D1117; stroke-width: 4px; stroke-linejoin: round }
-.legend { font-size: 12px; font-weight: 500; fill: #9BA7B4 }
-.bg { fill: #0D1117; stroke: #263143; stroke-width: 1 }
-.plot-bg { fill: #161B22; stroke: #212936; stroke-width: 1 }
-.row-fg { fill: #121D33 }
-.track { fill: #1A2230 }
-.fg-track { fill: #1C2C4A }
-.grid { fill: #212936 }
-.axis { fill: #7D8794 }
-.enc { fill: #58A6FF }
-.dec { fill: #2DD4BF }
-.sto { fill: #8FA6CE }
-.peer-bar { fill: #3B4659 }
-.win { fill: #2DD4BF }
-.loss { fill: #FB923C }
-.dot-enc { fill: #58A6FF; stroke: #0D1117; stroke-width: 1.75 }
-.dot-cpu { fill: #2DD4BF; stroke: #0D1117; stroke-width: 1.75 }
-.dot-peer { fill: #6E7B91; stroke: #0D1117; stroke-width: 1.4 }
-.frontier { fill: none; stroke: #58A6FF; stroke-width: 2; stroke-dasharray: 5 4; stroke-linecap: round; opacity: 0.7 }
-.enc-text { fill: #58A6FF }
-.dec-text { fill: #2DD4BF }
-.sto-text { fill: #8FA6CE }
-.peer-text { fill: #9BA7B4 }
-.win-text { fill: #2DD4BF }
-.loss-text { fill: #FB923C }
+  text { fill:#eff5ff }
+  .bg { fill:#101a2e }
+  .grid { fill:#293952 }
+  .peer { fill:#9babbe }
+  .bar { fill:#64b0ff }
+  .loss { fill:#ffad7f }
+  .hi { fill:#88c4ff }
+  .note,.head { fill:#bdcde3 }
 }
 </style>
-<rect x="0.5" y="0.5" width="1119.0" height="846.0" rx="12" class="bg"/>
-<text x="32.0" y="44.0" class="title" text-anchor="start">Everyday single-process CLI: daemonless adaptive hybrid vs resident &amp; peers</text>
-<text x="32.0" y="66.0" class="sub" text-anchor="start">Fresh CLI process per run on tmpfs · byte-verified portable CPU restore · daemon stopped for daemonless trials</text>
-<rect x="32.0" y="80.0" width="1056.0" height="1.0" class="grid"/>
-<text x="32.0" y="108.0" class="section" text-anchor="start">Cold wall-clock latency by file size (ms, lower is faster)</text>
-<text x="32.0" y="126.0" class="sub" text-anchor="start">Default daemonless auto starts immediately on CPU, hands off to GPU mid-stream only when profitable</text>
-<rect x="633.0" y="98.0" width="10.0" height="10.0" rx="2" class="enc"/>
-<text x="647.0" y="107.0" class="legend" text-anchor="start">Daemonless auto</text>
-<rect x="766.0" y="98.0" width="10.0" height="10.0" rx="2" class="dec"/>
-<text x="780.0" y="107.0" class="legend" text-anchor="start">Resident auto</text>
-<rect x="880.0" y="98.0" width="10.0" height="10.0" rx="2" class="peer-bar"/>
-<text x="894.0" y="107.0" class="legend" text-anchor="start">zstd -3 -T0</text>
-<rect x="982.0" y="98.0" width="10.0" height="10.0" rx="2" class="sto"/>
-<text x="996.0" y="107.0" class="legend" text-anchor="start">Cold CUDA</text>
-<rect x="32.0" y="144.0" width="1056.0" height="46.0" rx="5" class="row-fg"/>
-<text x="44.0" y="163.0" class="row-hi" text-anchor="start">1 MB (go.tar slice)</text>
-<text x="44.0" y="179.0" class="tag" text-anchor="start">auto: 11.8% (cpu) · zstd: 11.2%</text>
-<rect x="248.0" y="151.0" width="5.4" height="6.5" rx="3" class="enc"/>
-<rect x="248.0" y="160.0" width="5.0" height="6.5" rx="3" class="dec"/>
-<rect x="248.0" y="169.0" width="4.3" height="6.5" rx="3" class="peer-bar"/>
-<rect x="248.0" y="178.0" width="159.4" height="6.5" rx="3" class="sto"/>
-<text x="774.0" y="163.0" class="val-hi enc-text" text-anchor="start">auto   5.9 ms  ·  res   5.5 ms</text>
-<text x="774.0" y="180.0" class="val peer-text" text-anchor="start">zstd   4.7 ms  ·  cuda 175.6 ms</text>
-<rect x="32.0" y="196.0" width="1056.0" height="46.0" rx="5" class="track"/>
-<text x="44.0" y="215.0" class="row-hi" text-anchor="start">8 MB (go.tar slice)</text>
-<text x="44.0" y="231.0" class="tag" text-anchor="start">auto: 9.8% (cpu) · zstd: 9.6%</text>
-<rect x="248.0" y="203.0" width="12.5" height="6.5" rx="3" class="enc"/>
-<rect x="248.0" y="212.0" width="12.5" height="6.5" rx="3" class="dec"/>
-<rect x="248.0" y="221.0" width="14.5" height="6.5" rx="3" class="peer-bar"/>
-<rect x="248.0" y="230.0" width="158.7" height="6.5" rx="3" class="sto"/>
-<text x="774.0" y="215.0" class="val-hi enc-text" text-anchor="start">auto  13.7 ms  ·  res  13.8 ms</text>
-<text x="774.0" y="232.0" class="val peer-text" text-anchor="start">zstd  16.0 ms  ·  cuda 174.9 ms</text>
-<rect x="32.0" y="248.0" width="1056.0" height="46.0" rx="5" class="row-fg"/>
-<text x="44.0" y="267.0" class="row-hi" text-anchor="start">16 MB (go.tar slice)</text>
-<text x="44.0" y="283.0" class="tag" text-anchor="start">auto: 23.2% (cpu) · zstd: 23.7%</text>
-<rect x="248.0" y="255.0" width="28.4" height="6.5" rx="3" class="enc"/>
-<rect x="248.0" y="264.0" width="25.3" height="6.5" rx="3" class="dec"/>
-<rect x="248.0" y="273.0" width="36.1" height="6.5" rx="3" class="peer-bar"/>
-<rect x="248.0" y="282.0" width="160.1" height="6.5" rx="3" class="sto"/>
-<text x="774.0" y="267.0" class="val-hi enc-text" text-anchor="start">auto  31.3 ms  ·  res  27.9 ms</text>
-<text x="774.0" y="284.0" class="val peer-text" text-anchor="start">zstd  39.8 ms  ·  cuda 176.5 ms</text>
-<rect x="32.0" y="300.0" width="1056.0" height="46.0" rx="5" class="track"/>
-<text x="44.0" y="319.0" class="row-hi" text-anchor="start">64 MB (go.tar slice)</text>
-<text x="44.0" y="335.0" class="tag" text-anchor="start">auto: 33.2% (cpu) · zstd: 34.4%</text>
-<rect x="248.0" y="307.0" width="85.0" height="6.5" rx="3" class="enc"/>
-<rect x="248.0" y="316.0" width="24.3" height="6.5" rx="3" class="dec"/>
-<rect x="248.0" y="325.0" width="55.5" height="6.5" rx="3" class="peer-bar"/>
-<rect x="248.0" y="334.0" width="176.2" height="6.5" rx="3" class="sto"/>
-<text x="774.0" y="319.0" class="val-hi enc-text" text-anchor="start">auto  93.7 ms  ·  res  26.8 ms</text>
-<text x="774.0" y="336.0" class="val peer-text" text-anchor="start">zstd  61.1 ms  ·  cuda 194.1 ms</text>
-<rect x="32.0" y="352.0" width="1056.0" height="46.0" rx="5" class="row-fg"/>
-<text x="44.0" y="371.0" class="row-hi" text-anchor="start">151 MB (Whisper FP32)</text>
-<text x="44.0" y="387.0" class="tag" text-anchor="start">auto: 42.7% (cpu) · zstd: 58.4%</text>
-<rect x="248.0" y="359.0" width="88.1" height="6.5" rx="3" class="enc"/>
-<rect x="248.0" y="368.0" width="45.3" height="6.5" rx="3" class="dec"/>
-<rect x="248.0" y="377.0" width="136.6" height="6.5" rx="3" class="peer-bar"/>
-<rect x="248.0" y="386.0" width="206.4" height="6.5" rx="3" class="sto"/>
-<text x="774.0" y="371.0" class="val-hi enc-text" text-anchor="start">auto  97.1 ms  ·  res  49.9 ms</text>
-<text x="774.0" y="388.0" class="val peer-text" text-anchor="start">zstd 150.6 ms  ·  cuda 227.4 ms</text>
-<rect x="32.0" y="404.0" width="1056.0" height="46.0" rx="5" class="track"/>
-<text x="44.0" y="423.0" class="row-hi" text-anchor="start">200 MB (go.tar slice)</text>
-<text x="44.0" y="439.0" class="tag" text-anchor="start">auto: 24.3% (cuda) · zstd: 27.2%</text>
-<rect x="248.0" y="411.0" width="245.8" height="6.5" rx="3" class="enc"/>
-<rect x="248.0" y="420.0" width="62.8" height="6.5" rx="3" class="dec"/>
-<rect x="248.0" y="429.0" width="119.9" height="6.5" rx="3" class="peer-bar"/>
-<rect x="248.0" y="438.0" width="225.4" height="6.5" rx="3" class="sto"/>
-<text x="774.0" y="423.0" class="val-hi enc-text" text-anchor="start">auto 270.9 ms  ·  res  69.2 ms</text>
-<text x="774.0" y="440.0" class="val peer-text" text-anchor="start">zstd 132.2 ms  ·  cuda 248.4 ms</text>
-<rect x="32.0" y="456.0" width="1056.0" height="46.0" rx="5" class="row-fg"/>
-<text x="44.0" y="475.0" class="row-hi" text-anchor="start">1,000 MB (enwik9)</text>
-<text x="44.0" y="491.0" class="tag" text-anchor="start">auto: 27.4% (cuda) · zstd: 31.2%</text>
-<rect x="248.0" y="463.0" width="443.4" height="6.5" rx="3" class="enc"/>
-<rect x="248.0" y="472.0" width="268.1" height="6.5" rx="3" class="dec"/>
-<rect x="248.0" y="481.0" width="508.0" height="6.5" rx="3" class="peer-bar"/>
-<rect x="248.0" y="490.0" width="446.4" height="6.5" rx="3" class="sto"/>
-<text x="774.0" y="475.0" class="val-hi enc-text" text-anchor="start">auto 488.6 ms  ·  res 295.5 ms</text>
-<text x="774.0" y="492.0" class="val peer-text" text-anchor="start">zstd 559.8 ms  ·  cuda 491.9 ms</text>
-<rect x="32.0" y="528.0" width="1056.0" height="1.0" class="grid"/>
-<text x="32.0" y="554.0" class="section" text-anchor="start">33-file Holdout (4.60 GB, fresh process per file): daemonless vs resident vs peers</text>
-<text x="32.0" y="572.0" class="sub" text-anchor="start">Aggregate throughput and stored size across all 33 unseen files on tmpfs</text>
-<text x="44.0" y="596.0" class="head" text-anchor="start">ENCODER</text>
-<text x="232.0" y="596.0" class="head" text-anchor="start">ENCODE (higher better)</text>
-<text x="524.0" y="596.0" class="head" text-anchor="start">CPU RESTORE (higher better)</text>
-<text x="816.0" y="596.0" class="head" text-anchor="start">STORED (lower better)</text>
-<rect x="32.0" y="606.0" width="1056.0" height="1.0" class="grid"/>
-<rect x="32.0" y="614.0" width="1056.0" height="29.0" rx="6" class="row-fg"/>
-<text x="44.0" y="633.5" class="row-hi" text-anchor="start">Fulgur High (resident)</text>
-<rect x="232.0" y="624.5" width="172.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="232.0" y="624.5" width="172.0" height="8.0" rx="4" class="enc"/>
-<text x="488.0" y="633.5" class="val-hi enc-text" text-anchor="end">2,622 MB/s</text>
-<rect x="524.0" y="624.5" width="172.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="524.0" y="624.5" width="142.1" height="8.0" rx="4" class="dec"/>
-<text x="780.0" y="633.5" class="val-hi dec-text" text-anchor="end">1,850 MB/s</text>
-<rect x="816.0" y="624.5" width="186.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="816.0" y="624.5" width="105.9" height="8.0" rx="4" class="sto"/>
-<text x="1076.0" y="633.5" class="val-hi" text-anchor="end">56.93%</text>
-<rect x="32.0" y="648.0" width="1056.0" height="29.0" rx="6" class="row-fg"/>
-<text x="44.0" y="667.5" class="row-hi" text-anchor="start">Fulgur High (auto)</text>
-<rect x="232.0" y="658.5" width="172.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="232.0" y="658.5" width="70.4" height="8.0" rx="4" class="enc"/>
-<text x="488.0" y="667.5" class="val-hi enc-text" text-anchor="end">1,073 MB/s</text>
-<rect x="524.0" y="658.5" width="172.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="524.0" y="658.5" width="148.2" height="8.0" rx="4" class="dec"/>
-<text x="780.0" y="667.5" class="val-hi dec-text" text-anchor="end">1,930 MB/s</text>
-<rect x="816.0" y="658.5" width="186.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="816.0" y="658.5" width="107.2" height="8.0" rx="4" class="sto"/>
-<text x="1076.0" y="667.5" class="val-hi" text-anchor="end">57.61%</text>
-<rect x="32.0" y="682.0" width="1056.0" height="29.0" rx="6" class="row-fg"/>
-<text x="44.0" y="701.5" class="row-hi" text-anchor="start">Fulgur High (CUDA)</text>
-<rect x="232.0" y="692.5" width="172.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="232.0" y="692.5" width="40.5" height="8.0" rx="4" class="enc"/>
-<text x="488.0" y="701.5" class="val-hi enc-text" text-anchor="end">617 MB/s</text>
-<rect x="524.0" y="692.5" width="172.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="524.0" y="692.5" width="140.4" height="8.0" rx="4" class="dec"/>
-<text x="780.0" y="701.5" class="val-hi dec-text" text-anchor="end">1,828 MB/s</text>
-<rect x="816.0" y="692.5" width="186.0" height="8.0" rx="4" class="fg-track"/>
-<rect x="816.0" y="692.5" width="105.8" height="8.0" rx="4" class="sto"/>
-<text x="1076.0" y="701.5" class="val-hi" text-anchor="end">56.90%</text>
-<text x="44.0" y="735.5" class="row" text-anchor="start">zstd -3 -T0</text>
-<rect x="232.0" y="726.5" width="172.0" height="8.0" rx="4" class="track"/>
-<rect x="232.0" y="726.5" width="92.0" height="8.0" rx="4" class="peer-bar"/>
-<text x="488.0" y="735.5" class="val peer-text" text-anchor="end">1,402 MB/s</text>
-<rect x="524.0" y="726.5" width="172.0" height="8.0" rx="4" class="track"/>
-<rect x="524.0" y="726.5" width="123.4" height="8.0" rx="4" class="peer-bar"/>
-<text x="780.0" y="735.5" class="val peer-text" text-anchor="end">1,606 MB/s</text>
-<rect x="816.0" y="726.5" width="186.0" height="8.0" rx="4" class="track"/>
-<rect x="816.0" y="726.5" width="113.8" height="8.0" rx="4" class="peer-bar"/>
-<text x="1076.0" y="735.5" class="val peer-text" text-anchor="end">61.17%</text>
-<text x="44.0" y="769.5" class="row" text-anchor="start">lz4 -1 -T0</text>
-<rect x="232.0" y="760.5" width="172.0" height="8.0" rx="4" class="track"/>
-<rect x="232.0" y="760.5" width="115.5" height="8.0" rx="4" class="peer-bar"/>
-<text x="488.0" y="769.5" class="val peer-text" text-anchor="end">1,760 MB/s</text>
-<rect x="524.0" y="760.5" width="172.0" height="8.0" rx="4" class="track"/>
-<rect x="524.0" y="760.5" width="172.0" height="8.0" rx="4" class="peer-bar"/>
-<text x="780.0" y="769.5" class="val peer-text" text-anchor="end">2,239 MB/s</text>
-<rect x="816.0" y="760.5" width="186.0" height="8.0" rx="4" class="track"/>
-<rect x="816.0" y="760.5" width="134.1" height="8.0" rx="4" class="peer-bar"/>
-<text x="1076.0" y="769.5" class="val peer-text" text-anchor="end">72.12%</text>
-<rect x="32.0" y="790.0" width="1056.0" height="1.0" class="grid"/>
-<text x="32.0" y="812.0" class="foot-sans" text-anchor="start">Cold CUDA floor (~170 ms) reflects NVIDIA Linux driver/RM setup; daemonless auto hides it via CPU work + mid-stream handoff.</text>
-<text x="32.0" y="831.0" class="foot" text-anchor="start">Fulgur 0.1.0-rc.2 · Ryzen 9 5900XT · RTX 4070 Ti SUPER · CUDA 13.5 · byte-verified · bench/public/rc2-*.json</text>
+<rect x="0.00" y="0" width="1040.00" height="439" class="bg"/>
+<text x="26" y="38" class="title" text-anchor="start">Realistic 6-command CLI workflow  /  528.7 MB</text>
+<text x="26" y="66" class="note" text-anchor="start">Fresh CLI invocations on tmpfs · median of 3 full sequences · every output SHA-256 verified</text>
+<text x="26" y="108" class="head" text-anchor="start">MODE</text>
+<text x="620" y="108" class="head" text-anchor="end">TOTAL TIME</text>
+<text x="820" y="108" class="head" text-anchor="end">THROUGHPUT</text>
+<text x="1012" y="108" class="head" text-anchor="end">STORED</text>
+<rect x="26.00" y="119" width="986.00" height="1" class="grid"/>
+<text x="26" y="155" class="hi" text-anchor="start">Fulgur High (warm session, zero flags)</text>
+<rect x="375.00" y="143" width="145.00" height="10" class="grid"/>
+<rect x="375.00" y="143" width="42.21" height="10" class="bar"/>
+<text x="620" y="155" class="value" text-anchor="end">169 ms</text>
+<text x="620" y="173" class="note" text-anchor="end">169–169 ms</text>
+<text x="820" y="155" class="value" text-anchor="end">3,123 MB/s</text>
+<text x="1012" y="155" class="hi" text-anchor="end">28.23%</text>
+<text x="26" y="205" class="hi" text-anchor="start">Fulgur High (cold → warm, zero flags)</text>
+<rect x="375.00" y="193" width="145.00" height="10" class="grid"/>
+<rect x="375.00" y="193" width="93.22" height="10" class="bar"/>
+<text x="620" y="205" class="value" text-anchor="end">374 ms</text>
+<text x="620" y="223" class="note" text-anchor="end">345–379 ms</text>
+<text x="820" y="205" class="value" text-anchor="end">1,414 MB/s</text>
+<text x="1012" y="205" class="hi" text-anchor="end">28.79%</text>
+<text x="26" y="255" class="" text-anchor="start">lz4 -1</text>
+<rect x="375.00" y="243" width="145.00" height="10" class="grid"/>
+<rect x="375.00" y="243" width="72.16" height="10" class="peer"/>
+<text x="620" y="255" class="value" text-anchor="end">289 ms</text>
+<text x="620" y="273" class="note" text-anchor="end">286–291 ms</text>
+<text x="820" y="255" class="value" text-anchor="end">1,827 MB/s</text>
+<text x="1012" y="255" class="" text-anchor="end">55.46%</text>
+<text x="26" y="305" class="" text-anchor="start">zstd -3 -T0</text>
+<rect x="375.00" y="293" width="145.00" height="10" class="grid"/>
+<rect x="375.00" y="293" width="101.52" height="10" class="peer"/>
+<text x="620" y="305" class="value" text-anchor="end">407 ms</text>
+<text x="620" y="323" class="note" text-anchor="end">405–408 ms</text>
+<text x="820" y="305" class="value" text-anchor="end">1,298 MB/s</text>
+<text x="1012" y="305" class="" text-anchor="end">35.44%</text>
+<text x="26" y="355" class="hi" text-anchor="start">Fulgur High (--no-gpu-session)</text>
+<rect x="375.00" y="343" width="145.00" height="10" class="grid"/>
+<rect x="375.00" y="343" width="145.00" height="10" class="bar"/>
+<text x="620" y="355" class="value" text-anchor="end">582 ms</text>
+<text x="620" y="373" class="note" text-anchor="end">579–615 ms</text>
+<text x="820" y="355" class="value" text-anchor="end">909 MB/s</text>
+<text x="1012" y="355" class="hi" text-anchor="end">29.64%</text>
+<text x="26" y="413" class="note" text-anchor="start">Sequence: go-8MB, go-217MB, go-40MB, whisper-151MB, cpython-110MB, go-2MB. GPU session trims at 5 s and exits at 60 s.</text>
 </svg>

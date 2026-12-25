@@ -1,7 +1,10 @@
 #pragma once
 
+#include "fulgur.h"
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
+#include <cstdint>
 #include <functional>
 #include <mutex>
 #include <new>
@@ -9,23 +12,22 @@
 #include <system_error>
 #include <thread>
 #include <vector>
-#if defined(__linux__)
-#include <sched.h>
-#endif
 
 namespace fg {
 
 inline thread_local bool batch_worker = false;
 
-// Query the calling thread each time. Linux workers inherit its affinity mask.
+inline void set_thread_limit(unsigned threads) noexcept { (void)fg_set_thread_limit(threads); }
+inline void set_decode_memlimit(uint64_t bytes) noexcept { (void)fg_set_decode_memory_limit(bytes); }
+inline uint64_t decode_memlimit() noexcept { return fg_get_decode_memory_limit(); }
+inline void set_vram_limit(uint64_t bytes) noexcept { (void)fg_set_vram_limit(bytes); }
+inline uint64_t vram_limit() noexcept { return fg_get_vram_limit(); }
+
+// Query the calling thread each time. Respects explicit -T / fg_set_thread_limit,
+// FULGUR_THREADS, Linux cgroup v2/v1 CPU quotas, and CPU affinity.
 inline unsigned available_threads() noexcept {
     if (batch_worker) return 1;
-#if defined(__linux__)
-    cpu_set_t mask;
-    if (sched_getaffinity(0, sizeof(mask), &mask) == 0)
-        return static_cast<unsigned>(CPU_COUNT(&mask));
-#endif
-    return std::thread::hardware_concurrency();
+    return fg_get_thread_limit();
 }
 
 // Single outstanding job per worker. Wait before reusing the job's

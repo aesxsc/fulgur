@@ -1994,16 +1994,22 @@ fg_status fg_encoder_create_with_backend(fg_encoder **encoder, fg_preset preset,
         (backend != FG_BACKEND_CUDA && backend != FG_BACKEND_AUTO && backend != FG_BACKEND_CPU) ||
         (backend != FG_BACKEND_CUDA && device != -1))
         return FG_INVALID_ARGUMENT;
-    auto result = FG_UNSUPPORTED;
-    std::unique_ptr<fg_encoder> context(new (std::nothrow) fg_encoder{preset});
-    if (!context) return FG_NO_MEMORY;
+    try {
+        auto result = FG_UNSUPPORTED;
+        std::unique_ptr<fg_encoder> context(new (std::nothrow) fg_encoder{preset});
+        if (!context) return FG_NO_MEMORY;
 #ifdef FG_CUDA
-    if (backend != FG_BACKEND_CPU) result = gpu_create(&context->gpu, preset, device);
+        if (backend != FG_BACKEND_CPU) result = gpu_create(&context->gpu, preset, device);
 #endif
-    if (result != FG_OK && backend != FG_BACKEND_CUDA)
-        result = cpu_create(&context->cpu, preset);
-    if (result == FG_OK) *encoder = context.release();
-    return result;
+        if (result != FG_OK && backend != FG_BACKEND_CUDA)
+            result = cpu_create(&context->cpu, preset);
+        if (result == FG_OK) *encoder = context.release();
+        return result;
+    } catch (const std::bad_alloc &) {
+        return FG_NO_MEMORY;
+    } catch (...) {
+        return FG_IO_ERROR;
+    }
 }
 
 fg_backend fg_encoder_backend(const fg_encoder *encoder) {
@@ -2045,7 +2051,8 @@ fg_status fg::encoder_prepare_lane(fg_encoder *encoder, unsigned lane) {
 
 fg_status fg::encoder_compress_batch_records(fg_encoder *encoder, unsigned lane,
                                              const byte *src, unsigned size,
-                                             byte *dst, size_t capacity, unsigned *written) {
+                                             byte *dst, size_t capacity, unsigned *written,
+                                             bool pinned_io) {
     if (!encoder || !encoder->gpu || !written || (!src && size) || (!dst && capacity) ||
         size > batch || is_fbw(encoder->preset) || lane >= 2u)
         return FG_INVALID_ARGUMENT;
@@ -2053,37 +2060,54 @@ fg_status fg::encoder_compress_batch_records(fg_encoder *encoder, unsigned lane,
     if (size == 0) return FG_OK;
     GpuEncoder *target = (lane == 1u && encoder->buffer_peers[0])
         ? encoder->buffer_peers[0].get() : encoder->gpu;
-    return gpu_compress(target, src, size, dst, capacity, written);
+    return gpu_compress(target, src, size, dst, capacity, written, nullptr,
+                        pinned_io ? dst : nullptr);
 }
 #endif
 
 fg_status fg_encoder_trim(fg_encoder *encoder) {
     if (!encoder) return FG_INVALID_ARGUMENT;
+    try {
 #ifdef FG_CUDA
-    return fg::encoder_trim(encoder);
+        return fg::encoder_trim(encoder);
 #else
-    encoder->stream_in.reset();
-    encoder->stream_out.reset();
-    encoder->stream_in_capacity = 0;
-    encoder->stream_out_capacity = 0;
-    encoder->batch_pool.trim();
-    return FG_OK;
+        encoder->stream_in.reset();
+        encoder->stream_out.reset();
+        encoder->stream_in_capacity = 0;
+        encoder->stream_out_capacity = 0;
+        encoder->batch_pool.trim();
+        return FG_OK;
 #endif
+    } catch (const std::bad_alloc &) {
+        return FG_NO_MEMORY;
+    } catch (...) {
+        return FG_IO_ERROR;
+    }
 }
 
 fg_status fg_decoder_create(fg_decoder **decoder) {
     if (!decoder) return FG_INVALID_ARGUMENT;
     *decoder = nullptr;
-    auto *ctx = new (std::nothrow) fg_decoder;
-    if (!ctx) return FG_NO_MEMORY;
-    *decoder = ctx;
-    return FG_OK;
+    try {
+        auto *ctx = new (std::nothrow) fg_decoder;
+        if (!ctx) return FG_NO_MEMORY;
+        *decoder = ctx;
+        return FG_OK;
+    } catch (const std::bad_alloc &) {
+        return FG_NO_MEMORY;
+    } catch (...) {
+        return FG_IO_ERROR;
+    }
 }
 
 fg_status fg_decoder_trim(fg_decoder *decoder) {
     if (!decoder) return FG_INVALID_ARGUMENT;
-    decoder->batch_pool.trim();
-    return FG_OK;
+    try {
+        decoder->batch_pool.trim();
+        return FG_OK;
+    } catch (...) {
+        return FG_IO_ERROR;
+    }
 }
 
 void fg_decoder_destroy(fg_decoder *decoder) {
@@ -3700,7 +3724,13 @@ static fg_status decode_stream(byte (&header)[record], fg_read_fn reader,
     const unsigned version = header[4];
     if (pipeline && (version == v7_version || version == contextual_group_version ||
                      striped_version(version))) {
-        const auto workers = std::min(stream_decode_workers, fg::available_threads());
+        auto workers = std::min(stream_decode_workers, fg::available_threads());
+        const uint64_t memlim = fg::decode_memlimit();
+        if (memlim > 0) {
+            // Each pipelined slot reserves ~17 MiB (8 MiB decoded + 8.5 MiB encoded).
+            if (memlim < (24ULL << 20)) workers = 1u;
+            else workers = std::min(workers, std::max(1u, unsigned(memlim / (17ULL << 20))));
+        }
         const bool gpu_eligible = gpu && (version == v7_version || v16::is_v16_like(version) ||
                                           version == run_version);
         if (gpu_eligible) gpu->set_version(version);
@@ -3970,12 +4000,15 @@ bool hybrid_should_start_gpu(fg_preset preset, uint64_t remaining_bytes,
     const double t_cpu = b_mb / c_full;
     const double factor = (preset == FG_HIGH) ? 1.05 : 0.98;
     if (warm) {
-        // Warm GPU session has zero CUDA init overhead; keep tiny (< 4 MiB) inputs on instant CPU.
-        constexpr double min_warm_mb = 4.0;
-        constexpr double ipc_sec = 0.001;
+        // Warm GPU session has zero CUDA init overhead and lower fixed per-job
+        // startup (~0.5 ms IPC + kernel launch) than fresh-process CPU encoder
+        // setup (~1.5 ms hash-table + worker init). Keep tiny inputs on CPU.
+        const double min_warm_mb = (preset == FG_FAST) ? 1.0 : 0.25;
         if (b_mb < min_warm_mb) return false;
+        constexpr double ipc_sec = 0.0005;
+        constexpr double cpu_setup_sec = 0.0015;
         const double t_warm = b_mb / r_gpu + ipc_sec;
-        return t_warm <= t_cpu * factor;
+        return t_warm <= (t_cpu + cpu_setup_sec) * factor;
     }
     // With 4-thread init cap, cold NVRM primary context + prewarm completes in ~145 ms.
     constexpr double init_sec = 0.145;

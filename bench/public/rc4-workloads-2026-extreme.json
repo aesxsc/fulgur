@@ -1,0 +1,104 @@
+{
+  "version": "0.1.0-rc.4",
+  "corpus": "real-workloads-2026",
+  "preset": "cuda-extreme",
+  "decoder": "cpu-portable",
+  "results": [
+    {
+      "file": "smollm2-135m-bf16.safetensors",
+      "category": "ml_weights_bf16",
+      "raw_bytes": 269060552,
+      "archive_bytes": 181620797,
+      "stored_pct": 67.5,
+      "encode_s": 5.3483,
+      "decode_s": 3.2031,
+      "encode_mb_s": 50.3,
+      "decode_mb_s": 84.0,
+      "verified_sha256": true
+    },
+    {
+      "file": "bert-base-uncased.safetensors",
+      "category": "ml_weights_fp32",
+      "raw_bytes": 440449768,
+      "archive_bytes": 370212766,
+      "stored_pct": 84.05,
+      "encode_s": 10.8811,
+      "decode_s": 16.5119,
+      "encode_mb_s": 40.5,
+      "decode_mb_s": 26.7,
+      "verified_sha256": true
+    },
+    {
+      "file": "whisper-tiny.safetensors",
+      "category": "ml_weights_fp32",
+      "raw_bytes": 151061672,
+      "archive_bytes": 64431535,
+      "stored_pct": 42.65,
+      "encode_s": 2.1419,
+      "decode_s": 1.4767,
+      "encode_mb_s": 70.5,
+      "decode_mb_s": 102.3,
+      "verified_sha256": true
+    },
+    {
+      "file": "HDFS.log",
+      "category": "observability_logs",
+      "raw_bytes": 1577982906,
+      "archive_bytes": 62782180,
+      "stored_pct": 3.98,
+      "encode_s": 3.6037,
+      "decode_s": 3.3848,
+      "encode_mb_s": 437.9,
+      "decode_mb_s": 466.2,
+      "verified_sha256": true
+    },
+    {
+      "file": "ubuntu-24.04-oci-amd64-root.tar",
+      "category": "container_rootfs",
+      "raw_bytes": 84244480,
+      "archive_bytes": 20929214,
+      "stored_pct": 24.84,
+      "encode_s": 1.2189,
+      "decode_s": 1.0418,
+      "encode_mb_s": 69.1,
+      "decode_mb_s": 80.9,
+      "verified_sha256": true
+    },
+    {
+      "file": "go-1.25.1-linux.tar",
+      "category": "toolchains",
+      "raw_bytes": 217456128,
+      "archive_bytes": 39915573,
+      "stored_pct": 18.36,
+      "encode_s": 1.8957,
+      "decode_s": 1.8999,
+      "encode_mb_s": 114.7,
+      "decode_mb_s": 114.5,
+      "verified_sha256": true
+    },
+    {
+      "file": "librispeech-dev.s16le",
+      "category": "raw_audio_pcm",
+      "raw_bytes": 620675864,
+      "archive_bytes": 369120960,
+      "stored_pct": 59.47,
+      "encode_s": 11.2703,
+      "decode_s": 7.6525,
+      "encode_mb_s": 55.1,
+      "decode_mb_s": 81.1,
+      "verified_sha256": true
+    },
+    {
+      "file": "kodak-rgb.tar",
+      "category": "raw_images_rgb",
+      "raw_bytes": 28344320,
+      "archive_bytes": 13264789,
+      "stored_pct": 46.8,
+      "encode_s": 0.7473,
+      "decode_s": 0.4149,
+      "encode_mb_s": 37.9,
+      "decode_mb_s": 68.3,
+      "verified_sha256": true
+    }
+  ]
+}
