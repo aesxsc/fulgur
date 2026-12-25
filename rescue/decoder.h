@@ -1092,6 +1092,8 @@ FG_ADAPTIVE_HD inline byte adaptive_decode_literal(AdaptiveRangeDecoder &decoder
 #include <algorithm>
 #if defined(__x86_64__) || defined(_M_X64)
 #include <emmintrin.h>
+#elif defined(__aarch64__) || defined(_M_ARM64)
+#include <arm_neon.h>
 #endif
 
 namespace fg {
@@ -1123,6 +1125,27 @@ inline unsigned adler32(const byte *src, size_t size) {
             // in the next block. Add the weighted positions within blocks.
             b += vector_bytes * a + 16u * sum_lanes(prefixes) + sum_lanes(weighted);
             a += sum_lanes(sums);
+            src += vector_bytes;
+            count -= vector_bytes;
+        }
+#elif defined(__aarch64__) || defined(_M_ARM64)
+        if (count >= 64) {
+            static constexpr uint8_t low_w[8] = {16, 15, 14, 13, 12, 11, 10, 9};
+            static constexpr uint8_t high_w[8] = {8, 7, 6, 5, 4, 3, 2, 1};
+            const uint8x8_t low_weights = vld1_u8(low_w);
+            const uint8x8_t high_weights = vld1_u8(high_w);
+            uint32x4_t sums = vdupq_n_u32(0), prefixes = vdupq_n_u32(0), weighted = vdupq_n_u32(0);
+            const unsigned vector_bytes = count & ~15u;
+            for (unsigned offset = 0; offset < vector_bytes; offset += 16) {
+                const uint8x16_t bytes = vld1q_u8(src + offset);
+                prefixes = vaddq_u32(prefixes, sums);
+                sums = vpadalq_u16(sums, vpaddlq_u8(bytes));
+                const uint16x8_t low = vmull_u8(vget_low_u8(bytes), low_weights);
+                const uint16x8_t high = vmull_u8(vget_high_u8(bytes), high_weights);
+                weighted = vpadalq_u16(weighted, vaddq_u16(low, high));
+            }
+            b += vector_bytes * a + 16u * vaddvq_u32(prefixes) + vaddvq_u32(weighted);
+            a += vaddvq_u32(sums);
             src += vector_bytes;
             count -= vector_bytes;
         }
@@ -1877,6 +1900,11 @@ struct EdgeCodec {
 #if defined(_MSC_VER)
 #include <intrin.h>
 #endif
+#elif defined(__aarch64__) || defined(_M_ARM64)
+#include <arm_neon.h>
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
 #endif
 namespace fg::v16 {
 
@@ -1890,6 +1918,14 @@ inline void copy_sub_literals(byte *dst, const byte *src, unsigned n, unsigned r
             const __m128i s = _mm_loadu_si128(reinterpret_cast<const __m128i *>(src + i));
             const __m128i p = _mm_loadu_si128(reinterpret_cast<const __m128i *>(pred + i));
             _mm_storeu_si128(reinterpret_cast<__m128i *>(dst + i), _mm_add_epi8(s, p));
+        }
+    }
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    if (rep0 >= 16u) {
+        for (; i + 16u <= n; i += 16u) {
+            const uint8x16_t s = vld1q_u8(src + i);
+            const uint8x16_t p = vld1q_u8(pred + i);
+            vst1q_u8(dst + i, vaddq_u8(s, p));
         }
     }
 #endif
@@ -1939,12 +1975,30 @@ class CpuGroup {
         const __m128i last = _mm_packs_epi32(low(st + 8), low(st + 12));
         return unsigned(_mm_movemask_epi8(_mm_packs_epi16(first, last)));
     }
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    static unsigned refill_mask16(const uint32_t *st) {
+        static_assert(fg::ans16_lower == (1u << 16));
+        static constexpr uint8_t bit_weights[16] = {
+            1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128
+        };
+        const uint32x4_t limit = vdupq_n_u32(fg::ans16_lower);
+        const uint16x8_t m0 = vcombine_u16(
+            vmovn_u32(vcltq_u32(vld1q_u32(st), limit)),
+            vmovn_u32(vcltq_u32(vld1q_u32(st + 4), limit)));
+        const uint16x8_t m1 = vcombine_u16(
+            vmovn_u32(vcltq_u32(vld1q_u32(st + 8), limit)),
+            vmovn_u32(vcltq_u32(vld1q_u32(st + 12), limit)));
+        const uint8x16_t bits = vandq_u8(vcombine_u8(vmovn_u16(m0), vmovn_u16(m1)),
+                                         vld1q_u8(bit_weights));
+        return unsigned(vaddv_u8(vget_low_u8(bits))) |
+               (unsigned(vaddv_u8(vget_high_u8(bits))) << 8);
+    }
 #endif
 
     // Lanes are independent within one symbol round. Refill in wire order
     // before the next round. Callers reserve a word per lane for each round.
     static void refill(uint32_t *st, const byte *&q) {
-#if defined(__x86_64__) || defined(_M_X64)
+#if defined(__x86_64__) || defined(_M_X64) || defined(__aarch64__) || defined(_M_ARM64)
         unsigned mask = refill_mask16(st) | (refill_mask16(st + 16) << 16);
         while (mask) {
 #if defined(_MSC_VER)
@@ -5177,6 +5231,8 @@ inline bool decode_tile(const Byte *input, unsigned size, Byte *output, unsigned
 #include <array>
 #if defined(__x86_64__) || defined(_M_X64)
 #include <emmintrin.h>
+#elif defined(__aarch64__) || defined(_M_ARM64)
+#include <arm_neon.h>
 #endif
 #include <cstring>
 #include <memory>
@@ -5216,6 +5272,8 @@ struct Joint {
         short weights[8] = {512, 768, 768, 512, 512, 1024};
 #if defined(__x86_64__) || defined(_M_X64)
         using Input = __m128i;
+#elif defined(__aarch64__) || defined(_M_ARM64)
+        using Input = int16x8_t;
 #else
         using Input = const short *;
 #endif
@@ -5225,6 +5283,11 @@ struct Joint {
             auto dot = _mm_madd_epi16(w, x);
             dot = _mm_add_epi32(dot, _mm_srli_si128(dot, 8));
             const int sum = _mm_cvtsi128_si32(_mm_add_epi32(dot, _mm_srli_si128(dot, 4)));
+#elif defined(__aarch64__) || defined(_M_ARM64)
+            const int16x8_t w = vld1q_s16(weights);
+            const int32x4_t prod = vmlal_s16(vmull_s16(vget_low_s16(w), vget_low_s16(x)),
+                                             vget_high_s16(w), vget_high_s16(x));
+            const int sum = vaddvq_s32(prod);
 #else
             int sum = 0;
             for (unsigned i = 0; i < 6; ++i) sum += weights[i] * x[i];
@@ -5243,6 +5306,20 @@ struct Joint {
             auto next = _mm_add_epi16(_mm_load_si128(w), _mm_sub_epi16(hi, correction));
             next = _mm_max_epi16(next, _mm_set1_epi16(-8192));
             _mm_store_si128(w, _mm_min_epi16(next, _mm_set1_epi16(8192)));
+#elif defined(__aarch64__) || defined(_M_ARM64)
+            const int16x4_t e4 = vdup_n_s16(short(error));
+            const int32x4_t p_lo = vmull_s16(vget_low_s16(x), e4);
+            const int32x4_t p_hi = vmull_s16(vget_high_s16(x), e4);
+            // Bias negative products by +65535 before >> 16 for exact truncation toward zero.
+            const int32x4_t b_lo = vreinterpretq_s32_u32(
+                vshrq_n_u32(vreinterpretq_u32_s32(vshrq_n_s32(p_lo, 31)), 16));
+            const int32x4_t b_hi = vreinterpretq_s32_u32(
+                vshrq_n_u32(vreinterpretq_u32_s32(vshrq_n_s32(p_hi, 31)), 16));
+            const int16x8_t delta = vcombine_s16(vshrn_n_s32(vaddq_s32(p_lo, b_lo), 16),
+                                                 vshrn_n_s32(vaddq_s32(p_hi, b_hi), 16));
+            int16x8_t next = vaddq_s16(vld1q_s16(weights), delta);
+            next = vmaxq_s16(next, vdupq_n_s16(-8192));
+            vst1q_s16(weights, vminq_s16(next, vdupq_n_s16(8192)));
 #else
             for (unsigned i = 0; i < 6; ++i)
                 weights[i] = short(std::clamp(weights[i] + scale(x[i] * error, 16), -8192, 8192));
@@ -5327,6 +5404,10 @@ struct Joint {
 #if defined(__x86_64__) || defined(_M_X64)
             const auto input = _mm_setr_epi16(odds.stretch[a], odds.stretch[b], odds.stretch[c],
                                               odds.stretch[d], odds.stretch[e], odds.stretch[f], 0, 0);
+#elif defined(__aarch64__) || defined(_M_ARM64)
+            const short tmp[8] = {odds.stretch[a], odds.stretch[b], odds.stretch[c],
+                                  odds.stretch[d], odds.stretch[e], odds.stretch[f], 0, 0};
+            const int16x8_t input = vld1q_s16(tmp);
 #else
             const short input[] = {odds.stretch[a], odds.stretch[b], odds.stretch[c],
                                    odds.stretch[d], odds.stretch[e], odds.stretch[f]};
@@ -5404,6 +5485,11 @@ struct Joint {
                 const auto bytes = _mm_loadu_si128(reinterpret_cast<const __m128i *>(list + i + 1));
                 _mm_storeu_si128(reinterpret_cast<__m128i *>(list + i), bytes);
             }
+            for (; i < pos; ++i) list[i] = list[i + 1];
+#elif defined(__aarch64__) || defined(_M_ARM64)
+            unsigned i = 0;
+            for (; i + 16 <= pos; i += 16)
+                vst1q_u8(list + i, vld1q_u8(list + i + 1));
             for (; i < pos; ++i) list[i] = list[i + 1];
 #else
             std::memmove(list, list + 1, pos);

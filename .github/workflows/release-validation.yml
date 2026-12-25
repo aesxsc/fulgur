@@ -12,15 +12,112 @@ on:
         type: boolean
         description: Run the Windows CUDA validation job
         default: false
+      cross_platform_only:
+        type: boolean
+        description: Run only Linux ARM64 and macOS (Apple Silicon + Intel) native validation
+        default: false
 
 permissions:
   contents: read
 
 jobs:
-  cpu:
+  cross-platform:
     if: >-
       github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
       !github.event.repository.fork && inputs.major_release_authorized && !inputs.windows_cuda
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04-arm
+            os: linux
+            arch: aarch64
+          - runner: macos-15
+            os: macos
+            arch: arm64
+          - runner: macos-15-intel
+            os: macos
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Install build tools (macOS)
+        if: matrix.os == 'macos'
+        run: brew install ninja
+      - name: Install build tools (Linux ARM64)
+        if: matrix.os == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Build pinned libarchive
+        run: |
+          export CMAKE_BUILD_PARALLEL_LEVEL=4
+          cmake -D "WORK_DIR=$PWD/deps" -P release/libarchive.cmake
+      - name: Build and test native ${{ matrix.os }}-${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=()
+          if [ "${{ matrix.os }}" = "linux" ]; then
+            EXTRA_ARGS+=(-DCMAKE_INSTALL_LIBDIR=lib "-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc")
+          fi
+          cmake -S . -B build -G Ninja -C deps/fulgur-libarchive.cmake \
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+            -DFULGUR_BUILD_CLI=ON -DFULGUR_ARCHIVE=ON -DFULGUR_CUDA=OFF \
+            -DBUILD_TESTING=ON "${EXTRA_ARGS[@]}"
+          cmake --build build --parallel 4
+          ctest --test-dir build --output-on-failure --no-tests=error
+      - name: Build and test shared library + Python wheel
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-shared -G Ninja -DFULGUR_BUILD_CLI=OFF -DFULGUR_ARCHIVE=OFF \
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=ON
+          cmake --build build-shared --parallel 4
+          ctest --test-dir build-shared --output-on-failure --no-tests=error
+          python3 -m venv .venv
+          .venv/bin/pip install --quiet --upgrade pip pytest scikit-build-core
+          .venv/bin/pip wheel --no-deps -w wheels ./bindings/python
+          .venv/bin/pip install --quiet wheels/fulgur-*.whl
+          .venv/bin/pytest -q bindings/python/tests
+      - name: Package and verify runtime + SDK tarballs
+        run: |
+          set -euo pipefail
+          mkdir -p packages unpacked
+          if [ "${{ matrix.os }}" = "linux" ]; then
+            bash release/linux.sh build packages
+            bash release/linux.sh build packages --sdk
+          else
+            bash release/macos.sh build packages
+            bash release/macos.sh build packages --sdk
+          fi
+          PKG=$(ls packages/Fulgur-*-cpu.tar.gz | grep -v -- '-sdk\.tar\.gz$' | head -n 1)
+          tar -xzf "$PKG" -C unpacked
+          CLI=$(find unpacked -type f -name fulgur | head -n 1)
+          "$CLI" -V -v
+          for preset in fast balanced high extreme; do
+            "$CLI" -q --verify --backend cpu -l "$preset" -o packed.fg README.md
+            "$CLI" -q -d -o restored.md packed.fg
+            cmp README.md restored.md
+            rm -f packed.fg restored.md
+          done
+      - name: Retain private ${{ matrix.os }}-${{ matrix.arch }} packages
+        if: github.event.repository.private
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.os }}-${{ matrix.arch }}-cpu
+          path: |
+            packages/Fulgur-*.tar.gz
+            packages/SHA256SUMS
+            wheels/fulgur-*.whl
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+
+  cpu:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      !github.event.repository.fork && inputs.major_release_authorized &&
+      !inputs.windows_cuda && !inputs.cross_platform_only
     strategy:
       fail-fast: false
       matrix:

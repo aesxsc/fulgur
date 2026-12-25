@@ -26,6 +26,8 @@
 #include <sched.h>
 #include <set>
 #include <utility>
+#elif defined(__APPLE__)
+#include <sys/sysctl.h>
 #endif
 #endif
 
@@ -149,6 +151,22 @@ inline System system_info() {
     sys.cores = static_cast<unsigned>(cores.size());
 #elif defined(__APPLE__)
     sys.os = "macOS";
+    sys.available = sys.logical;
+    {
+        char brand[256]{};
+        size_t len = sizeof(brand) - 1;
+        if (sysctlbyname("machdep.cpu.brand_string", brand, &len, nullptr, 0) == 0 && len > 0) {
+            sys.cpu.assign(brand, brand[len - 1] == '\0' ? len - 1 : len);
+        }
+        uint32_t phys = 0;
+        len = sizeof(phys);
+        if (sysctlbyname("hw.physicalcpu", &phys, &len, nullptr, 0) == 0 && phys > 0)
+            sys.cores = phys;
+        uint64_t mem = 0;
+        len = sizeof(mem);
+        if (sysctlbyname("hw.memsize", &mem, &len, nullptr, 0) == 0)
+            sys.ram = mem;
+    }
 #endif
 #endif
     sys.cpu.erase(0, sys.cpu.find_first_not_of(" \t"));

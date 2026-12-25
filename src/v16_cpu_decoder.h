@@ -11,6 +11,11 @@
 #if defined(_MSC_VER)
 #include <intrin.h>
 #endif
+#elif defined(__aarch64__) || defined(_M_ARM64)
+#include <arm_neon.h>
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
 #endif
 namespace fg::v16 {
 
@@ -24,6 +29,14 @@ inline void copy_sub_literals(byte *dst, const byte *src, unsigned n, unsigned r
             const __m128i s = _mm_loadu_si128(reinterpret_cast<const __m128i *>(src + i));
             const __m128i p = _mm_loadu_si128(reinterpret_cast<const __m128i *>(pred + i));
             _mm_storeu_si128(reinterpret_cast<__m128i *>(dst + i), _mm_add_epi8(s, p));
+        }
+    }
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    if (rep0 >= 16u) {
+        for (; i + 16u <= n; i += 16u) {
+            const uint8x16_t s = vld1q_u8(src + i);
+            const uint8x16_t p = vld1q_u8(pred + i);
+            vst1q_u8(dst + i, vaddq_u8(s, p));
         }
     }
 #endif
@@ -73,12 +86,30 @@ class CpuGroup {
         const __m128i last = _mm_packs_epi32(low(st + 8), low(st + 12));
         return unsigned(_mm_movemask_epi8(_mm_packs_epi16(first, last)));
     }
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    static unsigned refill_mask16(const uint32_t *st) {
+        static_assert(fg::ans16_lower == (1u << 16));
+        static constexpr uint8_t bit_weights[16] = {
+            1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128
+        };
+        const uint32x4_t limit = vdupq_n_u32(fg::ans16_lower);
+        const uint16x8_t m0 = vcombine_u16(
+            vmovn_u32(vcltq_u32(vld1q_u32(st), limit)),
+            vmovn_u32(vcltq_u32(vld1q_u32(st + 4), limit)));
+        const uint16x8_t m1 = vcombine_u16(
+            vmovn_u32(vcltq_u32(vld1q_u32(st + 8), limit)),
+            vmovn_u32(vcltq_u32(vld1q_u32(st + 12), limit)));
+        const uint8x16_t bits = vandq_u8(vcombine_u8(vmovn_u16(m0), vmovn_u16(m1)),
+                                         vld1q_u8(bit_weights));
+        return unsigned(vaddv_u8(vget_low_u8(bits))) |
+               (unsigned(vaddv_u8(vget_high_u8(bits))) << 8);
+    }
 #endif
 
     // Lanes are independent within one symbol round. Refill in wire order
     // before the next round. Callers reserve a word per lane for each round.
     static void refill(uint32_t *st, const byte *&q) {
-#if defined(__x86_64__) || defined(_M_X64)
+#if defined(__x86_64__) || defined(_M_X64) || defined(__aarch64__) || defined(_M_ARM64)
         unsigned mask = refill_mask16(st) | (refill_mask16(st + 16) << 16);
         while (mask) {
 #if defined(_MSC_VER)

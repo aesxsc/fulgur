@@ -3,6 +3,8 @@
 #include <algorithm>
 #if defined(__x86_64__) || defined(_M_X64)
 #include <emmintrin.h>
+#elif defined(__aarch64__) || defined(_M_ARM64)
+#include <arm_neon.h>
 #endif
 
 namespace fg {
@@ -34,6 +36,27 @@ inline unsigned adler32(const byte *src, size_t size) {
             // in the next block. Add the weighted positions within blocks.
             b += vector_bytes * a + 16u * sum_lanes(prefixes) + sum_lanes(weighted);
             a += sum_lanes(sums);
+            src += vector_bytes;
+            count -= vector_bytes;
+        }
+#elif defined(__aarch64__) || defined(_M_ARM64)
+        if (count >= 64) {
+            static constexpr uint8_t low_w[8] = {16, 15, 14, 13, 12, 11, 10, 9};
+            static constexpr uint8_t high_w[8] = {8, 7, 6, 5, 4, 3, 2, 1};
+            const uint8x8_t low_weights = vld1_u8(low_w);
+            const uint8x8_t high_weights = vld1_u8(high_w);
+            uint32x4_t sums = vdupq_n_u32(0), prefixes = vdupq_n_u32(0), weighted = vdupq_n_u32(0);
+            const unsigned vector_bytes = count & ~15u;
+            for (unsigned offset = 0; offset < vector_bytes; offset += 16) {
+                const uint8x16_t bytes = vld1q_u8(src + offset);
+                prefixes = vaddq_u32(prefixes, sums);
+                sums = vpadalq_u16(sums, vpaddlq_u8(bytes));
+                const uint16x8_t low = vmull_u8(vget_low_u8(bytes), low_weights);
+                const uint16x8_t high = vmull_u8(vget_high_u8(bytes), high_weights);
+                weighted = vpadalq_u16(weighted, vaddq_u16(low, high));
+            }
+            b += vector_bytes * a + 16u * vaddvq_u32(prefixes) + vaddvq_u32(weighted);
+            a += vaddvq_u32(sums);
             src += vector_bytes;
             count -= vector_bytes;
         }

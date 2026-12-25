@@ -58,9 +58,17 @@ if [[ $cuda == ON ]]; then
     flavor=cuda
 fi
 
-if ! elf_header=$(readelf -hW "$build_dir/fulgur") ||
-   ! grep -Eq 'Machine:.*Advanced Micro Devices X86-64' <<< "$elf_header"; then
-    fail 'Use a built Linux x86-64 executable.'
+if ! elf_header=$(readelf -hW "$build_dir/fulgur"); then
+    fail 'Use a built Linux ELF executable.'
+fi
+if grep -Eq 'Machine:.*Advanced Micro Devices X86-64' <<< "$elf_header"; then
+    arch=x86_64
+    loader=ld-linux-x86-64.so.2
+elif grep -Eq 'Machine:.*AArch64' <<< "$elf_header"; then
+    arch=aarch64
+    loader=ld-linux-aarch64.so.1
+else
+    fail 'Use a built Linux x86-64 or AArch64 executable.'
 fi
 dynamic=$(readelf -dW "$build_dir/fulgur")
 if grep -Eq '\((RPATH|RUNPATH)\)' <<< "$dynamic"; then
@@ -68,7 +76,7 @@ if grep -Eq '\((RPATH|RUNPATH)\)' <<< "$dynamic"; then
 fi
 while IFS= read -r needed; do
     case "$needed" in
-        libc.so.6|libm.so.6|libdl.so.2|librt.so.1|libpthread.so.0|ld-linux-x86-64.so.2) ;;
+        libc.so.6|libm.so.6|libdl.so.2|librt.so.1|libpthread.so.0|"$loader") ;;
         *) fail "Unexpected runtime dependency $needed. Link libstdc++ and libgcc statically." ;;
     esac
 done < <(sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' <<< "$dynamic")
@@ -76,8 +84,9 @@ requirements=$(readelf -VW "$build_dir/fulgur")
 latest_glibc=$(awk '$2 == "Name:" && $3 ~ /^GLIBC_[0-9]+(\.[0-9]+)+$/ {sub(/^GLIBC_/, "", $3); print $3}' \
     <<< "$requirements" | sort -V | tail -1)
 [[ -n $latest_glibc ]] || fail 'No versioned glibc dependency found in the release executable.'
-[[ $(printf '%s\n' "$latest_glibc" 2.34 | sort -V | tail -1) == 2.34 ]] ||
-    fail "Release executable requires glibc $latest_glibc. Build against the supported glibc 2.34 baseline."
+max_glibc=${FULGUR_MAX_GLIBC:-$( [[ $arch == aarch64 ]] && echo 2.38 || echo 2.34 )}
+[[ $(printf '%s\n' "$latest_glibc" "$max_glibc" | sort -V | tail -1) == "$max_glibc" ]] ||
+    fail "Release executable requires glibc $latest_glibc. Build against the supported glibc $max_glibc baseline."
 
 version=$(sed -n 's/^set(CPACK_PACKAGE_VERSION "\([^"]*\)")$/\1/p' "$config")
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-z]+\.[0-9]+)?$ ]] ||
@@ -87,7 +96,7 @@ version=$(sed -n 's/^set(CPACK_PACKAGE_VERSION "\([^"]*\)")$/\1/p' "$config")
 
 mkdir -p -- "$2"
 output_dir=$(realpath -e -- "$2")
-name=Fulgur-$version-linux-x86_64-$flavor
+name=Fulgur-$version-linux-$arch-$flavor
 components=(--component Runtime)
 if [[ ${3:-} == --sdk ]]; then
     name+=-sdk

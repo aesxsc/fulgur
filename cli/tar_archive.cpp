@@ -38,6 +38,9 @@
 #else
 #include <fcntl.h>
 #include <locale.h>
+#ifdef __APPLE__
+#include <xlocale.h>
+#endif
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -58,10 +61,17 @@ std::string archive_name(const fs::path &path) {
     return std::string(reinterpret_cast<const char *>(utf8.data()), utf8.size());
 }
 
-#ifdef __linux__
+#if (defined(__linux__) || defined(__APPLE__)) && !defined(FG_STATIC_UTF8_LOCALE)
 // libarchive converts between PAX UTF-8 names and the current C locale.
 class ArchiveLocale {
-    locale_t utf8 = newlocale(LC_CTYPE_MASK, "C.UTF-8", nullptr);
+    static locale_t create_utf8_locale() noexcept {
+        for (const char *name : {"C.UTF-8", "UTF-8", "en_US.UTF-8"}) {
+            if (locale_t loc = newlocale(LC_CTYPE_MASK, name, nullptr))
+                return loc;
+        }
+        return nullptr;
+    }
+    locale_t utf8 = create_utf8_locale();
     locale_t previous = utf8 ? uselocale(utf8) : nullptr;
 
 public:
@@ -779,7 +789,7 @@ void archive_tree(archive *tar, const fs::path &source, const fs::path &relative
 }
 
 void encode_tar(TarInput &pipe, const std::vector<fs::path> &inputs, const Options &opt, Stats &stats) {
-#ifdef __linux__
+#if (defined(__linux__) || defined(__APPLE__)) && !defined(FG_STATIC_UTF8_LOCALE)
     const ArchiveLocale locale;
 #endif
     const std::unique_ptr<archive, decltype(&archive_write_free)> tar(archive_write_new(), archive_write_free);
@@ -911,7 +921,7 @@ public:
 
 void decode_tar(Pipe &pipe, Action action, const fs::path &staging,
                 fg_write_fn list_writer, void *list_output, const Options &opt, Stats &stats) {
-#ifdef __linux__
+#if (defined(__linux__) || defined(__APPLE__)) && !defined(FG_STATIC_UTF8_LOCALE)
     const ArchiveLocale locale;
 #endif
     Source source{&pipe};

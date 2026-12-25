@@ -61,7 +61,8 @@ struct MatchIndex {
 
 unsigned match_length(const byte *a, const byte *b, unsigned limit) {
     unsigned length = 4;
-#if defined(_M_X64) || defined(__x86_64__)
+#if defined(_M_X64) || defined(__x86_64__) || \
+    ((defined(__aarch64__) || defined(_M_ARM64)) && (!defined(__BYTE_ORDER__) || __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__))
     while (limit - length >= 8) {
         const uint64_t difference = load<uint64_t>(a + length) ^ load<uint64_t>(b + length);
         if (difference) {
