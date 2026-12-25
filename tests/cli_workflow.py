@@ -228,6 +228,19 @@ def check_source_removal_sync(root, shim, payload):
             assert source.read_bytes() == payload and target.read_bytes() == b"previous destination"
             assert not list(root.glob(".fulgur-*.tmp"))
 
+        # Fail after verification but before replacing an existing destination.
+        archive = run("-c", "--backend", "cpu", source).stdout
+        for options, original in (([], payload), (["-d"], archive)):
+            source.write_bytes(original)
+            for fault in ("mode", "times", "metadata-sync"):
+                for policy in ("--rm", "--sync"):
+                    failed = invoke(fault, policy, *options)
+                    assert failed.returncode == 1 and b"metadata" in failed.stderr, failed
+                    assert source.read_bytes() == original
+                    assert target.read_bytes() == b"previous destination"
+                    assert not list(root.glob(".fulgur-*.tmp"))
+        source.write_bytes(payload)
+
         failed = invoke("file", "--rm")
         assert failed.returncode == 1 and b"cannot sync output (source kept)" in failed.stderr, failed
         assert target.read_bytes() == b"previous destination"
@@ -782,6 +795,20 @@ with tempfile.TemporaryDirectory() as temporary:
     run("--threads=999", sync_src, expected=2)
     run("--memlimit=bogus", sync_src, expected=2)
     run("--vram-limit=bogus", sync_src, expected=2)
+    # A typo must not silently disable the requested memory budget.
+    previous_limit = os.environ.get("FULGUR_MEMLIMIT")
+    try:
+        os.environ["FULGUR_MEMLIMIT"] = "64Ki"
+        invalid = run("-d", "-c", ext_fg, expected=2)
+        assert b"FULGUR_MEMLIMIT" in invalid.stderr and not invalid.stdout
+        assert run("-d", "-c", "--memlimit=0", ext_fg).stdout == ext_src.read_bytes()
+        os.environ["FULGUR_MEMLIMIT"] = "64KiB"
+        assert not run("-d", "-c", ext_fg, expected=1).stdout
+    finally:
+        if previous_limit is None:
+            del os.environ["FULGUR_MEMLIMIT"]
+        else:
+            os.environ["FULGUR_MEMLIMIT"] = previous_limit
 
     truncated = root / "truncated.fg"
     truncated.write_bytes(original_archive[:-1])

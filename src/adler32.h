@@ -51,4 +51,18 @@ inline unsigned adler32(const byte *src, size_t size) {
     }
     return b << 16 | a;
 }
+
+inline unsigned adler32_combine(unsigned adler1, unsigned adler2, size_t len2) {
+    constexpr unsigned base = 65521u;
+    const unsigned rem = unsigned(len2 % base);
+    unsigned sum1 = adler1 & 0xffffu;
+    unsigned sum2 = unsigned((static_cast<uint64_t>(rem) * sum1) % base);
+    sum1 += (adler2 & 0xffffu) + base - 1u;
+    sum2 += ((adler1 >> 16) & 0xffffu) + ((adler2 >> 16) & 0xffffu) + base - rem;
+    if (sum1 >= base) sum1 -= base;
+    if (sum1 >= base) sum1 -= base;
+    if (sum2 >= (base << 1)) sum2 -= (base << 1);
+    if (sum2 >= base) sum2 -= base;
+    return sum1 | (sum2 << 16);
+}
 }

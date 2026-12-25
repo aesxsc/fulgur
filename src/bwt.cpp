@@ -98,6 +98,23 @@ struct Workspace {
     std::array<Tile, tile_count> parts;
 };
 
+inline unsigned adler32_parallel(const byte *data, size_t size) {
+    const unsigned threads = std::clamp(available_threads(), 1u, 16u);
+    if (size < (16u << 20) || threads <= 1u) return adler32(data, size);
+    std::array<unsigned, 16> parts{};
+    std::array<size_t, 17> off{};
+    for (unsigned i = 0; i <= threads; ++i) off[i] = (size * i) / threads;
+    bwt::parallel_ranges<16>(threads, threads, [&](unsigned first, unsigned last) {
+        for (unsigned i = first; i < last; ++i)
+            parts[i] = adler32(data + off[i], off[i + 1] - off[i]);
+        return true;
+    });
+    unsigned acc = parts[0];
+    for (unsigned i = 1; i < threads; ++i)
+        acc = adler32_combine(acc, parts[i], off[i + 1] - off[i]);
+    return acc;
+}
+
 fg_status decode_record(const byte *&input, const byte *end, unsigned raw, unsigned primary,
                         byte *output, Workspace &work, unsigned version, bool serial) {
     // A filtered member can advertise hundreds of MiB. Check framing
@@ -283,7 +300,7 @@ struct Member {
         }
         if (filter && !extreme::restore(work.filtered.bytes.get(), size, output, raw, filter))
             return FG_BAD_DATA;
-        if (version >= 54 && adler32(output, raw) != integrity) return FG_BAD_DATA;
+        if (version >= 54 && adler32_parallel(output, raw) != integrity) return FG_BAD_DATA;
         return FG_OK;
     }
 };
@@ -495,7 +512,10 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
         std::array<StreamMember, 8> batch;
         // Deliver the first member without waiting for the rest of a batch.
         bool first_member = true, lz_batch = false;
-        unsigned lz_limit = pipeline ? std::clamp(available_threads(), 1u, 3u) : 1u;
+        // Small inverse transforms use one thread per queued member.
+        // Bound read-ahead as well as worker creation by the caller's budget.
+        const unsigned batch_limit = pipeline ? std::clamp(available_threads(), 1u, unsigned(batch.size())) : 1u;
+        unsigned lz_limit = std::min(batch_limit, 3u);
         if (const uint64_t memlim = fg::decode_memlimit()) {
             if (memlim < (192ULL << 20)) lz_limit = 1u;
             else lz_limit = std::min(lz_limit, std::max(1u, unsigned(memlim / (128ULL << 20))));
@@ -602,7 +622,7 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
                 if (++count == lz_limit) status = publish();
             } else {
                 ++count;
-                if (!eligible || count == batch.size()) status = flush();
+                if (!eligible || count == batch_limit) status = flush();
             }
             if (status != FG_OK) return status;
         }

@@ -1,4 +1,5 @@
 #include "fulgur.h"
+#include "../src/adler32.h"
 #include "../src/filters55.h"
 #include "../src/extreme_sort.h"
 #include <algorithm>
@@ -1015,10 +1016,14 @@ static void fbw_sampled(unsigned size) {
             batch.insert(batch.end(), multiple_stream.input.end() - short_size - 20,
                          multiple_stream.input.end());
             plain.insert(plain.end(), short_size, 'a');
-            IO parallel{batch, {}};
-            CHECK(fg_decompress_stream_pipelined(read_some, write_some, &parallel) == FG_OK);
-            CHECK(parallel.output == plain && parallel.writes == 12);
-            CHECK(parallel.first_payload_after == 6 + 9 * member);
+            for (unsigned limit : {1u, 2u, 8u, 16u}) {
+                CHECK(fg_set_thread_limit(limit) == FG_OK);
+                IO parallel{batch, {}};
+                CHECK(fg_decompress_stream_pipelined(read_some, write_some, &parallel) == FG_OK);
+                CHECK(parallel.output == plain && parallel.writes == 12);
+                CHECK(parallel.first_payload_after == 6 + (1 + std::min(8u, limit)) * member);
+            }
+            CHECK(fg_set_thread_limit(0) == FG_OK);
 
             IO stopped{batch, {}};
             stopped.fail_on_write = 1;
@@ -1267,6 +1272,41 @@ static void extreme(fg_backend backend) {
         CHECK(encode_words(source.data(), unsigned(source.size()), dictionary));
         CHECK(dictionary[0] + 256u * dictionary[1] > single_codes);
         check_member(word_table, dictionary, source, true, false, 56);
+
+        // Exercise the parallel restore_words() path (> 2 MiB encoded body),
+        // including 2-byte codes, title/upper modifiers, high literals, and
+        // rejection of corrupt escapes/modifiers placed near split points.
+        {
+            Bytes big_src, big_dict;
+            big_src.reserve(4500000);
+            for (unsigned i = 0; i < 480000; ++i) {
+                if (i % 7 == 0) {
+                    big_src.insert(big_src.end(), {'H', 'e', 'l', 'l', 'o', ' ', 'W', 'O', 'R', 'L', 'D', ' '});
+                } else {
+                    big_src.insert(big_src.end(), {'z', uint8_t('a' + i % 17), uint8_t('a' + (i / 17) % 19),
+                                                   'x', 'y', ' ', uint8_t(128 + (i % 120)), ' '});
+                }
+            }
+            CHECK(encode_words(big_src.data(), unsigned(big_src.size()), big_dict));
+            CHECK(big_dict.size() > (2u << 20));
+            Bytes big_out(big_src.size());
+            CHECK(restore_words(big_dict.data(), unsigned(big_dict.size()), big_out.data(), unsigned(big_out.size())));
+            CHECK(big_out == big_src);
+            // Corrupt a byte near the middle with an invalid escape (< 128).
+            Bytes bad_dict = big_dict;
+            const size_t mid = bad_dict.size() / 2;
+            bad_dict[mid] = word_escape;
+            bad_dict[mid + 1] = 'A';
+            CHECK(!restore_words(bad_dict.data(), unsigned(bad_dict.size()), big_out.data(), unsigned(big_out.size())));
+            // Verify adler32_combine across 65521 boundaries.
+            for (size_t split : {size_t(0), size_t(1), size_t(5552), size_t(65520), size_t(65521),
+                                 size_t(65522), big_src.size() / 3, big_src.size() - 1}) {
+                const unsigned full = fg::adler32(big_src.data(), big_src.size());
+                const unsigned a1 = fg::adler32(big_src.data(), split);
+                const unsigned a2 = fg::adler32(big_src.data() + split, big_src.size() - split);
+                CHECK(fg::adler32_combine(a1, a2, big_src.size() - split) == full);
+            }
+        }
         prediction[8]++;
         check_member(lzp55, prediction, Bytes(77, 'a'), false);
         prediction.pop_back();

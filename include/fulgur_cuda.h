@@ -101,6 +101,61 @@ FG_API fg_status fg_cuda_compress(fg_cuda_encoder *encoder, const void *src, siz
                                   void *dst, size_t capacity, size_t *written,
                                   struct CUstream_st *stream);
 
+enum {
+    /* For fg_cuda_decompress_batch: stay on the single-kernel FULG v7 GPU fast
+       path with zero host synchronization on non-NULL streams. Any non-v7
+       chunk reports FG_UNSUPPORTED in d_statuses[i] instead of triggering the
+       multi-stage High GPU fallback. */
+    FG_CUDA_BATCH_FAST_ONLY = 1u << 0
+};
+
+typedef struct fg_cuda_batch_options {
+    uint32_t struct_size;      /* caller sets sizeof(fg_cuda_batch_options) */
+    uint32_t flags;            /* bitmask of FG_CUDA_BATCH_* (0 for defaults) */
+    size_t max_chunk_bytes;    /* optional upper bound per chunk (0 = auto) */
+} fg_cuda_batch_options;
+
+/* Compress count independent device buffers into count independent standard
+   FULG archives. All pointer/size/status arrays live in device memory on the
+   encoder's CUDA device, which must be current. d_statuses may be NULL.
+   options may be NULL (defaults: flags=0, max_chunk_bytes=0).
+   Each dst[i] must have capacity >= fg_compress_bound(src_sizes[i]).
+   For FG_FAST, runs entirely on GPU with zero host payload transfer and zero
+   host synchronization when stream != NULL. Per-chunk errors (e.g. FG_NO_SPACE)
+   isolate to that chunk (d_written[i] = 0, d_statuses[i] = status). */
+FG_API fg_status fg_cuda_compress_batch(
+    fg_cuda_encoder *encoder,
+    const void *const *d_srcs,
+    const size_t *d_src_sizes,
+    void *const *d_dsts,
+    const size_t *d_dst_capacities,
+    size_t *d_written,
+    int32_t *d_statuses,
+    size_t count,
+    const fg_cuda_batch_options *options,
+    struct CUstream_st *stream);
+
+/* Decompress count independent device-resident FULG archives into count
+   independent device output buffers. All pointer/size/status arrays live in
+   device memory on the decoder's CUDA device, which must be current.
+   d_statuses and options may be NULL.
+   For FULG v7 (Fast) batches, decodes all chunks in parallel directly into
+   d_dsts[i] with per-chunk Adler-32 verification and zero host payload transfer.
+   With FG_CUDA_BATCH_FAST_ONLY and a non-NULL stream, executes with zero host
+   synchronization. Without FG_CUDA_BATCH_FAST_ONLY, any Balanced/High (v16-v19
+   or v64) chunks fall back seamlessly to the GPU High decoder. */
+FG_API fg_status fg_cuda_decompress_batch(
+    fg_cuda_decoder *decoder,
+    const void *const *d_srcs,
+    const size_t *d_src_sizes,
+    void *const *d_dsts,
+    const size_t *d_dst_capacities,
+    size_t *d_written,
+    int32_t *d_statuses,
+    size_t count,
+    const fg_cuda_batch_options *options,
+    struct CUstream_st *stream);
+
 #ifdef __cplusplus
 }
 #endif

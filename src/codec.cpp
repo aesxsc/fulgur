@@ -1821,9 +1821,10 @@ struct GpuBufferBatch {
             const unsigned raw = std::min(size - start, max_tile);
             if (packed - cursor < record || get32(output + cursor) != raw)
                 return FG_BAD_DATA;
-            const unsigned payload = get32(output + cursor + 4u);
+            const unsigned field = get32(output + cursor + 4u);
+            const unsigned payload = field & ~repeat_flag;
             cursor += record;
-            if (payload == raw) {
+            if (field == raw) {
                 const unsigned chunk = cursor - run;
                 if (chunk + raw > capacity - offset) return FG_NO_SPACE;
                 std::memcpy(dst + offset, output + run, chunk);
@@ -2282,13 +2283,16 @@ struct FileBatch {
         const auto *in = static_cast<const byte *>(src[i]);
         for (size_t pos = 0; pos < size[i]; ++tiles, lengths += 4) {
             const unsigned raw = tiles->raw_len;
-            const unsigned packed = get32(lengths) - record;
+            const unsigned word = get32(lengths);
+            const unsigned flags = word & repeat_flag;
+            const unsigned packed = (word & ~repeat_flag) - record;
             if (packed > raw) {
                 status[i] = FG_GPU_ERROR;
                 return;
             }
-            for (unsigned word : {raw, packed, adler32(in + pos, raw)})
-                for (unsigned shift = 0; shift < 32; shift += 8) *out++ = byte(word >> shift);
+            const unsigned field = packed == raw ? raw : (packed | flags);
+            for (unsigned word_out : {raw, field, adler32(in + pos, raw)})
+                for (unsigned shift = 0; shift < 32; shift += 8) *out++ = byte(word_out >> shift);
             std::memcpy(out, packed == raw ? in + pos : payload + tiles->dst_off, packed);
             out += packed;
             pos += raw;

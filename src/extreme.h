@@ -83,7 +83,7 @@ inline bool restore_predictions(const byte *src, unsigned size, byte *dst, unsig
 template<bool Modern, unsigned Region = region>
 inline bool restore_chunks(const byte *src, unsigned size, byte *dst, unsigned n,
                            unsigned min_length = Modern ? 32u : minimum) {
-    constexpr unsigned limit = 16, chunk_size = Modern ? Region : chunk;
+    constexpr unsigned limit = 32, chunk_size = Modern ? Region : chunk;
     constexpr unsigned entries = Modern ? slots : 32768;
     unsigned marker = escape;
     if (Modern) {

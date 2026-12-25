@@ -19,11 +19,41 @@ static int has_descriptor_path(int fd, char path[PATH_MAX]) {
     return 1;
 }
 
+static int fail_staged_metadata(int fd, const char *op) {
+    const char *fault = getenv("FG_FAULT_SYNC");
+    char path[PATH_MAX];
+    return fault && strcmp(fault, op) == 0 && has_descriptor_path(fd, path) &&
+           strstr(path, "/.fulgur-") != NULL;
+}
+
+int fchmod(int fd, mode_t mode) {
+    if (fail_staged_metadata(fd, "mode")) {
+        errno = EPERM;
+        return -1;
+    }
+    int (*real)(int, mode_t) = dlsym(RTLD_NEXT, "fchmod");
+    return real(fd, mode);
+}
+
+int futimens(int fd, const struct timespec times[2]) {
+    if (fail_staged_metadata(fd, "times")) {
+        errno = EOPNOTSUPP;
+        return -1;
+    }
+    int (*real)(int, const struct timespec *) = dlsym(RTLD_NEXT, "futimens");
+    return real(fd, times);
+}
+
 int fsync(int fd) {
     int (*next_fsync)(int) = dlsym(RTLD_NEXT, "fsync");
     const char *fault = getenv("FG_FAULT_SYNC");
     struct stat info;
     if (fault && fstat(fd, &info) == 0) {
+        if (strcmp(fault, "metadata-sync") == 0 && S_ISREG(info.st_mode) &&
+            (fcntl(fd, F_GETFL) & O_ACCMODE) == O_RDONLY) {
+            errno = EIO;
+            return -1;
+        }
         if (S_ISDIR(info.st_mode) && strcmp(fault, "interrupt") == 0) {
             const int result = next_fsync(fd);
             if (!result) raise(SIGINT);

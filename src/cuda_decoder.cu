@@ -136,3 +136,17 @@ fg_status fg_cuda_decompress(fg_cuda_decoder *decoder, const void *src, size_t s
         static_cast<fg::byte *>(dst), capacity, result,
         reinterpret_cast<cudaStream_t>(stream));
 }
+
+fg_status fg_cuda_decompress_batch(fg_cuda_decoder *decoder,
+                                   const void *const *d_srcs, const size_t *d_src_sizes,
+                                   void *const *d_dsts, const size_t *d_dst_capacities,
+                                   size_t *d_written, int32_t *d_statuses, size_t count,
+                                   const fg_cuda_batch_options *options,
+                                   struct CUstream_st *stream) {
+    if (!decoder) return FG_INVALID_ARGUMENT;
+    if (!decoder->high.on_device()) return FG_GPU_ERROR;
+    return decoder->high.decode_device_batch(
+        d_srcs, d_src_sizes, d_dsts, d_dst_capacities,
+        d_written, d_statuses, count, options,
+        reinterpret_cast<cudaStream_t>(stream));
+}

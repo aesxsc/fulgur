@@ -1,6 +1,7 @@
 #include "internal.h"
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -15,15 +16,23 @@ namespace {
 std::atomic<unsigned> g_thread_limit{0};       // 0 = auto (env + cgroup + affinity)
 std::atomic<uint64_t> g_decode_memlimit{0};    // 0 = unlimited
 std::atomic<uint64_t> g_vram_limit{0};         // 0 = unlimited
-thread_local char g_last_error[256]{};
+struct ThreadErrorState {
+    int32_t status = FG_OK;
+    int32_t os_error = 0;
+    int32_t gpu_error = 0;
+    char message[256]{};
+};
+thread_local ThreadErrorState g_last_error_state{};
 
 unsigned parse_positive_env_uint(const char *name, unsigned cap) noexcept {
     const char *raw = std::getenv(name);
     if (!raw || !*raw) return 0u;
-    char *end = nullptr;
-    const unsigned long val = std::strtoul(raw, &end, 10);
-    if (end == raw || *end != '\0' || val == 0ul) return 0u;
-    return val > cap ? cap : static_cast<unsigned>(val);
+    // strtoul accepts a minus sign and turns -1 into the maximum limit.
+    unsigned value = 0;
+    const char *end = raw + std::strlen(raw);
+    const auto result = std::from_chars(raw, end, value);
+    if (result.ec != std::errc{} || result.ptr != end) return 0u;
+    return std::min(value, cap);
 }
 
 #if defined(__linux__)
@@ -42,7 +51,7 @@ unsigned read_cpu_max_file(const char *path) noexcept {
     char *end2 = nullptr;
     const long long period = std::strtoll(end, &end2, 10);
     if (end2 == end || period <= 0) return 0u;
-    const long long cpus = (quota + period - 1) / period;
+    const long long cpus = 1 + (quota - 1) / period;
     return cpus < 1 ? 1u : (cpus > 1024 ? 1024u : static_cast<unsigned>(cpus));
 }
 
@@ -58,7 +67,7 @@ unsigned read_v1_quota(const char *quota_path, const char *period_path) noexcept
     const int ok_p = std::fscanf(fp, "%lld", &period);
     std::fclose(fp);
     if (ok_p != 1 || period <= 0) return 0u;
-    const long long cpus = (quota + period - 1) / period;
+    const long long cpus = 1 + (quota - 1) / period;
     return cpus < 1 ? 1u : (cpus > 1024 ? 1024u : static_cast<unsigned>(cpus));
 }
 
@@ -104,25 +113,49 @@ unsigned cached_cgroup_quota() noexcept {
 
 namespace fg {
 void clear_last_error() noexcept {
-    g_last_error[0] = '\0';
+    g_last_error_state.status = FG_OK;
+    g_last_error_state.os_error = 0;
+    g_last_error_state.gpu_error = 0;
+    g_last_error_state.message[0] = '\0';
 }
 
 void set_last_error(const char *message) noexcept {
     if (!message || !*message) {
-        g_last_error[0] = '\0';
+        clear_last_error();
         return;
     }
-    std::snprintf(g_last_error, sizeof(g_last_error), "%s", message);
+    g_last_error_state.status = FG_INVALID_ARGUMENT;
+    g_last_error_state.os_error = 0;
+    g_last_error_state.gpu_error = 0;
+    std::snprintf(g_last_error_state.message, sizeof(g_last_error_state.message), "%s", message);
 }
 
 void set_last_error_fmt(const char *fmt, ...) noexcept {
     if (!fmt) {
-        g_last_error[0] = '\0';
+        clear_last_error();
+        return;
+    }
+    g_last_error_state.status = FG_GPU_ERROR;
+    g_last_error_state.os_error = 0;
+    g_last_error_state.gpu_error = 0;
+    va_list args;
+    va_start(args, fmt);
+    std::vsnprintf(g_last_error_state.message, sizeof(g_last_error_state.message), fmt, args);
+    va_end(args);
+}
+
+void set_last_error_detail(fg_status status, int os_error, int gpu_error,
+                           const char *fmt, ...) noexcept {
+    g_last_error_state.status = static_cast<int32_t>(status);
+    g_last_error_state.os_error = os_error;
+    g_last_error_state.gpu_error = gpu_error;
+    if (!fmt) {
+        g_last_error_state.message[0] = '\0';
         return;
     }
     va_list args;
     va_start(args, fmt);
-    std::vsnprintf(g_last_error, sizeof(g_last_error), fmt, args);
+    std::vsnprintf(g_last_error_state.message, sizeof(g_last_error_state.message), fmt, args);
     va_end(args);
 }
 } // namespace fg
@@ -130,7 +163,23 @@ void set_last_error_fmt(const char *fmt, ...) noexcept {
 extern "C" {
 
 const char *fg_last_error(void) {
-    return g_last_error;
+    return g_last_error_state.message;
+}
+
+fg_status fg_get_last_error(fg_error_info *info) {
+    if (!info || info->struct_size < sizeof(fg_error_info)) return FG_INVALID_ARGUMENT;
+    const uint32_t caller_size = info->struct_size;
+    std::memset(info, 0, sizeof(fg_error_info));
+    info->struct_size = caller_size;
+    info->status = g_last_error_state.status;
+    info->os_error = g_last_error_state.os_error;
+    info->gpu_error = g_last_error_state.gpu_error;
+    std::memcpy(info->message, g_last_error_state.message, sizeof(info->message));
+    return FG_OK;
+}
+
+void fg_clear_last_error(void) {
+    fg::clear_last_error();
 }
 
 fg_status fg_set_thread_limit(unsigned threads) {

@@ -606,9 +606,26 @@ int main(int argc, char **argv) {
     }
     if (restored_size != sizeof(input) || memcmp(input, restored, sizeof(input)) != 0) return 4;
 
-    /* Resource control & last-error API checks */
+    /* Resource control & structured last-error API checks */
     if (!fg_last_error()) return 16;
+    fg_clear_last_error();
+    {
+        fg_error_info err_info;
+        memset(&err_info, 0, sizeof(err_info));
+        if (fg_get_last_error(&err_info) != FG_INVALID_ARGUMENT) return 16;
+        err_info.struct_size = (uint32_t)sizeof(err_info);
+        if (fg_get_last_error(&err_info) != FG_OK || err_info.status != FG_OK || err_info.message[0]) return 16;
+    }
     if (fg_set_thread_limit(257) != FG_INVALID_ARGUMENT || !fg_last_error()[0]) return 17;
+    {
+        fg_error_info err_info;
+        memset(&err_info, 0, sizeof(err_info));
+        err_info.struct_size = (uint32_t)sizeof(err_info);
+        if (fg_get_last_error(&err_info) != FG_OK ||
+            err_info.status != FG_INVALID_ARGUMENT || !err_info.message[0]) return 17;
+        fg_clear_last_error();
+        if (fg_get_last_error(&err_info) != FG_OK || err_info.status != FG_OK || err_info.message[0]) return 17;
+    }
     if (fg_set_thread_limit(2) != FG_OK || fg_get_thread_limit() != 2) return 18;
     if (fg_set_thread_limit(0) != FG_OK || fg_get_thread_limit() < 1) return 19;
     if (fg_set_decode_memory_limit(128ULL << 20) != FG_OK ||
@@ -618,5 +635,16 @@ int main(int argc, char **argv) {
         fg_get_vram_limit() != (256ULL << 20)) return 22;
     if (fg_set_vram_limit(0) != FG_OK) return 23;
 
-    return retry_large_checked_stream(FG_BACKEND_CPU);
+    int retry = retry_large_checked_stream(FG_BACKEND_CPU);
+    if (retry) return retry;
+#if defined(__linux__) || defined(__APPLE__)
+    /* Change only this test process, after all worker tests have finished. */
+    if (unsetenv("FULGUR_THREADS")) return 24;
+    const unsigned automatic = fg_get_thread_limit();
+    if (setenv("FULGUR_THREADS", "-1", 1) || fg_get_thread_limit() != automatic) return 25;
+    if (setenv("FULGUR_THREADS", "3", 1) || fg_get_thread_limit() != 3) return 26;
+    if (setenv("FULGUR_MAX_VRAM_MIB", "-1", 1) || fg_get_vram_limit() != 0) return 27;
+    if (setenv("FULGUR_MAX_VRAM_MIB", "128", 1) || fg_get_vram_limit() != (128ULL << 20)) return 28;
+#endif
+    return 0;
 }

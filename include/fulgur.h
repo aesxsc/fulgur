@@ -164,6 +164,19 @@ FG_API fg_status fg_decompress_stream_pipelined(fg_read_fn read, fg_write_fn wri
 FG_API fg_status fg_decoder_decompress_stream(fg_decoder *decoder, fg_read_fn read,
                                               fg_write_fn write, void *user, int pipelined);
 FG_API const char *fg_status_string(fg_status status);
+/* Structured diagnostic detail from the most recent Fulgur failure on the
+   calling thread. Caller must initialize info->struct_size = sizeof(fg_error_info).
+   If no failure detail has been recorded (or after fg_clear_last_error),
+   info->status is FG_OK and info->message is empty. */
+typedef struct fg_error_info {
+    uint32_t struct_size;    /* caller sets sizeof(fg_error_info) before call */
+    int32_t status;          /* fg_status of the last recorded error (FG_OK if none) */
+    int32_t os_error;        /* errno / GetLastError if applicable, else 0 */
+    int32_t gpu_error;       /* CUDA error code if applicable, else 0 */
+    char message[256];       /* NUL-terminated human-readable detail */
+} fg_error_info;
+FG_API fg_status fg_get_last_error(fg_error_info *info);
+FG_API void fg_clear_last_error(void);
 /* Thread-local diagnostic detail from the most recent Fulgur failure on the
    calling thread, or an empty string if no additional detail was recorded.
    The returned pointer remains valid until the next Fulgur call on the same

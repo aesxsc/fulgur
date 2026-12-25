@@ -15,6 +15,7 @@
 #include <mutex>
 #include <new>
 #include <type_traits>
+#include <vector>
 
 using namespace fg;
 
@@ -184,27 +185,29 @@ constexpr unsigned staged_ranks = verify_ranks + rank_halo;
 #include "rank_verify.cuh"
 
 template<unsigned Log, unsigned Tile>
-__device__ __forceinline__ void fast_lz_tile(const byte *src, unsigned raw, byte *dst, unsigned *records) {
-    const unsigned tile = blockIdx.x;
+__device__ __forceinline__ unsigned fast_lz_tile_core(const byte *src, unsigned raw, byte *dst,
+                                                      uint32_t *table) {
     constexpr unsigned slots = 1u << Log;
     static_assert(Tile <= 16384u, "16-bit table assumes 16 KiB tile");
-    static_assert((slots * sizeof(uint16_t)) % sizeof(uint4) == 0u);
-    alignas(16) __shared__ uint16_t table[slots];
+    static_assert((slots * sizeof(uint32_t)) % sizeof(uint4) == 0u);
 
-    const unsigned lane = threadIdx.x;
-    if (!lane) records[tile] = raw + record;
-    if (raw < 4u) return;
+    const unsigned lane = threadIdx.x & 31u;
+    if (raw < 4u) return raw + record;
 
     auto *const t4 = reinterpret_cast<uint4 *>(table);
-    constexpr unsigned vecs = (slots * sizeof(uint16_t)) / sizeof(uint4);
+    constexpr unsigned vecs = (slots * sizeof(uint32_t)) / sizeof(uint4);
     for (unsigned i = lane; i < vecs; i += 32u) t4[i] = make_uint4(0u, 0u, 0u, 0u);
     __syncwarp();
 
+    const bool src_aligned4 = (reinterpret_cast<uintptr_t>(src) & 3u) == 0u;
     const unsigned limit = raw - (raw >> 6);
     constexpr unsigned mask = 0xffffffffu;
-    // Lengths and distances in a match record are strictly below 16 KiB.
-    const auto field_size = [](unsigned x) { return 1u + unsigned(x >= 128u); };
+    // Lengths are strictly below 16 KiB; repeat-coded distances (distance + 2) can reach 16385.
+    const auto field_size = [](unsigned x) {
+        return 1u + unsigned(x >= 128u) + unsigned(x >= 16384u);
+    };
     unsigned at = 0u, anchor = 0u, used = 0u;
+    recent_distances recent;
 
     while (at + 4u <= raw) {
         const unsigned pos = at + lane;
@@ -217,7 +220,8 @@ __device__ __forceinline__ void fast_lz_tile(const byte *src, unsigned raw, byte
         if (lane < 10u) {
             const unsigned off = base4 + (lane << 2);
             if (off + 4u <= raw) {
-                rw = __ldg(reinterpret_cast<const unsigned *>(src) + (off >> 2));
+                rw = src_aligned4 ? __ldg(reinterpret_cast<const unsigned *>(src) + (off >> 2))
+                                  : load4(src + off);
             } else if (off < raw) {
                 for (unsigned b = 0u; b < 4u && off + b < raw; ++b)
                     rw |= unsigned(__ldg(src + off + b)) << (b << 3);
@@ -243,15 +247,45 @@ __device__ __forceinline__ void fast_lz_tile(const byte *src, unsigned raw, byte
             if (earlier) {
                 prior = at + (32u - unsigned(__clz(earlier)));
                 hit = true;
+            } else if (recent.first && pos >= recent.first &&
+                       load4(src + pos - recent.first) == word) {
+                // Repeat-0 encodes in 1 byte at any distance, so any 4-byte hit saves bytes.
+                prior = pos + 1u - recent.first;
+                hit = true;
             } else {
-                const unsigned entry = table[hash];
-                prior = entry & 0x3fffu;
-                if (prior && (entry & 0xc000u) == tag) {
-                    const unsigned dist = pos + 1u - prior;
-                    // Issue the fifth-byte check independently of the word comparison.
-                    const bool fifth = dist < 128u || (pos + 4u < raw &&
-                        __ldg(src + pos + 4u) == __ldg(src + prior + 3u));
-                    hit = (load4(src + prior - 1u) == word) && fifth;
+                const unsigned pair = table[hash];
+                const unsigned e0 = pair & 0xffffu;
+                const unsigned e1 = pair >> 16;
+                const unsigned p0 = e0 & 0x3fffu;
+                const unsigned p1 = e1 & 0x3fffu;
+                const bool tag0 = p0 && (e0 & 0xc000u) == tag;
+                const bool tag1 = p1 && (e1 & 0xc000u) == tag;
+                const bool has_b4 = pos + 4u < raw;
+                byte b4 = 0u;
+                if (tag0 || tag1) b4 = has_b4 ? __ldg(src + pos + 4u) : 0u;
+                bool ok0 = false, fifth0 = false;
+                if (tag0 && load4(src + p0 - 1u) == word) {
+                    const unsigned d0 = pos + 1u - p0;
+                    fifth0 = has_b4 && __ldg(src + p0 + 3u) == b4;
+                    ok0 = fifth0 || d0 <= 125u || d0 == recent.second || d0 == recent.third;
+                }
+                if (ok0 && fifth0) {
+                    prior = p0;
+                    hit = true;
+                } else {
+                    bool ok1 = false, fifth1 = false;
+                    if (tag1 && load4(src + p1 - 1u) == word) {
+                        const unsigned d1 = pos + 1u - p1;
+                        fifth1 = has_b4 && __ldg(src + p1 + 3u) == b4;
+                        ok1 = fifth1 || d1 <= 125u || d1 == recent.second || d1 == recent.third;
+                    }
+                    if (ok1 && (fifth1 || !ok0)) {
+                        prior = p1;
+                        hit = true;
+                    } else if (ok0) {
+                        prior = p0;
+                        hit = true;
+                    }
                 }
             }
         }
@@ -305,14 +339,14 @@ __device__ __forceinline__ void fast_lz_tile(const byte *src, unsigned raw, byte
             unsigned mpos = at + first;
             unsigned distance = __shfl_sync(mask, pos + 1u - prior, int(first));
             unsigned length = extend(mpos, distance);
-            // Compare net bytes saved, including any extra literal header byte.
-            if (length <= 12u && ((pending >> first) & 2u)) {
+            // Compare net bytes saved, including repeat-aware distance coding.
+            if (length <= 24u && ((pending >> first) & 2u)) {
                 const unsigned alt = __shfl_sync(mask, pos + 1u - prior, int(first + 1u));
                 if (alt != distance) {
                     const unsigned longer = extend(mpos + 1u, alt);
                     const unsigned lits = mpos - anchor;
-                    const unsigned cost = field_size(lits) + 1u + field_size(distance);
-                    const unsigned alt_cost = field_size(lits + 1u) + field_size(longer - 4u) + field_size(alt);
+                    const unsigned cost = field_size(lits) + field_size(length - 4u) + field_size(recent.code(distance));
+                    const unsigned alt_cost = field_size(lits + 1u) + field_size(longer - 4u) + field_size(recent.code(alt));
                     if (longer + cost > length + alt_cost) {
                         ++mpos;
                         distance = alt;
@@ -320,10 +354,24 @@ __device__ __forceinline__ void fast_lz_tile(const byte *src, unsigned raw, byte
                     }
                 }
             }
-            // Cheap backward extension into uncommitted literals (up to 4 bytes).
+            if (length <= 8u && mpos == at + first && ((pending >> first) & 4u)) {
+                const unsigned alt2 = __shfl_sync(mask, pos + 1u - prior, int(first + 2u));
+                if (alt2 != distance) {
+                    const unsigned longer2 = extend(mpos + 2u, alt2);
+                    const unsigned lits = mpos - anchor;
+                    const unsigned cost = field_size(lits) + field_size(length - 4u) + field_size(recent.code(distance));
+                    const unsigned alt_cost = field_size(lits + 2u) + field_size(longer2 - 4u) + field_size(recent.code(alt2));
+                    if (longer2 + cost > length + alt_cost) {
+                        mpos += 2u;
+                        distance = alt2;
+                        length = longer2;
+                    }
+                }
+            }
+            // Cheap backward extension into uncommitted literals (up to 16 bytes).
             if (mpos > anchor && mpos > distance) {
                 unsigned back = 0u;
-                const unsigned max_back = min(4u, min(mpos - anchor, mpos - distance));
+                const unsigned max_back = min(16u, min(mpos - anchor, mpos - distance));
                 while (back < max_back &&
                        __ldg(src + mpos - 1u - back) == __ldg(src + mpos - distance - 1u - back))
                     ++back;
@@ -331,22 +379,24 @@ __device__ __forceinline__ void fast_lz_tile(const byte *src, unsigned raw, byte
                 length += back;
             }
 
+            const unsigned code = recent.code(distance);
             const unsigned literals = mpos - anchor;
             const unsigned body = used + field_size(literals);
-            const unsigned end_used = body + literals + field_size(length - 4u) + field_size(distance);
-            if (end_used >= limit) return;
+            const unsigned end_used = body + literals + field_size(length - 4u) + field_size(code);
+            if (end_used >= limit) return raw + record;
             if (!lane) {
                 byte *out = dst + used;
                 putvar(out, literals);
                 out += literals;
                 putvar(out, length - 4u);
-                putvar(out, distance);
+                putvar(out, code);
             }
             unsigned i = lane;
-            if (literals >= 128u && ((anchor ^ body) & 3u) == 0u) {
-                // Both tile bases are aligned. Peel only the common prefix,
-                // then copy whole words without touching adjacent records.
-                const unsigned prefix = (0u - body) & 3u;
+            const uintptr_t src_addr = reinterpret_cast<uintptr_t>(src + anchor);
+            const uintptr_t dst_addr = reinterpret_cast<uintptr_t>(dst + body);
+            if (literals >= 128u && ((src_addr ^ dst_addr) & 3u) == 0u) {
+                // Peel only the common prefix, then copy aligned words without touching adjacent records.
+                const unsigned prefix = (0u - unsigned(dst_addr)) & 3u;
                 if (lane < prefix) dst[body + lane] = __ldg(src + anchor + lane);
                 const unsigned words = (literals - prefix) >> 2;
                 const auto *in4 = reinterpret_cast<const unsigned *>(src + anchor + prefix);
@@ -356,6 +406,7 @@ __device__ __forceinline__ void fast_lz_tile(const byte *src, unsigned raw, byte
             }
             for (; i < literals; i += 32u) dst[body + i] = __ldg(src + anchor + i);
             used = end_used;
+            recent.use(distance);
 
             next = mpos + length;
             anchor = next;
@@ -367,13 +418,22 @@ __device__ __forceinline__ void fast_lz_tile(const byte *src, unsigned raw, byte
         const bool upd = (updates & (1u << lane)) != 0u;
         if (upd) {
             const unsigned hpeers = __match_any_sync(updates, hash);
-            if (lane == 31u - unsigned(__clz(hpeers)))
-                table[hash] = uint16_t(tag | (pos + 1u));
+            const unsigned hi = 31u - unsigned(__clz(hpeers));
+            const unsigned rest = hpeers & ~(1u << hi);
+            const uint16_t my_entry = uint16_t(tag | (pos + 1u));
+            if (rest) {
+                const unsigned hi2 = 31u - unsigned(__clz(rest));
+                const unsigned prev_entry = __shfl_sync(hpeers, unsigned(my_entry), int(hi2));
+                if (lane == hi)
+                    table[hash] = (prev_entry << 16) | unsigned(my_entry);
+            } else if (lane == hi) {
+                table[hash] = (table[hash] << 16) | unsigned(my_entry);
+            }
         }
         __syncwarp();
         if (!hits) {
             const unsigned lits = next - anchor;
-            if (used + varsize(lits) + lits >= limit) return;
+            if (used + varsize(lits) + lits >= limit) return raw + record;
         }
         // Probe from the last match end to catch candidates in the trailing suffix.
         at = next;
@@ -382,7 +442,7 @@ __device__ __forceinline__ void fast_lz_tile(const byte *src, unsigned raw, byte
     if (anchor != raw) {
         const unsigned literals = raw - anchor;
         const unsigned body = used + varsize(literals);
-        if (body + literals >= limit) return;
+        if (body + literals >= limit) return raw + record;
         if (!lane) {
             byte *out = dst + used;
             putvar(out, literals);
@@ -390,7 +450,229 @@ __device__ __forceinline__ void fast_lz_tile(const byte *src, unsigned raw, byte
         for (unsigned i = lane; i < literals; i += 32u) dst[body + i] = src[anchor + i];
         used = body + literals;
     }
-    if (!lane) records[tile] = used + record;
+    return (used + record) | repeat_flag;
+}
+
+template<unsigned Log, unsigned Tile>
+__device__ __forceinline__ void fast_lz_tile(const byte *src, unsigned raw, byte *dst, unsigned *records) {
+    constexpr unsigned slots = 1u << Log;
+    alignas(16) __shared__ uint32_t table[slots];
+    const unsigned rec = fast_lz_tile_core<Log, Tile>(src, raw, dst, table);
+    if ((threadIdx.x & 31u) == 0u) records[blockIdx.x] = rec;
+}
+
+__device__ __forceinline__ size_t device_compress_bound(size_t size) {
+    const size_t tiles = size ? (size - 1u) / max_tile + 1u : 0u;
+    const size_t overhead = sizeof(magic) + (tiles + 1u) * record;
+    if (size > ~size_t(0) - overhead) return 0u;
+    return size + overhead;
+}
+
+__device__ __forceinline__ unsigned warp_adler32(const byte *src, unsigned raw) {
+    const unsigned lane = threadIdx.x & 31u;
+    unsigned a = 0u;
+    unsigned long long weighted = 0ull;
+    if ((reinterpret_cast<uintptr_t>(src) & 3u) == 0u) {
+        const unsigned wn = raw >> 2;
+        const auto *wp = reinterpret_cast<const unsigned *>(src);
+        for (unsigned wi = lane; wi < wn; wi += 32u) {
+            const unsigned word = __ldg(wp + wi);
+            const unsigned w0 = raw - (wi << 2);
+            const unsigned b0 = word & 255u;
+            const unsigned b1 = (word >> 8) & 255u;
+            const unsigned b2 = (word >> 16) & 255u;
+            const unsigned b3 = word >> 24;
+            a += b0 + b1 + b2 + b3;
+            weighted += static_cast<unsigned long long>(b0) * w0 +
+                        static_cast<unsigned long long>(b1) * (w0 - 1u) +
+                        static_cast<unsigned long long>(b2) * (w0 - 2u) +
+                        static_cast<unsigned long long>(b3) * (w0 - 3u);
+        }
+        const unsigned tail0 = wn << 2;
+        for (unsigned i = tail0 + lane; i < raw; i += 32u) {
+            const unsigned v = __ldg(src + i);
+            a += v;
+            weighted += static_cast<unsigned long long>(v) * (raw - i);
+        }
+    } else {
+        for (unsigned i = lane; i < raw; i += 32u) {
+            const unsigned v = __ldg(src + i);
+            a += v;
+            weighted += static_cast<unsigned long long>(v) * (raw - i);
+        }
+    }
+    unsigned b = static_cast<unsigned>(weighted % 65521ull);
+    #pragma unroll
+    for (unsigned d = 16u; d; d >>= 1) {
+        a += __shfl_down_sync(0xffffffffu, a, d);
+        b += __shfl_down_sync(0xffffffffu, b, d);
+    }
+    return (((b + raw) % 65521u) << 16) | ((a + 1u) % 65521u);
+}
+
+__device__ __forceinline__ void write_fulg_v7_magic(byte *dst) {
+    dst[0] = 'F'; dst[1] = 'U'; dst[2] = 'L'; dst[3] = 'G';
+    dst[4] = 7;   dst[5] = 0;   dst[6] = 0;   dst[7] = 0;
+}
+
+__device__ __forceinline__ void write_fulg_eof(byte *dst) {
+    for (unsigned i = 0u; i < record; ++i) dst[i] = 0;
+}
+
+// Single-warp-per-chunk GPU-native batched Fast compressor for chunks <= 16 KiB.
+// Zero scratch VRAM, zero host synchronization, 12 CTAs/SM occupancy.
+__global__ void fast_batch_compress_1warp_kernel(
+    const void *const *d_srcs, const size_t *d_src_sizes,
+    void *const *d_dsts, const size_t *d_dst_capacities,
+    size_t *d_written, int32_t *d_statuses, size_t count) {
+    const size_t idx = size_t(blockIdx.x) + size_t(blockIdx.y) * size_t(gridDim.x);
+    if (idx >= count) return;
+    const unsigned lane = threadIdx.x;
+    const size_t raw_sz = d_src_sizes[idx];
+    const size_t cap = d_dst_capacities[idx];
+    const byte *src = static_cast<const byte *>(d_srcs[idx]);
+    byte *dst = static_cast<byte *>(d_dsts[idx]);
+
+    auto fail = [&](fg_status st) {
+        if (!lane) {
+            d_written[idx] = 0u;
+            if (d_statuses) d_statuses[idx] = int32_t(st);
+        }
+    };
+    if (raw_sz > max_tile) { fail(FG_INVALID_ARGUMENT); return; }
+    if ((!src && raw_sz) || !dst) { fail(FG_INVALID_ARGUMENT); return; }
+    const size_t bound = device_compress_bound(raw_sz);
+    if (!bound || cap < bound) { fail(FG_NO_SPACE); return; }
+
+    if (!lane) write_fulg_v7_magic(dst);
+    if (raw_sz == 0u) {
+        if (!lane) {
+            write_fulg_eof(dst + 8u);
+            d_written[idx] = 20u;
+            if (d_statuses) d_statuses[idx] = int32_t(FG_OK);
+        }
+        return;
+    }
+
+    const unsigned raw = unsigned(raw_sz);
+    alignas(16) __shared__ uint32_t table[1u << 11];
+    const unsigned rec = fast_lz_tile_core<11, max_tile>(src, raw, dst + 20u, table);
+    const unsigned flags = rec & repeat_flag;
+    const unsigned payload = (rec & ~repeat_flag) - record;
+    if (payload == raw) {
+        for (unsigned i = lane; i < raw; i += 32u) dst[20u + i] = __ldg(src + i);
+    }
+    const unsigned adler = warp_adler32(src, raw);
+    if (!lane) {
+        put32(dst + 8u, raw);
+        put32(dst + 12u, payload == raw ? raw : (payload | flags));
+        put32(dst + 16u, adler);
+        write_fulg_eof(dst + 20u + payload);
+        d_written[idx] = size_t(20u) + payload + record;
+        if (d_statuses) d_statuses[idx] = int32_t(FG_OK);
+    }
+}
+
+// Four-warp-per-chunk GPU-native batched Fast compressor for arbitrary chunk sizes
+// (0 B to multi-MiB, uniform or mixed). Compresses 4 tiles/wave directly inside
+// d_dsts[idx] and compacts in-place through unioned SMEM with zero scratch VRAM.
+__global__ void fast_batch_compress_4warp_kernel(
+    const void *const *d_srcs, const size_t *d_src_sizes,
+    void *const *d_dsts, const size_t *d_dst_capacities,
+    size_t *d_written, int32_t *d_statuses, size_t count) {
+    const size_t idx = size_t(blockIdx.x) + size_t(blockIdx.y) * size_t(gridDim.x);
+    if (idx >= count) return;
+    const unsigned tid = threadIdx.x;
+    const unsigned warp = tid >> 5;
+    const unsigned lane = tid & 31u;
+
+    const size_t raw_sz = d_src_sizes[idx];
+    const size_t cap = d_dst_capacities[idx];
+    const byte *src = static_cast<const byte *>(d_srcs[idx]);
+    byte *dst = static_cast<byte *>(d_dsts[idx]);
+
+    auto fail = [&](fg_status st) {
+        if (!tid) {
+            d_written[idx] = 0u;
+            if (d_statuses) d_statuses[idx] = int32_t(st);
+        }
+    };
+    if ((!src && raw_sz) || !dst) { fail(FG_INVALID_ARGUMENT); return; }
+    const size_t bound = device_compress_bound(raw_sz);
+    if (!bound || cap < bound) { fail(FG_NO_SPACE); return; }
+
+    if (!tid) write_fulg_v7_magic(dst);
+    if (raw_sz == 0u) {
+        if (!tid) {
+            write_fulg_eof(dst + 8u);
+            d_written[idx] = 20u;
+            if (d_statuses) d_statuses[idx] = int32_t(FG_OK);
+        }
+        return;
+    }
+
+    union alignas(16) SharedWork {
+        uint32_t tables[4][1u << 11];
+        byte stage[max_tile];
+    };
+    __shared__ SharedWork work;
+    __shared__ unsigned s_rec[4], s_adler[4], s_raw[4];
+
+    const size_t total_tiles = (raw_sz - 1u) / max_tile + 1u;
+    size_t out_pos = 8u;
+    for (size_t t0 = 0u; t0 < total_tiles; t0 += 4u) {
+        const unsigned wave_n = unsigned(min(size_t(4u), total_tiles - t0));
+        const size_t wave_base = out_pos;
+        if (warp < wave_n) {
+            const size_t tile_idx = t0 + warp;
+            const size_t src_off = tile_idx * max_tile;
+            const unsigned raw_t = unsigned(min(size_t(max_tile), raw_sz - src_off));
+            const byte *tsrc = src + src_off;
+            byte *tdst = dst + wave_base + size_t(warp) * (max_tile + record) + record;
+            const unsigned rec = fast_lz_tile_core<11, max_tile>(tsrc, raw_t, tdst, work.tables[warp]);
+            const unsigned adler = warp_adler32(tsrc, raw_t);
+            if (!lane) {
+                s_rec[warp] = rec;
+                s_adler[warp] = adler;
+                s_raw[warp] = raw_t;
+            }
+        }
+        __syncthreads();
+
+        for (unsigned w = 0u; w < wave_n; ++w) {
+            const unsigned rec = s_rec[w];
+            const unsigned flags = rec & repeat_flag;
+            const unsigned payload = (rec & ~repeat_flag) - record;
+            const unsigned raw_t = s_raw[w];
+            const size_t src_off = (t0 + w) * max_tile;
+            byte *dst_rec = dst + out_pos;
+            byte *dst_body = dst_rec + record;
+
+            if (payload == raw_t) {
+                const byte *tsrc = src + src_off;
+                for (unsigned i = tid; i < raw_t; i += 128u) dst_body[i] = __ldg(tsrc + i);
+            } else if (w > 0u) {
+                const byte *src_body = dst + wave_base + size_t(w) * (max_tile + record) + record;
+                if (dst_body != src_body) {
+                    for (unsigned i = tid; i < payload; i += 128u) work.stage[i] = src_body[i];
+                    __syncthreads();
+                    for (unsigned i = tid; i < payload; i += 128u) dst_body[i] = work.stage[i];
+                }
+            }
+            if (!tid) {
+                put32(dst_rec, raw_t);
+                put32(dst_rec + 4u, payload == raw_t ? raw_t : (payload | flags));
+                put32(dst_rec + 8u, s_adler[w]);
+            }
+            out_pos += size_t(record) + payload;
+            __syncthreads();
+        }
+    }
+    if (!tid) {
+        write_fulg_eof(dst + out_pos);
+        d_written[idx] = out_pos + record;
+        if (d_statuses) d_statuses[idx] = int32_t(FG_OK);
+    }
 }
 
 template<unsigned Log, unsigned Tile>
@@ -403,7 +685,7 @@ __global__ void fast_lz_warp(const byte *input, unsigned size, byte *scratch, un
 __global__ void fast_lz_warp_coalesced(const byte *input, const FastBatchTile *tiles,
                                        byte *scratch, unsigned *records) {
     const auto tile = tiles[blockIdx.x];
-    fast_lz_tile<12, max_tile>(input + tile.src_off, tile.raw_len, scratch + tile.dst_off, records);
+    fast_lz_tile<11, max_tile>(input + tile.src_off, tile.raw_len, scratch + tile.dst_off, records);
 }
 
 constexpr unsigned price_unit = 16;
@@ -466,7 +748,9 @@ __global__ void pack(const byte *input, unsigned size, unsigned tile_size,
                      bool compact_raw) {
     const unsigned start = blockIdx.x * tile_size;
     const unsigned raw = min(tile_size, size - start);
-    const unsigned payload = records[blockIdx.x] - record;
+    const unsigned rec_word = records[blockIdx.x];
+    const unsigned flags = rec_word & repeat_flag;
+    const unsigned payload = (rec_word & ~repeat_flag) - record;
     const byte *src = input + start;
     if constexpr (device_output) {
         if (archive_cursor) packed += *archive_cursor;
@@ -500,7 +784,7 @@ __global__ void pack(const byte *input, unsigned size, unsigned tile_size,
             b += weights[i];
         }
         put32(dst, raw);
-        put32(dst + 4, payload);
+        put32(dst + 4, payload == raw ? raw : (payload | flags));
         put32(dst + 8, ((b % 65521) << 16) | (a % 65521));
     }
 }
@@ -508,7 +792,7 @@ __global__ void pack(const byte *input, unsigned size, unsigned tile_size,
 __device__ unsigned transfer_length(const unsigned *lengths, unsigned count, unsigned index,
                                     unsigned compact_raw_size) {
     if (index >= count) return 0u;
-    const unsigned length = lengths[index];
+    const unsigned length = lengths[index] & ~repeat_flag;
     if (compact_raw_size &&
         length == record + min(max_tile, compact_raw_size - index * max_tile))
         return record;
@@ -825,9 +1109,10 @@ cudaError_t reserve(GpuEncoder &enc, unsigned count, bool shared_staging = false
 
 fg_status status(cudaError_t err) {
     if (err == cudaSuccess) return FG_OK;
-    fg::set_last_error_fmt("CUDA error %d (%s): %s", int(err),
-                           cudaGetErrorName(err), cudaGetErrorString(err));
-    return err == cudaErrorMemoryAllocation ? FG_NO_MEMORY : FG_GPU_ERROR;
+    const fg_status res = err == cudaErrorMemoryAllocation ? FG_NO_MEMORY : FG_GPU_ERROR;
+    fg::set_last_error_detail(res, 0, int(err), "CUDA error %d (%s): %s", int(err),
+                              cudaGetErrorName(err), cudaGetErrorString(err));
+    return res;
 }
 
 struct CudaContexts {
@@ -910,9 +1195,9 @@ fg_status configure_preset_kernels(fg_preset preset) {
     };
     if (fg::is_fbw(preset)) return FG_OK;
     if (preset == FG_FAST) {
-        const auto result = cudaFuncGetAttributes(&attributes, fast_lz_warp<12, max_tile>);
+        const auto result = cudaFuncGetAttributes(&attributes, fast_lz_warp<11, max_tile>);
         if (result != cudaSuccess) return status(result);
-        prefer_smem(reinterpret_cast<const void *>(fast_lz_warp<12, max_tile>));
+        prefer_smem(reinterpret_cast<const void *>(fast_lz_warp<11, max_tile>));
         prefer_smem(reinterpret_cast<const void *>(fast_lz_warp_coalesced));
         return FG_OK;
     }
@@ -1598,7 +1883,7 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
         if ((err = mark(enc, lz_begin)) != cudaSuccess) return fail(err);
 #endif
 
-        fast_lz_warp<12, max_tile><<<count, 32, 0, enc.stream>>>(
+        fast_lz_warp<11, max_tile><<<count, 32, 0, enc.stream>>>(
             input, size, enc.scratch, enc.lengths);
         if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
 #ifdef FG_BENCHMARK
@@ -1858,5 +2143,122 @@ fg_status fg_cuda_compress(fg_cuda_encoder *encoder, const void *src, size_t siz
         if (result == FG_OK) result = synced;
     }
     return result;
+}
+
+fg_status fg_cuda_compress_batch(fg_cuda_encoder *encoder,
+                                 const void *const *d_srcs, const size_t *d_src_sizes,
+                                 void *const *d_dsts, const size_t *d_dst_capacities,
+                                 size_t *d_written, int32_t *d_statuses, size_t count,
+                                 const fg_cuda_batch_options *options, cudaStream_t stream) {
+    if (!encoder) return FG_INVALID_ARGUMENT;
+    if (options && (options->struct_size < sizeof(fg_cuda_batch_options) || options->flags != 0u))
+        return FG_INVALID_ARGUMENT;
+    if (count == 0u) return FG_OK;
+    if (!d_srcs || !d_src_sizes || !d_dsts || !d_dst_capacities || !d_written)
+        return FG_INVALID_ARGUMENT;
+
+    CUcontext context = nullptr;
+    if (cuda_contexts().get(&context) != CUDA_SUCCESS) return FG_GPU_ERROR;
+    if (context != encoder->queues[0]->context) {
+        if (context || stream) return FG_INVALID_ARGUMENT;
+        int device = -1;
+        const auto err = cudaGetDevice(&device);
+        if (err != cudaSuccess) return status(err);
+        if (device != encoder->queues[0]->device) return FG_INVALID_ARGUMENT;
+    }
+
+    const CudaContextScope current(encoder->queues[0]->context);
+    if (current.result != FG_OK) return current.result;
+
+    const fg_preset preset = encoder->queues[0]->preset;
+    const size_t max_chunk = options ? options->max_chunk_bytes : 0u;
+    if (preset == FG_FAST) {
+        const unsigned gx = count <= 65535u ? unsigned(count) : 65535u;
+        const unsigned gy = unsigned((count + gx - 1u) / gx);
+        if (max_chunk > 0u && max_chunk <= max_tile) {
+            fast_batch_compress_1warp_kernel<<<dim3(gx, gy), 32, 0, stream>>>(
+                d_srcs, d_src_sizes, d_dsts, d_dst_capacities, d_written, d_statuses, count);
+        } else {
+            fast_batch_compress_4warp_kernel<<<dim3(gx, gy), 128, 0, stream>>>(
+                d_srcs, d_src_sizes, d_dsts, d_dst_capacities, d_written, d_statuses, count);
+        }
+        cudaError_t err = cudaGetLastError();
+        if (err != cudaSuccess) return status(err);
+        if (!stream) {
+            err = cudaStreamSynchronize(nullptr);
+            if (err != cudaSuccess) return status(err);
+        }
+        return FG_OK;
+    }
+
+    // Balanced / High batched device compression: read back lightweight chunk
+    // descriptors (32 bytes/chunk, zero payload copy) and dispatch chunks across
+    // the encoder's CUDA queues with per-chunk error isolation.
+    std::vector<const void *> h_srcs;
+    std::vector<size_t> h_src_sizes;
+    std::vector<void *> h_dsts;
+    std::vector<size_t> h_dst_caps;
+    std::vector<int32_t> h_statuses;
+    try {
+        h_srcs.resize(count);
+        h_src_sizes.resize(count);
+        h_dsts.resize(count);
+        h_dst_caps.resize(count);
+        h_statuses.assign(count, int32_t(FG_OK));
+    } catch (const std::bad_alloc &) {
+        return FG_NO_MEMORY;
+    }
+    cudaError_t err = cudaMemcpyAsync(h_srcs.data(), d_srcs, count * sizeof(void *),
+                                      cudaMemcpyDeviceToHost, stream);
+    if (err == cudaSuccess)
+        err = cudaMemcpyAsync(h_src_sizes.data(), d_src_sizes, count * sizeof(size_t),
+                              cudaMemcpyDeviceToHost, stream);
+    if (err == cudaSuccess)
+        err = cudaMemcpyAsync(h_dsts.data(), d_dsts, count * sizeof(void *),
+                              cudaMemcpyDeviceToHost, stream);
+    if (err == cudaSuccess)
+        err = cudaMemcpyAsync(h_dst_caps.data(), d_dst_capacities, count * sizeof(size_t),
+                              cudaMemcpyDeviceToHost, stream);
+    if (err == cudaSuccess) err = cudaStreamSynchronize(stream);
+    if (err != cudaSuccess) return status(err);
+
+    for (size_t i = 0u; i < count; ++i) {
+        const size_t bound = fg_compress_bound(h_src_sizes[i]);
+        if ((!h_srcs[i] && h_src_sizes[i]) || !h_dsts[i]) {
+            h_statuses[i] = int32_t(FG_INVALID_ARGUMENT);
+            if ((err = cudaMemsetAsync(d_written + i, 0, sizeof(size_t), stream)) != cudaSuccess)
+                return status(err);
+            continue;
+        }
+        if (!bound || h_dst_caps[i] < bound) {
+            h_statuses[i] = int32_t(FG_NO_SPACE);
+            if ((err = cudaMemsetAsync(d_written + i, 0, sizeof(size_t), stream)) != cudaSuccess)
+                return status(err);
+            continue;
+        }
+        auto *q = encoder->queues[i % encoder->count];
+        const fg_status st = gpu_compress_device(&q, 1u, static_cast<const byte *>(h_srcs[i]),
+                                                 h_src_sizes[i], static_cast<byte *>(h_dsts[i]),
+                                                 h_dst_caps[i], d_written + i, stream);
+        h_statuses[i] = int32_t(st);
+        if (st != FG_OK) {
+            if ((err = cudaMemsetAsync(d_written + i, 0, sizeof(size_t), stream)) != cudaSuccess)
+                return status(err);
+        }
+    }
+    if (d_statuses) {
+        err = cudaMemcpyAsync(d_statuses, h_statuses.data(), count * sizeof(int32_t),
+                              cudaMemcpyHostToDevice, stream);
+        if (err != cudaSuccess) return status(err);
+    }
+    if (!stream) {
+        for (unsigned q = 0u; q < encoder->count; ++q) {
+            const auto synced = gpu_synchronize(encoder->queues[q]);
+            if (synced != FG_OK) return synced;
+        }
+        err = cudaStreamSynchronize(nullptr);
+        if (err != cudaSuccess) return status(err);
+    }
+    return FG_OK;
 }
 #endif

@@ -202,6 +202,19 @@ FG_API fg_status fg_decompress_stream_pipelined(fg_read_fn read, fg_write_fn wri
 FG_API fg_status fg_decoder_decompress_stream(fg_decoder *decoder, fg_read_fn read,
                                               fg_write_fn write, void *user, int pipelined);
 FG_API const char *fg_status_string(fg_status status);
+/* Structured diagnostic detail from the most recent Fulgur failure on the
+   calling thread. Caller must initialize info->struct_size = sizeof(fg_error_info).
+   If no failure detail has been recorded (or after fg_clear_last_error),
+   info->status is FG_OK and info->message is empty. */
+typedef struct fg_error_info {
+    uint32_t struct_size;    /* caller sets sizeof(fg_error_info) before call */
+    int32_t status;          /* fg_status of the last recorded error (FG_OK if none) */
+    int32_t os_error;        /* errno / GetLastError if applicable, else 0 */
+    int32_t gpu_error;       /* CUDA error code if applicable, else 0 */
+    char message[256];       /* NUL-terminated human-readable detail */
+} fg_error_info;
+FG_API fg_status fg_get_last_error(fg_error_info *info);
+FG_API void fg_clear_last_error(void);
 /* Thread-local diagnostic detail from the most recent Fulgur failure on the
    calling thread, or an empty string if no additional detail was recorded.
    The returned pointer remains valid until the next Fulgur call on the same
@@ -236,6 +249,8 @@ using byte = uint8_t;
 void clear_last_error() noexcept;
 void set_last_error(const char *message) noexcept;
 void set_last_error_fmt(const char *fmt, ...) noexcept;
+void set_last_error_detail(fg_status status, int os_error, int gpu_error,
+                           const char *fmt, ...) noexcept;
 // Optional two-slot accelerator, owned by the thread driving stream I/O.
 struct StreamAccelerator {
     virtual void set_version(unsigned) {}
@@ -446,6 +461,7 @@ fg_status decompress_observed(const void *src, size_t size, void *dst, size_t ca
 // ----- src/runtime.cpp -----
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -460,15 +476,23 @@ namespace {
 std::atomic<unsigned> g_thread_limit{0};       // 0 = auto (env + cgroup + affinity)
 std::atomic<uint64_t> g_decode_memlimit{0};    // 0 = unlimited
 std::atomic<uint64_t> g_vram_limit{0};         // 0 = unlimited
-thread_local char g_last_error[256]{};
+struct ThreadErrorState {
+    int32_t status = FG_OK;
+    int32_t os_error = 0;
+    int32_t gpu_error = 0;
+    char message[256]{};
+};
+thread_local ThreadErrorState g_last_error_state{};
 
 unsigned parse_positive_env_uint(const char *name, unsigned cap) noexcept {
     const char *raw = std::getenv(name);
     if (!raw || !*raw) return 0u;
-    char *end = nullptr;
-    const unsigned long val = std::strtoul(raw, &end, 10);
-    if (end == raw || *end != '\0' || val == 0ul) return 0u;
-    return val > cap ? cap : static_cast<unsigned>(val);
+    // strtoul accepts a minus sign and turns -1 into the maximum limit.
+    unsigned value = 0;
+    const char *end = raw + std::strlen(raw);
+    const auto result = std::from_chars(raw, end, value);
+    if (result.ec != std::errc{} || result.ptr != end) return 0u;
+    return std::min(value, cap);
 }
 
 #if defined(__linux__)
@@ -487,7 +511,7 @@ unsigned read_cpu_max_file(const char *path) noexcept {
     char *end2 = nullptr;
     const long long period = std::strtoll(end, &end2, 10);
     if (end2 == end || period <= 0) return 0u;
-    const long long cpus = (quota + period - 1) / period;
+    const long long cpus = 1 + (quota - 1) / period;
     return cpus < 1 ? 1u : (cpus > 1024 ? 1024u : static_cast<unsigned>(cpus));
 }
 
@@ -503,7 +527,7 @@ unsigned read_v1_quota(const char *quota_path, const char *period_path) noexcept
     const int ok_p = std::fscanf(fp, "%lld", &period);
     std::fclose(fp);
     if (ok_p != 1 || period <= 0) return 0u;
-    const long long cpus = (quota + period - 1) / period;
+    const long long cpus = 1 + (quota - 1) / period;
     return cpus < 1 ? 1u : (cpus > 1024 ? 1024u : static_cast<unsigned>(cpus));
 }
 
@@ -549,25 +573,49 @@ unsigned cached_cgroup_quota() noexcept {
 
 namespace fg {
 void clear_last_error() noexcept {
-    g_last_error[0] = '\0';
+    g_last_error_state.status = FG_OK;
+    g_last_error_state.os_error = 0;
+    g_last_error_state.gpu_error = 0;
+    g_last_error_state.message[0] = '\0';
 }
 
 void set_last_error(const char *message) noexcept {
     if (!message || !*message) {
-        g_last_error[0] = '\0';
+        clear_last_error();
         return;
     }
-    std::snprintf(g_last_error, sizeof(g_last_error), "%s", message);
+    g_last_error_state.status = FG_INVALID_ARGUMENT;
+    g_last_error_state.os_error = 0;
+    g_last_error_state.gpu_error = 0;
+    std::snprintf(g_last_error_state.message, sizeof(g_last_error_state.message), "%s", message);
 }
 
 void set_last_error_fmt(const char *fmt, ...) noexcept {
     if (!fmt) {
-        g_last_error[0] = '\0';
+        clear_last_error();
+        return;
+    }
+    g_last_error_state.status = FG_GPU_ERROR;
+    g_last_error_state.os_error = 0;
+    g_last_error_state.gpu_error = 0;
+    va_list args;
+    va_start(args, fmt);
+    std::vsnprintf(g_last_error_state.message, sizeof(g_last_error_state.message), fmt, args);
+    va_end(args);
+}
+
+void set_last_error_detail(fg_status status, int os_error, int gpu_error,
+                           const char *fmt, ...) noexcept {
+    g_last_error_state.status = static_cast<int32_t>(status);
+    g_last_error_state.os_error = os_error;
+    g_last_error_state.gpu_error = gpu_error;
+    if (!fmt) {
+        g_last_error_state.message[0] = '\0';
         return;
     }
     va_list args;
     va_start(args, fmt);
-    std::vsnprintf(g_last_error, sizeof(g_last_error), fmt, args);
+    std::vsnprintf(g_last_error_state.message, sizeof(g_last_error_state.message), fmt, args);
     va_end(args);
 }
 } // namespace fg
@@ -575,7 +623,23 @@ void set_last_error_fmt(const char *fmt, ...) noexcept {
 extern "C" {
 
 const char *fg_last_error(void) {
-    return g_last_error;
+    return g_last_error_state.message;
+}
+
+fg_status fg_get_last_error(fg_error_info *info) {
+    if (!info || info->struct_size < sizeof(fg_error_info)) return FG_INVALID_ARGUMENT;
+    const uint32_t caller_size = info->struct_size;
+    std::memset(info, 0, sizeof(fg_error_info));
+    info->struct_size = caller_size;
+    info->status = g_last_error_state.status;
+    info->os_error = g_last_error_state.os_error;
+    info->gpu_error = g_last_error_state.gpu_error;
+    std::memcpy(info->message, g_last_error_state.message, sizeof(info->message));
+    return FG_OK;
+}
+
+void fg_clear_last_error(void) {
+    fg::clear_last_error();
 }
 
 fg_status fg_set_thread_limit(unsigned threads) {
@@ -1075,6 +1139,20 @@ inline unsigned adler32(const byte *src, size_t size) {
         b %= 65521;
     }
     return b << 16 | a;
+}
+
+inline unsigned adler32_combine(unsigned adler1, unsigned adler2, size_t len2) {
+    constexpr unsigned base = 65521u;
+    const unsigned rem = unsigned(len2 % base);
+    unsigned sum1 = adler1 & 0xffffu;
+    unsigned sum2 = unsigned((static_cast<uint64_t>(rem) * sum1) % base);
+    sum1 += (adler2 & 0xffffu) + base - 1u;
+    sum2 += ((adler1 >> 16) & 0xffffu) + ((adler2 >> 16) & 0xffffu) + base - rem;
+    if (sum1 >= base) sum1 -= base;
+    if (sum1 >= base) sum1 -= base;
+    if (sum2 >= (base << 1)) sum2 -= (base << 1);
+    if (sum2 >= base) sum2 -= base;
+    return sum1 | (sum2 << 16);
 }
 }
 
@@ -5428,45 +5506,80 @@ struct ForwardSymbols {
 };
 
 template<unsigned width>
+inline bool inverse_group_full(std::uint8_t *original, unsigned stride, const unsigned *indexes,
+                               const unsigned *link, const ForwardSymbols &symbols,
+                               unsigned count, unsigned chunk) {
+    unsigned row[width];
+    std::uint8_t *target[width];
+    for (unsigned lane = 0; lane < width; ++lane) {
+        const unsigned part = chunk + lane;
+        row[lane] = indexes[part];
+        target[lane] = original + size_t(part) * stride;
+    }
+    for (unsigned i = 0; i < stride; ++i) {
+        for (unsigned lane = 0; lane < width; ++lane) {
+            const unsigned at = row[lane];
+            if (!at) return false;
+            target[lane][i] = symbols.at(at);
+            row[lane] = link[at];
+#if defined(__GNUC__) || defined(__clang__)
+            __builtin_prefetch(link + row[lane], 0, 1);
+#endif
+        }
+    }
+    for (unsigned lane = 0; lane < width; ++lane) {
+        const unsigned next = chunk + lane + 1;
+        if (row[lane] != (next == count ? 0u : indexes[next])) return false;
+    }
+    return true;
+}
+
+template<unsigned width>
 inline bool inverse_groups(std::uint8_t *original, unsigned size, const unsigned *indexes,
                            unsigned stride, const unsigned *link, const ForwardSymbols &symbols,
                            unsigned count, unsigned first, unsigned last) {
     for (unsigned chunk = first; chunk < last; chunk += width) {
+        const unsigned lanes = std::min(width, last - chunk);
+        const bool all_full = (size_t(chunk + lanes) * stride <= size);
+        if (all_full) {
+            if (lanes == 8) {
+                if (!inverse_group_full<8>(original, stride, indexes, link, symbols, count, chunk)) return false;
+                continue;
+            }
+            if (lanes == 7) {
+                if (!inverse_group_full<7>(original, stride, indexes, link, symbols, count, chunk)) return false;
+                continue;
+            }
+            if (lanes == 6) {
+                if (!inverse_group_full<6>(original, stride, indexes, link, symbols, count, chunk)) return false;
+                continue;
+            }
+            if (lanes == 5) {
+                if (!inverse_group_full<5>(original, stride, indexes, link, symbols, count, chunk)) return false;
+                continue;
+            }
+            if (lanes == 4) {
+                if (!inverse_group_full<4>(original, stride, indexes, link, symbols, count, chunk)) return false;
+                continue;
+            }
+        }
         unsigned row[width]{}, out[width]{}, end[width]{};
-        const unsigned lanes = std::min(width, count - chunk);
         for (unsigned lane = 0; lane < lanes; ++lane) {
             const unsigned part = chunk + lane;
             row[lane] = indexes[part];
             out[lane] = part * stride;
             end[lane] = std::min(size, out[lane] + stride);
         }
-        if (lanes == width && end[width - 1] - out[width - 1] == stride) {
-            std::array<std::uint8_t *, width> target;
-            for (unsigned lane = 0; lane < width; ++lane)
-                target[lane] = original + out[lane];
-            for (unsigned i = 0; i < stride; ++i) {
-                for (unsigned lane = 0; lane < width; ++lane) {
-                    const unsigned at = row[lane];
-                    if (!at) return false;
-                    target[lane][i] = symbols.at(at);
-                    row[lane] = link[at];
+        for (unsigned i = 0; i < stride; ++i) {
+            for (unsigned lane = 0; lane < lanes; ++lane) {
+                if (out[lane] == end[lane]) continue;
+                const unsigned at = row[lane];
+                if (!at) return false;
+                original[out[lane]++] = symbols.at(at);
+                row[lane] = link[at];
 #if defined(__GNUC__) || defined(__clang__)
-                    __builtin_prefetch(link + row[lane], 0, 1);
+                __builtin_prefetch(link + row[lane], 0, 1);
 #endif
-                }
-            }
-        } else {
-            for (unsigned i = 0; i < stride; ++i) {
-                for (unsigned lane = 0; lane < lanes; ++lane) {
-                    if (out[lane] == end[lane]) continue;
-                    const unsigned at = row[lane];
-                    if (!at) return false;
-                    original[out[lane]++] = symbols.at(at);
-                    row[lane] = link[at];
-#if defined(__GNUC__) || defined(__clang__)
-                    __builtin_prefetch(link + row[lane], 0, 1);
-#endif
-                }
             }
         }
         for (unsigned lane = 0; lane < lanes; ++lane) {
@@ -5515,17 +5628,18 @@ bool parallel_ranges(unsigned groups, unsigned requested, Function work) {
 
 inline void bwt_forward_links(const std::uint8_t *transformed, unsigned size, unsigned primary,
                               unsigned *link, ForwardSymbols &symbols) {
-    constexpr unsigned max_chunks = 8;
+    constexpr unsigned max_chunks = 32;
     const unsigned chunks = size < (8u << 20) ? 1u :
                             std::clamp(fg::available_threads(), 1u, max_chunks);
     struct alignas(64) Histogram { unsigned next[256]{}; };
     std::array<Histogram, max_chunks> rows;
     const unsigned chunk_size = size / chunks;
-    parallel_ranges(chunks, chunks, [&](unsigned first, unsigned last) {
+    parallel_ranges<max_chunks>(chunks, chunks, [&](unsigned first, unsigned last) {
         for (unsigned chunk = first; chunk < last; ++chunk) {
             const unsigned end = chunk + 1 == chunks ? size : (chunk + 1) * chunk_size;
+            auto &h = rows[chunk].next;
             for (unsigned i = chunk * chunk_size; i < end; ++i)
-                ++rows[chunk].next[transformed[i]];
+                ++h[transformed[i]];
         }
         return true;
     });
@@ -5543,12 +5657,36 @@ inline void bwt_forward_links(const std::uint8_t *transformed, unsigned size, un
     }
     symbols.prepare(size);
     link[0] = primary;
-    parallel_ranges(chunks, chunks, [&](unsigned first, unsigned last) {
+    parallel_ranges<max_chunks>(chunks, chunks, [&](unsigned first, unsigned last) {
+        constexpr unsigned buf_cap = 16;
+        alignas(64) unsigned buf[256][buf_cap];
+        std::uint8_t fill[256]{};
         for (unsigned chunk = first; chunk < last; ++chunk) {
+            const unsigned start = chunk * chunk_size;
             const unsigned end = chunk + 1 == chunks ? size : (chunk + 1) * chunk_size;
             auto &next = rows[chunk].next;
-            for (unsigned i = chunk * chunk_size; i < end; ++i)
-                link[next[transformed[i]]++] = i + (i >= primary);
+            for (unsigned i = start; i < end; ++i) {
+                const unsigned sym = transformed[i];
+                const unsigned val = i + (i >= primary);
+                unsigned n = fill[sym];
+                buf[sym][n++] = val;
+                if (n == buf_cap) {
+                    unsigned *dst = link + next[sym];
+                    for (unsigned k = 0; k < buf_cap; ++k) dst[k] = buf[sym][k];
+                    next[sym] += buf_cap;
+                    n = 0;
+                }
+                fill[sym] = std::uint8_t(n);
+            }
+            for (unsigned sym = 0; sym < 256; ++sym) {
+                const unsigned n = fill[sym];
+                if (n) {
+                    unsigned *dst = link + next[sym];
+                    for (unsigned k = 0; k < n; ++k) dst[k] = buf[sym][k];
+                    next[sym] += n;
+                    fill[sym] = 0;
+                }
+            }
         }
         return true;
     });
@@ -5563,17 +5701,15 @@ inline bool inverse_bwt_sampled(const std::uint8_t *transformed, std::uint8_t *o
         if (indexes[i] == 0 || indexes[i] > size) return false;
     ForwardSymbols symbols;
     bwt_forward_links(transformed, size, indexes[0], link, symbols);
-    // Use four concurrent walks per thread when eight would leave
-    // cores idle on intermediate-sized members. Keep eight on full blocks.
+    // Distribute checkpoints evenly across all active workers so intermediate
+    // counts (e.g. 128..255 checkpoints on 32 threads) saturate every core
+    // instead of idling cores behind coarse 8-lane groups.
     const unsigned workers = std::clamp(fg::available_threads(), 1u, 32u);
-    const bool narrow = size >= (8u << 20) && count <= 4 * workers;
-    const unsigned width = narrow ? 4 : 8;
-    const unsigned groups = (count + width - 1) / width;
     const unsigned requested = size < (8u << 20)
-        ? std::min(workers, 1 + (size - 1) / (4 << 20)) : workers;
-    return parallel_ranges<32>(groups, requested, [&](unsigned first, unsigned end) {
-        const auto walk = narrow ? inverse_groups<4> : inverse_groups<8>;
-        return walk(original, size, indexes, stride, link, symbols, count, first * width, end * width);
+        ? std::min(workers, 1 + (size - 1) / (4 << 20))
+        : std::min(workers, count);
+    return parallel_ranges<32>(count, requested, [&](unsigned first, unsigned end) {
+        return inverse_groups<8>(original, size, indexes, stride, link, symbols, count, first, end);
     });
 }
 }
@@ -5678,52 +5814,142 @@ inline bool restore_words(const byte *src, unsigned size, byte *dst, unsigned n)
     src += 2;
     if (!count || count > word_limit || count > (size - 2) / 3) return false;
     std::vector<const byte *> table(count);
-    for (auto &entry : table) {
+    std::vector<byte> lengths(count);
+    for (unsigned i = 0; i < count; ++i) {
         if (src == end || *src < 2 || *src > 32 || end - src <= *src) return false;
-        entry = src;
+        table[i] = src;
+        lengths[i] = *src;
         src += 1 + *src;
     }
-    while (src < end) {
-        if (!n) return false;
-        unsigned c = *src++;
-        if (c < 128 || c == word_escape) {
-            if (c == word_escape && (src == end || *src < 128)) return false;
-            *dst++ = c == word_escape ? *src++ : byte(c);
-            --n;
-            continue;
-        }
-        unsigned mod = 0;
-        if (c == word_title || c == word_upper) {
-            mod = c;
-            if (src == end) return false;
-            c = *src++;
-            if (c < 128 || c >= word_title) return false;
-        }
-        unsigned id = c - 128;
-        if (id >= single_codes) {
-            if (src == end) return false;
-            id = single_codes + (id - single_codes) * 256 + *src++;
-        }
-        if (id >= count) return false;
-        const byte *entry = table[id];
-        const unsigned len = *entry++;
-        if (len > n) return false;
-        if (!mod) {
-            std::memcpy(dst, entry, len);
-        } else if (mod == word_title) {
-            if (entry[0] < 'a' || entry[0] > 'z') return false;
-            dst[0] = byte(entry[0] - 32);
-            std::memcpy(dst + 1, entry + 1, len - 1);
-        } else {
-            for (unsigned t = 0; t < len; ++t) {
-                const byte v = entry[t];
-                dst[t] = (v >= 'a' && v <= 'z') ? byte(v - 32) : v;
+    const auto restore_range = [&](const byte *p, const byte *pend, byte *out, unsigned out_n) -> bool {
+        while (p < pend) {
+            if (!out_n) return false;
+            unsigned c = *p++;
+            if (c < 128 || c == word_escape) {
+                if (c == word_escape && (p == pend || *p < 128)) return false;
+                *out++ = c == word_escape ? *p++ : byte(c);
+                --out_n;
+                continue;
             }
+            unsigned mod = 0;
+            if (c == word_title || c == word_upper) {
+                mod = c;
+                if (p == pend) return false;
+                c = *p++;
+                if (c < 128 || c >= word_title) return false;
+            }
+            unsigned id = c - 128;
+            if (id >= single_codes) {
+                if (p == pend) return false;
+                id = single_codes + (id - single_codes) * 256 + *p++;
+            }
+            if (id >= count) return false;
+            const byte *entry = table[id];
+            const unsigned len = *entry++;
+            if (len > out_n) return false;
+            if (!mod) {
+                if (out_n >= 32u && size_t(end - entry) >= 32u) {
+                    if (len <= 8u) std::memcpy(out, entry, 8);
+                    else if (len <= 16u) std::memcpy(out, entry, 16);
+                    else std::memcpy(out, entry, 32);
+                } else {
+                    std::memcpy(out, entry, len);
+                }
+            } else if (mod == word_title) {
+                if (entry[0] < 'a' || entry[0] > 'z') return false;
+                if (out_n >= 32u && size_t(end - entry) >= 32u) {
+                    if (len <= 8u) std::memcpy(out, entry, 8);
+                    else if (len <= 16u) std::memcpy(out, entry, 16);
+                    else std::memcpy(out, entry, 32);
+                    out[0] = byte(entry[0] - 32);
+                } else {
+                    out[0] = byte(entry[0] - 32);
+                    std::memcpy(out + 1, entry + 1, len - 1);
+                }
+            } else {
+                for (unsigned t = 0; t < len; ++t) {
+                    const byte v = entry[t];
+                    out[t] = (v >= 'a' && v <= 'z') ? byte(v - 32) : v;
+                }
+            }
+            out += len;
+            out_n -= len;
         }
-        dst += len;
-        n -= len;
+        return out_n == 0;
+    };
+
+    const size_t body_len = size_t(end - src);
+    const unsigned threads = std::clamp(available_threads(), 1u, 32u);
+    if (body_len < (2u << 20) || threads <= 1u)
+        return restore_range(src, end, dst, n);
+
+    // Every byte < 128 in a valid word_table stream ends its token (either a
+    // standalone literal or the low byte of a 2-byte word code; no multi-byte
+    // prefix is < 128). Snapping split points immediately after any byte < 128
+    // guarantees exact token boundaries even for arbitrary/corrupt inputs.
+    const unsigned target = std::min<unsigned>(threads, unsigned(body_len / (512u << 10)));
+    std::array<const byte *, 33> splits{};
+    unsigned parts = 0;
+    splits[parts++] = src;
+    for (unsigned k = 1; k < target; ++k) {
+        const byte *p = src + (body_len * k) / target;
+        if (p <= splits[parts - 1]) p = splits[parts - 1] + 1;
+        while (p < end && p[-1] >= 128) ++p;
+        if (p < end) splits[parts++] = p;
     }
-    return n == 0;
+    splits[parts] = end;
+    if (parts <= 1) return restore_range(src, end, dst, n);
+
+    std::array<uint64_t, 32> out_lens{};
+    const bool scanned = bwt::parallel_ranges<32>(parts, parts, [&](unsigned first, unsigned last) {
+        for (unsigned k = first; k < last; ++k) {
+            const byte *p = splits[k], *pend = splits[k + 1];
+            uint64_t len = 0;
+            while (p < pend) {
+                unsigned c = *p++;
+                if (c < 128) { ++len; continue; }
+                if (c == word_escape) {
+                    if (p == pend || *p < 128) return false;
+                    ++p;
+                    ++len;
+                    continue;
+                }
+                unsigned mod = 0;
+                if (c == word_title || c == word_upper) {
+                    mod = c;
+                    if (p == pend) return false;
+                    c = *p++;
+                    if (c < 128 || c >= word_title) return false;
+                }
+                unsigned id = c - 128;
+                if (id >= single_codes) {
+                    if (p == pend) return false;
+                    id = single_codes + (id - single_codes) * 256 + *p++;
+                }
+                if (id >= count) return false;
+                if (mod == word_title) {
+                    const byte ch0 = table[id][1];
+                    if (ch0 < 'a' || ch0 > 'z') return false;
+                }
+                len += lengths[id];
+            }
+            out_lens[k] = len;
+        }
+        return true;
+    });
+    if (!scanned) return false;
+
+    std::array<uint64_t, 33> dst_off{};
+    for (unsigned k = 0; k < parts; ++k) dst_off[k + 1] = dst_off[k] + out_lens[k];
+    if (dst_off[parts] != n) return false;
+
+    return bwt::parallel_ranges<32>(parts, parts, [&](unsigned first, unsigned last) {
+        for (unsigned k = first; k < last; ++k) {
+            if (!restore_range(splits[k], splits[k + 1], dst + dst_off[k], unsigned(out_lens[k])))
+                return false;
+        }
+        return true;
+    });
 }
 
 }
@@ -5807,7 +6033,7 @@ inline bool restore_predictions(const byte *src, unsigned size, byte *dst, unsig
 template<bool Modern, unsigned Region = region>
 inline bool restore_chunks(const byte *src, unsigned size, byte *dst, unsigned n,
                            unsigned min_length = Modern ? 32u : minimum) {
-    constexpr unsigned limit = 16, chunk_size = Modern ? Region : chunk;
+    constexpr unsigned limit = 32, chunk_size = Modern ? Region : chunk;
     constexpr unsigned entries = Modern ? slots : 32768;
     unsigned marker = escape;
     if (Modern) {
@@ -5967,6 +6193,23 @@ struct Workspace {
     unsigned link_capacity = 0;
     std::array<Tile, tile_count> parts;
 };
+
+inline unsigned adler32_parallel(const byte *data, size_t size) {
+    const unsigned threads = std::clamp(available_threads(), 1u, 16u);
+    if (size < (16u << 20) || threads <= 1u) return adler32(data, size);
+    std::array<unsigned, 16> parts{};
+    std::array<size_t, 17> off{};
+    for (unsigned i = 0; i <= threads; ++i) off[i] = (size * i) / threads;
+    bwt::parallel_ranges<16>(threads, threads, [&](unsigned first, unsigned last) {
+        for (unsigned i = first; i < last; ++i)
+            parts[i] = adler32(data + off[i], off[i + 1] - off[i]);
+        return true;
+    });
+    unsigned acc = parts[0];
+    for (unsigned i = 1; i < threads; ++i)
+        acc = adler32_combine(acc, parts[i], off[i + 1] - off[i]);
+    return acc;
+}
 
 fg_status decode_record(const byte *&input, const byte *end, unsigned raw, unsigned primary,
                         byte *output, Workspace &work, unsigned version, bool serial) {
@@ -6153,7 +6396,7 @@ struct Member {
         }
         if (filter && !extreme::restore(work.filtered.bytes.get(), size, output, raw, filter))
             return FG_BAD_DATA;
-        if (version >= 54 && adler32(output, raw) != integrity) return FG_BAD_DATA;
+        if (version >= 54 && adler32_parallel(output, raw) != integrity) return FG_BAD_DATA;
         return FG_OK;
     }
 };
@@ -6365,7 +6608,10 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
         std::array<StreamMember, 8> batch;
         // Deliver the first member without waiting for the rest of a batch.
         bool first_member = true, lz_batch = false;
-        unsigned lz_limit = pipeline ? std::clamp(available_threads(), 1u, 3u) : 1u;
+        // Small inverse transforms use one thread per queued member.
+        // Bound read-ahead as well as worker creation by the caller's budget.
+        const unsigned batch_limit = pipeline ? std::clamp(available_threads(), 1u, unsigned(batch.size())) : 1u;
+        unsigned lz_limit = std::min(batch_limit, 3u);
         if (const uint64_t memlim = fg::decode_memlimit()) {
             if (memlim < (192ULL << 20)) lz_limit = 1u;
             else lz_limit = std::min(lz_limit, std::max(1u, unsigned(memlim / (128ULL << 20))));
@@ -6472,7 +6718,7 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
                 if (++count == lz_limit) status = publish();
             } else {
                 ++count;
-                if (!eligible || count == batch.size()) status = flush();
+                if (!eligible || count == batch_limit) status = flush();
             }
             if (status != FG_OK) return status;
         }

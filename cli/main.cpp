@@ -1331,8 +1331,8 @@ std::error_code apply_source_metadata(FILE *output, const fg_cli::SourceFileInfo
 // Apply single-file permissions (stripping setuid/setgid/sticky) and timestamps
 // to a closed staged output path right before publication so verification reads
 // never disturb atime and non-owner-readable modes are synced before rename.
-// Returns a consequential error if the staged file changed or sync failed;
-// filesystem-unsupported chmod/utimens (e.g. FAT32/exFAT) remain best-effort.
+// Ordinary copies tolerate unsupported metadata. With --rm or --sync,
+// keep the original and the previous destination on any finalization error.
 std::error_code apply_staged_path_metadata(const fs::path &staged, const fg_cli::SourceFileInfo &source,
                                            bool sync_after,
                                            const std::optional<FileIdentity> &expected_id) {
@@ -1342,7 +1342,7 @@ std::error_code apply_staged_path_metadata(const fs::path &staged, const fg_cli:
     const HANDLE handle = CreateFileW(staged.c_str(), FILE_WRITE_ATTRIBUTES,
                                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                       nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (handle == INVALID_HANDLE_VALUE) return {};
+    if (handle == INVALID_HANDLE_VALUE) return {int(GetLastError()), std::system_category()};
     auto to_ft = [](const LARGE_INTEGER &li) {
         FILETIME ft{};
         ft.dwLowDateTime = li.LowPart;
@@ -1352,9 +1352,11 @@ std::error_code apply_staged_path_metadata(const fs::path &staged, const fg_cli:
     const FILETIME ctime = to_ft(source.basic.CreationTime);
     const FILETIME atime = to_ft(source.basic.LastAccessTime);
     const FILETIME mtime = to_ft(source.basic.LastWriteTime);
-    SetFileTime(handle, &ctime, &atime, &mtime);
-    CloseHandle(handle);
-    return {};
+    std::error_code ec;
+    if (!SetFileTime(handle, &ctime, &atime, &mtime))
+        ec = {int(GetLastError()), std::system_category()};
+    if (!CloseHandle(handle) && !ec) ec = {int(GetLastError()), std::system_category()};
+    return ec;
 #else
     int flags = O_RDONLY | O_CLOEXEC;
 #ifdef O_NOFOLLOW
@@ -1368,25 +1370,21 @@ std::error_code apply_staged_path_metadata(const fs::path &staged, const fg_cli:
         ::close(fd);
         return std::make_error_code(std::errc::io_error);
     }
-    auto ignorable_fs_error = [](int e) {
-        return e == EPERM || e == EACCES || e == EROFS || e == ENOTSUP ||
-               e == EOPNOTSUPP || e == EINVAL || e == ENOSYS;
-    };
     const mode_t mode = static_cast<mode_t>(source.basic.st_mode & 0777);
-    if (::fchmod(fd, mode) != 0 && !ignorable_fs_error(errno)) {
+    if (::fchmod(fd, mode) != 0 && sync_after) {
         const std::error_code ec(errno, std::generic_category());
         ::close(fd);
         return ec;
     }
     const struct timespec times[2] = {source.atime(), source.mtime()};
-    if (::futimens(fd, times) != 0 && !ignorable_fs_error(errno)) {
+    if (::futimens(fd, times) != 0 && sync_after) {
         const std::error_code ec(errno, std::generic_category());
         ::close(fd);
         return ec;
     }
     std::error_code sync_ec;
     if (sync_after && ::fsync(fd) != 0) sync_ec = {errno, std::generic_category()};
-    ::close(fd);
+    if (::close(fd) != 0 && !sync_ec) sync_ec = {errno, std::generic_category()};
     return sync_ec;
 #endif
 }
@@ -3714,7 +3712,6 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
     const int flush = close_res;
     const auto flush_error = close_res ? stdio_error() : std::error_code{};
     std::error_code publish_error;
-    std::error_code meta_error;
     clear_progress(io);
     if (interrupted && status == FG_OK) status = FG_IO_ERROR;
     if (!flush && !sync_error && status == FG_OK && !to_stdout) {
@@ -3729,8 +3726,8 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
 #endif
                 )) return false;
         if (preserve_single_meta) {
-            meta_error = apply_staged_path_metadata(staging.path, meta_source, durable_sync, verified_id);
-            if (meta_error && remove_source) {
+            const auto meta_error = apply_staged_path_metadata(staging.path, meta_source, durable_sync, verified_id);
+            if (meta_error && durable_sync) {
                 path_error(target, "cannot finalize output metadata (source kept)", meta_error);
                 return false;
             }
@@ -4381,11 +4378,9 @@ int run(const std::vector<std::string> &args) {
     if (opt.threads > 0u) (void)fg_set_thread_limit(opt.threads);
     if (!opt.explicit_memlimit) {
         if (const char *env_mem = std::getenv("FULGUR_MEMLIMIT"); env_mem && *env_mem) {
-            uint64_t parsed_mem = 0;
-            if (parse_byte_limit(env_mem, parsed_mem)) {
-                opt.memlimit = parsed_mem;
-                opt.explicit_memlimit = parsed_mem > 0;
-            }
+            if (!parse_byte_limit(env_mem, opt.memlimit))
+                return usage_error("invalid FULGUR_MEMLIMIT (expected e.g. 512M, 2G, or 0 for unlimited)");
+            opt.explicit_memlimit = opt.memlimit > 0;
         }
     }
     if (opt.explicit_memlimit) (void)fg_set_decode_memory_limit(opt.memlimit);

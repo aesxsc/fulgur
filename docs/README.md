@@ -8,6 +8,7 @@
 | [Benchmark](benchmark.md) | Compare local tools on your files or read the [published results](performance.md). |
 | [Integrate](build.md#sdk-quick-start) | Try the C SDK, [limit decoded output](build.md#restore-a-stream-with-an-output-limit), use [CUDA buffers](build.md#cuda-device-consumer) or [install Python bindings](../bindings/python/README.md). |
 | [Format](format.md) | Identify wrappers, records, versions and checksums. |
+| [Compatibility](compatibility.md) | Archive longevity, C API/ABI stability policy, and CUDA driver guarantees. |
 | [Recover](../rescue/README.md) | Build the independent CPU decoder and recover a file or tar stream. |
 
 ## What’s inside an archive?

@@ -100,52 +100,142 @@ inline bool restore_words(const byte *src, unsigned size, byte *dst, unsigned n)
     src += 2;
     if (!count || count > word_limit || count > (size - 2) / 3) return false;
     std::vector<const byte *> table(count);
-    for (auto &entry : table) {
+    std::vector<byte> lengths(count);
+    for (unsigned i = 0; i < count; ++i) {
         if (src == end || *src < 2 || *src > 32 || end - src <= *src) return false;
-        entry = src;
+        table[i] = src;
+        lengths[i] = *src;
         src += 1 + *src;
     }
-    while (src < end) {
-        if (!n) return false;
-        unsigned c = *src++;
-        if (c < 128 || c == word_escape) {
-            if (c == word_escape && (src == end || *src < 128)) return false;
-            *dst++ = c == word_escape ? *src++ : byte(c);
-            --n;
-            continue;
-        }
-        unsigned mod = 0;
-        if (c == word_title || c == word_upper) {
-            mod = c;
-            if (src == end) return false;
-            c = *src++;
-            if (c < 128 || c >= word_title) return false;
-        }
-        unsigned id = c - 128;
-        if (id >= single_codes) {
-            if (src == end) return false;
-            id = single_codes + (id - single_codes) * 256 + *src++;
-        }
-        if (id >= count) return false;
-        const byte *entry = table[id];
-        const unsigned len = *entry++;
-        if (len > n) return false;
-        if (!mod) {
-            std::memcpy(dst, entry, len);
-        } else if (mod == word_title) {
-            if (entry[0] < 'a' || entry[0] > 'z') return false;
-            dst[0] = byte(entry[0] - 32);
-            std::memcpy(dst + 1, entry + 1, len - 1);
-        } else {
-            for (unsigned t = 0; t < len; ++t) {
-                const byte v = entry[t];
-                dst[t] = (v >= 'a' && v <= 'z') ? byte(v - 32) : v;
+    const auto restore_range = [&](const byte *p, const byte *pend, byte *out, unsigned out_n) -> bool {
+        while (p < pend) {
+            if (!out_n) return false;
+            unsigned c = *p++;
+            if (c < 128 || c == word_escape) {
+                if (c == word_escape && (p == pend || *p < 128)) return false;
+                *out++ = c == word_escape ? *p++ : byte(c);
+                --out_n;
+                continue;
             }
+            unsigned mod = 0;
+            if (c == word_title || c == word_upper) {
+                mod = c;
+                if (p == pend) return false;
+                c = *p++;
+                if (c < 128 || c >= word_title) return false;
+            }
+            unsigned id = c - 128;
+            if (id >= single_codes) {
+                if (p == pend) return false;
+                id = single_codes + (id - single_codes) * 256 + *p++;
+            }
+            if (id >= count) return false;
+            const byte *entry = table[id];
+            const unsigned len = *entry++;
+            if (len > out_n) return false;
+            if (!mod) {
+                if (out_n >= 32u && size_t(end - entry) >= 32u) {
+                    if (len <= 8u) std::memcpy(out, entry, 8);
+                    else if (len <= 16u) std::memcpy(out, entry, 16);
+                    else std::memcpy(out, entry, 32);
+                } else {
+                    std::memcpy(out, entry, len);
+                }
+            } else if (mod == word_title) {
+                if (entry[0] < 'a' || entry[0] > 'z') return false;
+                if (out_n >= 32u && size_t(end - entry) >= 32u) {
+                    if (len <= 8u) std::memcpy(out, entry, 8);
+                    else if (len <= 16u) std::memcpy(out, entry, 16);
+                    else std::memcpy(out, entry, 32);
+                    out[0] = byte(entry[0] - 32);
+                } else {
+                    out[0] = byte(entry[0] - 32);
+                    std::memcpy(out + 1, entry + 1, len - 1);
+                }
+            } else {
+                for (unsigned t = 0; t < len; ++t) {
+                    const byte v = entry[t];
+                    out[t] = (v >= 'a' && v <= 'z') ? byte(v - 32) : v;
+                }
+            }
+            out += len;
+            out_n -= len;
         }
-        dst += len;
-        n -= len;
+        return out_n == 0;
+    };
+
+    const size_t body_len = size_t(end - src);
+    const unsigned threads = std::clamp(available_threads(), 1u, 32u);
+    if (body_len < (2u << 20) || threads <= 1u)
+        return restore_range(src, end, dst, n);
+
+    // Every byte < 128 in a valid word_table stream ends its token (either a
+    // standalone literal or the low byte of a 2-byte word code; no multi-byte
+    // prefix is < 128). Snapping split points immediately after any byte < 128
+    // guarantees exact token boundaries even for arbitrary/corrupt inputs.
+    const unsigned target = std::min<unsigned>(threads, unsigned(body_len / (512u << 10)));
+    std::array<const byte *, 33> splits{};
+    unsigned parts = 0;
+    splits[parts++] = src;
+    for (unsigned k = 1; k < target; ++k) {
+        const byte *p = src + (body_len * k) / target;
+        if (p <= splits[parts - 1]) p = splits[parts - 1] + 1;
+        while (p < end && p[-1] >= 128) ++p;
+        if (p < end) splits[parts++] = p;
     }
-    return n == 0;
+    splits[parts] = end;
+    if (parts <= 1) return restore_range(src, end, dst, n);
+
+    std::array<uint64_t, 32> out_lens{};
+    const bool scanned = bwt::parallel_ranges<32>(parts, parts, [&](unsigned first, unsigned last) {
+        for (unsigned k = first; k < last; ++k) {
+            const byte *p = splits[k], *pend = splits[k + 1];
+            uint64_t len = 0;
+            while (p < pend) {
+                unsigned c = *p++;
+                if (c < 128) { ++len; continue; }
+                if (c == word_escape) {
+                    if (p == pend || *p < 128) return false;
+                    ++p;
+                    ++len;
+                    continue;
+                }
+                unsigned mod = 0;
+                if (c == word_title || c == word_upper) {
+                    mod = c;
+                    if (p == pend) return false;
+                    c = *p++;
+                    if (c < 128 || c >= word_title) return false;
+                }
+                unsigned id = c - 128;
+                if (id >= single_codes) {
+                    if (p == pend) return false;
+                    id = single_codes + (id - single_codes) * 256 + *p++;
+                }
+                if (id >= count) return false;
+                if (mod == word_title) {
+                    const byte ch0 = table[id][1];
+                    if (ch0 < 'a' || ch0 > 'z') return false;
+                }
+                len += lengths[id];
+            }
+            out_lens[k] = len;
+        }
+        return true;
+    });
+    if (!scanned) return false;
+
+    std::array<uint64_t, 33> dst_off{};
+    for (unsigned k = 0; k < parts; ++k) dst_off[k + 1] = dst_off[k] + out_lens[k];
+    if (dst_off[parts] != n) return false;
+
+    return bwt::parallel_ranges<32>(parts, parts, [&](unsigned first, unsigned last) {
+        for (unsigned k = first; k < last; ++k) {
+            if (!restore_range(splits[k], splits[k + 1], dst + dst_off[k], unsigned(out_lens[k])))
+                return false;
+        }
+        return true;
+    });
 }
 
 // Encoder helpers
@@ -369,21 +459,30 @@ inline unsigned predict_stripes(const byte *src, unsigned n, byte esc, Bytes &da
     const unsigned window = std::min(32768u, n / 5);
     Bytes probe;
     // A repetitive island must not force the whole member through LZP.
-    // Require at least seven percent savings independently in every stratum.
+    // Require consistent savings independently in every stratum.
+    // Test min_length=32 first; if structured records repeat at 16..31 bytes
+    // (e.g. CSV/JSON rows), allow short_striped (min_length=16) when every
+    // stratum shrinks substantially (<= 65% of raw).
+    bool ok32 = true;
     bool dense = true;
     for (unsigned k = 0; k < 5; ++k) {
         const auto *p = src + uint64_t(n - window) * (2 * k + 1) / 10;
-        probe.clear();
-        pack(p, window, probe, 32);
-        if (probe.size() * 100 > 93 * window) return 0;
+        if (ok32) {
+            probe.clear();
+            pack(p, window, probe, 32);
+            if (probe.size() * 100 > 93 * window) ok32 = false;
+        }
         // Short predictions break BWT contexts. Reserve them for
         // streams with consistently high local repetition.
         if (dense) {
             probe.clear();
             pack(p, window, probe, 16);
-            dense = probe.size() * 2 < window;
+            dense = ok32 ? (probe.size() * 2 < window)
+                         : (probe.size() * 100 <= 65 * window);
         }
+        if (!ok32 && !dense) return 0;
     }
+    if (!ok32 && !dense) return 0;
     // Use smaller members for moderately repetitive text so the
     // predictor and escape symbol can adapt to changes in the source.
     if (n > plain_limit || (!dense && n > plain_limit / 2)) return split_member;
