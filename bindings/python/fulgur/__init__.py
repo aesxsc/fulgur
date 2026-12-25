@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import atexit as _atexit
+import builtins as _builtins
 from dataclasses import dataclass as _dataclass
+import io as _io
 import os as _os
+import queue as _queue
 import threading as _threading
 from . import _fulgur
 from ._fulgur import (
@@ -19,6 +22,13 @@ from ._fulgur import (
     decompress,
     decompress_batch,
     decompress_into,
+    decompress_stream,
+    set_thread_limit,
+    get_thread_limit,
+    set_decode_memory_limit,
+    get_decode_memory_limit,
+    set_vram_limit,
+    get_vram_limit,
     FG_BACKEND_AUTO,
     FG_BACKEND_CPU,
     FG_BACKEND_CUDA,
@@ -59,9 +69,19 @@ __all__ = [
     "compress",
     "compress_batch",
     "compress_into",
+    "compress_stream",
     "decompress",
     "decompress_batch",
     "decompress_into",
+    "decompress_stream",
+    "set_thread_limit",
+    "get_thread_limit",
+    "set_decode_memory_limit",
+    "get_decode_memory_limit",
+    "set_vram_limit",
+    "get_vram_limit",
+    "open",
+    "FulgurFile",
     "clear_cache",
     "FG_BACKEND_AUTO",
     "FG_BACKEND_CPU",
@@ -315,3 +335,299 @@ def features() -> BuildFeatures:
         bool(_fulgur._device_api and bits & FG_FEATURE_CUDA_DEVICE_API),
         bool(bits & FG_FEATURE_CUDA_MAX_RATIO),
     )
+
+
+def compress_stream(
+    reader: object,
+    writer: object,
+    *,
+    level: str = "high",
+    backend: str = "auto",
+    device: int = -1,
+    checked: bool = False,
+    pipelined: bool = True,
+) -> None:
+    """Stream-compress from a file-like reader/callable into a writer."""
+    if _should_cache(level, backend, device):
+        enc = _acquire_encoder(level, backend, device)
+        try:
+            enc.compress_stream(reader, writer, checked=checked, pipelined=pipelined)
+        finally:
+            _release_encoder((level, backend, device), enc)
+        return
+    with Encoder(level=level, backend=backend, device=device) as enc:
+        enc.compress_stream(reader, writer, checked=checked, pipelined=pipelined)
+
+
+class _StreamAbort(Exception):
+    pass
+
+
+class FulgurFile(_io.RawIOBase):
+    """Streaming binary file-like object backed by Fulgur's C streaming codec.
+
+    Supports bounded-memory reading ('rb') and writing ('wb', 'xb', 'ab') over
+    file paths or existing binary file objects.
+    """
+
+    def __init__(
+        self,
+        filename: object,
+        mode: str = "rb",
+        *,
+        level: str = "high",
+        backend: str = "auto",
+        device: int = -1,
+        checked: bool = False,
+        pipelined: bool = True,
+    ) -> None:
+        super().__init__()
+        if mode in ("r", "rb"):
+            self._mode = "rb"
+        elif mode in ("w", "wb", "x", "xb", "a", "ab"):
+            self._mode = mode if mode.endswith("b") else mode + "b"
+        else:
+            raise ValueError(f"invalid mode: {mode!r}")
+
+        self._owns_raw = False
+        if isinstance(filename, (str, bytes, _os.PathLike)):
+            self._raw = _builtins.open(filename, self._mode)
+            self._owns_raw = True
+        else:
+            self._raw = filename
+
+        self._level = level
+        self._backend = backend
+        self._device = device
+        self._checked = checked
+        self._pipelined = pipelined
+        self._queue: _queue.Queue[bytes | None] = _queue.Queue(maxsize=4)
+        self._error: BaseException | None = None
+        self._abort = _threading.Event()
+        self._eof = False
+        self._leftover = b""
+        self._worker: _threading.Thread | None = None
+        self._started = False
+        self._closed = False
+
+        if self._mode == "rb":
+            self._start_reader()
+        else:
+            self._start_writer()
+
+    def _start_reader(self) -> None:
+        def _worker() -> None:
+            def _write_cb(chunk: object) -> None:
+                if self._abort.is_set():
+                    raise _StreamAbort()
+                data = bytes(chunk)
+                while not self._abort.is_set():
+                    try:
+                        self._queue.put(data, timeout=0.05)
+                        return
+                    except _queue.Full:
+                        continue
+                raise _StreamAbort()
+
+            try:
+                decompress_stream(self._raw, _write_cb, pipelined=self._pipelined)
+            except _StreamAbort:
+                pass
+            except BaseException as exc:
+                self._error = exc
+            finally:
+                while True:
+                    try:
+                        self._queue.put(None, timeout=0.05)
+                        break
+                    except _queue.Full:
+                        if self._abort.is_set():
+                            try:
+                                self._queue.get_nowait()
+                            except _queue.Empty:
+                                pass
+
+        self._worker = _threading.Thread(target=_worker, daemon=True)
+        self._worker.start()
+        self._started = True
+
+    def _start_writer(self) -> None:
+        buf = bytearray()
+
+        def _worker() -> None:
+            def _read_cb(n: int) -> bytes:
+                if self._abort.is_set():
+                    raise _StreamAbort()
+                while not buf:
+                    item = self._queue.get()
+                    if item is None:
+                        return b""
+                    buf.extend(item)
+                take = min(n, len(buf))
+                out = bytes(buf[:take])
+                del buf[:take]
+                return out
+
+            try:
+                compress_stream(
+                    _read_cb,
+                    self._raw,
+                    level=self._level,
+                    backend=self._backend,
+                    device=self._device,
+                    checked=self._checked,
+                    pipelined=self._pipelined,
+                )
+            except _StreamAbort:
+                pass
+            except BaseException as exc:
+                self._error = exc
+
+        self._worker = _threading.Thread(target=_worker, daemon=True)
+        self._worker.start()
+        self._started = True
+
+    def readable(self) -> bool:
+        return self._mode == "rb"
+
+    def writable(self) -> bool:
+        return self._mode != "rb"
+
+    def readinto(self, b: object) -> int:
+        if self._closed:
+            raise ValueError("I/O operation on closed file")
+        if self._mode != "rb":
+            raise _io.UnsupportedOperation("not readable")
+        mv = memoryview(b).cast("B")
+        cap = len(mv)
+        if cap == 0:
+            return 0
+        if not self._leftover and not self._eof:
+            item = self._queue.get()
+            if item is None:
+                self._eof = True
+            else:
+                self._leftover = item
+        if self._leftover:
+            take = min(cap, len(self._leftover))
+            mv[:take] = self._leftover[:take]
+            self._leftover = self._leftover[take:]
+            return take
+        if self._worker is not None:
+            self._worker.join()
+        if self._error is not None:
+            err = self._error
+            self._error = None
+            raise err
+        return 0
+
+    def write(self, b: object) -> int:
+        if self._closed:
+            raise ValueError("I/O operation on closed file")
+        if self._mode == "rb":
+            raise _io.UnsupportedOperation("not writable")
+        if self._error is not None:
+            err = self._error
+            self._error = None
+            raise err
+        data = bytes(b)
+        if not data:
+            return 0
+        while True:
+            if self._error is not None:
+                err = self._error
+                self._error = None
+                raise err
+            try:
+                self._queue.put(data, timeout=0.05)
+                return len(data)
+            except _queue.Full:
+                if self._worker is not None and not self._worker.is_alive():
+                    if self._error is not None:
+                        err = self._error
+                        self._error = None
+                        raise err
+                    raise FulgurError("compression stream terminated unexpectedly")
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        err: BaseException | None = None
+        try:
+            if self._started and self._worker is not None:
+                if self._mode == "rb":
+                    self._abort.set()
+                    while self._worker.is_alive():
+                        try:
+                            self._queue.get_nowait()
+                        except _queue.Empty:
+                            self._worker.join(timeout=0.05)
+                else:
+                    while self._worker.is_alive():
+                        try:
+                            self._queue.put(None, timeout=0.05)
+                            break
+                        except _queue.Full:
+                            pass
+                    self._worker.join()
+                    if self._error is not None:
+                        err = self._error
+                        self._error = None
+        finally:
+            if self._owns_raw:
+                try:
+                    self._raw.close()
+                except BaseException as close_exc:
+                    if err is None:
+                        err = close_exc
+            super().close()
+        if err is not None:
+            raise err
+
+
+def open(
+    filename: object,
+    mode: str = "rb",
+    *,
+    level: str = "high",
+    backend: str = "auto",
+    device: int = -1,
+    checked: bool = False,
+    pipelined: bool = True,
+    encoding: str | None = None,
+    errors: str | None = None,
+    newline: str | None = None,
+) -> object:
+    """Open a Fulgur-compressed file in binary or text mode."""
+    if "t" in mode:
+        if "b" in mode:
+            raise ValueError(f"invalid mode: {mode!r}")
+        bin_mode = mode.replace("t", "b")
+        raw = FulgurFile(
+            filename,
+            bin_mode,
+            level=level,
+            backend=backend,
+            device=device,
+            checked=checked,
+            pipelined=pipelined,
+        )
+        buffered = _io.BufferedReader(raw) if bin_mode == "rb" else _io.BufferedWriter(raw)
+        return _io.TextIOWrapper(buffered, encoding=encoding, errors=errors, newline=newline)
+    if encoding is not None or errors is not None or newline is not None:
+        raise ValueError("encoding, errors, and newline are only valid in text mode")
+    raw = FulgurFile(
+        filename,
+        mode,
+        level=level,
+        backend=backend,
+        device=device,
+        checked=checked,
+        pipelined=pipelined,
+    )
+    return _io.BufferedReader(raw) if raw.readable() else _io.BufferedWriter(raw)

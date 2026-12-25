@@ -1853,9 +1853,10 @@ struct GpuBufferPool {
 static std::optional<fg_status> compress_buffer_queued(fg_encoder &encoder, const byte *input, size_t remaining,
                                                        byte *output, size_t capacity, size_t *written) {
     // Keep the first large call on two queues. Reuse additional arenas on later calls.
-    const unsigned desired = encoder.buffer_peers.front()
+    const unsigned requested = encoder.buffer_peers.front()
         ? unsigned(std::min<size_t>(remaining / batch, max_buffer_queues))
         : 2u;
+    const unsigned desired = std::min(requested, available_threads());
     unsigned available = 1u;
     for (; available < desired; ++available) {
         auto &peer = encoder.buffer_peers[available - 1u];
@@ -2371,8 +2372,9 @@ struct FileBatch {
 #ifdef FG_CUDA
         if (encoder && encoder->gpu) {
             if (encoder->preset == FG_FAST) remaining = fast(*encoder->gpu);
+            const unsigned peer_limit = std::min(workers, 8u);
             workers = 1;
-            while (!is_fbw(encoder->preset) && workers < remaining && workers < 8) {
+            while (!is_fbw(encoder->preset) && workers < remaining && workers < peer_limit) {
                 auto &peer = encoder->buffer_peers[workers - 1];
                 if (!peer) {
                     GpuEncoder *p = nullptr;

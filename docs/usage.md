@@ -299,6 +299,16 @@ fulgur -d < report.bin.fg > report.restored
 fulgur -dc app.2.log.fg app.1.log.fg app.log.fg > app.combined.log
 ```
 
+Fulgur also plugs straight into GNU `tar` as a compression filter (just like
+`zstd` or `xz`) for workflows that need standard tar flags, ACLs, or streaming
+pipelines:
+
+```sh
+tar -I fulgur -cf backup.tar.fg src/
+tar -I 'fulgur -l extreme' -cf archive.tar.fg src/
+tar -I 'fulgur -d' -xf backup.tar.fg
+```
+
 With no input argument or a single `-`, Fulgur reads from standard input.
 Compression and decompression then write to stdout by default. Use `-o PATH`
 to write to a file, or `-c` or `-o -` to write to stdout. With `-d`, these

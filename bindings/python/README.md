@@ -30,7 +30,40 @@ decoding untrusted input. Inspection validates framing and any
 outer checksum. Only trust payloads after successful decompression. If
 `info.size_known` is false, as for FBW frames, decompression grows its output
 within the limit. Codec errors raise `fg.FulgurError` with an integer
-`status`, for example `fg.FG_NO_SPACE`. Discard destination contents after failure.
+`status` (for example `fg.FG_NO_SPACE`) and optional `detail` string populated
+from the C runtime's `fg_last_error()`. Discard destination contents after
+failure.
+
+## Streaming files and resource controls
+
+Use `fulgur.open()` for standard Python binary (`"rb"`, `"wb"`) or text
+(`"rt"`, `"wt"`) streaming with bounded memory over file paths or existing
+file objects:
+
+```python
+import fulgur as fg
+
+with fg.open("events.jsonl.fg", "wt", level="high", checked=True, encoding="utf-8") as out:
+    for i in range(10000):
+        out.write(f'{{"id": {i}, "ok": true}}\n')
+
+with fg.open("events.jsonl.fg", "rt", encoding="utf-8") as inp:
+    first_line = inp.readline()
+```
+
+For callback- or file-like streaming without an intermediate background thread,
+call `fg.compress_stream(reader, writer, ...)` and
+`fg.decompress_stream(reader, writer, ...)` (or `Encoder.compress_stream`,
+`Decoder.decompress_stream`, `CudaDecoder.decompress_stream`).
+
+Process-wide resource limits mirror the CLI flags (`-T`, `--memlimit`,
+`--vram-limit`):
+
+```python
+fg.set_thread_limit(8)                  # cap internal CPU workers (0 = auto/cgroup)
+fg.set_decode_memory_limit(1 << 30)     # 1 GiB host decode RAM ceiling
+fg.set_vram_limit(2 << 30)              # 2 GiB CUDA workspace VRAM ceiling
+```
 
 ## Alternative builds
 
@@ -149,6 +182,19 @@ with cp.cuda.Device(0), cp.cuda.Stream(non_blocking=True) as stream:
 
 PyTorch CUDA tensors can be passed directly. Use contiguous detached tensors
 and pass the current stream when the exporter omits it.
+
+### Batched GPU arrays
+
+For many independent device buffers (chunked columnar pages, tile caches,
+KV-cache blocks), call `CudaEncoder.compress_batch_into` and
+`CudaDecoder.decompress_batch_into` to launch a single GPU batch with zero
+temporary workspace VRAM on `fast`:
+
+```python
+comp_sizes = enc.compress_batch_into(src_chunks, dst_chunks, stream=stream.ptr)
+frames = [dst[:n] for dst, n in zip(dst_chunks, comp_sizes)]
+dec_sizes = dec.decompress_batch_into(frames, out_chunks, stream=stream.ptr, fast_only=True)
+```
 
 ```python
 import fulgur as fg

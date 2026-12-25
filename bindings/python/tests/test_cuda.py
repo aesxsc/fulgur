@@ -180,6 +180,68 @@ def test_validation(alloc):
         assert error.value.status == fg.FG_NO_SPACE
 
 
+@pytest.mark.parametrize("level", ["fast", "high"])
+def test_batch_roundtrip(runtime, alloc, level):
+    payloads = [
+        b"batch chunk zero " * 128,
+        b"second chunk with varied bytes " * 512,
+        bytes((i * 37) & 255 for i in range(65536)),
+        b"A" * 4096,
+        b"",
+    ]
+    srcs = []
+    packed = []
+    dsts = []
+    for data in payloads:
+        s = alloc(max(len(data), 16))
+        if data:
+            s.put(data)
+        srcs.append(s.view(shape=(len(data),)))
+        packed.append(alloc(fg.compress_bound(len(data)) + 64))
+        dsts.append(alloc(max(len(data), 16)))
+
+    handle = ct.c_void_p()
+    check(runtime.cudaStreamCreate(ct.byref(handle)))
+    try:
+        with fg.CudaEncoder(level, queues=2) as enc, fg.CudaDecoder() as dec:
+            assert enc.compress_batch_into([], [], stream=handle.value) == []
+            assert dec.decompress_batch_into([], [], stream=handle.value) == []
+            max_chunk = max(len(p) for p in payloads)
+            comp_sizes = enc.compress_batch_into(
+                srcs, packed, stream=handle.value, max_chunk_bytes=max_chunk
+            )
+            assert len(comp_sizes) == len(payloads)
+            frames = []
+            for i, (data, n) in enumerate(zip(payloads, comp_sizes)):
+                raw_frame = packed[i].get(n)
+                assert fg.decompress(raw_frame) == data
+                frames.append(packed[i].view(shape=(n,)))
+
+            dec_sizes = dec.decompress_batch_into(
+                frames,
+                dsts,
+                stream=handle.value,
+                fast_only=(level == "fast"),
+                max_chunk_bytes=max_chunk,
+            )
+            assert dec_sizes == [len(p) for p in payloads]
+            for i, data in enumerate(payloads):
+                assert dsts[i].get(len(data)) == data
+
+            # Validation: mismatched lengths, negative max_chunk_bytes, corrupt frame
+            with pytest.raises(ValueError):
+                enc.compress_batch_into(srcs[:2], packed[:1])
+            with pytest.raises(ValueError):
+                enc.compress_batch_into(srcs, packed, max_chunk_bytes=-1)
+            packed[1].put(b"BAD!")
+            with pytest.raises(fg.FulgurError):
+                dec.decompress_batch_into(frames, dsts, fast_only=(level == "fast"))
+        with pytest.raises(RuntimeError):
+            enc.compress_batch_into([], [])
+    finally:
+        check(runtime.cudaStreamDestroy(handle))
+
+
 def test_device_preservation(runtime):
     runtime.cudaGetDevice.argtypes = [ct.POINTER(ct.c_int)]
     runtime.cudaSetDevice.argtypes = [ct.c_int]

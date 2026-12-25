@@ -750,7 +750,9 @@ fg_worker::DaemonPolicy worker_policy(const Options &opt) {
     (void)opt;
     return fg_worker::DaemonPolicy::Disabled;
 #else
-    if (opt.explicit_memlimit || opt.explicit_vram_limit)
+    // The session key includes FULGUR_THREADS, but a per-invocation -T
+    // only changes this process. Keep explicit limits local across exec.
+    if (opt.threads || opt.explicit_memlimit || opt.explicit_vram_limit)
         return fg_worker::DaemonPolicy::Disabled;
     if (opt.daemon.has_value())
         return *opt.daemon ? fg_worker::DaemonPolicy::Auto

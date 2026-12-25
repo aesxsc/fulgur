@@ -28,14 +28,31 @@ typedef struct {
 } Context;
 
 static PyObject *fail(fg_status status, const char *detail) {
-    PyObject *exc = PyObject_CallFunction(Error, "s", detail ? detail : fg_status_string(status));
+    const char *base = fg_status_string(status);
+    const char *extra = detail ? detail : fg_last_error();
+    PyObject *msg = NULL;
+    if (detail) {
+        msg = PyUnicode_FromString(detail);
+    } else if (extra && extra[0]) {
+        msg = PyUnicode_FromFormat("%s: %s", base, extra);
+    } else {
+        msg = PyUnicode_FromString(base);
+    }
+    if (!msg)
+        return NULL;
+    PyObject *exc = PyObject_CallOneArg(Error, msg);
+    Py_DECREF(msg);
     if (exc) {
         PyObject *code = PyLong_FromLong(status);
-        if (code && PyObject_SetAttrString(exc, "status", code) == 0)
+        PyObject *det = PyUnicode_FromString(extra ? extra : "");
+        if (code && det && PyObject_SetAttrString(exc, "status", code) == 0 &&
+            PyObject_SetAttrString(exc, "detail", det) == 0)
             PyErr_SetObject(Error, exc);
         Py_XDECREF(code);
+        Py_XDECREF(det);
         Py_DECREF(exc);
     }
+    fg_clear_last_error();
     return NULL;
 }
 static PyObject *fail_context(const Context *c, fg_status status) {
@@ -719,6 +736,473 @@ static PyObject *device_into(Context *c, PyObject *args, PyObject *kw) {
     return fail(FG_UNSUPPORTED, NULL);
 #endif
 }
+
+#ifdef FG_PY_CUDA_DEVICE_API
+static PyObject *device_batch_into(Context *c, PyObject *args, PyObject *kw) {
+    static char *enc_names[] = {"srcs", "dsts", "stream", "max_chunk_bytes", NULL};
+    static char *dec_names[] = {"srcs", "dsts", "stream", "fast_only", "max_chunk_bytes", NULL};
+    PyObject *srcs_obj = NULL, *dsts_obj = NULL, *stream_obj = Py_None, *max_chunk_obj = NULL;
+    int fast_only = 0;
+    size_t max_chunk = 0;
+    if (c->enc) {
+        if (!PyArg_ParseTupleAndKeywords(args, kw, "OO|$OO:compress_batch_into", enc_names,
+                                         &srcs_obj, &dsts_obj, &stream_obj, &max_chunk_obj))
+            return NULL;
+    } else {
+        if (!PyArg_ParseTupleAndKeywords(args, kw, "OO|$OpO:decompress_batch_into", dec_names,
+                                         &srcs_obj, &dsts_obj, &stream_obj, &fast_only, &max_chunk_obj))
+            return NULL;
+    }
+    if (max_chunk_obj && max_chunk_obj != Py_None) {
+        if (!number(max_chunk_obj, &max_chunk)) {
+            PyErr_Clear();
+            return invalid("max_chunk_bytes must be a non-negative integer");
+        }
+    }
+    uintptr_t handle = 0;
+    if (!stream_value(stream_obj, &handle))
+        return NULL;
+    PyObject *srcs_seq = PySequence_Fast(srcs_obj, "srcs must be a sequence");
+    if (!srcs_seq)
+        return NULL;
+    PyObject *dsts_seq = PySequence_Fast(dsts_obj, "dsts must be a sequence");
+    if (!dsts_seq) {
+        Py_DECREF(srcs_seq);
+        return NULL;
+    }
+    Py_ssize_t n = PySequence_Fast_GET_SIZE(srcs_seq);
+    if (n != PySequence_Fast_GET_SIZE(dsts_seq)) {
+        Py_DECREF(srcs_seq);
+        Py_DECREF(dsts_seq);
+        return invalid("srcs and dsts must have the same length");
+    }
+    if (!begin(c)) {
+        Py_DECREF(srcs_seq);
+        Py_DECREF(dsts_seq);
+        return NULL;
+    }
+    if (n == 0) {
+        c->busy = 0;
+        Py_DECREF(srcs_seq);
+        Py_DECREF(dsts_seq);
+        return PyList_New(0);
+    }
+
+    size_t count = (size_t)n;
+    const void **h_srcs = (const void **)PyMem_Calloc(count, sizeof(void *));
+    void **h_dsts = (void **)PyMem_Calloc(count, sizeof(void *));
+    size_t *h_ssz = (size_t *)PyMem_Calloc(count, sizeof(size_t));
+    size_t *h_dcap = (size_t *)PyMem_Calloc(count, sizeof(size_t));
+    size_t *h_written = (size_t *)PyMem_Calloc(count, sizeof(size_t));
+    int32_t *h_statuses = (int32_t *)PyMem_Calloc(count, sizeof(int32_t));
+    PyObject *result = NULL;
+    if (!h_srcs || !h_dsts || !h_ssz || !h_dcap || !h_written || !h_statuses) {
+        PyErr_NoMemory();
+        goto cleanup_host;
+    }
+
+    for (size_t i = 0; i < count; ++i) {
+        Array a, b;
+        if (!parse_array(PySequence_Fast_GET_ITEM(srcs_seq, i), &a, 0) ||
+            !parse_array(PySequence_Fast_GET_ITEM(dsts_seq, i), &b, 1))
+            goto cleanup_host;
+        if (stream_obj == Py_None) {
+            if (a.stream && handle && a.stream != handle) {
+                invalid("conflicting CUDA streams across batch items");
+                goto cleanup_host;
+            }
+            if (a.stream) handle = a.stream;
+            if (b.stream && handle && b.stream != handle) {
+                invalid("conflicting CUDA streams across batch items");
+                goto cleanup_host;
+            }
+            if (b.stream) handle = b.stream;
+        }
+        if (overlap(a.ptr, a.size, b.ptr, b.size)) {
+            invalid("CUDA source and destination overlap");
+            goto cleanup_host;
+        }
+        h_srcs[i] = (const void *)a.ptr;
+        h_ssz[i] = a.size;
+        h_dsts[i] = (void *)b.ptr;
+        h_dcap[i] = b.size;
+    }
+
+    fg_status s = FG_OK;
+    int bad_ptr = 0;
+    Py_BEGIN_ALLOW_THREADS
+    int old = 0;
+    s = select_device(c, &old);
+    if (s == FG_OK) {
+        for (size_t i = 0; i < count; ++i) {
+            Array a = {(uintptr_t)h_srcs[i], 0, h_ssz[i]};
+            Array b = {(uintptr_t)h_dsts[i], 0, h_dcap[i]};
+            if (!accessible(a, c->device) || !accessible(b, c->device)) {
+                bad_ptr = 1;
+                s = FG_INVALID_ARGUMENT;
+                break;
+            }
+        }
+        if (s == FG_OK) {
+            const void **d_srcs = NULL;
+            void **d_dsts = NULL;
+            size_t *d_ssz = NULL, *d_dcap = NULL, *d_written = NULL;
+            int32_t *d_statuses = NULL;
+            cudaStream_t st = (cudaStream_t)handle;
+            cudaError_t e = cudaMalloc((void **)&d_srcs, count * sizeof(void *));
+            if (e == cudaSuccess) e = cudaMalloc((void **)&d_dsts, count * sizeof(void *));
+            if (e == cudaSuccess) e = cudaMalloc((void **)&d_ssz, count * sizeof(size_t));
+            if (e == cudaSuccess) e = cudaMalloc((void **)&d_dcap, count * sizeof(size_t));
+            if (e == cudaSuccess) e = cudaMalloc((void **)&d_written, count * sizeof(size_t));
+            if (e == cudaSuccess) e = cudaMalloc((void **)&d_statuses, count * sizeof(int32_t));
+            if (e == cudaSuccess) e = cudaMemcpyAsync(d_srcs, h_srcs, count * sizeof(void *), cudaMemcpyHostToDevice, st);
+            if (e == cudaSuccess) e = cudaMemcpyAsync(d_dsts, h_dsts, count * sizeof(void *), cudaMemcpyHostToDevice, st);
+            if (e == cudaSuccess) e = cudaMemcpyAsync(d_ssz, h_ssz, count * sizeof(size_t), cudaMemcpyHostToDevice, st);
+            if (e == cudaSuccess) e = cudaMemcpyAsync(d_dcap, h_dcap, count * sizeof(size_t), cudaMemcpyHostToDevice, st);
+            if (e != cudaSuccess) {
+                s = e == cudaErrorMemoryAllocation ? FG_NO_MEMORY : FG_GPU_ERROR;
+            } else {
+                fg_cuda_batch_options opts = {
+                    (uint32_t)sizeof(fg_cuda_batch_options),
+                    (!c->enc && fast_only) ? (uint32_t)FG_CUDA_BATCH_FAST_ONLY : 0u,
+                    (size_t)max_chunk
+                };
+                if (c->enc) {
+                    s = fg_cuda_compress_batch(c->enc, d_srcs, d_ssz, d_dsts, d_dcap,
+                                               d_written, d_statuses, count, &opts, st);
+                } else {
+                    s = fg_cuda_decompress_batch(c->dec, d_srcs, d_ssz, d_dsts, d_dcap,
+                                                 d_written, d_statuses, count, &opts, st);
+                }
+                if (s == FG_OK) {
+                    e = cudaMemcpyAsync(h_written, d_written, count * sizeof(size_t), cudaMemcpyDeviceToHost, st);
+                    if (e == cudaSuccess)
+                        e = cudaMemcpyAsync(h_statuses, d_statuses, count * sizeof(int32_t), cudaMemcpyDeviceToHost, st);
+                    if (e == cudaSuccess)
+                        e = cudaStreamSynchronize(st);
+                    if (e != cudaSuccess)
+                        s = FG_GPU_ERROR;
+                } else if (st) {
+                    (void)cudaStreamSynchronize(st);
+                }
+            }
+            if (d_statuses) cudaFree(d_statuses);
+            if (d_written) cudaFree(d_written);
+            if (d_dcap) cudaFree(d_dcap);
+            if (d_ssz) cudaFree(d_ssz);
+            if (d_dsts) cudaFree(d_dsts);
+            if (d_srcs) cudaFree(d_srcs);
+        }
+        s = restore(c, old, s);
+    }
+    Py_END_ALLOW_THREADS
+
+    check_context(c, s);
+    if (bad_ptr) {
+        invalid("expected device or managed memory accessible on this CUDA device");
+        goto cleanup_host;
+    }
+    if (s != FG_OK) {
+        fail(s, NULL);
+        goto cleanup_host;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (h_statuses[i] != FG_OK) {
+            fail((fg_status)h_statuses[i], NULL);
+            goto cleanup_host;
+        }
+    }
+    result = PyList_New((Py_ssize_t)count);
+    if (result) {
+        for (size_t i = 0; i < count; ++i) {
+            PyObject *v = PyLong_FromSize_t(h_written[i]);
+            if (!v) {
+                Py_CLEAR(result);
+                break;
+            }
+            PyList_SET_ITEM(result, (Py_ssize_t)i, v);
+        }
+    }
+cleanup_host:
+    c->busy = 0;
+    PyMem_Free(h_statuses);
+    PyMem_Free(h_written);
+    PyMem_Free(h_dcap);
+    PyMem_Free(h_ssz);
+    PyMem_Free(h_dsts);
+    PyMem_Free(h_srcs);
+    Py_DECREF(dsts_seq);
+    Py_DECREF(srcs_seq);
+    return result;
+}
+#endif
+
+static PyObject *device_batch_entry(Context *c, PyObject *args, PyObject *kw) {
+#ifdef FG_PY_CUDA_DEVICE_API
+    return device_batch_into(c, args, kw);
+#else
+    return fail(FG_UNSUPPORTED, NULL);
+#endif
+}
+
+typedef struct {
+    PyObject *read_fn;
+    PyObject *write_fn;
+    PyObject *exc_type;
+    PyObject *exc_val;
+    PyObject *exc_tb;
+    int py_error;
+} PyStreamIO;
+
+static void stream_capture_pyerr(PyStreamIO *io) {
+    if (!io->py_error) {
+        io->py_error = 1;
+        PyErr_Fetch(&io->exc_type, &io->exc_val, &io->exc_tb);
+    } else {
+        PyErr_Clear();
+    }
+}
+
+static PyObject *stream_restore_pyerr(PyStreamIO *io) {
+    if (io->exc_type) {
+        PyErr_Restore(io->exc_type, io->exc_val, io->exc_tb);
+        io->exc_type = io->exc_val = io->exc_tb = NULL;
+    } else {
+        PyErr_SetString(PyExc_RuntimeError, "stream callback failed");
+    }
+    return NULL;
+}
+
+static fg_status py_read_cb(void *user, void *dst, size_t capacity, size_t *got) {
+    PyStreamIO *io = (PyStreamIO *)user;
+    *got = 0;
+    PyGILState_STATE gstate = PyGILState_Ensure();
+    PyObject *chunk = PyObject_CallFunction(io->read_fn, "n", (Py_ssize_t)capacity);
+    if (!chunk) {
+        stream_capture_pyerr(io);
+        PyGILState_Release(gstate);
+        return FG_IO_ERROR;
+    }
+    Py_buffer view = {0};
+    if (PyObject_GetBuffer(chunk, &view, PyBUF_C_CONTIGUOUS) < 0) {
+        Py_DECREF(chunk);
+        stream_capture_pyerr(io);
+        PyGILState_Release(gstate);
+        return FG_IO_ERROR;
+    }
+    if ((size_t)view.len > capacity) {
+        PyBuffer_Release(&view);
+        Py_DECREF(chunk);
+        PyErr_SetString(PyExc_ValueError, "reader returned more bytes than requested");
+        stream_capture_pyerr(io);
+        PyGILState_Release(gstate);
+        return FG_IO_ERROR;
+    }
+    if (view.len > 0)
+        memcpy(dst, view.buf, (size_t)view.len);
+    *got = (size_t)view.len;
+    PyBuffer_Release(&view);
+    Py_DECREF(chunk);
+    PyGILState_Release(gstate);
+    return FG_OK;
+}
+
+static fg_status py_write_cb(void *user, const void *src, size_t size) {
+    PyStreamIO *io = (PyStreamIO *)user;
+    if (!size)
+        return FG_OK;
+    PyGILState_STATE gstate = PyGILState_Ensure();
+    const char *p = (const char *)src;
+    size_t remaining = size;
+    while (remaining > 0) {
+        PyObject *mv = PyMemoryView_FromMemory((char *)p, (Py_ssize_t)remaining, PyBUF_READ);
+        if (!mv) {
+            stream_capture_pyerr(io);
+            PyGILState_Release(gstate);
+            return FG_IO_ERROR;
+        }
+        PyObject *res = PyObject_CallOneArg(io->write_fn, mv);
+        if (!res) {
+            stream_capture_pyerr(io);
+            if (Py_REFCNT(mv) > 1) {
+                PyObject *rel = PyObject_CallMethod(mv, "release", NULL);
+                Py_XDECREF(rel);
+                PyErr_Clear();
+            }
+            Py_DECREF(mv);
+            PyGILState_Release(gstate);
+            return FG_IO_ERROR;
+        }
+        if (Py_REFCNT(mv) > 1) {
+            PyObject *rel = PyObject_CallMethod(mv, "release", NULL);
+            Py_XDECREF(rel);
+            PyErr_Clear();
+        }
+        Py_DECREF(mv);
+        if (res == Py_None) {
+            Py_DECREF(res);
+            break;
+        }
+        if (PyLong_Check(res) && !PyBool_Check(res)) {
+            Py_ssize_t wrote = PyLong_AsSsize_t(res);
+            Py_DECREF(res);
+            if (PyErr_Occurred() || wrote <= 0 || (size_t)wrote > remaining) {
+                if (!PyErr_Occurred())
+                    PyErr_SetString(PyExc_OSError, "short or invalid write from stream writer");
+                stream_capture_pyerr(io);
+                PyGILState_Release(gstate);
+                return FG_IO_ERROR;
+            }
+            p += (size_t)wrote;
+            remaining -= (size_t)wrote;
+        } else {
+            Py_DECREF(res);
+            break;
+        }
+    }
+    PyGILState_Release(gstate);
+    return FG_OK;
+}
+
+static PyObject *resolve_callable(PyObject *obj, const char *attr) {
+    if (PyCallable_Check(obj)) {
+        Py_INCREF(obj);
+        return obj;
+    }
+    PyObject *fn = PyObject_GetAttrString(obj, attr);
+    if (!fn)
+        return NULL;
+    if (!PyCallable_Check(fn)) {
+        Py_DECREF(fn);
+        PyErr_Format(PyExc_TypeError, "object.%s is not callable", attr);
+        return NULL;
+    }
+    return fn;
+}
+
+static PyObject *py_compress_stream(Context *c, PyObject *args, PyObject *kw) {
+    static char *names[] = {"reader", "writer", "checked", "pipelined", NULL};
+    PyObject *r_obj = NULL, *w_obj = NULL;
+    int checked = 0, pipelined = 1;
+    if (!PyArg_ParseTupleAndKeywords(args, kw, "OO|$pp:compress_stream", names,
+                                     &r_obj, &w_obj, &checked, &pipelined))
+        return NULL;
+    PyObject *r_fn = resolve_callable(r_obj, "read");
+    if (!r_fn) return NULL;
+    PyObject *w_fn = resolve_callable(w_obj, "write");
+    if (!w_fn) { Py_DECREF(r_fn); return NULL; }
+    if (!begin(c)) { Py_DECREF(r_fn); Py_DECREF(w_fn); return NULL; }
+
+    PyStreamIO io = {r_fn, w_fn, NULL, NULL, NULL, 0};
+    fg_status s;
+    Py_BEGIN_ALLOW_THREADS
+    s = c->host ? FG_OK : open_host(c);
+    if (s == FG_OK) {
+        if (checked)
+            s = fg_compress_stream_checked(c->host, py_read_cb, py_write_cb, &io, pipelined);
+        else if (pipelined)
+            s = fg_compress_stream_pipelined(c->host, py_read_cb, py_write_cb, &io);
+        else
+            s = fg_compress_stream(c->host, py_read_cb, py_write_cb, &io);
+    }
+    Py_END_ALLOW_THREADS
+    c->busy = 0;
+    Py_DECREF(r_fn);
+    Py_DECREF(w_fn);
+    if (io.py_error)
+        return stream_restore_pyerr(&io);
+    if (s != FG_OK)
+        return fail_context(c, s);
+    Py_RETURN_NONE;
+}
+
+static PyObject *py_decompress_stream_impl(Context *c, PyObject *args, PyObject *kw) {
+    static char *names[] = {"reader", "writer", "pipelined", NULL};
+    PyObject *r_obj = NULL, *w_obj = NULL;
+    int pipelined = 1;
+    if (!PyArg_ParseTupleAndKeywords(args, kw, "OO|$p:decompress_stream", names,
+                                     &r_obj, &w_obj, &pipelined))
+        return NULL;
+    PyObject *r_fn = resolve_callable(r_obj, "read");
+    if (!r_fn) return NULL;
+    PyObject *w_fn = resolve_callable(w_obj, "write");
+    if (!w_fn) { Py_DECREF(r_fn); return NULL; }
+    if (!begin(c)) { Py_DECREF(r_fn); Py_DECREF(w_fn); return NULL; }
+
+    PyStreamIO io = {r_fn, w_fn, NULL, NULL, NULL, 0};
+    fg_status s;
+    fg_backend backend = FG_BACKEND_NONE;
+    Py_BEGIN_ALLOW_THREADS
+#ifdef FG_PY_CUDA_DEVICE_API
+    if (c && c->dec) {
+        int old = 0;
+        s = select_device(c, &old);
+        if (s == FG_OK) {
+            s = fg_cuda_decompress_stream(c->dec, py_read_cb, py_write_cb, &io, &backend);
+            s = restore(c, old, s);
+        }
+    } else
+#endif
+    if (c && c->host_dec) {
+        s = fg_decoder_decompress_stream(c->host_dec, py_read_cb, py_write_cb, &io, pipelined);
+    } else if (pipelined) {
+        s = fg_decompress_stream_pipelined(py_read_cb, py_write_cb, &io);
+    } else {
+        s = fg_decompress_stream(py_read_cb, py_write_cb, &io);
+    }
+    Py_END_ALLOW_THREADS
+    if (c) {
+        if (!c->host_dec) {
+            check_context(c, s);
+            if (s == FG_OK) c->backend = backend;
+        }
+        c->busy = 0;
+    }
+    Py_DECREF(r_fn);
+    Py_DECREF(w_fn);
+    if (io.py_error)
+        return stream_restore_pyerr(&io);
+    if (s != FG_OK)
+        return fail(s, NULL);
+    Py_RETURN_NONE;
+}
+
+static PyObject *mod_decompress_stream(PyObject *m, PyObject *args, PyObject *kw) {
+    return py_decompress_stream_impl(NULL, args, kw);
+}
+
+static PyObject *py_set_thread_limit(PyObject *m, PyObject *arg) {
+    unsigned long v = PyLong_AsUnsignedLong(arg);
+    if (PyErr_Occurred()) return NULL;
+    if (v > 256ul) return fail(FG_INVALID_ARGUMENT, "thread limit exceeds maximum of 256");
+    fg_status s = fg_set_thread_limit((unsigned)v);
+    if (s != FG_OK) return fail(s, NULL);
+    Py_RETURN_NONE;
+}
+static PyObject *py_get_thread_limit(PyObject *m, PyObject *ignored) {
+    return PyLong_FromUnsignedLong(fg_get_thread_limit());
+}
+static PyObject *py_set_decode_memory_limit(PyObject *m, PyObject *arg) {
+    unsigned long long v = PyLong_AsUnsignedLongLong(arg);
+    if (PyErr_Occurred()) return NULL;
+    fg_status s = fg_set_decode_memory_limit((uint64_t)v);
+    if (s != FG_OK) return fail(s, NULL);
+    Py_RETURN_NONE;
+}
+static PyObject *py_get_decode_memory_limit(PyObject *m, PyObject *ignored) {
+    return PyLong_FromUnsignedLongLong(fg_get_decode_memory_limit());
+}
+static PyObject *py_set_vram_limit(PyObject *m, PyObject *arg) {
+    unsigned long long v = PyLong_AsUnsignedLongLong(arg);
+    if (PyErr_Occurred()) return NULL;
+    fg_status s = fg_set_vram_limit((uint64_t)v);
+    if (s != FG_OK) return fail(s, NULL);
+    Py_RETURN_NONE;
+}
+static PyObject *py_get_vram_limit(PyObject *m, PyObject *ignored) {
+    return PyLong_FromUnsignedLongLong(fg_get_vram_limit());
+}
+
 static PyObject *build_features(PyObject *m, PyObject *ignored) {
     return PyLong_FromUnsignedLong(fg_build_features());
 }
@@ -982,6 +1466,21 @@ static PyMethodDef functions[] = {
     METHOD("decompress_into", decompress_into,
            "decompress_into(src, dst) -> int\n\n"
            "Decompress a Fulgur frame into writable buffer dst and return bytes written."),
+    METHOD("decompress_stream", mod_decompress_stream,
+           "decompress_stream(reader, writer, *, pipelined=True) -> None\n\n"
+           "Stream-decompress from a file-like reader/callable into a writer."),
+    {"set_thread_limit", py_set_thread_limit, METH_O,
+     "set_thread_limit(threads: int) -> None\n\nCap internal CPU worker threads (0 = auto)."},
+    {"get_thread_limit", py_get_thread_limit, METH_NOARGS,
+     "get_thread_limit() -> int\n\nReturn the effective CPU worker thread limit."},
+    {"set_decode_memory_limit", py_set_decode_memory_limit, METH_O,
+     "set_decode_memory_limit(bytes: int) -> None\n\nSet decode host RAM limit in bytes (0 = unlimited)."},
+    {"get_decode_memory_limit", py_get_decode_memory_limit, METH_NOARGS,
+     "get_decode_memory_limit() -> int\n\nReturn the decode host RAM limit in bytes."},
+    {"set_vram_limit", py_set_vram_limit, METH_O,
+     "set_vram_limit(bytes: int) -> None\n\nSet CUDA workspace VRAM limit in bytes (0 = auto)."},
+    {"get_vram_limit", py_get_vram_limit, METH_NOARGS,
+     "get_vram_limit() -> int\n\nReturn the CUDA workspace VRAM limit in bytes."},
     {NULL}};
 static PyMethodDef encoder_methods[] = {
     COMMON,
@@ -994,6 +1493,9 @@ static PyMethodDef encoder_methods[] = {
     METHOD("compress_into", reuse_into,
            "compress_into(src, dst, checked=False) -> int\n\n"
            "Compress src into writable buffer dst and return bytes written."),
+    METHOD("compress_stream", py_compress_stream,
+           "compress_stream(reader, writer, *, checked=False, pipelined=True) -> None\n\n"
+           "Stream-compress from a file-like reader/callable into a writer."),
     {NULL}};
 static PyMethodDef decoder_methods[] = {
     COMMON,
@@ -1008,6 +1510,9 @@ static PyMethodDef decoder_methods[] = {
     METHOD("decompress_batch", reuse_decode_batch,
            "decompress_batch(items, *, max_output_size=None) -> list[bytes]\n\n"
            "Decompress an iterable of Fulgur frames on the host in one batch."),
+    METHOD("decompress_stream", py_decompress_stream_impl,
+           "decompress_stream(reader, writer, *, pipelined=True) -> None\n\n"
+           "Stream-decompress from a file-like reader/callable into a writer."),
     {NULL}};
 #define CUDA_COMMON                                                                                \
     COMMON, {"trim", (PyCFunction)trim, METH_NOARGS,                                               \
@@ -1017,18 +1522,27 @@ static PyMethodDef cuda_encoder_methods[] = {
     METHOD("compress_into", device_into,
            "compress_into(src, dst, stream=None) -> int\n\n"
            "Compress a GPU array into a GPU destination array and return bytes written."),
+    METHOD("compress_batch_into", device_batch_entry,
+           "compress_batch_into(srcs, dsts, *, stream=None, max_chunk_bytes=0) -> list[int]\n\n"
+           "Compress a sequence of GPU arrays into GPU destinations in one batched call."),
     {NULL}};
 static PyMethodDef cuda_decoder_methods[] = {
     CUDA_COMMON,
     METHOD("decompress_into", device_into,
            "decompress_into(src, dst, stream=None) -> int\n\n"
            "Decompress a GPU frame array into a GPU destination array and return bytes written."),
+    METHOD("decompress_batch_into", device_batch_entry,
+           "decompress_batch_into(srcs, dsts, *, stream=None, fast_only=False, max_chunk_bytes=0) -> list[int]\n\n"
+           "Decompress a sequence of GPU frame arrays into GPU destinations in one batched call."),
     METHOD("decompress_host", host_decode,
            "decompress_host(data, max_output_size=None) -> bytes\n\n"
            "Decompress a host frame buffer using the GPU decoder with CPU fallback."),
     METHOD("decompress_host_into", host_into,
            "decompress_host_into(src, dst) -> int\n\n"
            "Decompress a host frame buffer into writable buffer dst using the GPU decoder."),
+    METHOD("decompress_stream", py_decompress_stream_impl,
+           "decompress_stream(reader, writer, *, pipelined=True) -> None\n\n"
+           "Stream-decompress from a file-like reader/callable using the GPU decoder."),
     {NULL}};
 #define PROP(name, fn) {name, (getter)fn, NULL, NULL, NULL}
 static PyGetSetDef encoder_props[] = {

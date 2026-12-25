@@ -1,9 +1,12 @@
 from dataclasses import dataclass
+import io
+import os
 from types import TracebackType
-from typing import Final, Iterable, Literal, Optional, Protocol
+from typing import Any, Callable, Final, Iterable, Literal, Optional, Protocol, Sequence, Union, overload
 
 _Level = Literal["fast", "balanced", "high", "max-ratio", "extreme"]
 _Backend = Literal["auto", "cpu", "cuda"]
+_PathLike = Union[str, bytes, os.PathLike[Any]]
 
 class _CudaArray(Protocol):
     @property
@@ -39,6 +42,7 @@ FG_UNSUPPORTED: Final[int]
 
 class FulgurError(Exception):
     status: int
+    detail: str
 
 @dataclass(frozen=True)
 class FrameInfo:
@@ -72,6 +76,79 @@ def compress_into(src: object, dst: object, level: _Level = ..., backend: _Backe
                   device: int = ..., checked: bool = ...) -> int: ...
 def decompress(data: object, max_output_size: Optional[int] = ...) -> bytes: ...
 def decompress_into(src: object, dst: object) -> int: ...
+def compress_stream(
+    reader: object,
+    writer: object,
+    *,
+    level: _Level = ...,
+    backend: _Backend = ...,
+    device: int = ...,
+    checked: bool = ...,
+    pipelined: bool = ...,
+) -> None: ...
+def decompress_stream(reader: object, writer: object, *, pipelined: bool = ...) -> None: ...
+def set_thread_limit(threads: int) -> None: ...
+def get_thread_limit() -> int: ...
+def set_decode_memory_limit(bytes: int) -> None: ...
+def get_decode_memory_limit() -> int: ...
+def set_vram_limit(bytes: int) -> None: ...
+def get_vram_limit() -> int: ...
+
+class FulgurFile(io.RawIOBase):
+    def __init__(
+        self,
+        filename: Union[_PathLike, io.BufferedIOBase, io.RawIOBase, Any],
+        mode: str = ...,
+        *,
+        level: _Level = ...,
+        backend: _Backend = ...,
+        device: int = ...,
+        checked: bool = ...,
+        pipelined: bool = ...,
+    ) -> None: ...
+
+@overload
+def open(
+    filename: Union[_PathLike, Any],
+    mode: Literal["r", "rb"] = ...,
+    *,
+    level: _Level = ...,
+    backend: _Backend = ...,
+    device: int = ...,
+    checked: bool = ...,
+    pipelined: bool = ...,
+    encoding: None = ...,
+    errors: None = ...,
+    newline: None = ...,
+) -> io.BufferedReader: ...
+@overload
+def open(
+    filename: Union[_PathLike, Any],
+    mode: Literal["w", "wb", "x", "xb", "a", "ab"],
+    *,
+    level: _Level = ...,
+    backend: _Backend = ...,
+    device: int = ...,
+    checked: bool = ...,
+    pipelined: bool = ...,
+    encoding: None = ...,
+    errors: None = ...,
+    newline: None = ...,
+) -> io.BufferedWriter: ...
+@overload
+def open(
+    filename: Union[_PathLike, Any],
+    mode: Literal["rt", "wt", "xt", "at"],
+    *,
+    level: _Level = ...,
+    backend: _Backend = ...,
+    device: int = ...,
+    checked: bool = ...,
+    pipelined: bool = ...,
+    encoding: Optional[str] = ...,
+    errors: Optional[str] = ...,
+    newline: Optional[str] = ...,
+) -> io.TextIOWrapper: ...
 
 class _Context:
     @property
@@ -91,6 +168,7 @@ class Encoder(_Context):
     def compress_batch(self, items: Iterable[object], *, checked: bool = ...) -> list[bytes]: ...
     def compress(self, data: object, checked: bool = ...) -> bytes: ...
     def compress_into(self, src: object, dst: object, checked: bool = ...) -> int: ...
+    def compress_stream(self, reader: object, writer: object, *, checked: bool = ..., pipelined: bool = ...) -> None: ...
 
 class Decoder(_Context):
     def trim(self) -> None: ...
@@ -99,6 +177,7 @@ class Decoder(_Context):
     def decompress(self, data: object, max_output_size: Optional[int] = ...) -> bytes: ...
     def decompress_into(self, src: object, dst: object) -> int: ...
     def decompress_batch(self, items: Iterable[object], *, max_output_size: Optional[int] = ...) -> list[bytes]: ...
+    def decompress_stream(self, reader: object, writer: object, *, pipelined: bool = ...) -> None: ...
 
 class CudaEncoder(_Context):
     def trim(self) -> None: ...
@@ -112,6 +191,8 @@ class CudaEncoder(_Context):
     @property
     def queues(self) -> int: ...
     def compress_into(self, src: _CudaArray, dst: _CudaArray, stream: Optional[int] = ...) -> int: ...
+    def compress_batch_into(self, srcs: Sequence[_CudaArray], dsts: Sequence[_CudaArray], *,
+                            stream: Optional[int] = ..., max_chunk_bytes: int = ...) -> list[int]: ...
 
 class CudaDecoder(_Context):
     def trim(self) -> None: ...
@@ -124,3 +205,7 @@ class CudaDecoder(_Context):
     def decompress_host(self, src: object, max_output_size: Optional[int] = ...) -> bytes: ...
     def decompress_host_into(self, src: object, dst: object) -> int: ...
     def decompress_into(self, src: _CudaArray, dst: _CudaArray, stream: Optional[int] = ...) -> int: ...
+    def decompress_batch_into(self, srcs: Sequence[_CudaArray], dsts: Sequence[_CudaArray], *,
+                              stream: Optional[int] = ..., fast_only: bool = ...,
+                              max_chunk_bytes: int = ...) -> list[int]: ...
+    def decompress_stream(self, reader: object, writer: object, *, pipelined: bool = ...) -> None: ...

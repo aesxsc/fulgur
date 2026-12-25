@@ -244,6 +244,14 @@ def main() -> int:
             run(["--no-gpu-session", "--backend", "cuda", "-l", "high", "-q", "-f",
                  "-o", str(tmp / "optout1.fg"), str(f2)], env=env)
             assert run(["gpu", "status", "--json"], env=env, check=False).returncode == 1
+            # -T is process-local, even when session reuse is requested.
+            limited = tmp / "limited.fg"
+            run(["--gpu-session", "-T1", "--backend", "cuda", "-l", "high", "-q",
+                 "-o", str(limited), str(f2)], env=env)
+            assert run(["gpu", "status", "--json"], env=env, check=False).returncode == 1
+            restored = tmp / "limited.dec"
+            run(["-d", "--backend", "cpu", "-q", "-o", str(restored), str(limited)], env=env)
+            assert sha256(restored) == h2
             opt_env = dict(env, FULGUR_GPU_SESSION="0")
             run(["--backend", "cuda", "-l", "high", "-q", "-f",
                  "-o", str(tmp / "optout2.fg"), str(f2)], env=opt_env)
