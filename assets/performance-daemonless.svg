@@ -35,38 +35,38 @@ text { font-family:Inter,'DejaVu Sans',sans-serif; font-size:16px; font-variant-
 <rect x="26.00" y="119" width="986.00" height="1" class="grid"/>
 <text x="26" y="155" class="hi" text-anchor="start">Fulgur High (warm session, zero flags)</text>
 <rect x="375.00" y="143" width="145.00" height="10" class="grid"/>
-<rect x="375.00" y="143" width="42.21" height="10" class="bar"/>
-<text x="620" y="155" class="value" text-anchor="end">169 ms</text>
-<text x="620" y="173" class="note" text-anchor="end">169–169 ms</text>
-<text x="820" y="155" class="value" text-anchor="end">3,123 MB/s</text>
+<rect x="375.00" y="143" width="42.86" height="10" class="bar"/>
+<text x="620" y="155" class="value" text-anchor="end">170 ms</text>
+<text x="620" y="173" class="note" text-anchor="end">170–173 ms</text>
+<text x="820" y="155" class="value" text-anchor="end">3,103 MB/s</text>
 <text x="1012" y="155" class="hi" text-anchor="end">28.23%</text>
 <text x="26" y="205" class="hi" text-anchor="start">Fulgur High (cold → warm, zero flags)</text>
 <rect x="375.00" y="193" width="145.00" height="10" class="grid"/>
-<rect x="375.00" y="193" width="93.22" height="10" class="bar"/>
-<text x="620" y="205" class="value" text-anchor="end">374 ms</text>
-<text x="620" y="223" class="note" text-anchor="end">345–379 ms</text>
-<text x="820" y="205" class="value" text-anchor="end">1,414 MB/s</text>
+<rect x="375.00" y="193" width="99.16" height="10" class="bar"/>
+<text x="620" y="205" class="value" text-anchor="end">394 ms</text>
+<text x="620" y="223" class="note" text-anchor="end">333–395 ms</text>
+<text x="820" y="205" class="value" text-anchor="end">1,341 MB/s</text>
 <text x="1012" y="205" class="hi" text-anchor="end">28.79%</text>
 <text x="26" y="255" class="" text-anchor="start">lz4 -1</text>
 <rect x="375.00" y="243" width="145.00" height="10" class="grid"/>
-<rect x="375.00" y="243" width="72.16" height="10" class="peer"/>
-<text x="620" y="255" class="value" text-anchor="end">289 ms</text>
-<text x="620" y="273" class="note" text-anchor="end">286–291 ms</text>
-<text x="820" y="255" class="value" text-anchor="end">1,827 MB/s</text>
+<rect x="375.00" y="243" width="75.98" height="10" class="peer"/>
+<text x="620" y="255" class="value" text-anchor="end">302 ms</text>
+<text x="620" y="273" class="note" text-anchor="end">301–304 ms</text>
+<text x="820" y="255" class="value" text-anchor="end">1,751 MB/s</text>
 <text x="1012" y="255" class="" text-anchor="end">55.46%</text>
 <text x="26" y="305" class="" text-anchor="start">zstd -3 -T0</text>
 <rect x="375.00" y="293" width="145.00" height="10" class="grid"/>
-<rect x="375.00" y="293" width="101.52" height="10" class="peer"/>
-<text x="620" y="305" class="value" text-anchor="end">407 ms</text>
-<text x="620" y="323" class="note" text-anchor="end">405–408 ms</text>
-<text x="820" y="305" class="value" text-anchor="end">1,298 MB/s</text>
+<rect x="375.00" y="293" width="134.83" height="10" class="peer"/>
+<text x="620" y="305" class="value" text-anchor="end">536 ms</text>
+<text x="620" y="323" class="note" text-anchor="end">535–536 ms</text>
+<text x="820" y="305" class="value" text-anchor="end">987 MB/s</text>
 <text x="1012" y="305" class="" text-anchor="end">35.44%</text>
 <text x="26" y="355" class="hi" text-anchor="start">Fulgur High (--no-gpu-session)</text>
 <rect x="375.00" y="343" width="145.00" height="10" class="grid"/>
 <rect x="375.00" y="343" width="145.00" height="10" class="bar"/>
-<text x="620" y="355" class="value" text-anchor="end">582 ms</text>
-<text x="620" y="373" class="note" text-anchor="end">579–615 ms</text>
-<text x="820" y="355" class="value" text-anchor="end">909 MB/s</text>
-<text x="1012" y="355" class="hi" text-anchor="end">29.64%</text>
+<text x="620" y="355" class="value" text-anchor="end">576 ms</text>
+<text x="620" y="373" class="note" text-anchor="end">572–607 ms</text>
+<text x="820" y="355" class="value" text-anchor="end">917 MB/s</text>
+<text x="1012" y="355" class="hi" text-anchor="end">29.51%</text>
 <text x="26" y="413" class="note" text-anchor="start">Sequence: go-8MB, go-217MB, go-40MB, whisper-151MB, cpython-110MB, go-2MB. GPU session trims at 5 s and exits at 60 s.</text>
 </svg>

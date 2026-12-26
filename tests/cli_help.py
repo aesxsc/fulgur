@@ -39,8 +39,8 @@ if os.name == "posix" and not exe.lower().endswith(".exe"):
     finally:
         os.close(master)
         os.close(slave)
-assert b"fast" in main and b"balanced" in main and b"high" in main and b"extreme" in main
-assert b"max-ratio" not in main
+assert b"lz" in main and b"fast" in main and b"high" in main and b"extreme" in main
+assert b"max-ratio" not in main and b"balanced" not in main
 assert (b"GPU-native lossless compression" in main) == cuda
 assert (b"CPU build" in main) == (not cuda)
 assert (b"auto (default), cpu or cuda" in main) == cuda
@@ -69,8 +69,8 @@ bench = help_text("bench", "--help")
 assert b"Usage: fulgur bench" in bench
 assert b"--color MODE" in bench and b"--name=value" in bench
 assert b"-q, --quiet" in bench and b"--cold" in bench and b"--warm" in bench
-assert b"fast, balanced, high or extreme" in bench
-assert b"max-ratio" not in bench
+assert b"fast, high, extreme or lz" in bench
+assert b"max-ratio" not in bench and b"balanced" not in bench
 assert b"Extreme (180 s)" in bench
 assert (b"--device" in bench) == cuda
 assert (b"auto|cpu|cuda" in bench) == cuda

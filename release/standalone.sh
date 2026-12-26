@@ -2,20 +2,30 @@
 # Run in an empty directory on Ubuntu 22.04 x86-64 with GCC 11,
 # libc6-dev, cmake >=3.26, ninja, bash and git. Inputs are local directories.
 set -euo pipefail
+usage() {
+    echo "Usage: $0 ASSETS INPUTS VERSION SOURCE_SHA256 CUDA_SHA256" >&2
+    exit 2
+}
+(( $# == 5 )) || usage
 assets=$(realpath "${1:?release asset directory required}")
 inputs=$(realpath "${2:?libarchive cache directory required}")
+version=$3
+source_sha=$4
+cuda_sha=$5
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(dev|alpha|beta|rc)\.[0-9]+)?$ ]] || usage
+[[ $source_sha =~ ^[0-9a-f]{64}$ && $cuda_sha =~ ^[0-9a-f]{64}$ ]] || usage
 export SOURCE_DATE_EPOCH=1797120000 CMAKE_BUILD_PARALLEL_LEVEL=12
-source_file=fulgur-0.1.0-beta.9.tar.gz
-cuda=Fulgur-0.1.0-beta.9-linux-x86_64-cuda
+source_file=fulgur-$version.tar.gz
+cuda=Fulgur-$version-linux-x86_64-cuda
 (
     cd "$assets"
     sha256sum -c <<SUMS
-c170d68eb058cb8e21f21e1c97ff7f7dbdb9b212ff155bd690a2ac16c46f1fb9  $source_file
-72079c7ac57172686edb17c0c898b96e1e36f39eca1cd7d535ecae58c9ca2a93  $cuda.tar.gz
+$source_sha  $source_file
+$cuda_sha  $cuda.tar.gz
 SUMS
 )
 [[ -z $(ls -A) ]] || { echo "Run in an empty build directory" >&2; exit 1; }
-test "$(dpkg-query -W -f='${Version}' libc6-dev)" = 2.35-0ubuntu3.19
+[[ $(dpkg-query -W -f='${Version}' libc6-dev) == 2.35-0ubuntu3.* ]]
 test "$(g++ -dumpfullversion)" = 11.4.0
 mkdir deps standalone relink
 (
@@ -44,10 +54,10 @@ archive=deps/libarchive-3.8.11/libarchive/archive_string.c
 grep -q 'return nl_langinfo(CODESET);' "$archive"
 sed -i 's/return nl_langinfo(CODESET);/return "UTF-8";/' "$archive"
 cmake --build deps/build --target archive_static
-test "$(grep -c '^#ifdef __linux__$' cli/tar_archive.cpp)" = 3
-sed -i 's|^#ifdef __linux__$|#if 0 /* libarchive fixed to UTF-8 */|' cli/tar_archive.cpp
 cmake -S . -B build -G Ninja -C deps/fulgur-libarchive.cmake \
-    -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXE_LINKER_FLAGS="-B$lib/ -L$lib -static -s" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_CXX_FLAGS="-DFG_STATIC_UTF8_LOCALE" \
+    -DCMAKE_EXE_LINKER_FLAGS="-B$lib/ -L$lib -static -s" \
     -DBUILD_SHARED_LIBS=OFF -DFULGUR_ARCHIVE=ON -DFULGUR_CUDA=OFF \
     -DFULGUR_BWT=OFF -DBUILD_TESTING=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=OFF
 cmake --build build
@@ -64,17 +74,17 @@ tar -xzf "$assets/$cuda.tar.gz"
 cp build/fulgur standalone/fulgur-linux-x86_64-static
 cp "$cuda/bin/fulgur" standalone/fulgur-linux-x86_64-cuda
 cp build/CMakeFiles/fulgur.dir/cli/*.o build/libfulgur.a deps/build/libarchive/libarchive.a relink/
-cat >relink/README <<'END'
-Fulgur 0.1.0-beta.9 Linux x86-64 standalone CPU executable
+cat >relink/README <<END
+Fulgur $version Linux x86-64 standalone CPU executable
 Linked with GNU libc 2.41 (Debian 2.41-12+deb13u5), LGPL-2.1 or later.
 Use dpkg-source -x glibc_2.41-12+deb13u5.dsc to unpack the library source
 and Debian changes. See debian/rules for its build and installation steps.
 To relink, use GCC 11.4.0 on Ubuntu 22.04 with these libraries or substitute
 your own compatible libc development package. Run in this directory:
 dpkg-deb -x libc6-dev_*.deb runtime
-lib=$PWD/runtime/usr/lib/x86_64-linux-gnu
-sed -i 's|/usr/lib/x86_64-linux-gnu/||g' "$lib/libm.a"
-g++ -B"$lib/" -L"$lib" -O3 -DNDEBUG -static -s main.cpp.o benchmark.cpp.o gpu_worker.cpp.o tar_archive.cpp.o libfulgur.a libarchive.a -lm -o fulgur
+lib=\$PWD/runtime/usr/lib/x86_64-linux-gnu
+sed -i 's|/usr/lib/x86_64-linux-gnu/||g' "\$lib/libm.a"
+g++ -B"\$lib/" -L"\$lib" -O3 -DNDEBUG -static -s main.cpp.o benchmark.cpp.o gpu_worker.cpp.o tar_archive.cpp.o libfulgur.a libarchive.a -lm -o fulgur
 With the original Ubuntu 22.04 toolchain this reproduces the release ELF.
 See standalone.sh for the build from source and NOTICES for licenses.
 END
@@ -90,16 +100,16 @@ cp /usr/share/common-licenses/{LGPL-2.1,GPL-3} relink/
 root=$PWD
 (
     echo 'The static CPU executable includes GNU libc 2.41 under LGPL-2.1 or later.'
-    echo 'See Fulgur-0.1.0-beta.9-linux-relink.tar.gz for glibc source and relinkable objects.'
+    echo "See Fulgur-$version-linux-relink.tar.gz for glibc source and relinkable objects."
     cd "$cuda/share/doc/Fulgur"
     for file in LICENSE xxhash-BSD-2-Clause.txt libarchive-COPYING Apache-2.0.txt \
         libsais-Apache-2.0-LLVM.txt libcubwt/LICENSE libcubwt/AUTHORS NVIDIA-CUDA-LICENSE "$root"/relink/{glibc-copyright,LGPL-2.1,gcc-copyright,GPL-3}; do
         printf '\n===== %s =====\n\n' "${file##*/}"
         cat "$file"
     done
-) >standalone/Fulgur-0.1.0-beta.9-linux-NOTICES.txt
+) >"standalone/Fulgur-$version-linux-NOTICES.txt"
 cp standalone/*-NOTICES.txt relink/NOTICES
 tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner \
-    --mode='a=r,u+w,a+X' -cf - relink | gzip -n >standalone/Fulgur-0.1.0-beta.9-linux-relink.tar.gz
+    --mode='a=r,u+w,a+X' -cf - relink | gzip -n >"standalone/Fulgur-$version-linux-relink.tar.gz"
 cd standalone
 sha256sum $(ls -1 fulgur-* *.txt *.tar.gz | LC_ALL=C sort) >SHA256SUMS

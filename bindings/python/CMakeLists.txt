@@ -61,3 +61,8 @@ if(device_api)
     endif()
 endif()
 install(TARGETS _fulgur LIBRARY DESTINATION fulgur RUNTIME DESTINATION fulgur)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../LICENSE")
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../../LICENSE"
+                  "${CMAKE_CURRENT_SOURCE_DIR}/../../licenses/xxhash-BSD-2-Clause.txt"
+            DESTINATION fulgur/licenses OPTIONAL)
+endif()

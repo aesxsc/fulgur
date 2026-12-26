@@ -2,7 +2,7 @@
 
 _fulgur_bench() {
     _arguments -s -S \
-        '(-l --level --preset)'{-l+,--level=,--preset=}'[Compression preset]:preset:(fast balanced high extreme)' \
+        '(-l --level --preset)'{-l+,--level=,--preset=}'[Compression preset]:preset:(fast high extreme lz)' \
         '--backend=[Select encoder backend]:backend:(auto cpu cuda)' \
         '--device=[Select CUDA device index]:device:(0 1 2 3)' \
         '--compare=[Compare CLI codecs]:codecs:(zstd lz4 xz all)' \
@@ -30,7 +30,7 @@ _fulgur_gpu() {
 
 _fulgur() {
     local curcontext="$curcontext" state line
-    local -a presets=(fast balanced high extreme)
+    local -a presets=(fast high extreme lz)
     local -a backends=(auto cpu cuda)
 
     if (( CURRENT >= 2 )) && [[ ${words[2]} == (bench|-b|--benchmark) ]]; then

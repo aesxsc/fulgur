@@ -10,7 +10,6 @@ namespace fg {
 using byte = uint8_t;
 void clear_last_error() noexcept;
 void set_last_error(const char *message) noexcept;
-void set_last_error_fmt(const char *fmt, ...) noexcept;
 void set_last_error_detail(fg_status status, int os_error, int gpu_error,
                            const char *fmt, ...) noexcept;
 // Optional two-slot accelerator, owned by the thread driving stream I/O.
@@ -37,7 +36,7 @@ constexpr unsigned group_size = batch;
 constexpr byte magic[] = {'F', 'U', 'L', 'G', 7, 0, 0, 0};
 constexpr byte fbw_magic[] = {'F', 'B', 'W', 53, 18, 26};
 constexpr byte extreme_magic[] = {'F', 'B', 'W', 56, 21, 30};
-constexpr bool is_fbw(fg_preset preset) { return preset == FG_MAX_RATIO || preset == FG_EXTREME; }
+constexpr bool is_fbw(fg_preset preset) { return preset == FG_EXTREME; }
 constexpr unsigned fbw_block_size = 1u << fbw_magic[5];
 constexpr byte end[record] = {};
 
@@ -99,7 +98,7 @@ constexpr unsigned ans_bits = 10;
 constexpr unsigned ans_scale = 1u << ans_bits;
 constexpr unsigned ans_lower = 1u << 23;
 constexpr unsigned tile_size(fg_preset preset) {
-    return preset == FG_FAST ? min_tile : max_tile;
+    return preset == FG_LZ ? min_tile : max_tile;
 }
 
 #ifdef __CUDACC__

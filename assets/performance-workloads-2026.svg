@@ -39,18 +39,18 @@ text { font-family:Inter,'DejaVu Sans',sans-serif; font-size:16px; font-variant-
 <rect x="731.00" y="126" width="94.00" height="12" class="bar"/>
 <text x="1011" y="138" class="" text-anchor="end">-26.88%</text>
 <text x="26" y="172" class="note" text-anchor="start">ghcn-2020.csv</text>
-<rect x="433.50" y="160" width="78.50" height="12" class="bar"/>
-<text x="698" y="172" class="" text-anchor="end">-22.45%</text>
+<rect x="432.53" y="160" width="79.47" height="12" class="bar"/>
+<text x="698" y="172" class="" text-anchor="end">-22.73%</text>
 <rect x="741.70" y="160" width="83.30" height="12" class="bar"/>
 <text x="1011" y="172" class="" text-anchor="end">-23.82%</text>
 <text x="26" y="206" class="note" text-anchor="start">HDFS.log</text>
-<rect x="444.90" y="194" width="67.10" height="12" class="bar"/>
-<text x="698" y="206" class="" text-anchor="end">-19.19%</text>
+<rect x="443.44" y="194" width="68.56" height="12" class="bar"/>
+<text x="698" y="206" class="" text-anchor="end">-19.61%</text>
 <rect x="750.41" y="194" width="74.59" height="12" class="bar"/>
 <text x="1011" y="206" class="" text-anchor="end">-21.33%</text>
 <text x="26" y="240" class="note" text-anchor="start">librispeech-dev.s16le</text>
-<rect x="449.61" y="228" width="62.39" height="12" class="bar"/>
-<text x="698" y="240" class="" text-anchor="end">-17.84%</text>
+<rect x="449.55" y="228" width="62.45" height="12" class="bar"/>
+<text x="698" y="240" class="" text-anchor="end">-17.86%</text>
 <rect x="761.15" y="228" width="63.85" height="12" class="bar"/>
 <text x="1011" y="240" class="" text-anchor="end">-18.26%</text>
 <text x="26" y="274" class="note" text-anchor="start">kodak-rgb.tar</text>
@@ -69,8 +69,8 @@ text { font-family:Inter,'DejaVu Sans',sans-serif; font-size:16px; font-variant-
 <rect x="772.13" y="330" width="52.87" height="12" class="bar"/>
 <text x="1011" y="342" class="" text-anchor="end">-15.12%</text>
 <text x="26" y="376" class="note" text-anchor="start">smollm2-135m-bf16.safetensors</text>
-<rect x="463.12" y="364" width="48.88" height="12" class="bar"/>
-<text x="698" y="376" class="" text-anchor="end">-13.98%</text>
+<rect x="462.93" y="364" width="49.07" height="12" class="bar"/>
+<text x="698" y="376" class="" text-anchor="end">-14.03%</text>
 <rect x="775.15" y="364" width="49.85" height="12" class="bar"/>
 <text x="1011" y="376" class="" text-anchor="end">-14.26%</text>
 <text x="26" y="410" class="note" text-anchor="start">openalex-sources-2026-02-09.jsonl</text>
@@ -79,8 +79,8 @@ text { font-family:Inter,'DejaVu Sans',sans-serif; font-size:16px; font-variant-
 <rect x="777.37" y="398" width="47.63" height="12" class="bar"/>
 <text x="1011" y="410" class="" text-anchor="end">-13.62%</text>
 <text x="26" y="444" class="note" text-anchor="start">enwik9</text>
-<rect x="469.76" y="432" width="42.24" height="12" class="bar"/>
-<text x="698" y="444" class="" text-anchor="end">-12.08%</text>
+<rect x="469.32" y="432" width="42.68" height="12" class="bar"/>
+<text x="698" y="444" class="" text-anchor="end">-12.20%</text>
 <rect x="780.14" y="432" width="44.86" height="12" class="bar"/>
 <text x="1011" y="444" class="" text-anchor="end">-12.83%</text>
 <text x="26" y="478" class="note" text-anchor="start">ubuntu-24.04-oci-amd64-root.tar</text>
@@ -89,18 +89,18 @@ text { font-family:Inter,'DejaVu Sans',sans-serif; font-size:16px; font-variant-
 <rect x="784.06" y="466" width="40.94" height="12" class="bar"/>
 <text x="1011" y="478" class="" text-anchor="end">-11.71%</text>
 <text x="26" y="512" class="note" text-anchor="start">linux-firmware.tar</text>
-<rect x="475.87" y="500" width="36.13" height="12" class="bar"/>
-<text x="698" y="512" class="" text-anchor="end">-10.33%</text>
+<rect x="476.31" y="500" width="35.69" height="12" class="bar"/>
+<text x="698" y="512" class="" text-anchor="end">-10.21%</text>
 <rect x="786.33" y="500" width="38.67" height="12" class="bar"/>
 <text x="1011" y="512" class="" text-anchor="end">-11.06%</text>
 <text x="26" y="546" class="note" text-anchor="start">bert-base-uncased.safetensors</text>
-<rect x="478.10" y="534" width="33.90" height="12" class="bar"/>
-<text x="698" y="546" class="" text-anchor="end">-9.69%</text>
+<rect x="478.09" y="534" width="33.91" height="12" class="bar"/>
+<text x="698" y="546" class="" text-anchor="end">-9.70%</text>
 <rect x="790.48" y="534" width="34.52" height="12" class="bar"/>
 <text x="1011" y="546" class="" text-anchor="end">-9.87%</text>
 <text x="26" y="580" class="note" text-anchor="start">qwen2.5-0.5b-instruct-q4_k_m.gguf</text>
-<rect x="505.68" y="568" width="6.32" height="12" class="bar"/>
-<text x="698" y="580" class="" text-anchor="end">-1.81%</text>
+<rect x="505.95" y="568" width="6.05" height="12" class="bar"/>
+<text x="698" y="580" class="" text-anchor="end">-1.73%</text>
 <rect x="817.87" y="568" width="7.13" height="12" class="bar"/>
 <text x="1011" y="580" class="" text-anchor="end">-2.04%</text>
 <text x="26" y="614" class="note" text-anchor="start">nyc-yellow-2025-01.parquet</text>
@@ -109,8 +109,8 @@ text { font-family:Inter,'DejaVu Sans',sans-serif; font-size:16px; font-variant-
 <rect x="824.40" y="602" width="0.60" height="12" class="peer"/>
 <text x="1011" y="614" class="" text-anchor="end">-0.17%</text>
 <text x="26" y="648" class="note" text-anchor="start">ncep-air-2023.nc</text>
-<rect x="512.00" y="636" width="0.01" height="12" class="peer"/>
-<text x="698" y="648" class="" text-anchor="end">+0.00%</text>
+<rect x="511.95" y="636" width="0.05" height="12" class="peer"/>
+<text x="698" y="648" class="" text-anchor="end">-0.02%</text>
 <rect x="824.75" y="636" width="0.25" height="12" class="peer"/>
 <text x="1011" y="648" class="" text-anchor="end">-0.07%</text>
 <text x="26" y="682" class="note" text-anchor="start">big-buck-bunny.ogv</text>
@@ -119,8 +119,8 @@ text { font-family:Inter,'DejaVu Sans',sans-serif; font-size:16px; font-variant-
 <rect x="825.00" y="670" width="0.07" height="12" class="peer"/>
 <text x="1011" y="682" class="" text-anchor="end">+0.02%</text>
 <text x="26" y="716" class="note" text-anchor="start">librispeech-dev.flac</text>
-<rect x="512.00" y="704" width="1.09" height="12" class="peer"/>
-<text x="698" y="716" class="" text-anchor="end">+0.31%</text>
+<rect x="512.00" y="704" width="0.99" height="12" class="peer"/>
+<text x="698" y="716" class="" text-anchor="end">+0.28%</text>
 <rect x="825.00" y="704" width="0.68" height="12" class="peer"/>
 <text x="1011" y="716" class="" text-anchor="end">+0.20%</text>
 <text x="26" y="758" class="note" text-anchor="start">Fresh CLI per file · tmpfs outputs · largest complete round per configuration</text>

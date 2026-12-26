@@ -1,4 +1,5 @@
 """Exercise tar/PAX archives and atomic directory extraction."""
+import errno
 import hashlib
 import io
 import json
@@ -135,12 +136,19 @@ def check_interrupts(root, packed, listing_archive):
                             proc.stdin.write(prefix[:8])
                             proc.stdin.flush()
                             tasks = Path(f"/proc/{proc.pid}/task")
+                            pending = array.array("i", [len(prefix[:8])])
                             deadline = time.monotonic() + 10
-                            while len(list(tasks.iterdir())) < 2:
+                            while pending[0] > 0 or len(list(tasks.iterdir())) < 2:
                                 assert proc.poll() is None and time.monotonic() < deadline
+                                fcntl.ioctl(proc.stdin, termios.FIONREAD, pending)
                                 time.sleep(0.01)
+                            # Allow the worker thread to enter its blocking read after the
+                            # header bytes are consumed (important under user-mode emulation
+                            # where extra host threads exist before main() installs handlers).
+                            time.sleep(0.05)
                             proc.send_signal(stop)
-                            assert proc.wait(timeout=10) == 128 + stop
+                            rc = proc.wait(timeout=10)
+                            assert rc == 128 + stop, (args, stop, rc, proc.stderr.read())
                             assert b"interrupted" in proc.stderr.read()
                             assert proc.stdout.read() == b""
                         finally:
@@ -519,7 +527,8 @@ def main(root):
                 failure = subprocess.run([DECODER, "-x", "-o", failed_close, packed],
                                          capture_output=True, env=env, pass_fds=(fd,), timeout=10)
             assert failure.returncode == 1 and failure.stdout == b"", failure
-            assert b"cannot close archive member extra.txt: Input/output error" in failure.stderr, failure.stderr
+            expected_eio = f"cannot close archive member extra.txt: {os.strerror(errno.EIO)}".encode()
+            assert expected_eio in failure.stderr, failure.stderr
             assert not failed_close.exists() and not list(root.glob(".fulgur-*.tmp"))
     check_interrupts(root, packed, listing_archive)
     if sys.platform.startswith("linux") and Path("/proc/self/fd").is_dir():

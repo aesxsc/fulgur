@@ -58,7 +58,7 @@ int main(void) {
     fg_cuda_decoder *decoder = NULL;
     check(fg_cuda_decoder_create(&decoder));
     const struct { fg_preset preset; const char *name; } presets[] = {
-        {FG_FAST, "Fast"}, {FG_BALANCED, "Balanced"}, {FG_HIGH, "High"}
+        {FG_LZ, "LZ"}, {FG_FAST, "Fast"}, {FG_HIGH, "High"}
     };
     for (size_t i = 0; i < sizeof(presets) / sizeof(presets[0]); ++i) {
         fg_cuda_encoder *encoder = NULL;

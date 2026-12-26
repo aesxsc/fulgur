@@ -1,5 +1,65 @@
 # Changelog
 
+## 0.1.0
+
+Definitive first public release of Fulgur.
+
+### GPU Fast, Balanced, and High performance (zero wire changes)
+
+- Upgraded GPU `fast` (`FULG v7`) matchfinding to a packed 2-way set-associative
+  8 KiB SMEM hash with `rep0` probing, lazy+1/+2 parsing, and 16B backward
+  match extension. Resident VRAM `fast` improved from `78.55%` to **77.18%**
+  (smaller than `nvCOMP LZ4` at 77.43%) at **8.96 GB/s** encode (**1.75×** LZ4).
+- Added a 64-way parallel speculative `FULG v7` GPU device scanner, pinned
+  `DeviceScanPlan` pre-launch wave pipelining, vectorized 16B funnel-shift
+  verbatim copying with fused Adler-32 on pure-verbatim batches, and vectorized
+  literal expansion — boosting resident VRAM decode to **37.35 GB/s** on Fast
+  (**+70.6%** vs `0.1.0-rc.4`), **20.10 GB/s** on High (**+12.2%**), and
+  **19.51 GB/s** on Balanced (**+9.4%**).
+
+### Extreme (`FBW v56`) tabular density and CPU restore speed (zero wire changes)
+
+- Enabled `FBW v56`'s existing `short_striped` filter in `predict_stripes()`
+  for short-record structured/tabular files, shrinking `ghcn-2020.csv` (1.33 GB)
+  from `121.2 MB` to **67.6 MB (5.07%, 19.7×)** — **−31%** smaller than
+  `xz -6` (98.0 MB) and **−43%** smaller than `bsc`/`bzip3` (118.2 MB), while
+  remaining 100% compatible with existing decoders.
+- Parallelized `restore_words()` across up to 32 threads using exact `< 128`
+  token-boundary self-synchronization, lifted `bwt_forward_links()` (with
+  per-symbol write-combining buffers) and LZP chunk restoration to 32 workers,
+  balanced `inverse_bwt_sampled()`, and parallelized final Adler-32 — cutting
+  `enwik9` Extreme CPU restore from `6.33 s` to **5.05 s**.
+
+### Batched CUDA Device API, C ABI diagnostics, and Python streaming
+
+- Added GPU-native pointer-array batched APIs `fg_cuda_compress_batch()` and
+  `fg_cuda_decompress_batch()` (`fg_cuda_batch_options`,
+  `FG_CUDA_BATCH_FAST_ONLY`) with zero temporary workspace VRAM and zero host
+  synchronization on non-NULL streams for `FG_FAST`. At 64 KiB, beats
+  `nvCOMP 6.1 LZ4` on size (**78.17%**), encode (**9.34 GB/s**), and decode
+  (**48.79 GB/s**); at 256 KiB, runs **2.58× / 2.45× faster**.
+- Added structured thread-local diagnostics (`fg_error_info`,
+  `fg_get_last_error()`, `fg_clear_last_error()`), resource-control C APIs
+  (`fg_set_thread_limit()`, `fg_set_decode_memory_limit()`,
+  `fg_set_vram_limit()`), and [`docs/compatibility.md`](docs/compatibility.md).
+- Upgraded Python bindings with `fulgur.open()` (binary and text streaming),
+  `compress_stream()`/`decompress_stream()`, `CudaEncoder.compress_batch_into()`/
+  `CudaDecoder.decompress_batch_into()`, `FulgurError.detail`, resource
+  controls, full `.pyi` stubs, and `release/python-wheels.sh`.
+
+### Release engineering, resource controls, and cross-platform support
+
+- Added CLI `-T`/`--threads` (with Linux cgroup v2/v1 + affinity detection and
+  strict env parsing), `--memlimit`, `--vram-limit`, `--sync`, CI/Kubernetes/SLURM
+  auto-session suppression, and hardened `--rm` error retention across metadata,
+  `fsync`, and `close` failures (verified with 12 `LD_PRELOAD` fault cases).
+- Added native Blackwell `sm_100` + `sm_120` SASS coverage, native **ARM64
+  NEON SIMD** (`adler32`, `FBW` joint mixer, `v16` rANS refill & delta
+  literals), **macOS** portability (`ArchiveLocale` UTF-8 fallback,
+  `@loader_path`, `release/macos.sh`, Homebrew formula), **musl/128 KiB
+  thread-stack safety** (eliminating all >32 KiB codec stack frames), and
+  deterministic CycloneDX 1.5 SBOM generation (`release/sbom.py`).
+
 ## 0.1.0-rc.4
 
 ### Linux GPU sessions
@@ -175,5 +235,5 @@ Linux x86-64 beta candidate. The archive format and C API are unchanged.
 - Recover files with the standalone C++20 reader and inspect the format
   using the wire specification and compatibility fixtures.
 
-See the [release notes](release/notes/v0.1.0-rc.4.md) for package choices
+See the [release notes](release/notes/v0.1.0.md) for package choices
 and platform requirements.

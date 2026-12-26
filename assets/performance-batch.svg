@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="544" viewBox="0 0 1040 544" role="img" aria-labelledby="title desc">
+<title id="title">Batched CUDA Device API vs nvCOMP 6.1  /  64 KiB &amp; 256 KiB chunks</title>
+<desc id="desc">377 MB across 6 real-world files in VRAM · zero host payload copy · zero temp VRAM for Fulgur Fast · 5 repeats verified</desc>
+<style>
+text { font-family:Inter,'DejaVu Sans',sans-serif; font-size:16px; font-variant-numeric:tabular-nums; fill:#12223c }
+.title { font-size:23px; font-weight:700 }
+.head { font-size:14px; font-weight:700; letter-spacing:.6px }
+.note { font-size:14px }
+.value { font-size:18px; font-weight:700 }
+.bg { fill:#fafcff }
+.grid { fill:#dce4ef }
+.peer { fill:#78889f }
+.bar { fill:#165bd7 }
+.loss { fill:#b1471d }
+.hi { fill:#104db8; font-weight:700 }
+.note,.head { fill:#415773 }
+@media (prefers-color-scheme: dark) {
+  text { fill:#eff5ff }
+  .bg { fill:#101a2e }
+  .grid { fill:#293952 }
+  .peer { fill:#9babbe }
+  .bar { fill:#64b0ff }
+  .loss { fill:#ffad7f }
+  .hi { fill:#88c4ff }
+  .note,.head { fill:#bdcde3 }
+}
+</style>
+<rect x="0.00" y="0" width="1040.00" height="544" class="bg"/>
+<text x="26" y="36" class="title" text-anchor="start">Batched CUDA Device API vs nvCOMP 6.1  /  64 KiB &amp; 256 KiB chunks</text>
+<text x="26" y="63" class="note" text-anchor="start">377 MB across 6 real-world files in VRAM · zero host payload copy · zero temp VRAM for Fulgur Fast · 5 repeats verified</text>
+<text x="26" y="100" class="head" text-anchor="start">64 KiB CHUNKS (1,024 / 64 MiB)</text>
+<text x="560" y="100" class="head" text-anchor="end">ENCODE · GB/s</text>
+<text x="840" y="100" class="head" text-anchor="end">DECODE · GB/s</text>
+<text x="1012" y="100" class="head" text-anchor="end">STORED</text>
+<rect x="26.00" y="110" width="986.00" height="1" class="grid"/>
+<text x="26" y="140" class="hi" text-anchor="start">Fulgur Fast Batch (0 B temp VRAM)</text>
+<rect x="356.00" y="129" width="118.00" height="9" class="grid"/>
+<rect x="356.00" y="129" width="118.00" height="9" class="bar"/>
+<text x="560" y="140" class="value" text-anchor="end">9.34</text>
+<rect x="624.00" y="129" width="128.00" height="9" class="grid"/>
+<rect x="624.00" y="129" width="57.28" height="9" class="bar"/>
+<text x="840" y="140" class="value" text-anchor="end">48.79</text>
+<text x="1012" y="140" class="hi" text-anchor="end">78.17%</text>
+<text x="26" y="178" class="" text-anchor="start">nvCOMP 6.1 LZ4 Batch</text>
+<rect x="356.00" y="167" width="118.00" height="9" class="grid"/>
+<rect x="356.00" y="167" width="80.60" height="9" class="peer"/>
+<text x="560" y="178" class="value" text-anchor="end">6.38</text>
+<rect x="624.00" y="167" width="128.00" height="9" class="grid"/>
+<rect x="624.00" y="167" width="43.47" height="9" class="peer"/>
+<text x="840" y="178" class="value" text-anchor="end">37.03</text>
+<text x="1012" y="178" class="" text-anchor="end">78.33%</text>
+<text x="26" y="216" class="" text-anchor="start">nvCOMP 6.1 Snappy Batch</text>
+<rect x="356.00" y="205" width="118.00" height="9" class="grid"/>
+<rect x="356.00" y="205" width="92.10" height="9" class="peer"/>
+<text x="560" y="216" class="value" text-anchor="end">7.29</text>
+<rect x="624.00" y="205" width="128.00" height="9" class="grid"/>
+<rect x="624.00" y="205" width="128.00" height="9" class="peer"/>
+<text x="840" y="216" class="value" text-anchor="end">109.03</text>
+<text x="1012" y="216" class="" text-anchor="end">74.91%</text>
+<text x="26" y="254" class="" text-anchor="start">nvCOMP 6.1 Zstd Batch</text>
+<rect x="356.00" y="243" width="118.00" height="9" class="grid"/>
+<rect x="356.00" y="243" width="35.00" height="9" class="peer"/>
+<text x="560" y="254" class="value" text-anchor="end">2.77</text>
+<rect x="624.00" y="243" width="128.00" height="9" class="grid"/>
+<rect x="624.00" y="243" width="20.94" height="9" class="peer"/>
+<text x="840" y="254" class="value" text-anchor="end">17.84</text>
+<text x="1012" y="254" class="" text-anchor="end">64.44%</text>
+<text x="26" y="310" class="head" text-anchor="start">256 KiB CHUNKS (256 / 64 MiB)</text>
+<text x="560" y="310" class="head" text-anchor="end">ENCODE · GB/s</text>
+<text x="840" y="310" class="head" text-anchor="end">DECODE · GB/s</text>
+<text x="1012" y="310" class="head" text-anchor="end">STORED</text>
+<rect x="26.00" y="320" width="986.00" height="1" class="grid"/>
+<text x="26" y="350" class="hi" text-anchor="start">Fulgur Fast Batch (0 B temp VRAM)</text>
+<rect x="356.00" y="339" width="118.00" height="9" class="grid"/>
+<rect x="356.00" y="339" width="118.00" height="9" class="bar"/>
+<text x="560" y="350" class="value" text-anchor="end">6.81</text>
+<rect x="624.00" y="339" width="128.00" height="9" class="grid"/>
+<rect x="624.00" y="339" width="72.68" height="9" class="bar"/>
+<text x="840" y="350" class="value" text-anchor="end">27.33</text>
+<text x="1012" y="350" class="hi" text-anchor="end">78.14%</text>
+<text x="26" y="388" class="" text-anchor="start">nvCOMP 6.1 LZ4 Batch</text>
+<rect x="356.00" y="377" width="118.00" height="9" class="grid"/>
+<rect x="356.00" y="377" width="45.74" height="9" class="peer"/>
+<text x="560" y="388" class="value" text-anchor="end">2.64</text>
+<rect x="624.00" y="377" width="128.00" height="9" class="grid"/>
+<rect x="624.00" y="377" width="29.68" height="9" class="peer"/>
+<text x="840" y="388" class="value" text-anchor="end">11.16</text>
+<text x="1012" y="388" class="" text-anchor="end">77.83%</text>
+<text x="26" y="426" class="" text-anchor="start">nvCOMP 6.1 Snappy Batch</text>
+<rect x="356.00" y="415" width="118.00" height="9" class="grid"/>
+<rect x="356.00" y="415" width="58.74" height="9" class="peer"/>
+<text x="560" y="426" class="value" text-anchor="end">3.39</text>
+<rect x="624.00" y="415" width="128.00" height="9" class="grid"/>
+<rect x="624.00" y="415" width="128.00" height="9" class="peer"/>
+<text x="840" y="426" class="value" text-anchor="end">48.13</text>
+<text x="1012" y="426" class="" text-anchor="end">74.75%</text>
+<text x="26" y="464" class="" text-anchor="start">nvCOMP 6.1 Zstd Batch</text>
+<rect x="356.00" y="453" width="118.00" height="9" class="grid"/>
+<rect x="356.00" y="453" width="41.07" height="9" class="peer"/>
+<text x="560" y="464" class="value" text-anchor="end">2.37</text>
+<rect x="624.00" y="453" width="128.00" height="9" class="grid"/>
+<rect x="624.00" y="453" width="27.63" height="9" class="peer"/>
+<text x="840" y="464" class="value" text-anchor="end">10.39</text>
+<text x="1012" y="464" class="" text-anchor="end">63.58%</text>
+<text x="26" y="516" class="note" text-anchor="start">Every Fulgur chunk is a standalone Adler-32 verified .fg frame decodable on any CPU. 16 KiB: 78.26% vs nvCOMP LZ4 79.40% @ 9.72 / 42.72 GB/s.</text>
+</svg>

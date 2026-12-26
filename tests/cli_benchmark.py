@@ -48,11 +48,12 @@ for flag in ("-1", "-19"):
     error = run("bench", flag, status=2)
     assert b"numeric levels" in error.stderr and b"--level" in error.stderr and b"fast" in error.stderr
 bench_help = run("bench", "--help").stdout
-for level in ("fast", "balanced", "high", "extreme"):
+for level in ("lz", "fast", "high", "extreme"):
     for option in ("-l" + level, "--level=" + level, "--preset=" + level):
         assert b"Usage:" in run("bench", "--backend=auto", "--device=0", "--duration=1", option, "-h").stdout
-assert b"max-ratio" not in bench_help
-assert b"Usage:" in run("bench", "--duration=1", "-lmax-ratio", "-h").stdout
+assert b"max-ratio" not in bench_help and b"balanced" not in bench_help
+assert run("bench", "--duration=1", "-lmax-ratio", "-h", status=2).stdout == b""
+assert run("bench", "--duration=1", "-lbalanced", "-h", status=2).stdout == b""
 assert b"--color" in bench_help
 for unavailable in (["--backend", "cuda"], ["--device", "0"]):
     p = run("-b", *unavailable, "--json", status=1)
@@ -69,7 +70,7 @@ assert run("--version").stdout.decode().strip() == f"fulgur {doc['version']}"
 if args.expect_build:
     cuda = args.expect_build == "cuda"
     expected = dict(cpu=True, cpu_v10=True, cuda=cuda, cuda_v12=cuda, cuda_v19=cuda,
-                    device_api=cuda, cuda_max_ratio=cuda)
+                    device_api=cuda, cuda_extreme=cuda)
     for feature, enabled in expected.items():
         assert doc["build"][feature] is enabled, (feature, doc["build"])
 if require_gpu:

@@ -57,7 +57,7 @@ struct MatchIndex {
             // XOR cancels matching tags and leaves misses outside the member.
             const unsigned tag = mixed << member_bits;
             const unsigned entry = tag | (position + 1u);
-            if constexpr (preset == FG_BALANCED) {
+            if constexpr (preset == FG_FAST) {
                 auto *bucket = links + 2 * hash;
                 const unsigned second = bucket[1];
                 const unsigned first = bucket[0];
@@ -114,10 +114,10 @@ unsigned encode_lz(const byte *input, unsigned start, unsigned raw, unsigned siz
                 if (entry && uint64_t(cursor) + 1u - entry < history) consider(entry - 1u);
             };
             probe(unsigned(previous));
-            if constexpr (preset == FG_BALANCED)
+            if constexpr (preset == FG_FAST)
                 if (chosen_length < 64u) probe(unsigned(previous >> 32));
         }
-        if constexpr (preset != FG_FAST) {
+        if constexpr (preset != FG_LZ) {
             for (unsigned distance : {recent.first, recent.second, recent.third})
                 if (distance && chosen_length < 64u) consider(cursor - distance);
         }
@@ -252,7 +252,7 @@ TileMode select_tile(const byte *input, unsigned start, unsigned size,
     for (unsigned pos = start; pos + 32 <= end; pos += 32) {
         const auto word = load<uint32_t>(input + pos);
         const auto hash = hash_word(word);
-        const auto last = preset == FG_FAST ? index.heads[hash] : index.links[2 * hash];
+        const auto last = preset == FG_LZ ? index.heads[hash] : index.links[2 * hash];
         const auto previous = last ^ ((word * hash_multiplier) << member_bits);
         if (previous && pos + 1u - previous < history &&
             !std::memcmp(input + pos, input + previous - 1u, 32))
@@ -263,8 +263,8 @@ TileMode select_tile(const byte *input, unsigned start, unsigned size,
     }
     for (unsigned pos = start; pos + 4 <= end; pos += 32) {
         const auto word = load<uint32_t>(input + pos);
-        if (preset == FG_FAST) index.add<FG_FAST>(word, pos);
-        else index.add<FG_BALANCED>(word, pos);
+        if (preset == FG_LZ) index.add<FG_LZ>(word, pos);
+        else index.add<FG_FAST>(word, pos);
     }
     return mode;
 }
@@ -278,7 +278,7 @@ struct Workspace {
 
     fg_status fulg(const byte *input, unsigned size, byte *output, size_t capacity,
                    unsigned &written, fg_preset preset) {
-        if (preset == FG_BALANCED) std::fill_n(index.links, 2 * hash_slots, 0u);
+        if (preset == FG_FAST) std::fill_n(index.links, 2 * hash_slots, 0u);
         else std::fill(std::begin(index.heads), std::end(index.heads), 0u);
         constexpr unsigned tile = max_tile;
         written = 0;
@@ -286,14 +286,14 @@ struct Workspace {
             const unsigned raw = std::min(tile, size - start);
             const byte *const body = input + start;
             const auto mode = select_tile(input, start, raw, index, preset);
-            unsigned packed = mode != TileMode::parse ? raw : preset == FG_FAST
+            unsigned packed = mode != TileMode::parse ? raw : preset == FG_LZ
+                ? encode_lz<FG_LZ>(input, start, raw, size, index, lz)
+                : preset == FG_FAST
                 ? encode_lz<FG_FAST>(input, start, raw, size, index, lz)
-                : preset == FG_BALANCED
-                ? encode_lz<FG_BALANCED>(input, start, raw, size, index, lz)
                 : encode_lz<FG_HIGH>(input, start, raw, size, index, lz);
             const byte *payload = packed < raw ? lz : body;
             unsigned flags = start ? linked_flag : 0;
-            if (mode == TileMode::literals || (preset != FG_FAST && mode == TileMode::parse)) {
+            if (mode == TileMode::literals || (preset != FG_LZ && mode == TileMode::parse)) {
                 unsigned slotted = packed;
                 if (preset == FG_HIGH && packed < raw && packed > min_split_header &&
                     partition_lz(lz, packed, raw, split))
@@ -574,9 +574,9 @@ fg_status cpu_compress(CpuEncoder *encoder, const byte *src, unsigned size, byte
     const auto preset = encoder->preset;
     if (size > (is_fbw(preset) ? fbw_block_size : batch)) return FG_INVALID_ARGUMENT;
     if (!capacity) return FG_NO_SPACE;
-    // Balanced benefits from more parallel parsers. Preserve the wider
-    // dictionary for Fast and the original FBW member boundaries.
-    const unsigned block = preset == FG_EXTREME ? fbw_block_size : preset == FG_BALANCED ? member_size / 2 : member_size;
+    // Fast benefits from more parallel parsers. Preserve the wider
+    // dictionary for LZ and the original FBW member boundaries.
+    const unsigned block = preset == FG_EXTREME ? fbw_block_size : preset == FG_FAST ? member_size / 2 : member_size;
     const unsigned count = 1 + (size - 1) / block;
     // Each parallel member owns an independent slice. These slices are
     // compacted in input order after all workers have finished.
@@ -589,13 +589,13 @@ fg_status cpu_compress(CpuEncoder *encoder, const byte *src, unsigned size, byte
         chunk.raw = std::min(block, size - chunk.start);
         constexpr unsigned tile = max_tile;
         chunk.room = chunk.raw + (preset == FG_EXTREME ? extreme::overhead :
-                                  preset == FG_MAX_RATIO ? 12 : record * (1 + (chunk.raw - 1) / tile));
+                                  record * (1 + (chunk.raw - 1) / tile));
         chunk.offset = needed;
         needed += chunk.room;
     }
     const unsigned avail = std::max(1u, fg::available_threads());
     const unsigned concurrent = max_threads ? std::min(max_threads, avail) : avail;
-    const unsigned workers = std::min({count, concurrent, preset == FG_EXTREME ? 1u : preset == FG_MAX_RATIO ? 4u : max_workers});
+    const unsigned workers = std::min({count, concurrent, preset == FG_EXTREME ? 1u : max_workers});
     std::vector<byte> staging;
     auto *out = dst;
     try {
@@ -619,8 +619,6 @@ fg_status cpu_compress(CpuEncoder *encoder, const byte *src, unsigned size, byte
                         [&](const byte *p, unsigned n, byte *target, size_t space, unsigned &used) {
                             return slot->fbw_member<true>(p, n, target, space, used);
                         })
-                    : preset == FG_MAX_RATIO
-                    ? slot->fbw_member<false>(src + chunk.start, chunk.raw, out + chunk.offset, room, chunk.packed)
                     : slot->fulg(src + chunk.start, chunk.raw, out + chunk.offset, room, chunk.packed, preset);
                 if (status != FG_OK) {
                     results[worker] = status;

@@ -77,7 +77,7 @@ with tempfile.TemporaryDirectory() as directory:
                 b"auto backend: cpu (CUDA unavailable" in result.stderr), result.stderr
         return False
 
-    for preset, limit_mib in (("fast", 16), ("balanced", 8), ("high", 4)):
+    for preset, limit_mib in (("lz", 16), ("fast", 8), ("high", 4)):
         assert within_limit(preset, limit_mib << 20, limit_mib), preset
         assert not within_limit(preset, (limit_mib << 20) + 1, limit_mib), preset
 
@@ -160,8 +160,8 @@ with tempfile.TemporaryDirectory() as directory:
         gpu_sample = (bytes(range(251)) * 6000)  # ~1.5 MiB (> 512 KiB GPU decode threshold)
         gpu_src = root / "gpu-decode-src.bin"
         gpu_src.write_bytes(gpu_sample)
-        for preset, expected_version in (("fast", 7),
-                                         ("balanced", 17),
+        for preset, expected_version in (("lz", 7),
+                                         ("fast", 17),
                                          ("high", 19)):
             gpu_fg = root / f"{preset}.fg"
             call("--backend", "cuda", "-l", preset, "-o", gpu_fg, gpu_src)
@@ -188,7 +188,7 @@ with tempfile.TemporaryDirectory() as directory:
         no_device_env = auto_env.copy()
         no_device_env["CUDA_VISIBLE_DEVICES"] = ""
         no_device_source = root / "no-device-input"
-        for preset in ("fast", "balanced", "high", "extreme"):
+        for preset in ("lz", "fast", "high", "extreme"):
             size = (64 << 10) + 1 if preset == "extreme" else (1 << 20) + 1
             with no_device_source.open("wb") as stream:
                 stream.truncate(size)

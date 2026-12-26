@@ -4,21 +4,15 @@ set -euo pipefail
 export LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=1797120000
 umask 022
 usage() {
-    echo "Usage: $0 ASSETS NEW_OUTPUT [VERSION CPU_SHA256 CUDA_SHA256 CPU_SDK_SHA256]" >&2
+    echo "Usage: $0 ASSETS NEW_OUTPUT VERSION CPU_SHA256 CUDA_SHA256 CPU_SDK_SHA256" >&2
     exit 2
 }
-(( $# == 2 || $# == 6 )) || usage
-release=0.1.0-beta.9
-cpu=b2cd41d98c53f0323e09cf5690a4f663dae49756431edeb281602aa9852aedc5
-cuda=72079c7ac57172686edb17c0c898b96e1e36f39eca1cd7d535ecae58c9ca2a93
-sdk=d9d086821f653b059aa7a12755a5ff28a294d586806f8dd0092c4b7c8ac033c5
-if (( $# == 6 )); then
-    [[ $3 =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(dev|alpha|beta|rc)\.[0-9]+)?$ ]] || usage
-    for digest in "$4" "$5" "$6"; do
-        [[ $digest =~ ^[0-9a-f]{64}$ ]] || usage
-    done
-    release=$3 cpu=$4 cuda=$5 sdk=$6
-fi
+(( $# == 6 )) || usage
+[[ $3 =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(dev|alpha|beta|rc)\.[0-9]+)?$ ]] || usage
+for digest in "$4" "$5" "$6"; do
+    [[ $digest =~ ^[0-9a-f]{64}$ ]] || usage
+done
+release=$3 cpu=$4 cuda=$5 sdk=$6
 version=${release/-/\~}
 revision=${REVISION:-1}
 [[ ${MAINTAINER_EMAIL:?set a public packaging contact} =~ ^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9.-]+$ ]]

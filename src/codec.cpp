@@ -1763,9 +1763,8 @@ using StreamWorkerFor = StreamJobWorker<Buffer, StreamEncodeTask<Encoder>>;
 
 static const byte *encoding_magic(const fg_encoder &encoder) {
     if (encoder.preset == FG_EXTREME) return extreme_magic;
-    if (encoder.preset == FG_MAX_RATIO) return fbw_magic;
     if (encoder.preset == FG_HIGH) return encoder.cpu ? magic_v10 : v16::magic_v19;
-    if (!encoder.cpu && encoder.preset == FG_BALANCED) return v16::magic_v17;
+    if (!encoder.cpu && encoder.preset == FG_FAST) return v16::magic_v17;
     return magic;
 }
 
@@ -1889,7 +1888,7 @@ static std::optional<fg_status> compress_buffer_queued(fg_encoder &encoder, cons
     const auto submit = [&](GpuBufferPool::Worker &worker, GpuBufferBatch &job) {
         job.input = input;
         job.size = unsigned(std::min<size_t>(remaining, batch));
-        job.compact_raw = encoder.preset == FG_FAST;
+        job.compact_raw = encoder.preset == FG_LZ;
         input += job.size;
         remaining -= job.size;
         worker.submit(job);
@@ -2004,7 +2003,7 @@ fg_status fg_encoder_create_with_backend(fg_encoder **encoder, fg_preset preset,
                                          fg_backend backend, int device) {
     if (!encoder) return FG_INVALID_ARGUMENT;
     *encoder = nullptr;
-    if ((preset != FG_FAST && preset != FG_BALANCED && preset != FG_HIGH &&
+    if ((preset != FG_LZ && preset != FG_FAST && preset != FG_HIGH &&
          !is_fbw(preset)) || device < -1 ||
         (backend != FG_BACKEND_CUDA && backend != FG_BACKEND_AUTO && backend != FG_BACKEND_CPU) ||
         (backend != FG_BACKEND_CUDA && device != -1))
@@ -2384,7 +2383,7 @@ struct FileBatch {
         size_t remaining = count;
 #ifdef FG_CUDA
         if (encoder && encoder->gpu) {
-            if (encoder->preset == FG_FAST) remaining = fast(*encoder->gpu);
+            if (encoder->preset == FG_LZ) remaining = fast(*encoder->gpu);
             const unsigned peer_limit = std::min(workers, 8u);
             workers = 1;
             while (!is_fbw(encoder->preset) && workers < remaining && workers < peer_limit) {
@@ -2400,7 +2399,7 @@ struct FileBatch {
 #endif
         if (remaining) {
             auto task = [&](unsigned id, std::atomic<size_t> &next) {
-                fg_encoder local{encoder ? encoder->preset : FG_FAST};
+                fg_encoder local{encoder ? encoder->preset : FG_LZ};
                 fg_status init = FG_OK;
                 if (encoder && encoder->cpu) init = cpu_create(&local.cpu, local.preset);
 #ifdef FG_CUDA
@@ -3059,7 +3058,7 @@ static fg_status compress_gpu_stream(fg_encoder &context, fg_read_fn reader,
     const bool fbw = is_fbw(preset);
     // Ranked and pipelined CUDA file jobs can borrow output. Others keep separate output
     // slots so a single encoder can run while the writer drains its last batch.
-    const bool gpu_ranked = preset == FG_HIGH || preset == FG_BALANCED;
+    const bool gpu_ranked = preset == FG_HIGH || preset == FG_FAST;
     const bool borrow = gpu_ranked || (extra_read_ahead && !fbw);
     const auto *header = encoding_magic(context);
     const size_t header_size = fbw ? sizeof(fbw_magic) : sizeof(magic);
@@ -3751,7 +3750,8 @@ static fg_status decode_stream(byte (&header)[record], fg_read_fn reader,
             else workers = std::min(workers, std::max(1u, unsigned(memlim / (17ULL << 20))));
         }
         const bool gpu_eligible = gpu && (version == v7_version || v16::is_v16_like(version) ||
-                                          version == run_version);
+                                          version == run_version) &&
+                                  (memlim == 0 || memlim >= (34ULL << 20));
         if (gpu_eligible) gpu->set_version(version);
         if (workers > 1 || gpu_eligible)
             return decompress_stream_parallel(reader, writer, user, std::max(workers, 2u), version,
@@ -3979,8 +3979,8 @@ unsigned init_cpu_thread_cap() {
 }
 
 double gpu_rate_prior_mbps(fg_preset preset) {
-    if (preset == FG_FAST) return 5000.0;
-    if (preset == FG_BALANCED) return 3800.0;
+    if (preset == FG_LZ) return 5000.0;
+    if (preset == FG_FAST) return 3800.0;
     return 3000.0;
 }
 
@@ -3988,8 +3988,8 @@ double cpu_rate_prior_mbps(fg_preset preset, unsigned threads = 0) {
     const unsigned avail = std::max<unsigned>(1u, available_threads());
     const unsigned t = threads ? std::min(threads, avail) : avail;
     const double eff_threads = double(std::min<unsigned>(16u, t));
-    if (preset == FG_FAST) return std::min(2200.0, 145.0 * eff_threads);
-    if (preset == FG_BALANCED) return std::min(1400.0, 90.0 * eff_threads);
+    if (preset == FG_LZ) return std::min(2200.0, 145.0 * eff_threads);
+    if (preset == FG_FAST) return std::min(1400.0, 90.0 * eff_threads);
     return std::min(900.0, 58.0 * eff_threads);
 }
 
@@ -4022,7 +4022,7 @@ bool hybrid_should_start_gpu(fg_preset preset, uint64_t remaining_bytes,
         // Warm GPU session has zero CUDA init overhead and lower fixed per-job
         // startup (~0.5 ms IPC + kernel launch) than fresh-process CPU encoder
         // setup (~1.5 ms hash-table + worker init). Keep tiny inputs on CPU.
-        const double min_warm_mb = (preset == FG_FAST) ? 1.0 : 0.25;
+        const double min_warm_mb = (preset == FG_LZ) ? 1.0 : 0.25;
         if (b_mb < min_warm_mb) return false;
         constexpr double ipc_sec = 0.0005;
         constexpr double cpu_setup_sec = 0.0015;
@@ -4034,7 +4034,7 @@ bool hybrid_should_start_gpu(fg_preset preset, uint64_t remaining_bytes,
     constexpr double tear_sec = 0.015;
     if (t_cpu <= init_sec) return false;
     const double c_capped = std::min(c_full, cpu_rate_prior_mbps(preset, init_cpu_thread_cap()));
-    const double prefix_mb = (preset == FG_BALANCED && remaining_bytes >= (192ULL << 20))
+    const double prefix_mb = (preset == FG_FAST && remaining_bytes >= (192ULL << 20))
         ? 0.0 : c_capped * init_sec;
     const double after_init = std::max(0.0, b_mb - prefix_mb);
     if (after_init < 24.0) return false;
@@ -4090,9 +4090,9 @@ static fg_status hybrid_compress_stream_inner(HybridSession *session, const Hybr
     if (opt.preset == FG_HIGH) {
         plan.use_v19_cpu = can_use_gpu;
         plan.magic_header = can_use_gpu ? v16::magic_v19 : magic_v10;
-    } else if (opt.preset == FG_BALANCED) {
+    } else if (opt.preset == FG_FAST) {
         plan.magic_header = can_use_gpu ? v16::magic_v17 : magic;
-        // For large known-size Balanced files (>= 192 MiB), wait for uncontended GPU init
+        // For large known-size Fast files (>= 192 MiB), wait for uncontended GPU init
         // after prefetching Batch 0 so 100% of the stream achieves GPU v17 density.
         plan.wait_for_gpu_first = can_use_gpu && !gpu_ready_now &&
             opt.known_size >= (192ULL << 20) && hybrid_session_gpu_attempted(session);

@@ -880,7 +880,7 @@ struct WorkerRuntime {
     int device = 0;
     std::string device_name;
     bool context_ready = false;
-    // Cached encoders per standard preset (0=FAST, 1=BALANCED, 2=HIGH) so switching
+    // Cached encoders per GPU stream preset (0=LZ, 1=FAST, 2=HIGH) so switching
     // presets across invocations never destroys and recreates CUDA encoders.
     fg_encoder *encoders[3]{};
 #ifdef FG_CUDA_DEVICE_API
@@ -947,8 +947,8 @@ struct WorkerRuntime {
     ~WorkerRuntime() { shutdown(); }
 
     static int preset_slot(fg_preset p) {
-        if (p == FG_FAST) return 0;
-        if (p == FG_BALANCED) return 1;
+        if (p == FG_LZ) return 0;
+        if (p == FG_FAST) return 1;
         if (p == FG_HIGH) return 2;
         return -1;
     }
@@ -989,7 +989,7 @@ struct WorkerRuntime {
             out = encoders[slot];
             return FG_OK;
         }
-        // Extreme / Max-Ratio: allocate on demand and destroy immediately after job.
+        // Extreme: allocate on demand and destroy immediately after job.
         const auto st = fg_encoder_create_with_backend(&out, preset, FG_BACKEND_CUDA, device);
         if (st != FG_OK) {
             if (st == FG_GPU_ERROR) fatal_gpu_error = true;

@@ -94,7 +94,7 @@ jobs:
           tar -xzf "$PKG" -C unpacked
           CLI=$(find unpacked -type f -name fulgur | head -n 1)
           "$CLI" -V -v
-          for preset in fast balanced high extreme; do
+          for preset in lz fast high extreme; do
             "$CLI" -q --verify --backend cpu -l "$preset" -o packed.fg README.md
             "$CLI" -q -d -o restored.md packed.fg
             cmp README.md restored.md
@@ -214,7 +214,7 @@ jobs:
           } else {
             $cli = Get-Item build/fulgur
           }
-          foreach ($preset in 'fast', 'balanced', 'high', 'extreme') {
+          foreach ($preset in 'lz', 'fast', 'high', 'extreme') {
             & $cli.FullName -q --backend cpu -l $preset -o packed.fg README.md
             & $cli.FullName -q -d -o restored.md packed.fg
             cmake -E compare_files README.md restored.md
@@ -355,7 +355,7 @@ jobs:
           }
           $env:PATH = "$env:SystemRoot/System32;$env:SystemRoot"
           Remove-Item Env:CUDA_PATH
-          foreach ($preset in 'fast', 'balanced', 'high', 'extreme') {
+          foreach ($preset in 'lz', 'fast', 'high', 'extreme') {
               & $cli.FullName -q --backend auto -l $preset -o packed.fg README.md
               & $cli.FullName -q -d -o restored.md packed.fg
               fc.exe /b README.md restored.md

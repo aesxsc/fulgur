@@ -4,7 +4,7 @@ import os
 from types import TracebackType
 from typing import Any, Callable, Final, Iterable, Literal, Optional, Protocol, Sequence, Union, overload
 
-_Level = Literal["fast", "balanced", "high", "max-ratio", "extreme"]
+_Level = Literal["lz", "fast", "high", "extreme"]
 _Backend = Literal["auto", "cpu", "cuda"]
 _PathLike = Union[str, bytes, os.PathLike[Any]]
 
@@ -18,11 +18,12 @@ FG_BACKEND_CPU: Final[int]
 FG_BACKEND_CUDA: Final[int]
 FG_BACKEND_NONE: Final[int]
 FG_BAD_DATA: Final[int]
-FG_BALANCED: Final[int]
+FG_DEFAULT: Final[int]
+FG_LZ: Final[int]
 FG_FAST: Final[int]
 FG_FEATURE_CUDA: Final[int]
 FG_FEATURE_CUDA_DEVICE_API: Final[int]
-FG_FEATURE_CUDA_MAX_RATIO: Final[int]
+FG_FEATURE_CUDA_EXTREME: Final[int]
 FG_FORMAT_FBW: Final[int]
 FG_FORMAT_FGAR: Final[int]
 FG_FORMAT_FULG: Final[int]
@@ -33,7 +34,6 @@ FG_GPU_ERROR: Final[int]
 FG_HIGH: Final[int]
 FG_INVALID_ARGUMENT: Final[int]
 FG_IO_ERROR: Final[int]
-FG_MAX_RATIO: Final[int]
 FG_EXTREME: Final[int]
 FG_NO_MEMORY: Final[int]
 FG_NO_SPACE: Final[int]
@@ -60,7 +60,7 @@ class FrameInfo:
 class BuildFeatures:
     cuda: bool
     cuda_device_api: bool
-    cuda_max_ratio: bool
+    cuda_extreme: bool
 
 def features() -> BuildFeatures: ...
 def build_features() -> int: ...
@@ -124,7 +124,7 @@ def open(
 @overload
 def open(
     filename: Union[_PathLike, Any],
-    mode: Literal["w", "wb", "x", "xb", "a", "ab"],
+    mode: Literal["w", "wb", "x", "xb"],
     *,
     level: _Level = ...,
     backend: _Backend = ...,
@@ -138,7 +138,7 @@ def open(
 @overload
 def open(
     filename: Union[_PathLike, Any],
-    mode: Literal["rt", "wt", "xt", "at"],
+    mode: Literal["rt", "wt", "xt"],
     *,
     level: _Level = ...,
     backend: _Backend = ...,
@@ -181,7 +181,7 @@ class Decoder(_Context):
 
 class CudaEncoder(_Context):
     def trim(self) -> None: ...
-    def __init__(self, level: Literal["fast", "balanced", "high"] = ...,
+    def __init__(self, level: Literal["lz", "fast", "high"] = ...,
                  device: int = ..., queues: int = ...) -> None: ...
     def __enter__(self) -> CudaEncoder: ...
     @property
@@ -206,6 +206,6 @@ class CudaDecoder(_Context):
     def decompress_host_into(self, src: object, dst: object) -> int: ...
     def decompress_into(self, src: _CudaArray, dst: _CudaArray, stream: Optional[int] = ...) -> int: ...
     def decompress_batch_into(self, srcs: Sequence[_CudaArray], dsts: Sequence[_CudaArray], *,
-                              stream: Optional[int] = ..., fast_only: bool = ...,
+                              stream: Optional[int] = ..., lz_only: bool = ...,
                               max_chunk_bytes: int = ...) -> list[int]: ...
     def decompress_stream(self, reader: object, writer: object, *, pipelined: bool = ...) -> None: ...

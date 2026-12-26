@@ -501,7 +501,7 @@ int main(int argc, char **argv) {
 #ifdef FG_TEST_VERSION
     const uint32_t expected_features = (FG_TEST_CUDA ? FG_FEATURE_CUDA : 0u) |
         (FG_TEST_CUDA_DEVICE ? FG_FEATURE_CUDA_DEVICE_API : 0u) |
-        (FG_TEST_CUDA_MAX_RATIO ? FG_FEATURE_CUDA_MAX_RATIO : 0u);
+        (FG_TEST_CUDA_MAX_RATIO ? FG_FEATURE_CUDA_EXTREME : 0u);
     if (strcmp(fg_version_string(), FG_TEST_VERSION) != 0 ||
         fg_build_features() != expected_features) {
         fprintf(stderr, "Incorrect library metadata: '%s', features 0x%lx\n",
@@ -511,16 +511,16 @@ int main(int argc, char **argv) {
 #endif
     if (argc == 2 && strcmp(argv[1], "--cuda") == 0) {
         fg_encoder *probe = NULL;
-        if (fg_encoder_create(&probe, FG_FAST, -1) != FG_OK) return 77;
+        if (fg_encoder_create(&probe, FG_LZ, -1) != FG_OK) return 77;
         fg_encoder_destroy(probe);
-        if (check_batches(FG_BACKEND_CUDA, FG_FAST) ||
-            check_batches(FG_BACKEND_CUDA, FG_BALANCED) ||
+        if (check_batches(FG_BACKEND_CUDA, FG_LZ) ||
+            check_batches(FG_BACKEND_CUDA, FG_FAST) ||
             check_batches(FG_BACKEND_CUDA, FG_HIGH)) return 1;
         return retry_large_checked_stream(FG_BACKEND_CUDA);
     }
     if (argc != 1) return 2;
-    if (check_batches(FG_BACKEND_CPU, FG_FAST) ||
-        check_batches(FG_BACKEND_CPU, FG_BALANCED) ||
+    if (check_batches(FG_BACKEND_CPU, FG_LZ) ||
+        check_batches(FG_BACKEND_CPU, FG_FAST) ||
         check_batches(FG_BACKEND_CPU, FG_HIGH)) return 1;
     static const char input[] = "C API compatibility regression";
     unsigned char compressed[256];
@@ -540,7 +540,7 @@ int main(int argc, char **argv) {
     }
     if (fg_compress_checked_bound(low) != 0) return 5;
 
-    if (fg_encoder_create_with_backend(&encoder, FG_BALANCED, FG_BACKEND_CPU, -1) != FG_OK ||
+    if (fg_encoder_create_with_backend(&encoder, FG_FAST, FG_BACKEND_CPU, -1) != FG_OK ||
         encoder == NULL) {
         return 1;
     }
@@ -634,6 +634,37 @@ int main(int argc, char **argv) {
     if (fg_set_vram_limit(256ULL << 20) != FG_OK ||
         fg_get_vram_limit() != (256ULL << 20)) return 22;
     if (fg_set_vram_limit(0) != FG_OK) return 23;
+
+    /* Verify FBW decode memory limit sets exact FG_NO_MEMORY diagnostic status (I4) */
+    {
+        static const unsigned char fbw_hdr[6] = {'F', 'B', 'W', 56, 21, 30};
+        fg_encoder *ext_enc = NULL;
+        unsigned char *ext_raw = (unsigned char *)malloc(65536);
+        size_t ext_cap = fg_compress_bound(65536);
+        unsigned char *ext_arc = (unsigned char *)malloc(ext_cap);
+        unsigned char *ext_out = (unsigned char *)malloc(65536);
+        size_t ext_len = 0, ext_out_len = 0;
+        if (!ext_raw || !ext_arc || !ext_out) return 29;
+        for (size_t i = 0; i < 65536; ++i) ext_raw[i] = (unsigned char)((i * 31 + (i >> 8)) & 0xff);
+        if (fg_encoder_create_with_backend(&ext_enc, FG_EXTREME, FG_BACKEND_CPU, -1) != FG_OK ||
+            fg_compress(ext_enc, ext_raw, 65536, ext_arc, ext_cap, &ext_len) != FG_OK ||
+            ext_len < 6 || memcmp(ext_arc, fbw_hdr, 3) != 0) return 29;
+        fg_encoder_destroy(ext_enc);
+        fg_clear_last_error();
+        if (fg_set_decode_memory_limit(1024) != FG_OK) return 29;
+        fg_status lim_st = fg_decompress(ext_arc, ext_len, ext_out, 65536, &ext_out_len);
+        fg_error_info err_info;
+        memset(&err_info, 0, sizeof(err_info));
+        err_info.struct_size = (uint32_t)sizeof(err_info);
+        if (lim_st != FG_NO_MEMORY || fg_get_last_error(&err_info) != FG_OK ||
+            err_info.status != FG_NO_MEMORY || !err_info.message[0]) return 30;
+        if (fg_set_decode_memory_limit(0) != FG_OK) return 30;
+        if (fg_decompress(ext_arc, ext_len, ext_out, 65536, &ext_out_len) != FG_OK ||
+            ext_out_len != 65536 || memcmp(ext_raw, ext_out, 65536) != 0) return 31;
+        free(ext_raw);
+        free(ext_arc);
+        free(ext_out);
+    }
 
     int retry = retry_large_checked_stream(FG_BACKEND_CPU);
     if (retry) return retry;

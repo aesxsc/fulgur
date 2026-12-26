@@ -25,17 +25,20 @@ typedef enum fg_status {
     FG_NO_MEMORY, FG_GPU_ERROR, FG_IO_ERROR
 } fg_status;
 typedef enum fg_preset {
-    FG_FAST = 1, FG_BALANCED = 2, FG_HIGH = 3,
-    FG_MAX_RATIO = 4 /* deprecated: use FG_EXTREME */,
+    FG_LZ = 1,
+    FG_FAST = 2,
+    FG_HIGH = 3,
+    /* 4 reserved */
     FG_EXTREME = 5
 } fg_preset;
+#define FG_DEFAULT FG_HIGH
 typedef enum fg_backend {
     FG_BACKEND_NONE = 0, FG_BACKEND_AUTO, FG_BACKEND_CPU, FG_BACKEND_CUDA
 } fg_backend;
 enum {
     FG_FEATURE_CUDA = 1u << 0,             /* CUDA host encoding */
     FG_FEATURE_CUDA_DEVICE_API = 1u << 1,  /* device buffers and CUDA decoding */
-    FG_FEATURE_CUDA_MAX_RATIO = 1u << 2    /* CUDA Max Ratio and Extreme host encoding */
+    FG_FEATURE_CUDA_EXTREME = 1u << 2      /* CUDA Extreme (BWT) host encoding */
 };
 /* Version of the linked library, including any prerelease suffix. The string
    remains valid while the library is loaded and must not be freed. */

@@ -16,6 +16,7 @@ fi
 ARCH="$(uname -m)"
 IMAGE="${FULGUR_MANYLINUX_IMAGE:-quay.io/pypa/manylinux_2_28_${ARCH}}"
 mkdir -p "$OUT_DIR"
+OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 
 echo "Building Fulgur wheels (${PY_TAGS[*]}) in $IMAGE -> $OUT_DIR"
 docker run --rm \
@@ -26,7 +27,7 @@ docker run --rm \
     -e HOST_GID="$(id -g)" \
     "$IMAGE" bash -euo pipefail -c '
         mkdir -p /work/raw /work/repaired /work/src
-        cp -a /src/CMakeLists.txt /src/cmake /src/include /src/src /src/bindings /src/LICENSE /src/THIRD_PARTY_NOTICES.md /work/src/
+        cp -a /src/CMakeLists.txt /src/cmake /src/include /src/src /src/bindings /src/third_party /src/LICENSE /src/licenses /work/src/
         for tag in "$@"; do
             PY="/opt/python/${tag}/bin/python"
             if [ ! -x "$PY" ]; then

@@ -58,8 +58,13 @@
 #include <signal.h>
 #include <unistd.h>
 #ifdef __linux__
+#if __has_include(<linux/fs.h>)
 #include <linux/fs.h>
+#endif
 #include <sys/syscall.h>
+#ifndef RENAME_NOREPLACE
+#define RENAME_NOREPLACE (1 << 0)
+#endif
 #endif
 #endif
 
@@ -162,7 +167,6 @@ size_t write_stdout_pipe(const void *data, size_t size, std::error_code &error) 
 
 struct Options {
     bool decode = false, stdout_output = false, force = false, verbose = false, quiet = false;
-    bool retired_alias = false;
     std::string color = "auto";
     bool sfx = false;
     std::string stub;
@@ -818,8 +822,8 @@ uint64_t quick_dir_size_hint(const std::vector<fs::path> &inputs) {
 
 fg_backend compression_backend(const Options &opt) {
 #ifdef FG_CUDA
-    if (opt.backend == FG_BACKEND_AUTO && !opt.archive && opt.preset < FG_MAX_RATIO) {
-        // Cold CUDA startup takes more input to amortize at Fast on wide CPUs.
+    if (opt.backend == FG_BACKEND_AUTO && !opt.archive && opt.preset != FG_EXTREME) {
+        // Cold CUDA startup takes more input to amortize at LZ on wide CPUs.
         // When a compatible resident GPU worker is already warm, the startup cost
         // drops to a few milliseconds and GPU wins much earlier.
         const bool wide = fg::available_threads() >= 16;
@@ -828,11 +832,11 @@ fg_backend compression_backend(const Options &opt) {
         uintmax_t remaining;
         if (warm_worker) {
             remaining = (wide ? 32u : 8u) << 20;
-            if (opt.preset == FG_FAST) remaining = (wide ? 128u : 32u) << 20;
+            if (opt.preset == FG_LZ) remaining = (wide ? 128u : 32u) << 20;
             if (opt.preset == FG_HIGH) remaining = (wide ? 16u : 4u) << 20;
         } else {
             remaining = (wide ? 256u : 32u) << 20;
-            if (opt.preset == FG_FAST) remaining = (wide ? 1024u : 64u) << 20;
+            if (opt.preset == FG_LZ) remaining = (wide ? 1024u : 64u) << 20;
             if (opt.preset == FG_HIGH && !wide) remaining = 4u << 20;
         }
         if (const auto limit = explicit_auto_limit_bytes()) remaining = *limit;
@@ -1482,10 +1486,10 @@ void print_help() {
         for (size_t i = std::strlen(name); i < 10; ++i) std::putchar(' ');
         std::printf("  %s\n", description);
     };
-    preset("fast", "Highest throughput");
-    preset("balanced", "Smaller than fast, nearly as quick");
+    preset("fast", "High throughput with strong compression");
     preset("high", "Default. Best everyday size and speed");
     preset("extreme", "Smallest archives. Slower encode, CPU restore");
+    preset("lz", "Ultra-fast raw LZ (low VRAM, fastest GPU decode; larger files)");
 #if defined(FG_CUDA) && !defined(FG_BWT)
     std::puts("              (CPU encode in this build)");
 #endif
@@ -1667,7 +1671,7 @@ constexpr std::array<const char *, 37> cli_long_options = {
     "gpu-session", "no-gpu-session", "daemon", "no-daemon",
     "color", "quiet", "verbose", "help", "version"};
 #endif
-constexpr std::array<const char *, 4> cli_presets = {"fast", "balanced", "high", "extreme"};
+constexpr std::array<const char *, 4> cli_presets = {"lz", "fast", "high", "extreme"};
 
 int unknown_option_error(const std::string &argument) {
     std::string hint;
@@ -1679,12 +1683,20 @@ int unknown_option_error(const std::string &argument) {
 }
 
 int unknown_preset_error(const std::string &value) {
+    if (value == "balanced")
+        return usage_error_hint(
+            "unknown preset 'balanced'",
+            "balanced was promoted to fast; use -l fast (or -l lz for raw LZ)");
+    if (value == "max-ratio")
+        return usage_error_hint(
+            "unknown preset 'max-ratio'",
+            "max-ratio was retired; use -l extreme");
     const std::string match = closest_match(value, cli_presets);
     std::string hint;
     if (!match.empty())
-        hint = "did you mean " + match + "? Presets: fast, balanced, high (default), extreme";
+        hint = "did you mean " + match + "? Presets: fast, high (default), extreme, lz";
     else
-        hint = "preset must be fast, balanced, high or extreme";
+        hint = "preset must be fast, high, extreme or lz";
     return usage_error_hint("unknown preset '" + value + "'", hint);
 }
 
@@ -2313,7 +2325,7 @@ fg_status initialize_encoder(const Options &opt, Encoder &encoder, bool small_ar
             if (small_archive) reason = "small directory archive";
             else if (backend == FG_BACKEND_CPU) reason = "within the regular-file size threshold";
 #ifndef FG_BWT
-            else if (opt.preset >= FG_MAX_RATIO) reason = "extreme uses CPU encoding in this build";
+            else if (opt.preset == FG_EXTREME) reason = "extreme uses CPU encoding in this build";
 #endif
             else if (cpu) reason = "CUDA unavailable, using the software encoder";
             std::fprintf(stderr, "fulgur: auto backend: %s (%s)\n", cpu ? "cpu" : "cuda", reason);
@@ -2331,7 +2343,7 @@ fg_status initialize_encoder(const Options &opt, Encoder &encoder, bool small_ar
 size_t archive_software_probe_limit(const Options &opt, const std::vector<fs::path> &inputs) {
     constexpr size_t limit = 8u << 20;
     if (opt.backend != FG_BACKEND_AUTO || (!opt.archive && opt.inputs.size() != 1) ||
-        opt.preset >= FG_MAX_RATIO) return 0;
+        opt.preset == FG_EXTREME) return 0;
 
     // Named regular inputs can exceed the limit before any TAR headers are added.
     uintmax_t remaining = limit;
@@ -2436,11 +2448,10 @@ BatchTotals batch_totals;
 
 const char *preset_name(fg_preset preset) {
     switch (preset) {
+        case FG_LZ: return "lz";
         case FG_FAST: return "fast";
-        case FG_BALANCED: return "balanced";
         case FG_HIGH: return "high";
         case FG_EXTREME: return "extreme";
-        case FG_MAX_RATIO: return "max-ratio";
         default: return "unknown";
     }
 }
@@ -3289,7 +3300,7 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
     auto compress_stream = [&](fg_encoder *input_encoder, fg_read_fn reader,
                                fg_write_fn writer, void *user) {
         bool read_ahead = pipelined || (regular_input && io.total_input_bytes >= (16ULL << 20) &&
-            opt.preset < FG_MAX_RATIO);
+            opt.preset != FG_EXTREME);
 #ifdef FG_CUDA
         // A one-shot file needs two full batches to use the extra slot.
         constexpr uint64_t min_shared_input = 16ULL << 20;
@@ -3350,7 +3361,7 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
                 jreq.test_only = false;
                 jreq.checked = opt.stream_checksum.value_or(true);
                 jreq.pipelined = pipelined || (io.total_input_bytes >= (16ULL << 20) &&
-                                               opt.preset < FG_MAX_RATIO);
+                                               opt.preset != FG_EXTREME);
                 if (opt.inputs.size() == 1 && io.total_input_bytes < (16ULL << 20))
                     jreq.pipelined = false;
                 jreq.preset = opt.preset;
@@ -3761,7 +3772,7 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
             path_error(source, "this build has no CUDA encoder", {},
                        "use --backend cpu without --device, or install the CUDA build");
 #elif !defined(FG_BWT)
-        else if (status == FG_UNSUPPORTED && !opt.decode && opt.preset >= FG_MAX_RATIO &&
+        else if (status == FG_UNSUPPORTED && !opt.decode && opt.preset == FG_EXTREME &&
                  opt.backend == FG_BACKEND_CUDA)
             path_error(source, "CUDA extreme is unavailable in this build", {},
                        "use --backend cpu, or rebuild with -DFULGUR_BWT=ON");
@@ -4208,7 +4219,7 @@ int run(const std::vector<std::string> &args) {
         std::string_view value;
         if (a[1] != '-') {
             if (a.find_first_not_of("0123456789", 1) == std::string_view::npos)
-                return usage_error("numeric levels are not supported. Use -l or --level with fast, balanced, high or extreme");
+                return usage_error("numeric levels are not supported. Use -l or --level with fast, high, extreme or lz");
             bool show_help = false, show_version = false;
             size_t j = 1;
             for (; j < a.size(); ++j) {
@@ -4316,14 +4327,11 @@ int run(const std::vector<std::string> &args) {
             opt.output_dir_flat = value;
         } else if (option == "--level" || option == "--preset") {
             if (!read_value()) return usage_error("missing preset");
-            if (value == "fast") opt.preset = FG_FAST;
-            else if (value == "balanced") opt.preset = FG_BALANCED;
+            if (value == "lz") opt.preset = FG_LZ;
+            else if (value == "fast") opt.preset = FG_FAST;
             else if (value == "high") opt.preset = FG_HIGH;
             else if (value == "extreme") opt.preset = FG_EXTREME;
-            else if (value == "max-ratio") {
-                opt.preset = FG_EXTREME;
-                opt.retired_alias = true;
-            } else return unknown_preset_error(std::string(value));
+            else return unknown_preset_error(std::string(value));
         } else if (option == "--backend") {
             if (!read_value()) return usage_error("missing backend");
             if (value == "auto") opt.backend = FG_BACKEND_AUTO;
@@ -4354,7 +4362,7 @@ int run(const std::vector<std::string> &args) {
             opt.explicit_memlimit = true;
         } else if (option == "--vram-limit") {
             if (!read_value() || !parse_byte_limit(value, opt.vram_limit))
-                return usage_error("invalid --vram-limit size (e.g. 2G, 512M, or 0 for unlimited)");
+                return usage_error("invalid --vram-limit size (e.g. 2G, 512M, or 0 for default)");
             opt.explicit_vram_limit = true;
         } else return unknown_option_error(args[i]);
     }
@@ -4387,9 +4395,6 @@ int run(const std::vector<std::string> &args) {
     }
     if (opt.explicit_memlimit) (void)fg_set_decode_memory_limit(opt.memlimit);
     if (opt.explicit_vram_limit) (void)fg_set_vram_limit(opt.vram_limit);
-    if (opt.retired_alias && !opt.quiet && !opt.json)
-        std::fprintf(stderr, "fulgur: %snote:%s preset max-ratio is retired; using extreme\n",
-                     err_style.warn, err_style.reset);
     opt.decode = opt.decode || opt.test || opt.extract || opt.list;
     if (opt.inputs.empty()) {
         if (!redirected_stdin()) {
@@ -4579,7 +4584,7 @@ int run(const std::vector<std::string> &args) {
         const auto policy = worker_policy(opt);
         const bool is_compress_auto = !opt.decode && !opt.info && !opt.test &&
             !opt.list && !opt.extract &&
-            opt.backend == FG_BACKEND_AUTO && opt.preset < FG_MAX_RATIO && !explicit_limit;
+            opt.backend == FG_BACKEND_AUTO && opt.preset != FG_EXTREME && !explicit_limit;
         std::error_code dir_ec;
         const bool single_dir_archive = opt.archive ||
             (opt.inputs.size() == 1 && opt.inputs[0] != "-" &&

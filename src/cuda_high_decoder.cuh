@@ -3836,6 +3836,8 @@ __global__ void write_decode_result_kernel(fg_cuda_decode_result *out,
 inline fg_status from_cuda(cudaError_t e) {
     if (e == cudaSuccess) return FG_OK;
     const fg_status res = e == cudaErrorMemoryAllocation ? FG_NO_MEMORY : FG_GPU_ERROR;
+    if (e == cudaErrorMemoryAllocation && std::strstr(fg_last_error(), "VRAM limit") != nullptr)
+        return FG_NO_MEMORY;
     fg::set_last_error_detail(res, 0, int(e), "CUDA error %d (%s): %s", int(e),
                               cudaGetErrorName(e), cudaGetErrorString(e));
     return res;
@@ -4085,103 +4087,126 @@ __global__ void batch_decompress_v7_4warp_kernel(
     };
     __shared__ WaveRec recs[4];
     __shared__ unsigned s_wave_n;
-    __shared__ int32_t s_status;
-    __shared__ unsigned s_done;
+    __shared__ unsigned s_wave_stop;
+    __shared__ int32_t s_parse_status;
+    __shared__ int32_t s_warp_status[4];
     __shared__ size_t s_pos, s_out;
 
     if (!tid) {
-        s_status = int32_t(FG_OK);
-        s_done = 0u;
+        s_parse_status = int32_t(FG_OK);
+        s_wave_stop = 0u;
+        s_wave_n = 0u;
         s_pos = sizeof(fg::magic);
         s_out = 0u;
+        for (unsigned w = 0u; w < 4u; ++w) s_warp_status[w] = int32_t(FG_OK);
         if ((!src && sz) || (!dst && cap)) {
-            s_status = int32_t(FG_INVALID_ARGUMENT);
-            s_done = 1u;
+            s_parse_status = int32_t(FG_INVALID_ARGUMENT);
+            s_wave_stop = 1u;
         } else if (sz < sizeof(fg::magic) + fg::record) {
-            s_status = int32_t(FG_BAD_DATA);
-            s_done = 1u;
+            s_parse_status = int32_t(FG_BAD_DATA);
+            s_wave_stop = 1u;
         } else if (src[0] != 'F' || src[1] != 'U' || src[2] != 'L' || src[3] != 'G') {
-            s_status = int32_t((src[0] == 'F' && src[1] == 'G' && src[2] == 'I' && src[3] == 'C')
-                               ? FG_UNSUPPORTED : FG_BAD_DATA);
-            s_done = 1u;
+            s_parse_status = int32_t((src[0] == 'F' && src[1] == 'G' && src[2] == 'I' && src[3] == 'C')
+                                     ? FG_UNSUPPORTED : FG_BAD_DATA);
+            s_wave_stop = 1u;
         } else {
             const unsigned version = rd32(src + 4u);
             if (version != 7u) {
                 if ((version == fg::run_version || v16::is_v16_like(version)) && d_any_complex)
                     atomicExch(d_any_complex, 1u);
-                s_status = int32_t(FG_UNSUPPORTED);
-                s_done = 1u;
+                s_parse_status = int32_t(FG_UNSUPPORTED);
+                s_wave_stop = 1u;
             }
         }
     }
     __syncthreads();
 
-    while (!s_done) {
-        if (!tid) {
-            unsigned wn = 0u;
-            size_t pos = s_pos;
-            size_t out_pos = s_out;
-            while (wn < 4u) {
-                if (pos > sz - fg::record) {
-                    s_status = int32_t(FG_BAD_DATA);
-                    s_done = 1u;
-                    break;
-                }
-                const unsigned raw = rd32(src + pos);
-                const unsigned field = rd32(src + pos + 4u);
-                const unsigned checksum = rd32(src + pos + 8u);
-                pos += fg::record;
-                if (raw == 0u) {
-                    if (field != 0u || checksum != 0u || pos != sz)
-                        s_status = int32_t(FG_BAD_DATA);
-                    s_done = 1u;
-                    break;
-                }
-                const unsigned plain = field & ~fg::repeat_flag;
-                if (raw > fg::max_tile || !plain || plain > raw) {
-                    if (field & (fg::entropy_flag | fg::linked_flag | fg::split_flag)) {
-                        if (d_any_complex) atomicExch(d_any_complex, 1u);
-                        s_status = int32_t(FG_UNSUPPORTED);
-                    } else {
-                        s_status = int32_t(FG_BAD_DATA);
+    if (s_parse_status == int32_t(FG_OK)) {
+        for (;;) {
+            if (!tid) {
+                unsigned wn = 0u;
+                size_t pos = s_pos;
+                size_t out_pos = s_out;
+                s_wave_stop = 0u;
+                for (unsigned w = 0u; w < 4u; ++w) s_warp_status[w] = int32_t(FG_OK);
+                while (wn < 4u) {
+                    if (pos > sz - fg::record) {
+                        s_parse_status = int32_t(FG_BAD_DATA);
+                        s_wave_stop = 1u;
+                        break;
                     }
-                    s_done = 1u;
-                    break;
+                    const unsigned raw = rd32(src + pos);
+                    const unsigned field = rd32(src + pos + 4u);
+                    const unsigned checksum = rd32(src + pos + 8u);
+                    pos += fg::record;
+                    if (raw == 0u) {
+                        if (field != 0u || checksum != 0u || pos != sz)
+                            s_parse_status = int32_t(FG_BAD_DATA);
+                        s_wave_stop = 1u;
+                        break;
+                    }
+                    const unsigned plain = field & ~fg::repeat_flag;
+                    if (raw > fg::max_tile || !plain || plain > raw) {
+                        if (field & (fg::entropy_flag | fg::linked_flag | fg::split_flag)) {
+                            if (d_any_complex) atomicExch(d_any_complex, 1u);
+                            s_parse_status = int32_t(FG_UNSUPPORTED);
+                        } else {
+                            s_parse_status = int32_t(FG_BAD_DATA);
+                        }
+                        s_wave_stop = 1u;
+                        break;
+                    }
+                    if (plain > sz - pos) {
+                        s_parse_status = int32_t(FG_BAD_DATA);
+                        s_wave_stop = 1u;
+                        break;
+                    }
+                    if (raw > cap - out_pos) {
+                        s_parse_status = int32_t(FG_NO_SPACE);
+                        s_wave_stop = 1u;
+                        break;
+                    }
+                    recs[wn++] = {pos, out_pos, raw, plain, checksum, (field & fg::repeat_flag) ? 1u : 0u};
+                    pos += plain;
+                    out_pos += raw;
                 }
-                if (plain > sz - pos) {
-                    s_status = int32_t(FG_BAD_DATA);
-                    s_done = 1u;
-                    break;
-                }
-                if (raw > cap - out_pos) {
-                    s_status = int32_t(FG_NO_SPACE);
-                    s_done = 1u;
-                    break;
-                }
-                recs[wn++] = {pos, out_pos, raw, plain, checksum, (field & fg::repeat_flag) ? 1u : 0u};
-                pos += plain;
-                out_pos += raw;
+                s_wave_n = wn;
+                s_pos = pos;
+                s_out = out_pos;
             }
-            s_wave_n = wn;
-            s_pos = pos;
-            s_out = out_pos;
-        }
-        __syncthreads();
+            __syncthreads();
 
-        if (warp < s_wave_n && s_status == int32_t(FG_OK)) {
-            const WaveRec r = recs[warp];
-            if (!warp_decode_v7_record(src + r.src_off, r.plain, r.use_repeat != 0u,
-                                       r.raw, r.checksum, dst + r.dst_off)) {
-                if (!lane) atomicCAS(reinterpret_cast<unsigned *>(&s_status),
-                                     unsigned(FG_OK), unsigned(FG_BAD_DATA));
+            const unsigned wn = s_wave_n;
+            const unsigned stop = s_wave_stop;
+            const int32_t pst = s_parse_status;
+            if (warp < wn && pst == int32_t(FG_OK)) {
+                const WaveRec r = recs[warp];
+                if (!warp_decode_v7_record(src + r.src_off, r.plain, r.use_repeat != 0u,
+                                           r.raw, r.checksum, dst + r.dst_off)) {
+                    if (!lane) s_warp_status[warp] = int32_t(FG_BAD_DATA);
+                }
             }
+            __syncthreads();
+
+            const int done = (pst != int32_t(FG_OK)) || (stop != 0u) ||
+                             (s_warp_status[0] != int32_t(FG_OK)) ||
+                             (s_warp_status[1] != int32_t(FG_OK)) ||
+                             (s_warp_status[2] != int32_t(FG_OK)) ||
+                             (s_warp_status[3] != int32_t(FG_OK));
+            if (__syncthreads_or(done)) break;
         }
-        __syncthreads();
-        if (s_status != int32_t(FG_OK)) break;
     }
 
     if (!tid) {
-        const fg_status final_st = fg_status(s_status);
+        fg_status final_st = fg_status(s_parse_status);
+        if (final_st == FG_OK) {
+            for (unsigned w = 0u; w < 4u; ++w) {
+                if (s_warp_status[w] != int32_t(FG_OK)) {
+                    final_st = fg_status(s_warp_status[w]);
+                    break;
+                }
+            }
+        }
         d_written[idx] = final_st == FG_OK ? s_out : 0u;
         if (d_statuses) d_statuses[idx] = int32_t(final_st);
     }
@@ -4673,11 +4698,34 @@ public:
             h_verify = reinterpret_cast<VerifySpan *>(h_meta_arena + hl.verify);
         }
 
+        const Slot *slots_base = nullptr;
+        unsigned slots_count = 0u;
+
+        size_t total_decoder_vram() const {
+            if (!slots_base) return device_bytes();
+            size_t total = 0u;
+            for (unsigned i = 0u; i < slots_count; ++i) total += slots_base[i].device_bytes();
+            return total;
+        }
+
+        static bool check_vram_budget(size_t current, size_t add) {
+            const uint64_t cap = fg_get_vram_limit();
+            if (cap == 0u || add == 0u || current + add <= cap) return true;
+            fg::set_last_error_detail(
+                FG_NO_MEMORY, 0, 0,
+                "CUDA decoder workspace requires ~%llu MiB VRAM, exceeding VRAM limit of %llu MiB",
+                static_cast<unsigned long long>((current + add + (1ULL << 20) - 1) >> 20),
+                static_cast<unsigned long long>((cap + (1ULL << 20) - 1) >> 20));
+            return false;
+        }
+
         cudaError_t init(unsigned w) {
             release(true);
             if (failed) return cudaErrorUnknown;
             MetaLayout dl{}, hl{};
             if (!compute_meta_layout(w, dl, 256u) || !compute_meta_layout(w, hl, 64u))
+                return cudaErrorMemoryAllocation;
+            if (!check_vram_budget(total_decoder_vram(), dl.total))
                 return cudaErrorMemoryAllocation;
             width = w;
             cudaError_t e;
@@ -4722,6 +4770,24 @@ public:
         // dependency graph.
         cudaError_t ensure_workspace(Workspace needs) {
             const size_t w = width;
+            size_t add = 0u;
+            if (!d_output) add += w * batch_bytes;
+            if (needs >= Workspace::Linked) {
+                if (!d_edges) add += w * batch_bytes * sizeof(unsigned);
+                if (!d_active_cnt) add += 2u * sizeof(unsigned);
+            }
+            if (needs >= Workspace::Linked && needs != Workspace::Superblock && !d_seqs) {
+                if (!d_active[0]) add += w * warps_per_batch * sizeof(unsigned);
+                if (!d_active[1]) add += w * warps_per_batch * sizeof(unsigned);
+            }
+            if (needs >= Workspace::Shared && !d_tables)
+                add += w * max_groups * table_words * sizeof(unsigned);
+            if (needs == Workspace::Superblock) {
+                if (!d_seqs) add += w * max_seqs_per_batch * sizeof(uint32_t);
+                if (!d_v16_sbs) add += w * max_v16_sbs * sizeof(V16SBInfo);
+            }
+            if (!check_vram_budget(total_decoder_vram(), add))
+                return cudaErrorMemoryAllocation;
             cudaError_t e = allocate(d_output, w * batch_bytes);
             if (e != cudaSuccess) return e;
             if (needs >= Workspace::Linked &&
@@ -4767,6 +4833,8 @@ public:
             const size_t payload_out = size_t(width) * batch_bytes;
             const size_t total_host = payload_in + payload_out;
             if (!d_data) {
+                if (!check_vram_budget(total_decoder_vram(), payload_in))
+                    return cudaErrorMemoryAllocation;
                 e = cudaMalloc(&d_data, payload_in);
                 if (e != cudaSuccess) return e;
             }
@@ -5185,6 +5253,10 @@ public:
     size_t d_tmp_statuses_cap = 0u;
 
     HighDecoder() {
+        for (auto &s : slots) {
+            s.slots_base = slots;
+            s.slots_count = num_slots + 1u;
+        }
         if (cudaGetDevice(&device) != cudaSuccess) device = -1;
     }
     ~HighDecoder() { release_batch_scratch(); }
@@ -5655,20 +5727,23 @@ public:
                                   size_t *d_written, int32_t *d_statuses, size_t count,
                                   const fg_cuda_batch_options *options, cudaStream_t caller_stream) {
         if (options && (options->struct_size < sizeof(fg_cuda_batch_options) ||
-                        (options->flags & ~FG_CUDA_BATCH_FAST_ONLY) != 0u))
+                        (options->flags & ~FG_CUDA_BATCH_LZ_ONLY) != 0u))
             return FG_INVALID_ARGUMENT;
         if (count == 0u) return FG_OK;
+        constexpr size_t max_batch_count = 65535ull * 65535ull;
+        if (count > max_batch_count || count > SIZE_MAX / sizeof(size_t))
+            return FG_INVALID_ARGUMENT;
         if (!d_srcs || !d_src_sizes || !d_dsts || !d_dst_capacities || !d_written)
             return FG_INVALID_ARGUMENT;
         if (!on_device()) return FG_GPU_ERROR;
 
-        const bool fast_only = options && (options->flags & FG_CUDA_BATCH_FAST_ONLY) != 0u;
+        const bool lz_only = options && (options->flags & FG_CUDA_BATCH_LZ_ONLY) != 0u;
         const size_t max_chunk = options ? options->max_chunk_bytes : 0u;
         cudaError_t e = cudaSuccess;
 
         int32_t *status_dst = d_statuses;
         unsigned *flag_ptr = nullptr;
-        if (!fast_only) {
+        if (!lz_only) {
             if (!d_batch_flag && (e = cudaMalloc(&d_batch_flag, sizeof(unsigned))) != cudaSuccess)
                 return from_cuda(e);
             if (!h_batch_flag && (e = cudaHostAlloc(&h_batch_flag, sizeof(unsigned), cudaHostAllocDefault)) != cudaSuccess)
@@ -5677,6 +5752,7 @@ public:
                 return from_cuda(e);
             if (!status_dst) {
                 if (count > d_tmp_statuses_cap) {
+                    if (count > SIZE_MAX / sizeof(int32_t)) return FG_INVALID_ARGUMENT;
                     if (d_tmp_statuses) { cudaFree(d_tmp_statuses); d_tmp_statuses = nullptr; d_tmp_statuses_cap = 0u; }
                     if ((e = cudaMalloc(&d_tmp_statuses, count * sizeof(int32_t))) != cudaSuccess)
                         return from_cuda(e);
@@ -5690,7 +5766,7 @@ public:
         }
 
         const unsigned gx = count <= 65535u ? unsigned(count) : 65535u;
-        const unsigned gy = unsigned((count + gx - 1u) / gx);
+        const unsigned gy = unsigned((count - 1u) / gx + 1u);
         if (max_chunk > 0u && max_chunk <= fg::max_tile) {
             batch_decompress_v7_1warp_kernel<<<dim3(gx, gy), 32, 0, caller_stream>>>(
                 d_srcs, d_src_sizes, d_dsts, d_dst_capacities, d_written, status_dst, count, flag_ptr);
@@ -5700,7 +5776,7 @@ public:
         }
         if ((e = cudaGetLastError()) != cudaSuccess) return from_cuda(e);
 
-        if (fast_only) {
+        if (lz_only) {
             if (!caller_stream && (e = cudaStreamSynchronize(nullptr)) != cudaSuccess)
                 return from_cuda(e);
             return FG_OK;
@@ -5720,12 +5796,18 @@ public:
         std::vector<size_t> h_src_sizes;
         std::vector<void *> h_dsts;
         std::vector<size_t> h_dst_caps;
+        if (count > h_statuses.max_size() || count > h_srcs.max_size() ||
+            count > h_src_sizes.max_size() || count > h_dsts.max_size() ||
+            count > h_dst_caps.max_size())
+            return FG_INVALID_ARGUMENT;
         try {
             h_statuses.resize(count);
             h_srcs.resize(count);
             h_src_sizes.resize(count);
             h_dsts.resize(count);
             h_dst_caps.resize(count);
+        } catch (const std::length_error &) {
+            return FG_INVALID_ARGUMENT;
         } catch (const std::bad_alloc &) {
             return FG_NO_MEMORY;
         }

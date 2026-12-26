@@ -43,7 +43,8 @@ def test_buffers():
             fn(buf[::2])
 
 
-@pytest.mark.parametrize("opts", [dict(level="other"), dict(backend="other"),
+@pytest.mark.parametrize("opts", [dict(level="other"), dict(level="balanced"),
+                                  dict(level="max-ratio"), dict(backend="other"),
                                   dict(device=-2), dict(backend="cpu", device=0)])
 def test_invalid(opts):
     for fn in (fg.Encoder, lambda **kw: fg.compress(b"x", **kw)):
@@ -61,9 +62,9 @@ def test_closed():
         enc.__enter__()
 
 
-@pytest.mark.parametrize("level", ["max-ratio", "extreme"])
+@pytest.mark.parametrize("level", ["extreme"])
 def test_cuda_fbw_error_hint(level):
-    if fg.features().cuda and not fg.features().cuda_max_ratio:
+    if fg.features().cuda and not fg.features().cuda_extreme:
         with pytest.raises(fg.FulgurError, match="FULGUR_BWT=ON") as err:
             fg.compress(b"x" * 1024, level=level, backend="cuda")
         assert err.value.status == fg.FG_UNSUPPORTED

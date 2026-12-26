@@ -1,4 +1,4 @@
-"""Render the nine public charts from the frozen RC.4 trials (stdlib only)."""
+"""Render the ten public charts from the frozen 0.1.0 trials (stdlib only)."""
 from dataclasses import dataclass
 from hashlib import sha256
 from html import escape
@@ -19,7 +19,7 @@ SDK = {
 
 
 def load(stem):
-    return json.loads((HERE / f"rc4-{stem}.json").read_text(encoding="utf-8"))
+    return json.loads((HERE / f"v010-{stem}.json").read_text(encoding="utf-8"))
 
 
 def require(condition, message):
@@ -332,8 +332,52 @@ def draw_bwt(bwt):
             is_best = c["compressed_bytes"] == best
             lines.append(text(x, y, f'{c["compressed_bytes"]/1e6:.1f} MB', "hi" if is_best else "", "end"))
         y += 32
-    lines.append(text(26, y + 10, "Fulgur leads enwik9 (-11.2 MB vs bzip3, -16.1 MB vs bsc) and HDFS.log (-18.0 MB); LZMA2 (xz) leads repeating-column CSV.", "note"))
+    lines.append(text(26, y + 10, "Fulgur Extreme leads enwik9 (-11.2 MB), HDFS.log (-18.0 MB), ghcn-2020.csv (-30.4 MB vs xz, -50.6 MB vs bsc/bzip3), and total (-83.4 MB).", "note"))
     write("bwt", y + 36, title, desc, lines)
+
+
+def draw_cuda_batch(batch_data):
+    summary = batch_data["summary"]
+    title = "Batched CUDA Device API vs nvCOMP 6.1  /  64 KiB & 256 KiB chunks"
+    desc = "377 MB across 6 real-world files in VRAM · zero host payload copy · zero temp VRAM for Fulgur Fast · 5 repeats verified"
+    lines = [text(26, 36, title, "title"), text(26, 63, desc, "note")]
+    y = 100
+    for cs_str, chunk_label in [("65536", "64 KiB CHUNKS (1,024 / 64 MiB)"), ("262144", "256 KiB CHUNKS (256 / 64 MiB)")]:
+        tbl = summary[cs_str]
+        rows = [
+            ("fulgur-fast-batch", "Fulgur Fast Batch (0 B temp VRAM)"),
+            ("nvcomp-lz4-batch", "nvCOMP 6.1 LZ4 Batch"),
+            ("nvcomp-snappy-batch", "nvCOMP 6.1 Snappy Batch"),
+            ("nvcomp-zstd-batch", "nvCOMP 6.1 Zstd Batch"),
+        ]
+        lines += [
+            text(26, y, chunk_label, "head"),
+            text(560, y, "ENCODE · GB/s", "head", "end"),
+            text(840, y, "DECODE · GB/s", "head", "end"),
+            text(1012, y, "STORED", "head", "end"),
+            rect(26, y + 10, 986, 1),
+        ]
+        max_enc = max(tbl[k]["encode_gb_s"] for k, _ in rows)
+        max_dec = max(tbl[k]["decode_gb_s"] for k, _ in rows)
+        y += 40
+        for k, label in rows:
+            v = tbl[k]
+            fg = k.startswith("fulgur")
+            cls = "bar" if fg else "peer"
+            lines += [
+                text(26, y, label, "hi" if fg else ""),
+                rect(356, y - 11, 118, 9),
+                rect(356, y - 11, 118 * v["encode_gb_s"] / max_enc, 9, cls),
+                text(560, y, f'{v["encode_gb_s"]:.2f}', "value", "end"),
+                rect(624, y - 11, 128, 9),
+                rect(624, y - 11, 128 * v["decode_gb_s"] / max_dec, 9, cls),
+                text(840, y, f'{v["decode_gb_s"]:.2f}', "value", "end"),
+                text(1012, y, f'{v["stored_pct"]:.2f}%', "hi" if fg else "", "end"),
+            ]
+            y += 38
+        y += 18
+    lines.append(text(26, y - 4, "Every Fulgur chunk is a standalone Adler-32 verified .fg frame decodable on any CPU. 16 KiB: 78.26% vs nvCOMP LZ4 79.40% @ 9.72 / 42.72 GB/s.", "note"))
+    write("batch", y + 24, title, desc, lines)
 
 
 def table(lines, top, title, subtitle, rows, restore, unit, compact=False):
@@ -398,8 +442,10 @@ def main():
     data, wiki = wikipedia()
     bwt = load("bwt-compare")
     daemonless = load("daemonless")
+    cuda_batch = load("cuda-batch")
     draw_enwik9(data, wiki, bwt, daemonless)
     draw_bwt(bwt)
+    draw_cuda_batch(cuda_batch)
     hold, n, cli_rows, sizes = corpus_pair("holdout-cli", "holdout-resident", "real-general-v2-holdout")
     work, m, prod_rows, prod_sizes = corpus_pair("workloads-2026", "workloads-2026-resident", "real-workloads-2026")
     draw_deltas("holdout", hold, sizes, True)

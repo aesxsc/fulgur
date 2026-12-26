@@ -109,7 +109,7 @@ def generated_checks(exe, cli, backend, rounds):
             size = rng.choice((8192, tile, 65536, 262144)) + tail - 8
             widths = [rng.randrange(1, 9) for _ in range(rng.randrange(1, 10))]
             raw = bytes(rng.getrandbits(widths[i % len(widths)]) for i in range(size))
-        for level in ("fast", "balanced", "high", "extreme"):
+        for level in ("lz", "fast", "high", "extreme"):
             try:
                 packed = run(cli, "--backend", backend, "-l", level, "-c", "-", data=raw)
                 assert packed.startswith(b"FGIC")
@@ -119,7 +119,7 @@ def generated_checks(exe, cli, backend, rounds):
                     assert packed[8:16] == b"FULG" + struct.pack("<I", 19)
                 assert run(exe, "-", "-", data=packed) == raw
                 assert run(cli, "--backend", "cpu", "-dc", "-", data=packed) == raw
-                if backend == "cuda" and level in ("fast", "balanced", "high"):
+                if backend == "cuda" and level in ("lz", "fast", "high"):
                     assert run(cli, "--backend", "cuda", "-dc", "-", data=packed) == raw
                 damaged = bytearray(packed)
                 damaged[-1 - rng.randrange(16)] ^= 1 << rng.randrange(8)

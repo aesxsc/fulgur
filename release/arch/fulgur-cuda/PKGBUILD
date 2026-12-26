@@ -1,6 +1,6 @@
 pkgname=fulgur-cuda
-pkgver=0.1.0rc4
-_ver=0.1.0-rc.4
+pkgver=0.1.0
+_ver=0.1.0
 _libbsc_rev=6542faafd0c235975e77e219c77f8227f770fe91
 pkgrel=1
 pkgdesc='Lossless compression CLI and C/CUDA library built from source with NVIDIA GPU support'

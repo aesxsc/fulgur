@@ -41,7 +41,7 @@ using Clock = std::chrono::steady_clock;
 using Time = Clock::time_point;
 double since(Time t) { return std::chrono::duration<double>(Clock::now() - t).count(); }
 constexpr size_t MiB = 1u << 20;
-constexpr const char *levels[] = {"", "fast", "balanced", "high", "max-ratio", "extreme"};
+constexpr const char *levels[] = {"", "lz", "fast", "high", "", "extreme"};
 fg_term::Caps bench_out_caps, bench_err_caps;
 fg_term::Style bench_out_style, bench_err_style;
 fg_term::Glyphs bench_out_glyphs, bench_err_glyphs;
@@ -60,8 +60,8 @@ std::string bench_commas(uint64_t value) {
 }
 const char *bench_preset_name(fg_preset p) {
     switch (p) {
+        case FG_LZ: return "lz";
         case FG_FAST: return "fast";
-        case FG_BALANCED: return "balanced";
         case FG_HIGH: return "high";
         case FG_EXTREME: return "extreme";
         default: return "unknown";
@@ -76,7 +76,6 @@ struct Options {
     int level = 0, device = -1, duration = 0;
     bool help = false, extended = false, json = false, verbose = false, quiet = false;
     bool cold = false, warm = false;
-    bool retired_alias = false;
     std::string color = "auto";
 };
 
@@ -88,7 +87,7 @@ const char usage[] =
 #else
     "  --backend auto|cpu        Run the CPU encoder\n"
 #endif
-    "  -l, --level PRESET        fast, balanced, high or extreme\n"
+    "  -l, --level PRESET        fast, high, extreme or lz\n"
     "      --preset PRESET       Alias for --level\n"
 #if defined(FG_CUDA) && !defined(FG_BWT)
     "                            extreme requires the CPU in this build\n"
@@ -117,7 +116,7 @@ Options parse(const std::vector<std::string> &args) {
             break;
         }
         if (arg.size() > 1 && arg[0] == '-' && arg.find_first_not_of("0123456789", 1) == std::string::npos)
-            throw std::invalid_argument("numeric levels are not supported. Use -l or --level with fast, balanced, high or extreme");
+            throw std::invalid_argument("numeric levels are not supported. Use -l or --level with fast, high, extreme or lz");
         const bool short_level = arg.compare(0, 2, "-l") == 0;
         const auto eq = arg.find('=');
         const auto option = arg.substr(0, eq);
@@ -175,16 +174,17 @@ Options parse(const std::vector<std::string> &args) {
             opt.color = name;
         } else if (short_level || option == "--level" || option == "--preset") {
             const auto name = value();
-            for (opt.level = 1; opt.level <= FG_EXTREME && name != levels[opt.level]; ++opt.level) {}
-            if (opt.level > FG_EXTREME) {
-                if (name == "max-ratio") {
-                    opt.level = FG_EXTREME;
-                    opt.retired_alias = true;
-                } else {
-                    throw std::invalid_argument("unknown preset '" + name +
-                                                "'. Presets: fast, balanced, high (default), extreme");
-                }
-            }
+            if (name == "lz") opt.level = FG_LZ;
+            else if (name == "fast") opt.level = FG_FAST;
+            else if (name == "high") opt.level = FG_HIGH;
+            else if (name == "extreme") opt.level = FG_EXTREME;
+            else if (name == "balanced")
+                throw std::invalid_argument("unknown preset 'balanced' (balanced was promoted to fast; use -l fast or -l lz)");
+            else if (name == "max-ratio")
+                throw std::invalid_argument("unknown preset 'max-ratio' (max-ratio was retired; use -l extreme)");
+            else
+                throw std::invalid_argument("unknown preset '" + name +
+                                            "'. Presets: fast, high (default), extreme, lz");
         } else if (arg == "--extended") opt.extended = true;
         else if (arg == "--json") opt.json = true;
         else if (arg == "--verbose" || arg == "-v") opt.verbose = true;
@@ -205,7 +205,7 @@ Options parse(const std::vector<std::string> &args) {
         return opt;
     }
     if (!opt.duration) opt.duration = opt.extended ? 180 :
-        (opt.level == FG_EXTREME || opt.level == FG_MAX_RATIO) ? 90 : 22;
+        opt.level == FG_EXTREME ? 90 : 22;
     return opt;
 }
 
@@ -405,7 +405,7 @@ struct Runner {
         nullptr, fg_cuda_decoder_destroy};
 
     double open_decoder(Job job) {
-        if (job.backend != FG_BACKEND_CUDA || job.level >= FG_MAX_RATIO) return 0;
+        if (job.backend != FG_BACKEND_CUDA || job.level == FG_EXTREME) return 0;
         fg_cuda_decoder *ptr = nullptr;
         auto t = Clock::now();
         check(fg_cuda_decoder_create(&ptr));
@@ -534,15 +534,15 @@ void execute(Report &r, const std::atomic<int> &stop, Time start) {
     }
     std::vector<Job> jobs;
     for (int l = 1; l <= FG_EXTREME; ++l) {
-        if (l == FG_MAX_RATIO) continue;
+        if (!levels[l][0]) continue;
         auto level = static_cast<fg_preset>(l);
-        if (o.level ? l != o.level : (!o.extended && l >= FG_MAX_RATIO)) continue;
+        if (o.level ? l != o.level : (!o.extended && l == FG_EXTREME)) continue;
         for (auto backend : {FG_BACKEND_CPU, FG_BACKEND_CUDA}) {
             if (backend == FG_BACKEND_CPU && o.backend == FG_BACKEND_CUDA) continue;
             if (backend == FG_BACKEND_CUDA) {
                 if (!cuda) continue;
 #ifndef FG_BWT
-                if (level >= FG_MAX_RATIO) {
+                if (level == FG_EXTREME) {
                     if (o.backend == FG_BACKEND_CUDA && o.level)
                         throw std::runtime_error("use --backend cpu or rebuild with -DFULGUR_BWT=ON");
                     r.skipped.emplace_back(std::string("CUDA ") + levels[l] + ": not built");
@@ -553,7 +553,7 @@ void execute(Report &r, const std::atomic<int> &stop, Time start) {
             jobs.push_back({backend, level, Buffer});
             jobs.push_back({backend, level, Checked});
 #ifdef FG_CUDA_DEVICE_API
-            if (backend == FG_BACKEND_CUDA && level < FG_MAX_RATIO)
+            if (backend == FG_BACKEND_CUDA && level != FG_EXTREME)
                 jobs.push_back({backend, level, Device});
 #endif
         }
@@ -603,9 +603,9 @@ void execute(Report &r, const std::atomic<int> &stop, Time start) {
             double estimate = since(start) - begin;
             if (job.path == Buffer) cost = estimate;
             const auto remaining = jobs.size() - i;
-            const bool slow = job.level >= FG_MAX_RATIO;
+            const bool slow = job.level == FG_EXTREME;
             const auto ordinary = std::count_if(jobs.begin() + i, jobs.end(),
-                [](Job j) { return j.level < FG_MAX_RATIO; });
+                [](Job j) { return j.level != FG_EXTREME; });
             const double end = mixed && !slow
                 ? begin + (target * 0.25 - begin) / ordinary
                 : begin + (target - begin) / remaining;
@@ -1099,7 +1099,7 @@ void compare(Report &r, std::string self, const std::atomic<int> &stop) {
     std::vector<Tool> tools{{"fulgur", self, fg_version_string()}};
     std::vector<Entry> rows;
     for (int level = 1; level <= FG_EXTREME; ++level) {
-        if (level == FG_MAX_RATIO) continue;
+        if (!levels[level][0]) continue;
         if (o.level ? level != o.level : !o.extended && level > FG_HIGH) continue;
         Args enc{self, "-c", "--level", levels[level], "--backend",
                  o.backend == FG_BACKEND_AUTO ? "auto" : o.backend == FG_BACKEND_CPU ? "cpu" : "cuda"};
@@ -1171,9 +1171,6 @@ int run(const std::vector<std::string> &args, const std::atomic<int> &stop) {
             }
             return 0;
         }
-        if (r.opt.retired_alias && !r.opt.json && !r.opt.quiet)
-            std::fprintf(stderr, "fulgur: %snote:%s preset max-ratio is retired; using extreme\n",
-                         bench_err_style.warn, bench_err_style.reset);
         if (!r.opt.duration) {
 #ifdef _WIN32
             throw std::invalid_argument("file and comparison benchmarks require POSIX");
@@ -1226,9 +1223,9 @@ void json(const Report &r) {
         << ",\"device_api\":false"
 #endif
 #ifdef FG_BWT
-        << ",\"cuda_max_ratio\":true"
+        << ",\"cuda_extreme\":true"
 #else
-        << ",\"cuda_max_ratio\":false"
+        << ",\"cuda_extreme\":false"
 #endif
         << ",\"cpu_v10\":true"
 #ifdef FG_CUDA
@@ -1374,7 +1371,7 @@ void present(const Report &r) {
         return std::string(buf);
     };
     for (int l = 1; l <= FG_EXTREME; ++l) {
-        if (l == FG_MAX_RATIO) continue;
+        if (!levels[l][0]) continue;
         bool first = true;
         for (int p = Buffer; p <= Device; ++p) {
             const Result *chosen = nullptr;

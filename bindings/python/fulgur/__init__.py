@@ -34,11 +34,12 @@ from ._fulgur import (
     FG_BACKEND_CUDA,
     FG_BACKEND_NONE,
     FG_BAD_DATA,
-    FG_BALANCED,
+    FG_DEFAULT,
+    FG_LZ,
     FG_FAST,
     FG_FEATURE_CUDA,
     FG_FEATURE_CUDA_DEVICE_API,
-    FG_FEATURE_CUDA_MAX_RATIO,
+    FG_FEATURE_CUDA_EXTREME,
     FG_FORMAT_FBW,
     FG_FORMAT_FGAR,
     FG_FORMAT_FULG,
@@ -49,7 +50,6 @@ from ._fulgur import (
     FG_HIGH,
     FG_INVALID_ARGUMENT,
     FG_IO_ERROR,
-    FG_MAX_RATIO,
     FG_EXTREME,
     FG_NO_MEMORY,
     FG_NO_SPACE,
@@ -88,11 +88,12 @@ __all__ = [
     "FG_BACKEND_CUDA",
     "FG_BACKEND_NONE",
     "FG_BAD_DATA",
-    "FG_BALANCED",
+    "FG_DEFAULT",
+    "FG_LZ",
     "FG_FAST",
     "FG_FEATURE_CUDA",
     "FG_FEATURE_CUDA_DEVICE_API",
-    "FG_FEATURE_CUDA_MAX_RATIO",
+    "FG_FEATURE_CUDA_EXTREME",
     "FG_FORMAT_FBW",
     "FG_FORMAT_FGAR",
     "FG_FORMAT_FULG",
@@ -103,7 +104,6 @@ __all__ = [
     "FG_HIGH",
     "FG_INVALID_ARGUMENT",
     "FG_IO_ERROR",
-    "FG_MAX_RATIO",
     "FG_EXTREME",
     "FG_NO_MEMORY",
     "FG_NO_SPACE",
@@ -167,7 +167,7 @@ if hasattr(_os, "register_at_fork"):
 def _should_cache(level: str, backend: str, device: int) -> bool:
     return (
         isinstance(level, str)
-        and level in ("fast", "balanced", "high")
+        and level in ("lz", "fast", "high")
         and isinstance(backend, str)
         and backend in ("auto", "cpu", "cuda")
         and isinstance(device, int)
@@ -319,7 +319,7 @@ class BuildFeatures:
 
     cuda: bool
     cuda_device_api: bool
-    cuda_max_ratio: bool
+    cuda_extreme: bool
 
 
 def inspect(data: object) -> FrameInfo:
@@ -333,7 +333,7 @@ def features() -> BuildFeatures:
     return BuildFeatures(
         bool(bits & FG_FEATURE_CUDA),
         bool(_fulgur._device_api and bits & FG_FEATURE_CUDA_DEVICE_API),
-        bool(bits & FG_FEATURE_CUDA_MAX_RATIO),
+        bool(bits & FG_FEATURE_CUDA_EXTREME),
     )
 
 
@@ -384,8 +384,12 @@ class FulgurFile(_io.RawIOBase):
         super().__init__()
         if mode in ("r", "rb"):
             self._mode = "rb"
-        elif mode in ("w", "wb", "x", "xb", "a", "ab"):
+        elif mode in ("w", "wb", "x", "xb"):
             self._mode = mode if mode.endswith("b") else mode + "b"
+        elif mode in ("a", "ab"):
+            raise ValueError(
+                f"append mode {mode!r} is not supported (Fulgur archives do not allow concatenated streams)"
+            )
         else:
             raise ValueError(f"invalid mode: {mode!r}")
 
@@ -516,9 +520,7 @@ class FulgurFile(_io.RawIOBase):
         if self._worker is not None:
             self._worker.join()
         if self._error is not None:
-            err = self._error
-            self._error = None
-            raise err
+            raise self._error
         return 0
 
     def write(self, b: object) -> int:
@@ -527,27 +529,24 @@ class FulgurFile(_io.RawIOBase):
         if self._mode == "rb":
             raise _io.UnsupportedOperation("not writable")
         if self._error is not None:
-            err = self._error
-            self._error = None
-            raise err
+            raise self._error
+        if self._worker is not None and not self._worker.is_alive():
+            raise FulgurError("compression stream terminated unexpectedly")
         data = bytes(b)
         if not data:
             return 0
         while True:
             if self._error is not None:
-                err = self._error
-                self._error = None
-                raise err
+                raise self._error
+            if self._worker is not None and not self._worker.is_alive():
+                if self._error is not None:
+                    raise self._error
+                raise FulgurError("compression stream terminated unexpectedly")
             try:
                 self._queue.put(data, timeout=0.05)
                 return len(data)
             except _queue.Full:
-                if self._worker is not None and not self._worker.is_alive():
-                    if self._error is not None:
-                        err = self._error
-                        self._error = None
-                        raise err
-                    raise FulgurError("compression stream terminated unexpectedly")
+                continue
 
     @property
     def closed(self) -> bool:
@@ -557,7 +556,7 @@ class FulgurFile(_io.RawIOBase):
         if self._closed:
             return
         self._closed = True
-        err: BaseException | None = None
+        err: BaseException | None = self._error
         try:
             if self._started and self._worker is not None:
                 if self._mode == "rb":
@@ -567,17 +566,20 @@ class FulgurFile(_io.RawIOBase):
                             self._queue.get_nowait()
                         except _queue.Empty:
                             self._worker.join(timeout=0.05)
+                    self._worker.join()
+                    if err is None and self._error is not None:
+                        err = self._error
                 else:
                     while self._worker.is_alive():
                         try:
                             self._queue.put(None, timeout=0.05)
                             break
                         except _queue.Full:
-                            pass
+                            if self._error is not None:
+                                break
                     self._worker.join()
                     if self._error is not None:
                         err = self._error
-                        self._error = None
         finally:
             if self._owns_raw:
                 try:

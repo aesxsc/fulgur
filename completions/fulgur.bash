@@ -20,7 +20,7 @@ _fulgur_complete() {
         fi
     fi
 
-    local presets="fast balanced high extreme"
+    local presets="fast high extreme lz"
     local backends="auto cpu cuda"
     local devices="0 1 2 3"
     local bench_opts="-l --level --preset --backend --device --duration --compare --cold --warm --quick --runs --extended -q --quiet -v --verbose --color --json -h --help"

@@ -620,8 +620,6 @@ static void v7_decode_ranges() {
 static void decoder() {
 #ifndef FG_TEST_BWT
     fg_encoder *unavailable = nullptr;
-    CHECK(fg_encoder_create(&unavailable, FG_MAX_RATIO, -1) == FG_UNSUPPORTED);
-    CHECK(unavailable == nullptr);
     CHECK(fg_encoder_create(&unavailable, FG_EXTREME, -1) == FG_UNSUPPORTED);
     CHECK(unavailable == nullptr);
     CHECK(fg_encoder_create_with_backend(&unavailable, FG_EXTREME, FG_BACKEND_AUTO, -1) == FG_OK);
@@ -1488,7 +1486,7 @@ static void extreme(fg_backend backend) {
 
 static void gpu() {
     std::mt19937 random(778);
-    for (auto preset : {FG_FAST, FG_BALANCED, FG_HIGH}) {
+    for (auto preset : {FG_LZ, FG_FAST, FG_HIGH}) {
         fg_encoder *encoder = nullptr;
         CHECK(fg_encoder_create(&encoder, preset, -1) == FG_OK);
         const unsigned sizes[] = {0, 1, 2, 3, 4, 5, 6, 7, 127, 128, 8191, 8192, 8193, 16383, 16384,
@@ -1521,7 +1519,7 @@ static void gpu() {
                 }
             }
         }
-        if (preset == FG_FAST) {
+        if (preset == FG_LZ) {
             // Multiple short matches can start in one probe window. The
             // separator varies, so extension stops before the next match.
             Bytes input((3u << 14) + 27u);
@@ -1543,7 +1541,7 @@ static void gpu() {
         if (preset != FG_HIGH) {
             // Colliding words in both warps of an epoch. Reuse the same arena
             // across partial tiles, then require exactly the first archive again.
-            const unsigned tile = preset == FG_FAST ? 8192 : 16384;
+            const unsigned tile = preset == FG_LZ ? 8192 : 16384;
             Bytes first;
             for (unsigned tail : {65u, 3u, 33u, 65u}) {
                 Bytes input(5 * tile + tail);
@@ -1584,7 +1582,7 @@ static void gpu() {
                 }
             }
         }
-        if (preset == FG_BALANCED) {
+        if (preset == FG_FAST) {
             Bytes input(16384);
             for (auto &b : input) b = uint8_t(random() % 16);
             Bytes packed(fg_compress_bound(input.size())), decoded(input.size());
@@ -1622,7 +1620,7 @@ static void gpu() {
             pipelined.fail_on_write = pipelined.offset = pipelined.writes = 0;
             pipelined.output.clear();
             CHECK(fg_compress_stream_pipelined(encoder, read_some, write_some, &pipelined) == FG_OK);
-            CHECK(pipelined.first_payload_after == ((preset == FG_HIGH || preset == FG_BALANCED) ? 3 : 2) * stream_batch);
+            CHECK(pipelined.first_payload_after == ((preset == FG_HIGH || preset == FG_FAST) ? 3 : 2) * stream_batch);
             IO ordinary{std::move(pipelined.input), {}};
             ordinary.fail_on_read = 2 * stream_batch;
             CHECK(fg_compress_stream(encoder, read_some, write_some, &ordinary) == FG_IO_ERROR);
@@ -1984,7 +1982,7 @@ static void gpu() {
     }
 #ifdef FG_TEST_BWT
     fg_encoder *encoder = nullptr;
-    CHECK(fg_encoder_create(&encoder, FG_MAX_RATIO, -1) == FG_OK);
+    CHECK(fg_encoder_create(&encoder, FG_EXTREME, -1) == FG_OK);
     for (unsigned count : {0u, 1u, (1u << 18) - 1, (1u << 18) + 1}) {
         Bytes input(count);
         for (auto &byte : input) byte = uint8_t(random() % 8);
@@ -1993,7 +1991,7 @@ static void gpu() {
         CHECK(fg_compress(encoder, input.data(), count, archive.data(), archive.size(), &stored) == FG_OK);
         archive.resize(stored);
         CHECK(stored >= 10 && archive[0] == 'F' && archive[1] == 'B' && archive[2] == 'W' &&
-              archive[3] == 53 && archive[4] == 18 && archive[5] == 26);
+              archive[3] == 56 && archive[4] == 21 && archive[5] == 30);
         IO stream{input, {}};
         CHECK(fg_compress_stream(encoder, read_some, write_some, &stream) == FG_OK);
         CHECK(stream.output == archive);
@@ -2273,7 +2271,7 @@ static void cpu() {
     fg_encoder *invalid = nullptr;
     CHECK(fg_encoder_create_with_backend(&invalid, FG_FAST, FG_BACKEND_CPU, 0) == FG_INVALID_ARGUMENT);
     std::mt19937 random(972111);
-    for (auto preset : {FG_FAST, FG_BALANCED, FG_HIGH, FG_MAX_RATIO}) {
+    for (auto preset : {FG_LZ, FG_FAST, FG_HIGH, FG_EXTREME}) {
         fg_encoder *encoder = nullptr;
         CHECK(fg_encoder_create_with_backend(&encoder, preset, FG_BACKEND_CPU, -1) == FG_OK);
         CHECK(fg_encoder_backend(encoder) == FG_BACKEND_CPU);
@@ -2287,7 +2285,7 @@ static void cpu() {
             compressed.resize(size);
             unsigned version = 7;
             if (preset == FG_HIGH) version = 10;
-            CHECK(preset == FG_MAX_RATIO ? compressed[3] == 53 : compressed[4] == version);
+            CHECK(preset == FG_EXTREME ? compressed[3] == 56 : compressed[4] == version);
             if (length == 262147) CHECK(size < input.size());
             Bytes restored(length);
             size_t decoded = 0;
@@ -2302,7 +2300,7 @@ static void cpu() {
             compressed.pop_back();
             CHECK(fg_decompress(compressed.data(), compressed.size(), restored.data(), restored.size(), &decoded) == FG_BAD_DATA);
         }
-        if (preset == FG_FAST || preset == FG_BALANCED) {
+        if (preset == FG_LZ || preset == FG_FAST) {
             // Repeated high-entropy tiles must remain discoverable after
             // skipping a parser. Follow them with low-alphabet literals
             // and a short tail at the sampling threshold.
@@ -2319,7 +2317,7 @@ static void cpu() {
             CHECK(fg_decompress_stream(read_some, write_some, &decoded) == FG_OK);
             CHECK(decoded.output == mixed);
         }
-        if (preset == FG_FAST || preset == FG_BALANCED || preset == FG_HIGH) {
+        if (preset == FG_LZ || preset == FG_FAST || preset == FG_HIGH) {
             constexpr size_t batch = 8u << 20;
             IO stream{Bytes(2 * batch + 17), {}};
             for (size_t i = 0; i < stream.input.size(); ++i)

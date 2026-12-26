@@ -105,14 +105,14 @@ with tempfile.TemporaryDirectory() as tmp:
         for i in range(12):
             assert (ext_dir / "small_dir" / f"f_{i:02d}.txt").read_bytes() == (small_dir / f"f_{i:02d}.txt").read_bytes()
 
-    # 2b. Empty and boundary sizes (0, 256 KiB +- 1, 8 MiB +- 1) across fast/balanced/high.
+    # 2b. Empty and boundary sizes (0, 256 KiB +- 1, 8 MiB +- 1) across lz/fast/high.
     boundary_base = make_compressible_payload((8 << 20) + 1)
     for bsz in (0, (256 << 10) - 1, (256 << 10) + 1, (8 << 20) - 1, 8 << 20, (8 << 20) + 1):
         bpath = root / f"bound_{bsz}.bin"
         bdata = boundary_base[:bsz]
         bpath.write_bytes(bdata)
         bsha = sha256_bytes(bdata)
-        for preset in ("fast", "balanced", "high"):
+        for preset in ("lz", "fast", "high"):
             bfg = root / f"bound_{bsz}_{preset}.fg"
             call("--no-daemon", "-f", "-q", "-l", preset, "-o", bfg, bpath)
             bdec = root / f"bound_{bsz}_{preset}.dec"
@@ -163,14 +163,14 @@ with tempfile.TemporaryDirectory() as tmp:
             big = root / "big.bin"
             big.write_bytes(payload)
 
-            # 3. Hybrid single-file across fast, balanced, and high + CPU & GPU decode!
-            fast_payload = payload + payload + payload[: 32 << 20]  # 160 MiB so 1-core Fast (> 340 ms) always hands off
+            # 3. Hybrid single-file across lz, fast, and high + CPU & GPU decode!
+            fast_payload = payload + payload + payload[: 32 << 20]  # 160 MiB so 1-core LZ (> 340 ms) always hands off
             fast_sha = sha256_bytes(fast_payload)
             big_fast = root / "big_fast.bin"
             big_fast.write_bytes(fast_payload)
             for preset, exp_ver, src_p, exp_sha in (
-                ("fast", 7, big_fast, fast_sha),
-                ("balanced", 17, big, payload_sha),
+                ("lz", 7, big_fast, fast_sha),
+                ("fast", 17, big_fast, fast_sha),
                 ("high", 19, big, payload_sha),
             ):
                 fg_out = root / f"big_{preset}.fg"
@@ -236,16 +236,16 @@ with tempfile.TemporaryDirectory() as tmp:
             tiny_data = make_compressible_payload(8 << 10)
             for i in range(8):
                 (rec_dir / f"tiny_{i:02d}.txt").write_bytes(tiny_data)
-            for i in range(12):
+            for i in range(20):
                 (rec_dir / f"med_{i:02d}.dat").write_bytes(chunk4)
             r = call("--no-daemon", "--json", "-r", "-f", rec_dir)
             recs = json.loads(r.stdout)
-            assert len(recs) == 20, len(recs)
+            assert len(recs) == 28, len(recs)
             assert any(item["backend"] == "cuda" for item in recs), recs
             for i in range(8):
                 out_f = rec_dir / f"tiny_{i:02d}.txt.fg"
                 assert call("--no-daemon", "-d", "-c", out_f).stdout == tiny_data
-            for i in range(12):
+            for i in range(20):
                 out_f = rec_dir / f"med_{i:02d}.dat.fg"
                 dec_m = root / "dec_m.bin"
                 call("--no-daemon", "-f", "-d", "-o", dec_m, out_f)

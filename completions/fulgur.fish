@@ -28,7 +28,7 @@ function __fulgur_needs_archive
     and __fish_seen_argument -s d -l decompress -s t -l test -l info -s x -l extract -l list
 end
 
-set -l __fulgur_presets 'fast balanced high extreme'
+set -l __fulgur_presets 'fast high extreme lz'
 set -l __fulgur_backends 'auto cpu cuda'
 set -l __fulgur_devices '0 1 2 3'
 

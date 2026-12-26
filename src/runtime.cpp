@@ -71,36 +71,85 @@ unsigned read_v1_quota(const char *quota_path, const char *period_path) noexcept
     return cpus < 1 ? 1u : (cpus > 1024 ? 1024u : static_cast<unsigned>(cpus));
 }
 
+bool has_cpu_controller(const char *controllers) noexcept {
+    const char *p = controllers;
+    while (*p) {
+        const char *comma = std::strchr(p, ',');
+        const size_t len = comma ? static_cast<size_t>(comma - p) : std::strlen(p);
+        if (len == 3 && std::memcmp(p, "cpu", 3) == 0) return true;
+        if (!comma) break;
+        p = comma + 1;
+    }
+    return false;
+}
+
 unsigned detect_cgroup_cpu_quota() noexcept {
     unsigned limit = 0u;
-    auto adopt = [&](unsigned v) {
+    auto adopt = [&](unsigned v) noexcept {
         if (v > 0u && (limit == 0u || v < limit)) limit = v;
     };
     adopt(read_cpu_max_file("/sys/fs/cgroup/cpu.max"));
     if (FILE *f = std::fopen("/proc/self/cgroup", "r")) {
         char line[512];
         while (std::fgets(line, sizeof(line), f)) {
+            if (char *nl = std::strchr(line, '\n')) *nl = '\0';
             if (std::strncmp(line, "0::", 3) == 0) {
-                char *p = line + 3;
-                if (char *nl = std::strchr(p, '\n')) *nl = '\0';
-                std::string rel = (p[0] == '/') ? std::string(p) : std::string();
-                while (!rel.empty() && rel != "/") {
-                    std::string path = "/sys/fs/cgroup" + rel + "/cpu.max";
-                    adopt(read_cpu_max_file(path.c_str()));
-                    const size_t slash = rel.rfind('/');
-                    if (slash == std::string::npos || slash == 0) break;
-                    rel.resize(slash);
+                const char *p = line + 3;
+                if (p[0] != '/') continue;
+                char rel[512];
+                const int n = std::snprintf(rel, sizeof(rel), "%s", p);
+                if (n <= 0 || static_cast<size_t>(n) >= sizeof(rel)) continue;
+                size_t len = static_cast<size_t>(n);
+                while (len > 1u) {
+                    char path[640];
+                    const int pn = std::snprintf(path, sizeof(path), "/sys/fs/cgroup%s/cpu.max", rel);
+                    if (pn > 0 && static_cast<size_t>(pn) < sizeof(path))
+                        adopt(read_cpu_max_file(path));
+                    char *slash = std::strrchr(rel, '/');
+                    if (!slash || slash == rel) break;
+                    *slash = '\0';
+                    len = static_cast<size_t>(slash - rel);
+                }
+                continue;
+            }
+            // cgroup v1 format: hierarchy-ID:controller-list:cgroup-path
+            char *c1 = std::strchr(line, ':');
+            if (!c1) continue;
+            char *c2 = std::strchr(c1 + 1, ':');
+            if (!c2) continue;
+            *c2 = '\0';
+            const char *controllers = c1 + 1;
+            const char *cgpath = c2 + 1;
+            if (!has_cpu_controller(controllers) || cgpath[0] != '/') continue;
+            const char *roots[3] = {controllers, "cpu", "cpu,cpuacct"};
+            for (const char *root : roots) {
+                char rel[512];
+                const int n = std::snprintf(rel, sizeof(rel), "%s", cgpath);
+                if (n <= 0 || static_cast<size_t>(n) >= sizeof(rel)) continue;
+                for (;;) {
+                    const char *suffix = (rel[0] == '/' && rel[1] == '\0') ? "" : rel;
+                    char qpath[640], ppath[640];
+                    const int qn = std::snprintf(qpath, sizeof(qpath),
+                                                 "/sys/fs/cgroup/%s%s/cpu.cfs_quota_us", root, suffix);
+                    const int pn = std::snprintf(ppath, sizeof(ppath),
+                                                 "/sys/fs/cgroup/%s%s/cpu.cfs_period_us", root, suffix);
+                    if (qn > 0 && static_cast<size_t>(qn) < sizeof(qpath) &&
+                        pn > 0 && static_cast<size_t>(pn) < sizeof(ppath))
+                        adopt(read_v1_quota(qpath, ppath));
+                    if (rel[0] == '/' && rel[1] == '\0') break;
+                    char *slash = std::strrchr(rel, '/');
+                    if (!slash) break;
+                    if (slash == rel) rel[1] = '\0';
+                    else *slash = '\0';
                 }
             }
         }
         std::fclose(f);
     }
-    if (limit == 0u) {
-        adopt(read_v1_quota("/sys/fs/cgroup/cpu/cpu.cfs_quota_us",
-                            "/sys/fs/cgroup/cpu/cpu.cfs_period_us"));
-        adopt(read_v1_quota("/sys/fs/cgroup/cpu,cpuacct/cpu.cfs_quota_us",
-                            "/sys/fs/cgroup/cpu,cpuacct/cpu.cfs_period_us"));
-    }
+    adopt(read_v1_quota("/sys/fs/cgroup/cpu/cpu.cfs_quota_us",
+                        "/sys/fs/cgroup/cpu/cpu.cfs_period_us"));
+    adopt(read_v1_quota("/sys/fs/cgroup/cpu,cpuacct/cpu.cfs_quota_us",
+                        "/sys/fs/cgroup/cpu,cpuacct/cpu.cfs_period_us"));
     return limit;
 }
 
@@ -128,20 +177,6 @@ void set_last_error(const char *message) noexcept {
     g_last_error_state.os_error = 0;
     g_last_error_state.gpu_error = 0;
     std::snprintf(g_last_error_state.message, sizeof(g_last_error_state.message), "%s", message);
-}
-
-void set_last_error_fmt(const char *fmt, ...) noexcept {
-    if (!fmt) {
-        clear_last_error();
-        return;
-    }
-    g_last_error_state.status = FG_GPU_ERROR;
-    g_last_error_state.os_error = 0;
-    g_last_error_state.gpu_error = 0;
-    va_list args;
-    va_start(args, fmt);
-    std::vsnprintf(g_last_error_state.message, sizeof(g_last_error_state.message), fmt, args);
-    va_end(args);
 }
 
 void set_last_error_detail(fg_status status, int os_error, int gpu_error,

@@ -13,7 +13,7 @@ uint32_t fg_build_features(void) {
     features |= FG_FEATURE_CUDA_DEVICE_API;
 #endif
 #ifdef FG_BWT
-    features |= FG_FEATURE_CUDA_MAX_RATIO;
+    features |= FG_FEATURE_CUDA_EXTREME;
 #endif
     return features;
 }

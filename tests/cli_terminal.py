@@ -292,19 +292,11 @@ with tempfile.TemporaryDirectory() as temporary:
         result = run_pty(["-f", "--backend", "cpu", "-o", copied, bare], tty_err=True, tty_out=False)
         assert result.returncode == 0 and b"hint: already a Fulgur archive" in result.stderr
 
-    # max-ratio remains a hidden alias for extreme; the note appears once.
-    extreme_out, alias_out = root / "extreme.fg", root / "alias.fg"
-    run(["-q", "--backend", "cpu", "-l", "extreme", "-o", extreme_out, small])
-    alias = run(["--backend", "cpu", "-l", "max-ratio", "-f", "-o", alias_out, small])
-    assert alias_out.read_bytes() == extreme_out.read_bytes()
-    assert alias.stderr.count(b"preset max-ratio is retired; using extreme") == 1
-    assert b"fulgur: note:" in alias.stderr
-    assert not SGR.search(alias.stderr) and alias.stderr.isascii()
-    quiet_alias = run(["-q", "--backend", "cpu", "-l", "max-ratio", "-f", "-o", alias_out, small])
-    assert quiet_alias.stderr == b""
-    json_alias = run(["--json", "--backend", "cpu", "-l", "max-ratio", "-f", "-o", alias_out, small])
-    assert json_alias.stderr == b"" and json.loads(json_alias.stdout)["action"] == "compress"
-    assert run(["--preset", "max-ratio", "-h"]).stdout == run(["--help"]).stdout
+    # Retired pre-release preset names fail with crisp migration hints.
+    retired_mr = run(["--backend", "cpu", "-l", "max-ratio", small], status=2)
+    assert retired_mr.stdout == b"" and b"use -l extreme" in retired_mr.stderr
+    retired_bal = run(["--backend", "cpu", "-l", "balanced", small], status=2)
+    assert retired_bal.stdout == b"" and b"promoted to fast" in retired_bal.stderr
 
     fixture = ROOT / "tests" / "fixtures" / "cpu-max-ratio.fg"
     fixture_info = json.loads(run(["--info", "--json", fixture]).stdout)
@@ -323,7 +315,7 @@ with tempfile.TemporaryDirectory() as temporary:
     assert bad_preset.stdout == b""
     bad_preset_text = bad_preset.stderr.decode()
     assert bad_preset_text.startswith("fulgur: error: unknown preset 'extrme'\n")
-    assert ("hint: did you mean extreme? Presets: fast, balanced, high (default), extreme"
+    assert ("hint: did you mean extreme? Presets: fast, high (default), extreme, lz"
             in bad_preset_text)
     assert_machine_clean(bad_preset.stderr, "unknown preset stderr")
 

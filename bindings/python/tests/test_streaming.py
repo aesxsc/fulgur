@@ -6,7 +6,7 @@ import pytest
 import fulgur as fg
 
 
-@pytest.mark.parametrize("level", ["fast", "balanced", "high", "extreme"])
+@pytest.mark.parametrize("level", ["lz", "fast", "high", "extreme"])
 @pytest.mark.parametrize("checked", [False, True])
 def test_open_binary_roundtrip(tmp_path, level, checked):
     payload = (b"fulgur streaming line 0123456789\n" * 4096) + bytes(range(256)) * 64
@@ -55,12 +55,63 @@ def test_open_corrupt_raises(tmp_path):
 
 def test_open_mode_validation(tmp_path):
     path = tmp_path / "m.fg"
-    with pytest.raises(ValueError):
-        fg.open(path, "r+b")
-    with pytest.raises(ValueError):
-        fg.open(path, "rtb")
+    for bad in ("r+b", "rtb", "a", "ab", "at"):
+        with pytest.raises(ValueError):
+            fg.open(path, bad)
+    assert not path.exists()
     with pytest.raises(ValueError):
         fg.open(path, "rb", encoding="utf-8")
+
+
+def test_stream_callback_retained_slice_is_safe():
+    payload = b"retain slice ownership test " * 20000
+    saved = []
+
+    def saving_writer(chunk):
+        saved.append(memoryview(chunk)[:])
+        return len(chunk)
+
+    fg.compress_stream(io.BytesIO(payload), saving_writer, level="fast", backend="cpu")
+    compressed = b"".join(bytes(v) for v in saved)
+    assert fg.decompress(compressed) == payload
+
+
+def test_stream_writer_invalid_return_rejected():
+    payload = b"writer return validation " * 1000
+    frame = fg.compress(payload, level="fast", backend="cpu")
+
+    for bad_ret in (False, True, "bad", object()):
+        with pytest.raises(TypeError):
+            fg.decompress_stream(io.BytesIO(frame), lambda _chunk, r=bad_ret: r)
+
+    class NonBlockingSink:
+        def write(self, _chunk):
+            return None
+
+    with pytest.raises(BlockingIOError):
+        fg.decompress_stream(io.BytesIO(frame), NonBlockingSink())
+
+
+def test_writer_sticky_error_state():
+    class DiskFullSink:
+        def write(self, _chunk):
+            raise OSError("simulated disk full")
+
+    raw = fg.FulgurFile(DiskFullSink(), "wb", level="fast", backend="cpu")
+    # Trigger worker failure and wait for it to fail
+    first_err = None
+    for _ in range(16):
+        try:
+            raw.write(b"x" * 262144)
+        except OSError as exc:
+            first_err = exc
+            break
+    # Even if queue wasn't full yet, close or a subsequent write must see the sticky error
+    if first_err is not None:
+        with pytest.raises(OSError, match="simulated disk full"):
+            raw.write(b"more data")
+    with pytest.raises(OSError, match="simulated disk full"):
+        raw.close()
 
 
 def test_stream_callbacks_and_short_writes():

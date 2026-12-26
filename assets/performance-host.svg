@@ -35,25 +35,25 @@ text { font-family:Inter,'DejaVu Sans',sans-serif; font-size:16px; font-variant-
 <rect x="26.00" y="112" width="986.00" height="1" class="grid"/>
 <text x="26" y="143" class="hi" text-anchor="start">Fulgur High</text>
 <rect x="293.00" y="132" width="142.00" height="9" class="grid"/>
-<rect x="293.00" y="132" width="96.45" height="9" class="bar"/>
-<text x="520" y="143" class="value" text-anchor="end">4.48</text>
-<text x="520" y="162" class="note" text-anchor="end">4.38–4.57</text>
+<rect x="293.00" y="132" width="98.49" height="9" class="bar"/>
+<text x="520" y="143" class="value" text-anchor="end">4.57</text>
+<text x="520" y="162" class="note" text-anchor="end">4.57–4.58</text>
 <rect x="577.00" y="132" width="142.00" height="9" class="grid"/>
 <rect x="577.00" y="132" width="142.00" height="9" class="bar"/>
-<text x="804" y="143" class="value" text-anchor="end">9.58</text>
-<text x="804" y="162" class="note" text-anchor="end">9.23–9.75</text>
+<text x="804" y="143" class="value" text-anchor="end">9.80</text>
+<text x="804" y="162" class="note" text-anchor="end">9.79–9.80</text>
 <rect x="845.00" y="132" width="82.00" height="9" class="grid"/>
 <rect x="845.00" y="132" width="49.84" height="9" class="bar"/>
 <text x="1012" y="143" class="value" text-anchor="end">60.78%</text>
 <text x="26" y="198" class="hi" text-anchor="start">Fulgur Balanced</text>
 <rect x="293.00" y="187" width="142.00" height="9" class="grid"/>
-<rect x="293.00" y="187" width="131.10" height="9" class="bar"/>
-<text x="520" y="198" class="value" text-anchor="end">6.09</text>
-<text x="520" y="217" class="note" text-anchor="end">5.94–6.18</text>
+<rect x="293.00" y="187" width="134.95" height="9" class="bar"/>
+<text x="520" y="198" class="value" text-anchor="end">6.27</text>
+<text x="520" y="217" class="note" text-anchor="end">6.25–6.29</text>
 <rect x="577.00" y="187" width="142.00" height="9" class="grid"/>
-<rect x="577.00" y="187" width="139.71" height="9" class="bar"/>
-<text x="804" y="198" class="value" text-anchor="end">9.42</text>
-<text x="804" y="217" class="note" text-anchor="end">9.11–9.55</text>
+<rect x="577.00" y="187" width="139.98" height="9" class="bar"/>
+<text x="804" y="198" class="value" text-anchor="end">9.66</text>
+<text x="804" y="217" class="note" text-anchor="end">9.64–9.67</text>
 <rect x="845.00" y="187" width="82.00" height="9" class="grid"/>
 <rect x="845.00" y="187" width="52.56" height="9" class="bar"/>
 <text x="1012" y="198" class="value" text-anchor="end">64.09%</text>
@@ -61,59 +61,59 @@ text { font-family:Inter,'DejaVu Sans',sans-serif; font-size:16px; font-variant-
 <rect x="293.00" y="242" width="142.00" height="9" class="grid"/>
 <rect x="293.00" y="242" width="142.00" height="9" class="bar"/>
 <text x="520" y="253" class="value" text-anchor="end">6.60</text>
-<text x="520" y="272" class="note" text-anchor="end">6.23–6.79</text>
+<text x="520" y="272" class="note" text-anchor="end">6.55–6.64</text>
 <rect x="577.00" y="242" width="142.00" height="9" class="grid"/>
-<rect x="577.00" y="242" width="117.73" height="9" class="bar"/>
-<text x="804" y="253" class="value" text-anchor="end">7.94</text>
-<text x="804" y="272" class="note" text-anchor="end">7.38–8.14</text>
+<rect x="577.00" y="242" width="120.84" height="9" class="bar"/>
+<text x="804" y="253" class="value" text-anchor="end">8.34</text>
+<text x="804" y="272" class="note" text-anchor="end">8.34–8.36</text>
 <rect x="845.00" y="242" width="82.00" height="9" class="grid"/>
-<rect x="845.00" y="242" width="67.54" height="9" class="bar"/>
-<text x="1012" y="253" class="value" text-anchor="end">82.37%</text>
+<rect x="845.00" y="242" width="66.70" height="9" class="bar"/>
+<text x="1012" y="253" class="value" text-anchor="end">81.34%</text>
 <text x="26" y="308" class="" text-anchor="start">nvCOMP Zstd 256 KiB</text>
 <rect x="293.00" y="297" width="142.00" height="9" class="grid"/>
-<rect x="293.00" y="297" width="36.75" height="9" class="peer"/>
-<text x="520" y="308" class="value" text-anchor="end">1.71</text>
-<text x="520" y="327" class="note" text-anchor="end">1.66–1.76</text>
+<rect x="293.00" y="297" width="38.11" height="9" class="peer"/>
+<text x="520" y="308" class="value" text-anchor="end">1.77</text>
+<text x="520" y="327" class="note" text-anchor="end">1.77–1.77</text>
 <rect x="577.00" y="297" width="142.00" height="9" class="grid"/>
-<rect x="577.00" y="297" width="86.38" height="9" class="peer"/>
-<text x="804" y="308" class="value" text-anchor="end">5.83</text>
-<text x="804" y="327" class="note" text-anchor="end">5.63–5.88</text>
+<rect x="577.00" y="297" width="84.69" height="9" class="peer"/>
+<text x="804" y="308" class="value" text-anchor="end">5.85</text>
+<text x="804" y="327" class="note" text-anchor="end">5.84–5.85</text>
 <rect x="845.00" y="297" width="82.00" height="9" class="grid"/>
 <rect x="845.00" y="297" width="57.00" height="9" class="peer"/>
 <text x="1012" y="308" class="value" text-anchor="end">69.51%</text>
 <text x="26" y="363" class="" text-anchor="start">nvCOMP Zstd</text>
 <rect x="293.00" y="352" width="142.00" height="9" class="grid"/>
-<rect x="293.00" y="352" width="41.43" height="9" class="peer"/>
-<text x="520" y="363" class="value" text-anchor="end">1.92</text>
-<text x="520" y="382" class="note" text-anchor="end">1.85–1.95</text>
+<rect x="293.00" y="352" width="42.09" height="9" class="peer"/>
+<text x="520" y="363" class="value" text-anchor="end">1.96</text>
+<text x="520" y="382" class="note" text-anchor="end">1.95–1.96</text>
 <rect x="577.00" y="352" width="142.00" height="9" class="grid"/>
-<rect x="577.00" y="352" width="90.47" height="9" class="peer"/>
-<text x="804" y="363" class="value" text-anchor="end">6.10</text>
-<text x="804" y="382" class="note" text-anchor="end">5.87–6.16</text>
+<rect x="577.00" y="352" width="89.33" height="9" class="peer"/>
+<text x="804" y="363" class="value" text-anchor="end">6.17</text>
+<text x="804" y="382" class="note" text-anchor="end">6.14–6.17</text>
 <rect x="845.00" y="352" width="82.00" height="9" class="grid"/>
 <rect x="845.00" y="352" width="58.33" height="9" class="peer"/>
 <text x="1012" y="363" class="value" text-anchor="end">71.13%</text>
 <text x="26" y="418" class="" text-anchor="start">nvCOMP GDeflate 1</text>
 <rect x="293.00" y="407" width="142.00" height="9" class="grid"/>
-<rect x="293.00" y="407" width="53.20" height="9" class="peer"/>
-<text x="520" y="418" class="value" text-anchor="end">2.47</text>
-<text x="520" y="437" class="note" text-anchor="end">2.39–2.53</text>
+<rect x="293.00" y="407" width="54.88" height="9" class="peer"/>
+<text x="520" y="418" class="value" text-anchor="end">2.55</text>
+<text x="520" y="437" class="note" text-anchor="end">2.55–2.55</text>
 <rect x="577.00" y="407" width="142.00" height="9" class="grid"/>
-<rect x="577.00" y="407" width="92.21" height="9" class="peer"/>
-<text x="804" y="418" class="value" text-anchor="end">6.22</text>
-<text x="804" y="437" class="note" text-anchor="end">5.99–6.38</text>
+<rect x="577.00" y="407" width="92.93" height="9" class="peer"/>
+<text x="804" y="418" class="value" text-anchor="end">6.41</text>
+<text x="804" y="437" class="note" text-anchor="end">6.36–6.43</text>
 <rect x="845.00" y="407" width="82.00" height="9" class="grid"/>
 <rect x="845.00" y="407" width="62.56" height="9" class="peer"/>
 <text x="1012" y="418" class="value" text-anchor="end">76.29%</text>
 <text x="26" y="473" class="" text-anchor="start">nvCOMP LZ4</text>
 <rect x="293.00" y="462" width="142.00" height="9" class="grid"/>
-<rect x="293.00" y="462" width="59.99" height="9" class="peer"/>
-<text x="520" y="473" class="value" text-anchor="end">2.79</text>
-<text x="520" y="492" class="note" text-anchor="end">2.72–2.83</text>
+<rect x="293.00" y="462" width="61.10" height="9" class="peer"/>
+<text x="520" y="473" class="value" text-anchor="end">2.84</text>
+<text x="520" y="492" class="note" text-anchor="end">2.80–2.85</text>
 <rect x="577.00" y="462" width="142.00" height="9" class="grid"/>
-<rect x="577.00" y="462" width="95.70" height="9" class="peer"/>
-<text x="804" y="473" class="value" text-anchor="end">6.46</text>
-<text x="804" y="492" class="note" text-anchor="end">6.29–6.49</text>
+<rect x="577.00" y="462" width="93.35" height="9" class="peer"/>
+<text x="804" y="473" class="value" text-anchor="end">6.44</text>
+<text x="804" y="492" class="note" text-anchor="end">6.36–6.49</text>
 <rect x="845.00" y="462" width="82.00" height="9" class="grid"/>
 <rect x="845.00" y="462" width="66.39" height="9" class="peer"/>
 <text x="1012" y="473" class="value" text-anchor="end">80.96%</text>

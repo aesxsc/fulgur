@@ -45,7 +45,7 @@ int main(int argc, char **argv) {
     fg_status status;
     if (strcmp(argv[1], "encode") == 0) {
         fg_encoder *encoder = NULL;
-        status = fg_encoder_create_with_backend(&encoder, FG_BALANCED, FG_BACKEND_CPU, -1);
+        status = fg_encoder_create_with_backend(&encoder, FG_FAST, FG_BACKEND_CPU, -1);
         if (status == FG_OK) {
             status = fg_compress_stream_checked(encoder, read_input, write_output, &io, 1);
             fg_encoder_destroy(encoder);

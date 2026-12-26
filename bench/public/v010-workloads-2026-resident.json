@@ -1,0 +1,2323 @@
+{
+  "configurations": {
+    "auto-high": {
+      "executable": "fulgur",
+      "flags": [
+        "-q",
+        "-l",
+        "high",
+        "--backend",
+        "auto"
+      ],
+      "sha256": "379796c1c863202ad84e17f3453dd0b8b2c06a618d224525894b5bb6ec955fe2",
+      "decoder": {
+        "executable": "fulgur",
+        "flags": [
+          "-q",
+          "-d",
+          "-o"
+        ],
+        "sha256": "657b09546f002e11f511f331f32d296ba9b6eeaf677f0c024df6ade5ba7b83f0"
+      }
+    },
+    "auto-balanced": {
+      "executable": "fulgur",
+      "flags": [
+        "-q",
+        "-l",
+        "balanced",
+        "--backend",
+        "auto"
+      ],
+      "sha256": "379796c1c863202ad84e17f3453dd0b8b2c06a618d224525894b5bb6ec955fe2",
+      "decoder": {
+        "executable": "fulgur",
+        "flags": [
+          "-q",
+          "-d",
+          "-o"
+        ],
+        "sha256": "657b09546f002e11f511f331f32d296ba9b6eeaf677f0c024df6ade5ba7b83f0"
+      }
+    },
+    "auto-fast": {
+      "executable": "fulgur",
+      "flags": [
+        "-q",
+        "-l",
+        "fast",
+        "--backend",
+        "auto"
+      ],
+      "sha256": "379796c1c863202ad84e17f3453dd0b8b2c06a618d224525894b5bb6ec955fe2",
+      "decoder": {
+        "executable": "fulgur",
+        "flags": [
+          "-q",
+          "-d",
+          "-o"
+        ],
+        "sha256": "657b09546f002e11f511f331f32d296ba9b6eeaf677f0c024df6ade5ba7b83f0"
+      }
+    },
+    "cuda-high": {
+      "executable": "fulgur",
+      "flags": [
+        "-q",
+        "-l",
+        "high",
+        "--backend",
+        "cuda"
+      ],
+      "sha256": "379796c1c863202ad84e17f3453dd0b8b2c06a618d224525894b5bb6ec955fe2",
+      "decoder": {
+        "executable": "fulgur",
+        "flags": [
+          "-q",
+          "-d",
+          "-o"
+        ],
+        "sha256": "657b09546f002e11f511f331f32d296ba9b6eeaf677f0c024df6ade5ba7b83f0"
+      }
+    }
+  },
+  "manifest_sha256": "f7066ddc86d20dd71708e24f23f645bd45df0561001f27f0ad366ead709bea1d",
+  "repeats": 2,
+  "scratch_root": "/dev/shm",
+  "files": [
+    {
+      "codec": "auto-high",
+      "file": "enwik9",
+      "category": "knowledge_text",
+      "input": 1000000000,
+      "output": 272066300,
+      "compress_s": 0.27518024000164587,
+      "decompress_s": 0.4198110760007694
+    },
+    {
+      "codec": "auto-high",
+      "file": "smollm2-135m-bf16.safetensors",
+      "category": "ml_weights_bf16",
+      "input": 269060552,
+      "output": 180439480,
+      "compress_s": 0.09041202700245776,
+      "decompress_s": 0.1526131170030567
+    },
+    {
+      "codec": "auto-high",
+      "file": "bert-base-uncased.safetensors",
+      "category": "ml_weights_fp32",
+      "input": 440449768,
+      "output": 367157474,
+      "compress_s": 0.17506355150180752,
+      "decompress_s": 0.24420113749874872
+    },
+    {
+      "codec": "auto-high",
+      "file": "whisper-tiny.safetensors",
+      "category": "ml_weights_fp32",
+      "input": 151061672,
+      "output": 64476478,
+      "compress_s": 0.04601148750225548,
+      "decompress_s": 0.08777884400114999
+    },
+    {
+      "codec": "auto-high",
+      "file": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+      "category": "ml_weights_quantized",
+      "input": 491400032,
+      "output": 467690456,
+      "compress_s": 0.2114297065018036,
+      "decompress_s": 0.2927208850014722
+    },
+    {
+      "codec": "auto-high",
+      "file": "HDFS.log",
+      "category": "observability_logs",
+      "input": 1577982906,
+      "output": 119469232,
+      "compress_s": 0.39699463849683525,
+      "decompress_s": 0.5429190180002479
+    },
+    {
+      "codec": "auto-high",
+      "file": "ghcn-2020.csv",
+      "category": "tabular_csv",
+      "input": 1333195832,
+      "output": 143099911,
+      "compress_s": 0.3493155465039308,
+      "decompress_s": 0.48285332600426045
+    },
+    {
+      "codec": "auto-high",
+      "file": "openalex-sources-2026-02-09.jsonl",
+      "category": "structured_jsonl",
+      "input": 9253712,
+      "output": 360877,
+      "compress_s": 0.008619173502665944,
+      "decompress_s": 0.013109763000102248
+    },
+    {
+      "codec": "auto-high",
+      "file": "ubuntu-24.04-oci-amd64-root.tar",
+      "category": "container_rootfs",
+      "input": 84244480,
+      "output": 23636125,
+      "compress_s": 0.030959134001022903,
+      "decompress_s": 0.06662107100055437
+    },
+    {
+      "codec": "auto-high",
+      "file": "go-1.25.1-linux.tar",
+      "category": "toolchains",
+      "input": 217456128,
+      "output": 47512595,
+      "compress_s": 0.06826386499596993,
+      "decompress_s": 0.12284143600118114
+    },
+    {
+      "codec": "auto-high",
+      "file": "linux-6.12.tar",
+      "category": "source_trees",
+      "input": 1546106880,
+      "output": 186278495,
+      "compress_s": 0.39983282949833665,
+      "decompress_s": 0.5551010749986744
+    },
+    {
+      "codec": "auto-high",
+      "file": "linux-firmware.tar",
+      "category": "firmware_blobs",
+      "input": 1762621440,
+      "output": 667893124,
+      "compress_s": 0.49112206249992596,
+      "decompress_s": 0.761202379999304
+    },
+    {
+      "codec": "auto-high",
+      "file": "ncep-air-2023.nc",
+      "category": "scientific_arrays",
+      "input": 320757967,
+      "output": 319165073,
+      "compress_s": 0.1473208355018869,
+      "decompress_s": 0.20434428349835798
+    },
+    {
+      "codec": "auto-high",
+      "file": "librispeech-dev.s16le",
+      "category": "raw_audio_pcm",
+      "input": 620675864,
+      "output": 407762164,
+      "compress_s": 0.204812343003141,
+      "decompress_s": 0.32574618350190576
+    },
+    {
+      "codec": "auto-high",
+      "file": "kodak-rgb.tar",
+      "category": "raw_images_rgb",
+      "input": 28344320,
+      "output": 15454286,
+      "compress_s": 0.015870320501562674,
+      "decompress_s": 0.050884453503385885
+    },
+    {
+      "codec": "auto-high",
+      "file": "nyc-yellow-2025-01.parquet",
+      "category": "columnar_parquet",
+      "input": 59158238,
+      "output": 58836592,
+      "compress_s": 0.03233206550066825,
+      "decompress_s": 0.061159100998338545
+    },
+    {
+      "codec": "auto-high",
+      "file": "librispeech-dev.flac",
+      "category": "precompressed_media",
+      "input": 359034309,
+      "output": 337533473,
+      "compress_s": 0.1555454430017562,
+      "decompress_s": 0.23352760000125272
+    },
+    {
+      "codec": "auto-high",
+      "file": "big-buck-bunny.ogv",
+      "category": "precompressed_media",
+      "input": 98231849,
+      "output": 98189896,
+      "compress_s": 0.04743234900161042,
+      "decompress_s": 0.08523955849886988
+    },
+    {
+      "codec": "auto-balanced",
+      "file": "enwik9",
+      "category": "knowledge_text",
+      "input": 1000000000,
+      "output": 288992609,
+      "compress_s": 0.22111949499958428,
+      "decompress_s": 0.40678576799837174
+    },
+    {
+      "codec": "auto-balanced",
+      "file": "smollm2-135m-bf16.safetensors",
+      "category": "ml_weights_bf16",
+      "input": 269060552,
+      "output": 180439480,
+      "compress_s": 0.08941981750103878,
+      "decompress_s": 0.15397987349933828
+    },
+    {
+      "codec": "auto-balanced",
+      "file": "bert-base-uncased.safetensors",
+      "category": "ml_weights_fp32",
+      "input": 440449768,
+      "output": 367157474,
+      "compress_s": 0.1766424060006102,
+      "decompress_s": 0.24545244999899296
+    },
+    {
+      "codec": "auto-balanced",
+      "file": "whisper-tiny.safetensors",
+      "category": "ml_weights_fp32",
+      "input": 151061672,
+      "output": 64476478,
+      "compress_s": 0.042256060496583814,
+      "decompress_s": 0.08350719100053539
+    },
+    {
+      "codec": "auto-balanced",
+      "file": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+      "category": "ml_weights_quantized",
+      "input": 491400032,
+      "output": 468109249,
+      "compress_s": 0.21131363800304825,
+      "decompress_s": 0.30074948399851564
+    },
+    {
+      "codec": "auto-balanced",
+      "file": "HDFS.log",
+      "category": "observability_logs",
+      "input": 1577982906,
+      "output": 136465118,
+      "compress_s": 0.2179716915015888,
+      "decompress_s": 0.5465501960061374
+    },
+    {
+      "codec": "auto-balanced",
+      "file": "ghcn-2020.csv",
+      "category": "tabular_csv",
+      "input": 1333195832,
+      "output": 158895822,
+      "compress_s": 0.19263113999477355,
+      "decompress_s": 0.4760431044996949
+    },
+    {
+      "codec": "auto-balanced",
+      "file": "openalex-sources-2026-02-09.jsonl",
+      "category": "structured_jsonl",
+      "input": 9253712,
+      "output": 397752,
+      "compress_s": 0.008144453000568319,
+      "decompress_s": 0.013135303499439033
+    },
+    {
+      "codec": "auto-balanced",
+      "file": "ubuntu-24.04-oci-amd64-root.tar",
+      "category": "container_rootfs",
+      "input": 84244480,
+      "output": 25891561,
+      "compress_s": 0.02279270050348714,
+      "decompress_s": 0.0657716045025154
+    },
+    {
+      "codec": "auto-balanced",
+      "file": "go-1.25.1-linux.tar",
+      "category": "toolchains",
+      "input": 217456128,
+      "output": 51900228,
+      "compress_s": 0.05116184100188548,
+      "decompress_s": 0.11429304249759298
+    },
+    {
+      "codec": "auto-balanced",
+      "file": "linux-6.12.tar",
+      "category": "source_trees",
+      "input": 1546106880,
+      "output": 204582628,
+      "compress_s": 0.24396726450140704,
+      "decompress_s": 0.5665532200000598
+    },
+    {
+      "codec": "auto-balanced",
+      "file": "linux-firmware.tar",
+      "category": "firmware_blobs",
+      "input": 1762621440,
+      "output": 710531619,
+      "compress_s": 0.4249189930014836,
+      "decompress_s": 0.7662365350006439
+    },
+    {
+      "codec": "auto-balanced",
+      "file": "ncep-air-2023.nc",
+      "category": "scientific_arrays",
+      "input": 320757967,
+      "output": 319165073,
+      "compress_s": 0.14568534700447344,
+      "decompress_s": 0.20368415899793035
+    },
+    {
+      "codec": "auto-balanced",
+      "file": "librispeech-dev.s16le",
+      "category": "raw_audio_pcm",
+      "input": 620675864,
+      "output": 407762164,
+      "compress_s": 0.20160511049834895,
+      "decompress_s": 0.32238087699806783
+    },
+    {
+      "codec": "auto-balanced",
+      "file": "kodak-rgb.tar",
+      "category": "raw_images_rgb",
+      "input": 28344320,
+      "output": 17118672,
+      "compress_s": 0.01493731049777125,
+      "decompress_s": 0.04363715199724538
+    },
+    {
+      "codec": "auto-balanced",
+      "file": "nyc-yellow-2025-01.parquet",
+      "category": "columnar_parquet",
+      "input": 59158238,
+      "output": 58836592,
+      "compress_s": 0.03198361950126127,
+      "decompress_s": 0.06025121549828327
+    },
+    {
+      "codec": "auto-balanced",
+      "file": "librispeech-dev.flac",
+      "category": "precompressed_media",
+      "input": 359034309,
+      "output": 337559939,
+      "compress_s": 0.1568444244985585,
+      "decompress_s": 0.23470147300031385
+    },
+    {
+      "codec": "auto-balanced",
+      "file": "big-buck-bunny.ogv",
+      "category": "precompressed_media",
+      "input": 98231849,
+      "output": 98189896,
+      "compress_s": 0.04838854899571743,
+      "decompress_s": 0.08630493300006492
+    },
+    {
+      "codec": "auto-fast",
+      "file": "enwik9",
+      "category": "knowledge_text",
+      "input": 1000000000,
+      "output": 592318614,
+      "compress_s": 0.31767620450045797,
+      "decompress_s": 0.449514324998745
+    },
+    {
+      "codec": "auto-fast",
+      "file": "smollm2-135m-bf16.safetensors",
+      "category": "ml_weights_bf16",
+      "input": 269060552,
+      "output": 269221872,
+      "compress_s": 0.12171874750129064,
+      "decompress_s": 0.17211434649652801
+    },
+    {
+      "codec": "auto-fast",
+      "file": "bert-base-uncased.safetensors",
+      "category": "ml_weights_fp32",
+      "input": 440449768,
+      "output": 440753355,
+      "compress_s": 0.19959850550003466,
+      "decompress_s": 0.2524262795013783
+    },
+    {
+      "codec": "auto-fast",
+      "file": "whisper-tiny.safetensors",
+      "category": "ml_weights_fp32",
+      "input": 151061672,
+      "output": 145080024,
+      "compress_s": 0.0718749330007995,
+      "decompress_s": 0.11516483899686136
+    },
+    {
+      "codec": "auto-fast",
+      "file": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+      "category": "ml_weights_quantized",
+      "input": 491400032,
+      "output": 486735860,
+      "compress_s": 0.2198174925033527,
+      "decompress_s": 0.273773255503329
+    },
+    {
+      "codec": "auto-fast",
+      "file": "HDFS.log",
+      "category": "observability_logs",
+      "input": 1577982906,
+      "output": 338278651,
+      "compress_s": 0.2684070445029647,
+      "decompress_s": 0.5815820739990158
+    },
+    {
+      "codec": "auto-fast",
+      "file": "ghcn-2020.csv",
+      "category": "tabular_csv",
+      "input": 1333195832,
+      "output": 339949813,
+      "compress_s": 0.2604867739973997,
+      "decompress_s": 0.49850328850152437
+    },
+    {
+      "codec": "auto-fast",
+      "file": "openalex-sources-2026-02-09.jsonl",
+      "category": "structured_jsonl",
+      "input": 9253712,
+      "output": 1086986,
+      "compress_s": 0.006488609997177264,
+      "decompress_s": 0.008750687000429025
+    },
+    {
+      "codec": "auto-fast",
+      "file": "ubuntu-24.04-oci-amd64-root.tar",
+      "category": "container_rootfs",
+      "input": 84244480,
+      "output": 45372837,
+      "compress_s": 0.0313460005017987,
+      "decompress_s": 0.06142530750003061
+    },
+    {
+      "codec": "auto-fast",
+      "file": "go-1.25.1-linux.tar",
+      "category": "toolchains",
+      "input": 217456128,
+      "output": 96834651,
+      "compress_s": 0.06776194450139883,
+      "decompress_s": 0.11782817150015035
+    },
+    {
+      "codec": "auto-fast",
+      "file": "linux-6.12.tar",
+      "category": "source_trees",
+      "input": 1546106880,
+      "output": 475659432,
+      "compress_s": 0.3313326524985314,
+      "decompress_s": 0.607786581000255
+    },
+    {
+      "codec": "auto-fast",
+      "file": "linux-firmware.tar",
+      "category": "firmware_blobs",
+      "input": 1762621440,
+      "output": 1073048401,
+      "compress_s": 0.5286629910006013,
+      "decompress_s": 0.7993597269996826
+    },
+    {
+      "codec": "auto-fast",
+      "file": "ncep-air-2023.nc",
+      "category": "scientific_arrays",
+      "input": 320757967,
+      "output": 319752580,
+      "compress_s": 0.1480845974983822,
+      "decompress_s": 0.20308541499980493
+    },
+    {
+      "codec": "auto-fast",
+      "file": "librispeech-dev.s16le",
+      "category": "raw_audio_pcm",
+      "input": 620675864,
+      "output": 605316215,
+      "compress_s": 0.26932259499881184,
+      "decompress_s": 0.34053649000270525
+    },
+    {
+      "codec": "auto-fast",
+      "file": "kodak-rgb.tar",
+      "category": "raw_images_rgb",
+      "input": 28344320,
+      "output": 24737287,
+      "compress_s": 0.018276661001436878,
+      "decompress_s": 0.02977177600041614
+    },
+    {
+      "codec": "auto-fast",
+      "file": "nyc-yellow-2025-01.parquet",
+      "category": "columnar_parquet",
+      "input": 59158238,
+      "output": 59195455,
+      "compress_s": 0.03675759100224241,
+      "decompress_s": 0.06278350399952615
+    },
+    {
+      "codec": "auto-fast",
+      "file": "librispeech-dev.flac",
+      "category": "precompressed_media",
+      "input": 359034309,
+      "output": 337112873,
+      "compress_s": 0.1497936749983637,
+      "decompress_s": 0.21567835400128388
+    },
+    {
+      "codec": "auto-fast",
+      "file": "big-buck-bunny.ogv",
+      "category": "precompressed_media",
+      "input": 98231849,
+      "output": 98259966,
+      "compress_s": 0.04954566250307835,
+      "decompress_s": 0.08858036050150986
+    },
+    {
+      "codec": "cuda-high",
+      "file": "enwik9",
+      "category": "knowledge_text",
+      "input": 1000000000,
+      "output": 272066300,
+      "compress_s": 0.26148805849879864,
+      "decompress_s": 0.4177147850023175
+    },
+    {
+      "codec": "cuda-high",
+      "file": "smollm2-135m-bf16.safetensors",
+      "category": "ml_weights_bf16",
+      "input": 269060552,
+      "output": 180439480,
+      "compress_s": 0.09113663499738323,
+      "decompress_s": 0.15198693400088814
+    },
+    {
+      "codec": "cuda-high",
+      "file": "bert-base-uncased.safetensors",
+      "category": "ml_weights_fp32",
+      "input": 440449768,
+      "output": 367157474,
+      "compress_s": 0.1755768570001237,
+      "decompress_s": 0.24247748000198044
+    },
+    {
+      "codec": "cuda-high",
+      "file": "whisper-tiny.safetensors",
+      "category": "ml_weights_fp32",
+      "input": 151061672,
+      "output": 64476478,
+      "compress_s": 0.04408427250018576,
+      "decompress_s": 0.08571002400276484
+    },
+    {
+      "codec": "cuda-high",
+      "file": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+      "category": "ml_weights_quantized",
+      "input": 491400032,
+      "output": 467690456,
+      "compress_s": 0.2098048235020542,
+      "decompress_s": 0.30041611850174377
+    },
+    {
+      "codec": "cuda-high",
+      "file": "HDFS.log",
+      "category": "observability_logs",
+      "input": 1577982906,
+      "output": 119469232,
+      "compress_s": 0.396664256000804,
+      "decompress_s": 0.5450224759988487
+    },
+    {
+      "codec": "cuda-high",
+      "file": "ghcn-2020.csv",
+      "category": "tabular_csv",
+      "input": 1333195832,
+      "output": 143099911,
+      "compress_s": 0.34841117600080906,
+      "decompress_s": 0.47996512450117734
+    },
+    {
+      "codec": "cuda-high",
+      "file": "openalex-sources-2026-02-09.jsonl",
+      "category": "structured_jsonl",
+      "input": 9253712,
+      "output": 360877,
+      "compress_s": 0.009604122999007814,
+      "decompress_s": 0.012701702504273271
+    },
+    {
+      "codec": "cuda-high",
+      "file": "ubuntu-24.04-oci-amd64-root.tar",
+      "category": "container_rootfs",
+      "input": 84244480,
+      "output": 23636125,
+      "compress_s": 0.031165682503342396,
+      "decompress_s": 0.06695723750453908
+    },
+    {
+      "codec": "cuda-high",
+      "file": "go-1.25.1-linux.tar",
+      "category": "toolchains",
+      "input": 217456128,
+      "output": 47512595,
+      "compress_s": 0.0684236779998173,
+      "decompress_s": 0.1168367415011744
+    },
+    {
+      "codec": "cuda-high",
+      "file": "linux-6.12.tar",
+      "category": "source_trees",
+      "input": 1546106880,
+      "output": 186278495,
+      "compress_s": 0.40369337500305846,
+      "decompress_s": 0.5623819524989813
+    },
+    {
+      "codec": "cuda-high",
+      "file": "linux-firmware.tar",
+      "category": "firmware_blobs",
+      "input": 1762621440,
+      "output": 667893124,
+      "compress_s": 0.489353310502338,
+      "decompress_s": 0.7650258320027206
+    },
+    {
+      "codec": "cuda-high",
+      "file": "ncep-air-2023.nc",
+      "category": "scientific_arrays",
+      "input": 320757967,
+      "output": 319165073,
+      "compress_s": 0.14333138550500735,
+      "decompress_s": 0.20203901099739596
+    },
+    {
+      "codec": "cuda-high",
+      "file": "librispeech-dev.s16le",
+      "category": "raw_audio_pcm",
+      "input": 620675864,
+      "output": 407762164,
+      "compress_s": 0.2018454680001014,
+      "decompress_s": 0.32245671650161967
+    },
+    {
+      "codec": "cuda-high",
+      "file": "kodak-rgb.tar",
+      "category": "raw_images_rgb",
+      "input": 28344320,
+      "output": 15454286,
+      "compress_s": 0.01602600900150719,
+      "decompress_s": 0.0507816500030458
+    },
+    {
+      "codec": "cuda-high",
+      "file": "nyc-yellow-2025-01.parquet",
+      "category": "columnar_parquet",
+      "input": 59158238,
+      "output": 58836592,
+      "compress_s": 0.03222744150116341,
+      "decompress_s": 0.06125340449943906
+    },
+    {
+      "codec": "cuda-high",
+      "file": "librispeech-dev.flac",
+      "category": "precompressed_media",
+      "input": 359034309,
+      "output": 337533473,
+      "compress_s": 0.15590070900361752,
+      "decompress_s": 0.2375137339986395
+    },
+    {
+      "codec": "cuda-high",
+      "file": "big-buck-bunny.ogv",
+      "category": "precompressed_media",
+      "input": 98231849,
+      "output": 98189896,
+      "compress_s": 0.04688544400050887,
+      "decompress_s": 0.08377865849979571
+    }
+  ],
+  "trials": [
+    {
+      "file": "enwik9",
+      "category": "knowledge_text",
+      "codec": "auto-high",
+      "input": 1000000000,
+      "output": 272066300,
+      "compress_s": 0.2879738650008221,
+      "decompress_s": 0.4140931560032186,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "enwik9",
+      "category": "knowledge_text",
+      "codec": "auto-balanced",
+      "input": 1000000000,
+      "output": 288992609,
+      "compress_s": 0.230481136997696,
+      "decompress_s": 0.40161874299519695,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "enwik9",
+      "category": "knowledge_text",
+      "codec": "auto-fast",
+      "input": 1000000000,
+      "output": 592318614,
+      "compress_s": 0.3172273340023821,
+      "decompress_s": 0.44877908199850935,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "enwik9",
+      "category": "knowledge_text",
+      "codec": "cuda-high",
+      "input": 1000000000,
+      "output": 272066300,
+      "compress_s": 0.261129776998132,
+      "decompress_s": 0.4200356620058301,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "smollm2-135m-bf16.safetensors",
+      "category": "ml_weights_bf16",
+      "codec": "auto-balanced",
+      "input": 269060552,
+      "output": 180439480,
+      "compress_s": 0.08827454400307033,
+      "decompress_s": 0.15318375099741388,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "smollm2-135m-bf16.safetensors",
+      "category": "ml_weights_bf16",
+      "codec": "auto-fast",
+      "input": 269060552,
+      "output": 269221872,
+      "compress_s": 0.12075899699993897,
+      "decompress_s": 0.1665310479947948,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "smollm2-135m-bf16.safetensors",
+      "category": "ml_weights_bf16",
+      "codec": "cuda-high",
+      "input": 269060552,
+      "output": 180439480,
+      "compress_s": 0.08928527399984887,
+      "decompress_s": 0.1493343010006356,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "smollm2-135m-bf16.safetensors",
+      "category": "ml_weights_bf16",
+      "codec": "auto-high",
+      "input": 269060552,
+      "output": 180439480,
+      "compress_s": 0.0902624040027149,
+      "decompress_s": 0.15032163000432774,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "bert-base-uncased.safetensors",
+      "category": "ml_weights_fp32",
+      "codec": "auto-fast",
+      "input": 440449768,
+      "output": 440753355,
+      "compress_s": 0.19513931999972556,
+      "decompress_s": 0.24575747099879663,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "bert-base-uncased.safetensors",
+      "category": "ml_weights_fp32",
+      "codec": "cuda-high",
+      "input": 440449768,
+      "output": 367157474,
+      "compress_s": 0.1745602669980144,
+      "decompress_s": 0.23944989500159863,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "bert-base-uncased.safetensors",
+      "category": "ml_weights_fp32",
+      "codec": "auto-high",
+      "input": 440449768,
+      "output": 367157474,
+      "compress_s": 0.17397455200261902,
+      "decompress_s": 0.2407229329983238,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "bert-base-uncased.safetensors",
+      "category": "ml_weights_fp32",
+      "codec": "auto-balanced",
+      "input": 440449768,
+      "output": 367157474,
+      "compress_s": 0.17614508100086823,
+      "decompress_s": 0.24146379499870818,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "whisper-tiny.safetensors",
+      "category": "ml_weights_fp32",
+      "codec": "cuda-high",
+      "input": 151061672,
+      "output": 64476478,
+      "compress_s": 0.04310908699699212,
+      "decompress_s": 0.08450174100289587,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "whisper-tiny.safetensors",
+      "category": "ml_weights_fp32",
+      "codec": "auto-high",
+      "input": 151061672,
+      "output": 64476478,
+      "compress_s": 0.04593684800056508,
+      "decompress_s": 0.0892847939976491,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "whisper-tiny.safetensors",
+      "category": "ml_weights_fp32",
+      "codec": "auto-balanced",
+      "input": 151061672,
+      "output": 64476478,
+      "compress_s": 0.0420101479976438,
+      "decompress_s": 0.08378509800240863,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "whisper-tiny.safetensors",
+      "category": "ml_weights_fp32",
+      "codec": "auto-fast",
+      "input": 151061672,
+      "output": 145080024,
+      "compress_s": 0.07114254600310232,
+      "decompress_s": 0.11279510799795389,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+      "category": "ml_weights_quantized",
+      "codec": "auto-high",
+      "input": 491400032,
+      "output": 467690456,
+      "compress_s": 0.2084802760000457,
+      "decompress_s": 0.2810657270019874,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+      "category": "ml_weights_quantized",
+      "codec": "auto-balanced",
+      "input": 491400032,
+      "output": 468109249,
+      "compress_s": 0.21219165900402004,
+      "decompress_s": 0.298249653998937,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+      "category": "ml_weights_quantized",
+      "codec": "auto-fast",
+      "input": 491400032,
+      "output": 486735860,
+      "compress_s": 0.21818541900574928,
+      "decompress_s": 0.2691505370021332,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+      "category": "ml_weights_quantized",
+      "codec": "cuda-high",
+      "input": 491400032,
+      "output": 467690456,
+      "compress_s": 0.2090827909996733,
+      "decompress_s": 0.2909070989990141,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "HDFS.log",
+      "category": "observability_logs",
+      "codec": "auto-balanced",
+      "input": 1577982906,
+      "output": 136465118,
+      "compress_s": 0.21864407500106608,
+      "decompress_s": 0.5521277550069499,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "HDFS.log",
+      "category": "observability_logs",
+      "codec": "auto-fast",
+      "input": 1577982906,
+      "output": 338278651,
+      "compress_s": 0.2662755460041808,
+      "decompress_s": 0.5802412019984331,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "HDFS.log",
+      "category": "observability_logs",
+      "codec": "cuda-high",
+      "input": 1577982906,
+      "output": 119469232,
+      "compress_s": 0.3969677130007767,
+      "decompress_s": 0.5425246809973032,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "HDFS.log",
+      "category": "observability_logs",
+      "codec": "auto-high",
+      "input": 1577982906,
+      "output": 119469232,
+      "compress_s": 0.39664810699468944,
+      "decompress_s": 0.5421000060014194,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "ghcn-2020.csv",
+      "category": "tabular_csv",
+      "codec": "auto-fast",
+      "input": 1333195832,
+      "output": 339949813,
+      "compress_s": 0.2606165119941579,
+      "decompress_s": 0.4989674590033246,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "ghcn-2020.csv",
+      "category": "tabular_csv",
+      "codec": "cuda-high",
+      "input": 1333195832,
+      "output": 143099911,
+      "compress_s": 0.3481788930002949,
+      "decompress_s": 0.47855067400087137,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "ghcn-2020.csv",
+      "category": "tabular_csv",
+      "codec": "auto-high",
+      "input": 1333195832,
+      "output": 143099911,
+      "compress_s": 0.3487596270060749,
+      "decompress_s": 0.4818952510031522,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "ghcn-2020.csv",
+      "category": "tabular_csv",
+      "codec": "auto-balanced",
+      "input": 1333195832,
+      "output": 158895822,
+      "compress_s": 0.19147941699338844,
+      "decompress_s": 0.4747079529988696,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "openalex-sources-2026-02-09.jsonl",
+      "category": "structured_jsonl",
+      "codec": "cuda-high",
+      "input": 9253712,
+      "output": 360877,
+      "compress_s": 0.011188427000888623,
+      "decompress_s": 0.01295172000391176,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "openalex-sources-2026-02-09.jsonl",
+      "category": "structured_jsonl",
+      "codec": "auto-high",
+      "input": 9253712,
+      "output": 360877,
+      "compress_s": 0.008298427004774567,
+      "decompress_s": 0.013313495997863356,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "openalex-sources-2026-02-09.jsonl",
+      "category": "structured_jsonl",
+      "codec": "auto-balanced",
+      "input": 9253712,
+      "output": 397752,
+      "compress_s": 0.00915314799931366,
+      "decompress_s": 0.013311617003637366,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "openalex-sources-2026-02-09.jsonl",
+      "category": "structured_jsonl",
+      "codec": "auto-fast",
+      "input": 9253712,
+      "output": 1086986,
+      "compress_s": 0.0065403639964642935,
+      "decompress_s": 0.00867633299640147,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "ubuntu-24.04-oci-amd64-root.tar",
+      "category": "container_rootfs",
+      "codec": "auto-high",
+      "input": 84244480,
+      "output": 23636125,
+      "compress_s": 0.030605043000832666,
+      "decompress_s": 0.06561396100005368,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "ubuntu-24.04-oci-amd64-root.tar",
+      "category": "container_rootfs",
+      "codec": "auto-balanced",
+      "input": 84244480,
+      "output": 25891561,
+      "compress_s": 0.023128467000788078,
+      "decompress_s": 0.06729636400268646,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "ubuntu-24.04-oci-amd64-root.tar",
+      "category": "container_rootfs",
+      "codec": "auto-fast",
+      "input": 84244480,
+      "output": 45372837,
+      "compress_s": 0.03161960300349165,
+      "decompress_s": 0.06027717400138499,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "ubuntu-24.04-oci-amd64-root.tar",
+      "category": "container_rootfs",
+      "codec": "cuda-high",
+      "input": 84244480,
+      "output": 23636125,
+      "compress_s": 0.0316044930004864,
+      "decompress_s": 0.06819880500552244,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "go-1.25.1-linux.tar",
+      "category": "toolchains",
+      "codec": "auto-balanced",
+      "input": 217456128,
+      "output": 51900228,
+      "compress_s": 0.050894619002065156,
+      "decompress_s": 0.11044676099845674,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "go-1.25.1-linux.tar",
+      "category": "toolchains",
+      "codec": "auto-fast",
+      "input": 217456128,
+      "output": 96834651,
+      "compress_s": 0.06930086400097935,
+      "decompress_s": 0.11675877699599368,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "go-1.25.1-linux.tar",
+      "category": "toolchains",
+      "codec": "cuda-high",
+      "input": 217456128,
+      "output": 47512595,
+      "compress_s": 0.06918728500022553,
+      "decompress_s": 0.11540140100260032,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "go-1.25.1-linux.tar",
+      "category": "toolchains",
+      "codec": "auto-high",
+      "input": 217456128,
+      "output": 47512595,
+      "compress_s": 0.06848949299455853,
+      "decompress_s": 0.11930799100082368,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "linux-6.12.tar",
+      "category": "source_trees",
+      "codec": "auto-fast",
+      "input": 1546106880,
+      "output": 475659432,
+      "compress_s": 0.33171313899947563,
+      "decompress_s": 0.6083276909994311,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "linux-6.12.tar",
+      "category": "source_trees",
+      "codec": "cuda-high",
+      "input": 1546106880,
+      "output": 186278495,
+      "compress_s": 0.39988456300488906,
+      "decompress_s": 0.5705980700004147,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "linux-6.12.tar",
+      "category": "source_trees",
+      "codec": "auto-high",
+      "input": 1546106880,
+      "output": 186278495,
+      "compress_s": 0.40030581999599235,
+      "decompress_s": 0.5579625359969214,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "linux-6.12.tar",
+      "category": "source_trees",
+      "codec": "auto-balanced",
+      "input": 1546106880,
+      "output": 204582628,
+      "compress_s": 0.24348644400015473,
+      "decompress_s": 0.5697537779997219,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "linux-firmware.tar",
+      "category": "firmware_blobs",
+      "codec": "cuda-high",
+      "input": 1762621440,
+      "output": 667893124,
+      "compress_s": 0.4871156779990997,
+      "decompress_s": 0.7602640450058971,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "linux-firmware.tar",
+      "category": "firmware_blobs",
+      "codec": "auto-high",
+      "input": 1762621440,
+      "output": 667893124,
+      "compress_s": 0.4897145009963424,
+      "decompress_s": 0.7649106079988996,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "linux-firmware.tar",
+      "category": "firmware_blobs",
+      "codec": "auto-balanced",
+      "input": 1762621440,
+      "output": 710531619,
+      "compress_s": 0.42897331200219924,
+      "decompress_s": 0.7689219980020425,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "linux-firmware.tar",
+      "category": "firmware_blobs",
+      "codec": "auto-fast",
+      "input": 1762621440,
+      "output": 1073048401,
+      "compress_s": 0.5397742190034478,
+      "decompress_s": 0.8025862790018436,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "ncep-air-2023.nc",
+      "category": "scientific_arrays",
+      "codec": "auto-high",
+      "input": 320757967,
+      "output": 319165073,
+      "compress_s": 0.14940809000108857,
+      "decompress_s": 0.20539958799781743,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "ncep-air-2023.nc",
+      "category": "scientific_arrays",
+      "codec": "auto-balanced",
+      "input": 320757967,
+      "output": 319165073,
+      "compress_s": 0.14526957100315485,
+      "decompress_s": 0.20486013199843,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "ncep-air-2023.nc",
+      "category": "scientific_arrays",
+      "codec": "auto-fast",
+      "input": 320757967,
+      "output": 319752580,
+      "compress_s": 0.1479360339944833,
+      "decompress_s": 0.20129260799876647,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "ncep-air-2023.nc",
+      "category": "scientific_arrays",
+      "codec": "cuda-high",
+      "input": 320757967,
+      "output": 319165073,
+      "compress_s": 0.144834285005345,
+      "decompress_s": 0.20174241399945458,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "librispeech-dev.s16le",
+      "category": "raw_audio_pcm",
+      "codec": "auto-balanced",
+      "input": 620675864,
+      "output": 407762164,
+      "compress_s": 0.20040380799764534,
+      "decompress_s": 0.3185121610003989,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "librispeech-dev.s16le",
+      "category": "raw_audio_pcm",
+      "codec": "auto-fast",
+      "input": 620675864,
+      "output": 605316215,
+      "compress_s": 0.2707450099987909,
+      "decompress_s": 0.341675629002566,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "librispeech-dev.s16le",
+      "category": "raw_audio_pcm",
+      "codec": "cuda-high",
+      "input": 620675864,
+      "output": 407762164,
+      "compress_s": 0.20222843900410226,
+      "decompress_s": 0.320574220000708,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "librispeech-dev.s16le",
+      "category": "raw_audio_pcm",
+      "codec": "auto-high",
+      "input": 620675864,
+      "output": 407762164,
+      "compress_s": 0.20556114500504918,
+      "decompress_s": 0.3224969910006621,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "kodak-rgb.tar",
+      "category": "raw_images_rgb",
+      "codec": "auto-fast",
+      "input": 28344320,
+      "output": 24737287,
+      "compress_s": 0.018694452002819162,
+      "decompress_s": 0.02983993000088958,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "kodak-rgb.tar",
+      "category": "raw_images_rgb",
+      "codec": "cuda-high",
+      "input": 28344320,
+      "output": 15454286,
+      "compress_s": 0.015813971003808547,
+      "decompress_s": 0.05062895200535422,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "kodak-rgb.tar",
+      "category": "raw_images_rgb",
+      "codec": "auto-high",
+      "input": 28344320,
+      "output": 15454286,
+      "compress_s": 0.015321935999963898,
+      "decompress_s": 0.050945658003911376,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "kodak-rgb.tar",
+      "category": "raw_images_rgb",
+      "codec": "auto-balanced",
+      "input": 28344320,
+      "output": 17118672,
+      "compress_s": 0.014756841999769676,
+      "decompress_s": 0.043383033997088205,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "nyc-yellow-2025-01.parquet",
+      "category": "columnar_parquet",
+      "codec": "cuda-high",
+      "input": 59158238,
+      "output": 58836592,
+      "compress_s": 0.03106427800230449,
+      "decompress_s": 0.061109356000088155,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "nyc-yellow-2025-01.parquet",
+      "category": "columnar_parquet",
+      "codec": "auto-high",
+      "input": 59158238,
+      "output": 58836592,
+      "compress_s": 0.0322779560010531,
+      "decompress_s": 0.06005470699892612,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "nyc-yellow-2025-01.parquet",
+      "category": "columnar_parquet",
+      "codec": "auto-balanced",
+      "input": 59158238,
+      "output": 58836592,
+      "compress_s": 0.03202953899744898,
+      "decompress_s": 0.060193926001375075,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "nyc-yellow-2025-01.parquet",
+      "category": "columnar_parquet",
+      "codec": "auto-fast",
+      "input": 59158238,
+      "output": 59195455,
+      "compress_s": 0.03686731000198051,
+      "decompress_s": 0.06201814700034447,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "librispeech-dev.flac",
+      "category": "precompressed_media",
+      "codec": "auto-high",
+      "input": 359034309,
+      "output": 337533473,
+      "compress_s": 0.15631866000330774,
+      "decompress_s": 0.23201135000272188,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "librispeech-dev.flac",
+      "category": "precompressed_media",
+      "codec": "auto-balanced",
+      "input": 359034309,
+      "output": 337559939,
+      "compress_s": 0.15774218599835876,
+      "decompress_s": 0.23477673200250138,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "librispeech-dev.flac",
+      "category": "precompressed_media",
+      "codec": "auto-fast",
+      "input": 359034309,
+      "output": 337112873,
+      "compress_s": 0.14809675199649064,
+      "decompress_s": 0.21799325099709677,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "librispeech-dev.flac",
+      "category": "precompressed_media",
+      "codec": "cuda-high",
+      "input": 359034309,
+      "output": 337533473,
+      "compress_s": 0.1553301200037822,
+      "decompress_s": 0.2371768669981975,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "big-buck-bunny.ogv",
+      "category": "precompressed_media",
+      "codec": "auto-balanced",
+      "input": 98231849,
+      "output": 98189896,
+      "compress_s": 0.046715530996152665,
+      "decompress_s": 0.0850633160007419,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "big-buck-bunny.ogv",
+      "category": "precompressed_media",
+      "codec": "auto-fast",
+      "input": 98231849,
+      "output": 98259966,
+      "compress_s": 0.048692371005017776,
+      "decompress_s": 0.0873427830010769,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "big-buck-bunny.ogv",
+      "category": "precompressed_media",
+      "codec": "cuda-high",
+      "input": 98231849,
+      "output": 98189896,
+      "compress_s": 0.04756193199864356,
+      "decompress_s": 0.08526339400123106,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "big-buck-bunny.ogv",
+      "category": "precompressed_media",
+      "codec": "auto-high",
+      "input": 98231849,
+      "output": 98189896,
+      "compress_s": 0.04820874600409297,
+      "decompress_s": 0.08715668399963761,
+      "settings": null,
+      "repeat": 0
+    },
+    {
+      "file": "enwik9",
+      "category": "knowledge_text",
+      "codec": "auto-balanced",
+      "input": 1000000000,
+      "output": 288992609,
+      "compress_s": 0.21175785300147254,
+      "decompress_s": 0.4119527930015465,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "enwik9",
+      "category": "knowledge_text",
+      "codec": "auto-fast",
+      "input": 1000000000,
+      "output": 592318614,
+      "compress_s": 0.3181250749985338,
+      "decompress_s": 0.45024956799898064,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "enwik9",
+      "category": "knowledge_text",
+      "codec": "cuda-high",
+      "input": 1000000000,
+      "output": 272066300,
+      "compress_s": 0.26184633999946527,
+      "decompress_s": 0.41539390799880493,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "enwik9",
+      "category": "knowledge_text",
+      "codec": "auto-high",
+      "input": 1000000000,
+      "output": 272066300,
+      "compress_s": 0.2623866150024696,
+      "decompress_s": 0.42552899599832017,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "smollm2-135m-bf16.safetensors",
+      "category": "ml_weights_bf16",
+      "codec": "auto-fast",
+      "input": 269060552,
+      "output": 269221872,
+      "compress_s": 0.1226784980026423,
+      "decompress_s": 0.17769764499826124,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "smollm2-135m-bf16.safetensors",
+      "category": "ml_weights_bf16",
+      "codec": "cuda-high",
+      "input": 269060552,
+      "output": 180439480,
+      "compress_s": 0.09298799599491758,
+      "decompress_s": 0.15463956700114068,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "smollm2-135m-bf16.safetensors",
+      "category": "ml_weights_bf16",
+      "codec": "auto-high",
+      "input": 269060552,
+      "output": 180439480,
+      "compress_s": 0.09056165000220062,
+      "decompress_s": 0.15490460400178563,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "smollm2-135m-bf16.safetensors",
+      "category": "ml_weights_bf16",
+      "codec": "auto-balanced",
+      "input": 269060552,
+      "output": 180439480,
+      "compress_s": 0.09056509099900723,
+      "decompress_s": 0.15477599600126268,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "bert-base-uncased.safetensors",
+      "category": "ml_weights_fp32",
+      "codec": "cuda-high",
+      "input": 440449768,
+      "output": 367157474,
+      "compress_s": 0.176593447002233,
+      "decompress_s": 0.24550506500236224,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "bert-base-uncased.safetensors",
+      "category": "ml_weights_fp32",
+      "codec": "auto-high",
+      "input": 440449768,
+      "output": 367157474,
+      "compress_s": 0.17615255100099603,
+      "decompress_s": 0.24767934199917363,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "bert-base-uncased.safetensors",
+      "category": "ml_weights_fp32",
+      "codec": "auto-balanced",
+      "input": 440449768,
+      "output": 367157474,
+      "compress_s": 0.17713973100035219,
+      "decompress_s": 0.24944110499927774,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "bert-base-uncased.safetensors",
+      "category": "ml_weights_fp32",
+      "codec": "auto-fast",
+      "input": 440449768,
+      "output": 440753355,
+      "compress_s": 0.20405769100034377,
+      "decompress_s": 0.25909508800396,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "whisper-tiny.safetensors",
+      "category": "ml_weights_fp32",
+      "codec": "auto-high",
+      "input": 151061672,
+      "output": 64476478,
+      "compress_s": 0.046086127003945876,
+      "decompress_s": 0.08627289400465088,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "whisper-tiny.safetensors",
+      "category": "ml_weights_fp32",
+      "codec": "auto-balanced",
+      "input": 151061672,
+      "output": 64476478,
+      "compress_s": 0.04250197299552383,
+      "decompress_s": 0.08322928399866214,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "whisper-tiny.safetensors",
+      "category": "ml_weights_fp32",
+      "codec": "auto-fast",
+      "input": 151061672,
+      "output": 145080024,
+      "compress_s": 0.07260731999849668,
+      "decompress_s": 0.11753456999576883,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "whisper-tiny.safetensors",
+      "category": "ml_weights_fp32",
+      "codec": "cuda-high",
+      "input": 151061672,
+      "output": 64476478,
+      "compress_s": 0.045059458003379405,
+      "decompress_s": 0.08691830700263381,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+      "category": "ml_weights_quantized",
+      "codec": "auto-balanced",
+      "input": 491400032,
+      "output": 468109249,
+      "compress_s": 0.21043561700207647,
+      "decompress_s": 0.3032493139980943,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+      "category": "ml_weights_quantized",
+      "codec": "auto-fast",
+      "input": 491400032,
+      "output": 486735860,
+      "compress_s": 0.2214495660009561,
+      "decompress_s": 0.27839597400452476,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+      "category": "ml_weights_quantized",
+      "codec": "cuda-high",
+      "input": 491400032,
+      "output": 467690456,
+      "compress_s": 0.2105268560044351,
+      "decompress_s": 0.3099251380044734,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+      "category": "ml_weights_quantized",
+      "codec": "auto-high",
+      "input": 491400032,
+      "output": 467690456,
+      "compress_s": 0.21437913700356148,
+      "decompress_s": 0.304376043000957,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "HDFS.log",
+      "category": "observability_logs",
+      "codec": "auto-fast",
+      "input": 1577982906,
+      "output": 338278651,
+      "compress_s": 0.2705385430017486,
+      "decompress_s": 0.5829229459995986,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "HDFS.log",
+      "category": "observability_logs",
+      "codec": "cuda-high",
+      "input": 1577982906,
+      "output": 119469232,
+      "compress_s": 0.3963607990008313,
+      "decompress_s": 0.5475202710003941,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "HDFS.log",
+      "category": "observability_logs",
+      "codec": "auto-high",
+      "input": 1577982906,
+      "output": 119469232,
+      "compress_s": 0.39734116999898106,
+      "decompress_s": 0.5437380299990764,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "HDFS.log",
+      "category": "observability_logs",
+      "codec": "auto-balanced",
+      "input": 1577982906,
+      "output": 136465118,
+      "compress_s": 0.2172993080021115,
+      "decompress_s": 0.5409726370053249,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "ghcn-2020.csv",
+      "category": "tabular_csv",
+      "codec": "cuda-high",
+      "input": 1333195832,
+      "output": 143099911,
+      "compress_s": 0.3486434590013232,
+      "decompress_s": 0.4813795750014833,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "ghcn-2020.csv",
+      "category": "tabular_csv",
+      "codec": "auto-high",
+      "input": 1333195832,
+      "output": 143099911,
+      "compress_s": 0.34987146600178676,
+      "decompress_s": 0.4838114010053687,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "ghcn-2020.csv",
+      "category": "tabular_csv",
+      "codec": "auto-balanced",
+      "input": 1333195832,
+      "output": 158895822,
+      "compress_s": 0.19378286299615866,
+      "decompress_s": 0.4773782560005202,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "ghcn-2020.csv",
+      "category": "tabular_csv",
+      "codec": "auto-fast",
+      "input": 1333195832,
+      "output": 339949813,
+      "compress_s": 0.26035703600064153,
+      "decompress_s": 0.4980391179997241,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "openalex-sources-2026-02-09.jsonl",
+      "category": "structured_jsonl",
+      "codec": "auto-high",
+      "input": 9253712,
+      "output": 360877,
+      "compress_s": 0.008939920000557322,
+      "decompress_s": 0.01290603000234114,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "openalex-sources-2026-02-09.jsonl",
+      "category": "structured_jsonl",
+      "codec": "auto-balanced",
+      "input": 9253712,
+      "output": 397752,
+      "compress_s": 0.007135758001822978,
+      "decompress_s": 0.0129589899952407,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "openalex-sources-2026-02-09.jsonl",
+      "category": "structured_jsonl",
+      "codec": "auto-fast",
+      "input": 9253712,
+      "output": 1086986,
+      "compress_s": 0.006436855997890234,
+      "decompress_s": 0.00882504100445658,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "openalex-sources-2026-02-09.jsonl",
+      "category": "structured_jsonl",
+      "codec": "cuda-high",
+      "input": 9253712,
+      "output": 360877,
+      "compress_s": 0.008019818997127004,
+      "decompress_s": 0.012451685004634783,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "ubuntu-24.04-oci-amd64-root.tar",
+      "category": "container_rootfs",
+      "codec": "auto-balanced",
+      "input": 84244480,
+      "output": 25891561,
+      "compress_s": 0.022456934006186202,
+      "decompress_s": 0.06424684500234434,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "ubuntu-24.04-oci-amd64-root.tar",
+      "category": "container_rootfs",
+      "codec": "auto-fast",
+      "input": 84244480,
+      "output": 45372837,
+      "compress_s": 0.03107239800010575,
+      "decompress_s": 0.06257344099867623,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "ubuntu-24.04-oci-amd64-root.tar",
+      "category": "container_rootfs",
+      "codec": "cuda-high",
+      "input": 84244480,
+      "output": 23636125,
+      "compress_s": 0.03072687200619839,
+      "decompress_s": 0.06571567000355572,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "ubuntu-24.04-oci-amd64-root.tar",
+      "category": "container_rootfs",
+      "codec": "auto-high",
+      "input": 84244480,
+      "output": 23636125,
+      "compress_s": 0.03131322500121314,
+      "decompress_s": 0.06762818100105505,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "go-1.25.1-linux.tar",
+      "category": "toolchains",
+      "codec": "auto-fast",
+      "input": 217456128,
+      "output": 96834651,
+      "compress_s": 0.06622302500181831,
+      "decompress_s": 0.11889756600430701,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "go-1.25.1-linux.tar",
+      "category": "toolchains",
+      "codec": "cuda-high",
+      "input": 217456128,
+      "output": 47512595,
+      "compress_s": 0.06766007099940907,
+      "decompress_s": 0.11827208199974848,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "go-1.25.1-linux.tar",
+      "category": "toolchains",
+      "codec": "auto-high",
+      "input": 217456128,
+      "output": 47512595,
+      "compress_s": 0.06803823699738132,
+      "decompress_s": 0.1263748810015386,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "go-1.25.1-linux.tar",
+      "category": "toolchains",
+      "codec": "auto-balanced",
+      "input": 217456128,
+      "output": 51900228,
+      "compress_s": 0.0514290630017058,
+      "decompress_s": 0.11813932399672922,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "linux-6.12.tar",
+      "category": "source_trees",
+      "codec": "cuda-high",
+      "input": 1546106880,
+      "output": 186278495,
+      "compress_s": 0.40750218700122787,
+      "decompress_s": 0.5541658349975478,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "linux-6.12.tar",
+      "category": "source_trees",
+      "codec": "auto-high",
+      "input": 1546106880,
+      "output": 186278495,
+      "compress_s": 0.39935983900068095,
+      "decompress_s": 0.5522396140004275,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "linux-6.12.tar",
+      "category": "source_trees",
+      "codec": "auto-balanced",
+      "input": 1546106880,
+      "output": 204582628,
+      "compress_s": 0.24444808500265935,
+      "decompress_s": 0.5633526620003977,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "linux-6.12.tar",
+      "category": "source_trees",
+      "codec": "auto-fast",
+      "input": 1546106880,
+      "output": 475659432,
+      "compress_s": 0.33095216599758714,
+      "decompress_s": 0.6072454710010788,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "linux-firmware.tar",
+      "category": "firmware_blobs",
+      "codec": "auto-high",
+      "input": 1762621440,
+      "output": 667893124,
+      "compress_s": 0.4925296240035095,
+      "decompress_s": 0.7574941519997083,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "linux-firmware.tar",
+      "category": "firmware_blobs",
+      "codec": "auto-balanced",
+      "input": 1762621440,
+      "output": 710531619,
+      "compress_s": 0.420864674000768,
+      "decompress_s": 0.7635510719992453,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "linux-firmware.tar",
+      "category": "firmware_blobs",
+      "codec": "auto-fast",
+      "input": 1762621440,
+      "output": 1073048401,
+      "compress_s": 0.5175517629977548,
+      "decompress_s": 0.7961331749975216,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "linux-firmware.tar",
+      "category": "firmware_blobs",
+      "codec": "cuda-high",
+      "input": 1762621440,
+      "output": 667893124,
+      "compress_s": 0.49159094300557626,
+      "decompress_s": 0.7697876189995441,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "ncep-air-2023.nc",
+      "category": "scientific_arrays",
+      "codec": "auto-balanced",
+      "input": 320757967,
+      "output": 319165073,
+      "compress_s": 0.14610112300579203,
+      "decompress_s": 0.2025081859974307,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "ncep-air-2023.nc",
+      "category": "scientific_arrays",
+      "codec": "auto-fast",
+      "input": 320757967,
+      "output": 319752580,
+      "compress_s": 0.14823316100228112,
+      "decompress_s": 0.20487822200084338,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "ncep-air-2023.nc",
+      "category": "scientific_arrays",
+      "codec": "cuda-high",
+      "input": 320757967,
+      "output": 319165073,
+      "compress_s": 0.14182848600466968,
+      "decompress_s": 0.20233560799533734,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "ncep-air-2023.nc",
+      "category": "scientific_arrays",
+      "codec": "auto-high",
+      "input": 320757967,
+      "output": 319165073,
+      "compress_s": 0.14523358100268524,
+      "decompress_s": 0.20328897899889853,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "librispeech-dev.s16le",
+      "category": "raw_audio_pcm",
+      "codec": "auto-fast",
+      "input": 620675864,
+      "output": 605316215,
+      "compress_s": 0.26790017999883275,
+      "decompress_s": 0.3393973510028445,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "librispeech-dev.s16le",
+      "category": "raw_audio_pcm",
+      "codec": "cuda-high",
+      "input": 620675864,
+      "output": 407762164,
+      "compress_s": 0.20146249699610053,
+      "decompress_s": 0.3243392130025313,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "librispeech-dev.s16le",
+      "category": "raw_audio_pcm",
+      "codec": "auto-high",
+      "input": 620675864,
+      "output": 407762164,
+      "compress_s": 0.2040635410012328,
+      "decompress_s": 0.32899537600314943,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "librispeech-dev.s16le",
+      "category": "raw_audio_pcm",
+      "codec": "auto-balanced",
+      "input": 620675864,
+      "output": 407762164,
+      "compress_s": 0.20280641299905255,
+      "decompress_s": 0.32624959299573675,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "kodak-rgb.tar",
+      "category": "raw_images_rgb",
+      "codec": "cuda-high",
+      "input": 28344320,
+      "output": 15454286,
+      "compress_s": 0.016238046999205835,
+      "decompress_s": 0.05093434800073737,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "kodak-rgb.tar",
+      "category": "raw_images_rgb",
+      "codec": "auto-high",
+      "input": 28344320,
+      "output": 15454286,
+      "compress_s": 0.01641870500316145,
+      "decompress_s": 0.05082324900286039,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "kodak-rgb.tar",
+      "category": "raw_images_rgb",
+      "codec": "auto-balanced",
+      "input": 28344320,
+      "output": 17118672,
+      "compress_s": 0.015117778995772824,
+      "decompress_s": 0.04389126999740256,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "kodak-rgb.tar",
+      "category": "raw_images_rgb",
+      "codec": "auto-fast",
+      "input": 28344320,
+      "output": 24737287,
+      "compress_s": 0.017858870000054594,
+      "decompress_s": 0.029703621999942698,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "nyc-yellow-2025-01.parquet",
+      "category": "columnar_parquet",
+      "codec": "auto-high",
+      "input": 59158238,
+      "output": 58836592,
+      "compress_s": 0.0323861750002834,
+      "decompress_s": 0.06226349499775097,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "nyc-yellow-2025-01.parquet",
+      "category": "columnar_parquet",
+      "codec": "auto-balanced",
+      "input": 59158238,
+      "output": 58836592,
+      "compress_s": 0.031937700005073566,
+      "decompress_s": 0.06030850499519147,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "nyc-yellow-2025-01.parquet",
+      "category": "columnar_parquet",
+      "codec": "auto-fast",
+      "input": 59158238,
+      "output": 59195455,
+      "compress_s": 0.0366478720025043,
+      "decompress_s": 0.06354886099870782,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "nyc-yellow-2025-01.parquet",
+      "category": "columnar_parquet",
+      "codec": "cuda-high",
+      "input": 59158238,
+      "output": 58836592,
+      "compress_s": 0.03339060500002233,
+      "decompress_s": 0.06139745299878996,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "librispeech-dev.flac",
+      "category": "precompressed_media",
+      "codec": "auto-balanced",
+      "input": 359034309,
+      "output": 337559939,
+      "compress_s": 0.15594666299875826,
+      "decompress_s": 0.23462621399812633,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "librispeech-dev.flac",
+      "category": "precompressed_media",
+      "codec": "auto-fast",
+      "input": 359034309,
+      "output": 337112873,
+      "compress_s": 0.1514905980002368,
+      "decompress_s": 0.213363457005471,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "librispeech-dev.flac",
+      "category": "precompressed_media",
+      "codec": "cuda-high",
+      "input": 359034309,
+      "output": 337533473,
+      "compress_s": 0.15647129800345283,
+      "decompress_s": 0.2378506009990815,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "librispeech-dev.flac",
+      "category": "precompressed_media",
+      "codec": "auto-high",
+      "input": 359034309,
+      "output": 337533473,
+      "compress_s": 0.15477222600020468,
+      "decompress_s": 0.23504384999978356,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "big-buck-bunny.ogv",
+      "category": "precompressed_media",
+      "codec": "auto-fast",
+      "input": 98231849,
+      "output": 98259966,
+      "compress_s": 0.05039895400113892,
+      "decompress_s": 0.08981793800194282,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "big-buck-bunny.ogv",
+      "category": "precompressed_media",
+      "codec": "cuda-high",
+      "input": 98231849,
+      "output": 98189896,
+      "compress_s": 0.04620895600237418,
+      "decompress_s": 0.08229392299836036,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "big-buck-bunny.ogv",
+      "category": "precompressed_media",
+      "codec": "auto-high",
+      "input": 98231849,
+      "output": 98189896,
+      "compress_s": 0.046655951999127865,
+      "decompress_s": 0.08332243299810216,
+      "settings": null,
+      "repeat": 1
+    },
+    {
+      "file": "big-buck-bunny.ogv",
+      "category": "precompressed_media",
+      "codec": "auto-balanced",
+      "input": 98231849,
+      "output": 98189896,
+      "compress_s": 0.05006156699528219,
+      "decompress_s": 0.08754654999938793,
+      "settings": null,
+      "repeat": 1
+    }
+  ]
+}

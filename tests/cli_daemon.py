@@ -75,8 +75,8 @@ def main() -> int:
             assert info["running"] is True and info["context_ready"] is True
             assert info["jobs_completed"] >= 1
 
-            # 3. Verify bit-identical output against --no-daemon across fast/balanced/high
-            for preset in ("fast", "balanced", "high"):
+            # 3. Verify bit-identical output against --no-daemon across lz/fast/high
+            for preset in ("lz", "fast", "high"):
                 w_out = tmp / f"w-{preset}.fg"
                 d_out = tmp / f"d-{preset}.fg"
                 rec = tmp / f"rec-{preset}.bin"
@@ -175,13 +175,13 @@ def main() -> int:
             run(["--backend", "cuda", "-l", "high", "-q", "-o", str(check_out), str(f2)], env=env)
             assert check_out.exists()
 
-            # 9. Preset switch (fast -> balanced -> high -> extreme -> decode -> high) after trim
+            # 9. Preset switch (lz -> fast -> high -> extreme -> decode -> high) after trim
             run(["daemon", "stop"], env=env)
             run(["daemon", "start", "--trim", "1", "--idle", "30"], env=env)
-            run(["--backend", "cuda", "-l", "fast", "-q", "-o", str(tmp / "sw-fast.fg"), str(f2)], env=env)
+            run(["--backend", "cuda", "-l", "lz", "-q", "-o", str(tmp / "sw-lz.fg"), str(f2)], env=env)
             st = wait_until(is_trimmed, timeout=6.0, interval=0.1)
             assert st and st["trimmed"] is True, st
-            for preset in ("balanced", "high", "extreme", "high"):
+            for preset in ("fast", "high", "extreme", "high"):
                 sw_fg = tmp / f"sw-{preset}.fg"
                 sw_dec = tmp / f"sw-{preset}.dec"
                 run(["--backend", "cuda", "-f", "-l", preset, "-q", "-o", str(sw_fg), str(f2)], env=env)

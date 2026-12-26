@@ -420,7 +420,7 @@ static void check_device_batch(fg_cuda_decoder *decoder, cudaStream_t stream) {
     const size_t small_sizes[] = {0u, 13u, 4096u, 16384u, 7777u, 16384u};
     const size_t n_small = sizeof(small_sizes) / sizeof(small_sizes[0]);
     fg_cuda_encoder *fast_enc = NULL;
-    check_fulgur(fg_cuda_encoder_create(&fast_enc, FG_FAST, -1, 2));
+    check_fulgur(fg_cuda_encoder_create(&fast_enc, FG_LZ, -1, 2));
     require(fg_cuda_compress_batch(fast_enc, NULL, NULL, NULL, NULL, NULL, NULL, 0, NULL, stream) == FG_OK,
             "Zero-count batched compress failed");
     require(fg_cuda_decompress_batch(decoder, NULL, NULL, NULL, NULL, NULL, NULL, 0, NULL, stream) == FG_OK,
@@ -482,7 +482,7 @@ static void check_device_batch(fg_cuda_decoder *decoder, cudaStream_t stream) {
     fg_cuda_batch_options opts = { (uint32_t)sizeof(fg_cuda_batch_options), 0u, 16384u };
     check_fulgur(fg_cuda_compress_batch(fast_enc, d_srcs, d_ssz, d_arcs, d_acaps,
                                         d_written, d_statuses, n_small, &opts, stream));
-    fg_cuda_batch_options dec_opts = { (uint32_t)sizeof(fg_cuda_batch_options), FG_CUDA_BATCH_FAST_ONLY, 16384u };
+    fg_cuda_batch_options dec_opts = { (uint32_t)sizeof(fg_cuda_batch_options), FG_CUDA_BATCH_LZ_ONLY, 16384u };
     check_fulgur(fg_cuda_decompress_batch(decoder, (const void *const *)d_arcs, d_written,
                                           d_outs, d_ocaps, d_dec_written, d_statuses,
                                           n_small, &dec_opts, stream));
@@ -535,15 +535,16 @@ static void check_device_batch(fg_cuda_decoder *decoder, cudaStream_t stream) {
             h_statuses[5] == FG_OK && h_dec_written[5] == small_sizes[5],
             "Batched decompress did not isolate corrupt chunks");
 
-    /* 2. Multi-tile 4-warp path (64 KiB, 256 KiB mixed) on FG_FAST AND FG_HIGH complex fallback! */
-    const size_t big_sizes[] = {0u, 32768u, 65536u, 131072u, 262144u};
+    /* 2. Multi-tile 4-warp path across 0..5 records (B1 final-wave edge cases: 0, 1, 2, 3, 4, 5 tiles)
+       plus FG_HIGH complex fallback and overflow batch count rejection (I9). */
+    const size_t big_sizes[] = {0u, 16384u, 32768u, 49152u, 65536u, 81920u};
     const size_t n_big = sizeof(big_sizes) / sizeof(big_sizes[0]);
     for (size_t i = 0; i < n_small; ++i) free(h_src_bufs[i]);
     for (size_t i = 0; i < n_big; ++i) {
         h_src_bufs[i] = malloc(big_sizes[i] ? big_sizes[i] : 1u);
         for (size_t j = 0; j < big_sizes[i]; ++j) {
             rng = rng * 1664525u + 1013904223u;
-            h_src_bufs[i][j] = (i == 3) ? (unsigned char)(rng >> 24)
+            h_src_bufs[i][j] = (i == 4) ? (unsigned char)(rng >> 24)
                                         : (unsigned char)((j % 97u) ^ ((j >> 10) & 15u));
         }
         unsigned char *ds = (unsigned char *)d_src_pool + i * pool_stride;
@@ -565,6 +566,18 @@ static void check_device_batch(fg_cuda_decoder *decoder, cudaStream_t stream) {
 
     fg_cuda_encoder *high_dev_enc = NULL;
     check_fulgur(fg_cuda_encoder_create(&high_dev_enc, FG_HIGH, -1, 2));
+    /* I9: Huge batch count must return FG_INVALID_ARGUMENT without throwing */
+    require(fg_cuda_compress_batch(fast_enc, d_srcs, d_ssz, d_arcs, d_acaps,
+                                   d_written, d_statuses, SIZE_MAX, NULL, stream) == FG_INVALID_ARGUMENT,
+            "Fast batch accepted SIZE_MAX count");
+    require(fg_cuda_compress_batch(high_dev_enc, d_srcs, d_ssz, d_arcs, d_acaps,
+                                   d_written, d_statuses, SIZE_MAX, NULL, stream) == FG_INVALID_ARGUMENT,
+            "High batch accepted SIZE_MAX count");
+    require(fg_cuda_decompress_batch(decoder, (const void *const *)d_arcs, d_written,
+                                     d_outs, d_ocaps, d_dec_written, d_statuses,
+                                     SIZE_MAX, NULL, stream) == FG_INVALID_ARGUMENT,
+            "Batch decompress accepted SIZE_MAX count");
+
     fg_cuda_encoder *encs[2] = { fast_enc, high_dev_enc };
     for (int eidx = 0; eidx < 2; ++eidx) {
         check_fulgur(fg_cuda_compress_batch(encs[eidx], d_srcs, d_ssz, d_arcs, d_acaps,
@@ -584,6 +597,57 @@ static void check_device_batch(fg_cuda_decoder *decoder, cudaStream_t stream) {
                         "Multi-tile batched decoded bytes differ");
             }
         }
+        /* B1: Corrupt a record checksum in warp position 1, 2, 3 of a 4-tile Fast archive */
+        if (eidx == 0) {
+            check_cuda(cudaMemcpy(h_written, d_written, n_big * sizeof(size_t), cudaMemcpyDeviceToHost));
+            check_cuda(cudaMemcpy(h_arc_buf, h_darcs[5], h_written[5], cudaMemcpyDeviceToHost));
+            /* Flip checksum byte of record #2 (offset 8 + 12 + rec0_plain + 12 + rec1_plain + 8) */
+            size_t pos = 8u;
+            for (int r = 0; r < 3 && pos + 12u <= h_written[5]; ++r) {
+                unsigned field = (unsigned)h_arc_buf[pos + 4] |
+                                 ((unsigned)h_arc_buf[pos + 5] << 8) |
+                                 ((unsigned)h_arc_buf[pos + 6] << 16) |
+                                 ((unsigned)h_arc_buf[pos + 7] << 24);
+                unsigned plain = field & ~(1u << 29);
+                if (r == 2) {
+                    h_arc_buf[pos + 8] ^= 0x55u;
+                    break;
+                }
+                pos += 12u + plain;
+            }
+            check_cuda(cudaMemcpy(h_darcs[5], h_arc_buf, h_written[5], cudaMemcpyHostToDevice));
+            check_fulgur(fg_cuda_decompress_batch(decoder, (const void *const *)d_arcs, d_written,
+                                                  d_outs, d_ocaps, d_dec_written, d_statuses,
+                                                  n_big, NULL, stream));
+            check_cuda(cudaStreamSynchronize(stream));
+            check_cuda(cudaMemcpy(h_statuses, d_statuses, n_big * sizeof(int32_t), cudaMemcpyDeviceToHost));
+            check_cuda(cudaMemcpy(h_dec_written, d_dec_written, n_big * sizeof(size_t), cudaMemcpyDeviceToHost));
+            require(h_statuses[5] == FG_BAD_DATA && h_dec_written[5] == 0u &&
+                    h_statuses[2] == FG_OK && h_statuses[3] == FG_OK,
+                    "4-warp batch decoder missed corrupt checksum in warp 2");
+        }
+    }
+
+    /* I3 + I4: Enforce fg_set_vram_limit() on fresh CUDA decoder workspace and check FG_NO_MEMORY status */
+    {
+        fg_cuda_decoder *tight_dec = NULL;
+        check_fulgur(fg_cuda_decoder_create(&tight_dec));
+        const uint64_t saved_vram = fg_get_vram_limit();
+        fg_clear_last_error();
+        require(fg_set_vram_limit(1ULL << 20) == FG_OK, "fg_set_vram_limit failed");
+        fg_cuda_decode_result *d_res = NULL;
+        check_cuda(cudaMalloc((void **)&d_res, sizeof(fg_cuda_decode_result)));
+        fg_status vst = fg_cuda_decompress(tight_dec, h_darcs[5], h_written[5],
+                                           h_douts[5], h_ocaps[5], d_res, NULL);
+        fg_error_info einfo;
+        memset(&einfo, 0, sizeof(einfo));
+        einfo.struct_size = (uint32_t)sizeof(einfo);
+        require(fg_set_vram_limit(saved_vram) == FG_OK, "restore vram limit failed");
+        require(vst == FG_NO_MEMORY && fg_get_last_error(&einfo) == FG_OK &&
+                einfo.status == FG_NO_MEMORY && einfo.message[0],
+                "CUDA decoder did not enforce fg_set_vram_limit with FG_NO_MEMORY status");
+        check_cuda(cudaFree(d_res));
+        fg_cuda_decoder_destroy(tight_dec);
     }
 
     fg_cuda_encoder_destroy(high_dev_enc);
@@ -619,7 +683,7 @@ int main(void) {
             "The CUDA SDK accepted zero queues");
     require(fg_cuda_encoder_create(&encoder, FG_HIGH, -1, 9) == FG_INVALID_ARGUMENT && !encoder,
             "The CUDA SDK accepted more than eight queues");
-    require(fg_cuda_encoder_create(&encoder, FG_MAX_RATIO, -1, 1) == FG_UNSUPPORTED && !encoder,
+    require(fg_cuda_encoder_create(&encoder, FG_EXTREME, -1, 1) == FG_UNSUPPORTED && !encoder,
             "The CUDA SDK accepted an unsupported preset");
 
     const size_t bytes = (16u << 20) + 524289u;
@@ -656,7 +720,7 @@ int main(void) {
     check_fulgur(fg_cuda_decoder_create(&decoder));
     check_device_batch(decoder, stream);
     check_bcj_restarts(decoder, archive, decoded, device_archive, device_output);
-    const fg_preset presets[] = {FG_FAST, FG_BALANCED, FG_HIGH};
+    const fg_preset presets[] = {FG_LZ, FG_FAST, FG_HIGH};
     for (unsigned i = 0; i < sizeof(presets) / sizeof(presets[0]); ++i) {
         check_fulgur(fg_cuda_encoder_create(&encoder, presets[i], -1, 8));
         check_fulgur(fg_cuda_compress(encoder, NULL, 0, device_archive, capacity, device_length, NULL));
@@ -690,9 +754,9 @@ int main(void) {
         check_cuda(cudaMemcpy(archive, device_archive, *archive_length, cudaMemcpyDeviceToHost));
         check_fulgur(fg_decompress(archive, *archive_length, decoded, bytes, &written));
         require(written == bytes && memcmp(input, decoded, bytes) == 0, "CUDA SDK archive differs from input");
-        if (presets[i] == FG_FAST) {
+        if (presets[i] == FG_LZ) {
             fg_encoder *fast = NULL;
-            check_fulgur(fg_encoder_create_with_backend(&fast, FG_FAST, FG_BACKEND_CUDA, -1));
+            check_fulgur(fg_encoder_create_with_backend(&fast, FG_LZ, FG_BACKEND_CUDA, -1));
             unsigned char *host_archive = malloc(*archive_length + 1u);
             require(host_archive != NULL, "Unable to allocate Fast host archive");
             const size_t expected = *archive_length;
@@ -762,7 +826,7 @@ int main(void) {
         }
     }
     fg_encoder *balanced = NULL;
-    check_fulgur(fg_encoder_create_with_backend(&balanced, FG_BALANCED, FG_BACKEND_CUDA, -1));
+    check_fulgur(fg_encoder_create_with_backend(&balanced, FG_FAST, FG_BACKEND_CUDA, -1));
     for (size_t i = 0; i < bytes; ++i) {
         rng = rng * 1664525u + 1013904223u;
         input[i] = (unsigned char)(rng >> 28);

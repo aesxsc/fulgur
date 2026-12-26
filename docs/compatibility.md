@@ -10,13 +10,13 @@ Fulgur defines four public framing families (see [docs/format.md](format.md) for
 
 | Format | Magic | Scope | Compatibility guarantee |
 | --- | --- | --- | --- |
-| **FULG** | `FULG` + version `u32` | Fast (`v7`), Balanced/High (`v10`, `v12`, `v16`–`v19`, `v64`) | Forward-decoded by all newer CPU, CUDA, and rescue decoders. |
-| **FBW** | `FBW` + version + log2 tile/block | Archival BWT (`v51`–`v56`, Extreme) | Forward-decoded by all newer CPU and rescue decoders. |
-| **FGIC** | `FGIC` envelope | Optional whole-stream XXH3-128 integrity wrapper | Accepted transparently by every streaming and buffer decoder. |
-| **FGAR** | `FGAR` | Multi-file archive envelope (`fulgur -a`) | Forward-decoded and inspectable by all newer releases. |
+| **FULG** | `FULG` + version `u32` | Fast (`v7`), Balanced/High (`v10`, `v12`, `v16`–`v19`, `v64`) | Backward-decoded by all newer CPU and rescue decoders; direct CUDA device APIs (`fg_cuda_decompress`, `fg_cuda_decompress_batch`) accelerate `v7`, `v16`–`v19`, and `v64` (returning `FG_UNSUPPORTED` on `v10`/`v12`); high-level CUDA host/stream APIs (`fg_cuda_decompress_host`, `fg_cuda_decompress_stream`) fall back to CPU automatically. |
+| **FBW** | `FBW` + version + log2 tile/block | Archival BWT (`v51`–`v56`, Extreme) | Backward-decoded by all newer CPU and rescue decoders (and high-level CUDA host/stream APIs via CPU fallback). |
+| **FGIC** | `FGIC` envelope | Optional whole-stream XXH3-128 integrity wrapper | Accepted transparently by the CLI, rescue decoder, host/stream C APIs (`fg_decompress*`, `fg_cuda_decompress_host`, `fg_cuda_decompress_stream`), and Python high-level APIs. Direct device-buffer APIs (`fg_cuda_decompress`, `fg_cuda_decompress_batch`) operate on raw `FULG` streams and return `FG_UNSUPPORTED` on `FGIC`. |
+| **FGAR** | `FGAR` | Multi-file archive envelope (`fulgur -a`) | Backward-decoded and inspectable by all newer releases. |
 
 ### Guarantees
-- **Backward decoding across `0.x` and `1.x`:** Every released `fulgur` binary and `libfulgur` library decodes every format version shipped in `0.1.0` and later.
+- **Backward decoding across `0.x` and `1.x`:** Newer `fulgur` binaries and `libfulgur` libraries decode every format version shipped in `0.1.0` and earlier releases (within the interface scopes above).
 - **No silent wire breaks:** Introducing a new compression transform or codec version increments the format version field and preserves decoders for all prior released versions. Existing presets remain readable by older decoders whenever changes stay within an existing wire format (for example, encoder search improvements or existing filter flags).
 - **Hardware independence:** Archives encoded on CUDA (`sm_75` through Blackwell `sm_100`/`sm_120`) are bit-for-bit decodable on portable x86-64, ARM64, and Apple Silicon CPUs without a GPU, and vice versa.
 - **3-file rescue longevity:** [rescue/fulgur_rescue.cpp](../rescue/fulgur_rescue.cpp) + `rescue/decoder.h` + `rescue/xxhash.h` compiles with any standard C++20 compiler (`g++`, `clang++`, `cl`) with zero external dependencies and decodes every `FULG`, `FBW`, and `FGIC` stream ever produced by Fulgur.

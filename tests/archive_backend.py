@@ -34,7 +34,7 @@ with tempfile.TemporaryDirectory() as directory:
         size = limit - overhead + delta
         with source.open("r+b") as output:
             output.truncate(size)
-        for preset in ("fast", "balanced", "high"):
+        for preset in ("lz", "fast", "high"):
             backend = "cpu" if delta <= 0 and preset != "high" else "cuda"
             automatic = compress(source, "auto", preset)
             explicit = compress(source, backend, preset)

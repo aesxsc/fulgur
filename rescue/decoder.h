@@ -63,17 +63,20 @@ typedef enum fg_status {
     FG_NO_MEMORY, FG_GPU_ERROR, FG_IO_ERROR
 } fg_status;
 typedef enum fg_preset {
-    FG_FAST = 1, FG_BALANCED = 2, FG_HIGH = 3,
-    FG_MAX_RATIO = 4 /* deprecated: use FG_EXTREME */,
+    FG_LZ = 1,
+    FG_FAST = 2,
+    FG_HIGH = 3,
+    /* 4 reserved */
     FG_EXTREME = 5
 } fg_preset;
+#define FG_DEFAULT FG_HIGH
 typedef enum fg_backend {
     FG_BACKEND_NONE = 0, FG_BACKEND_AUTO, FG_BACKEND_CPU, FG_BACKEND_CUDA
 } fg_backend;
 enum {
     FG_FEATURE_CUDA = 1u << 0,             /* CUDA host encoding */
     FG_FEATURE_CUDA_DEVICE_API = 1u << 1,  /* device buffers and CUDA decoding */
-    FG_FEATURE_CUDA_MAX_RATIO = 1u << 2    /* CUDA Max Ratio and Extreme host encoding */
+    FG_FEATURE_CUDA_EXTREME = 1u << 2      /* CUDA Extreme (BWT) host encoding */
 };
 /* Version of the linked library, including any prerelease suffix. The string
    remains valid while the library is loaded and must not be freed. */
@@ -248,7 +251,6 @@ namespace fg {
 using byte = uint8_t;
 void clear_last_error() noexcept;
 void set_last_error(const char *message) noexcept;
-void set_last_error_fmt(const char *fmt, ...) noexcept;
 void set_last_error_detail(fg_status status, int os_error, int gpu_error,
                            const char *fmt, ...) noexcept;
 // Optional two-slot accelerator, owned by the thread driving stream I/O.
@@ -275,7 +277,7 @@ constexpr unsigned group_size = batch;
 constexpr byte magic[] = {'F', 'U', 'L', 'G', 7, 0, 0, 0};
 constexpr byte fbw_magic[] = {'F', 'B', 'W', 53, 18, 26};
 constexpr byte extreme_magic[] = {'F', 'B', 'W', 56, 21, 30};
-constexpr bool is_fbw(fg_preset preset) { return preset == FG_MAX_RATIO || preset == FG_EXTREME; }
+constexpr bool is_fbw(fg_preset preset) { return preset == FG_EXTREME; }
 constexpr unsigned fbw_block_size = 1u << fbw_magic[5];
 constexpr byte end[record] = {};
 
@@ -337,7 +339,7 @@ constexpr unsigned ans_bits = 10;
 constexpr unsigned ans_scale = 1u << ans_bits;
 constexpr unsigned ans_lower = 1u << 23;
 constexpr unsigned tile_size(fg_preset preset) {
-    return preset == FG_FAST ? min_tile : max_tile;
+    return preset == FG_LZ ? min_tile : max_tile;
 }
 
 #ifdef __CUDACC__
@@ -531,36 +533,85 @@ unsigned read_v1_quota(const char *quota_path, const char *period_path) noexcept
     return cpus < 1 ? 1u : (cpus > 1024 ? 1024u : static_cast<unsigned>(cpus));
 }
 
+bool has_cpu_controller(const char *controllers) noexcept {
+    const char *p = controllers;
+    while (*p) {
+        const char *comma = std::strchr(p, ',');
+        const size_t len = comma ? static_cast<size_t>(comma - p) : std::strlen(p);
+        if (len == 3 && std::memcmp(p, "cpu", 3) == 0) return true;
+        if (!comma) break;
+        p = comma + 1;
+    }
+    return false;
+}
+
 unsigned detect_cgroup_cpu_quota() noexcept {
     unsigned limit = 0u;
-    auto adopt = [&](unsigned v) {
+    auto adopt = [&](unsigned v) noexcept {
         if (v > 0u && (limit == 0u || v < limit)) limit = v;
     };
     adopt(read_cpu_max_file("/sys/fs/cgroup/cpu.max"));
     if (FILE *f = std::fopen("/proc/self/cgroup", "r")) {
         char line[512];
         while (std::fgets(line, sizeof(line), f)) {
+            if (char *nl = std::strchr(line, '\n')) *nl = '\0';
             if (std::strncmp(line, "0::", 3) == 0) {
-                char *p = line + 3;
-                if (char *nl = std::strchr(p, '\n')) *nl = '\0';
-                std::string rel = (p[0] == '/') ? std::string(p) : std::string();
-                while (!rel.empty() && rel != "/") {
-                    std::string path = "/sys/fs/cgroup" + rel + "/cpu.max";
-                    adopt(read_cpu_max_file(path.c_str()));
-                    const size_t slash = rel.rfind('/');
-                    if (slash == std::string::npos || slash == 0) break;
-                    rel.resize(slash);
+                const char *p = line + 3;
+                if (p[0] != '/') continue;
+                char rel[512];
+                const int n = std::snprintf(rel, sizeof(rel), "%s", p);
+                if (n <= 0 || static_cast<size_t>(n) >= sizeof(rel)) continue;
+                size_t len = static_cast<size_t>(n);
+                while (len > 1u) {
+                    char path[640];
+                    const int pn = std::snprintf(path, sizeof(path), "/sys/fs/cgroup%s/cpu.max", rel);
+                    if (pn > 0 && static_cast<size_t>(pn) < sizeof(path))
+                        adopt(read_cpu_max_file(path));
+                    char *slash = std::strrchr(rel, '/');
+                    if (!slash || slash == rel) break;
+                    *slash = '\0';
+                    len = static_cast<size_t>(slash - rel);
+                }
+                continue;
+            }
+            // cgroup v1 format: hierarchy-ID:controller-list:cgroup-path
+            char *c1 = std::strchr(line, ':');
+            if (!c1) continue;
+            char *c2 = std::strchr(c1 + 1, ':');
+            if (!c2) continue;
+            *c2 = '\0';
+            const char *controllers = c1 + 1;
+            const char *cgpath = c2 + 1;
+            if (!has_cpu_controller(controllers) || cgpath[0] != '/') continue;
+            const char *roots[3] = {controllers, "cpu", "cpu,cpuacct"};
+            for (const char *root : roots) {
+                char rel[512];
+                const int n = std::snprintf(rel, sizeof(rel), "%s", cgpath);
+                if (n <= 0 || static_cast<size_t>(n) >= sizeof(rel)) continue;
+                for (;;) {
+                    const char *suffix = (rel[0] == '/' && rel[1] == '\0') ? "" : rel;
+                    char qpath[640], ppath[640];
+                    const int qn = std::snprintf(qpath, sizeof(qpath),
+                                                 "/sys/fs/cgroup/%s%s/cpu.cfs_quota_us", root, suffix);
+                    const int pn = std::snprintf(ppath, sizeof(ppath),
+                                                 "/sys/fs/cgroup/%s%s/cpu.cfs_period_us", root, suffix);
+                    if (qn > 0 && static_cast<size_t>(qn) < sizeof(qpath) &&
+                        pn > 0 && static_cast<size_t>(pn) < sizeof(ppath))
+                        adopt(read_v1_quota(qpath, ppath));
+                    if (rel[0] == '/' && rel[1] == '\0') break;
+                    char *slash = std::strrchr(rel, '/');
+                    if (!slash) break;
+                    if (slash == rel) rel[1] = '\0';
+                    else *slash = '\0';
                 }
             }
         }
         std::fclose(f);
     }
-    if (limit == 0u) {
-        adopt(read_v1_quota("/sys/fs/cgroup/cpu/cpu.cfs_quota_us",
-                            "/sys/fs/cgroup/cpu/cpu.cfs_period_us"));
-        adopt(read_v1_quota("/sys/fs/cgroup/cpu,cpuacct/cpu.cfs_quota_us",
-                            "/sys/fs/cgroup/cpu,cpuacct/cpu.cfs_period_us"));
-    }
+    adopt(read_v1_quota("/sys/fs/cgroup/cpu/cpu.cfs_quota_us",
+                        "/sys/fs/cgroup/cpu/cpu.cfs_period_us"));
+    adopt(read_v1_quota("/sys/fs/cgroup/cpu,cpuacct/cpu.cfs_quota_us",
+                        "/sys/fs/cgroup/cpu,cpuacct/cpu.cfs_period_us"));
     return limit;
 }
 
@@ -588,20 +639,6 @@ void set_last_error(const char *message) noexcept {
     g_last_error_state.os_error = 0;
     g_last_error_state.gpu_error = 0;
     std::snprintf(g_last_error_state.message, sizeof(g_last_error_state.message), "%s", message);
-}
-
-void set_last_error_fmt(const char *fmt, ...) noexcept {
-    if (!fmt) {
-        clear_last_error();
-        return;
-    }
-    g_last_error_state.status = FG_GPU_ERROR;
-    g_last_error_state.os_error = 0;
-    g_last_error_state.gpu_error = 0;
-    va_list args;
-    va_start(args, fmt);
-    std::vsnprintf(g_last_error_state.message, sizeof(g_last_error_state.message), fmt, args);
-    va_end(args);
 }
 
 void set_last_error_detail(fg_status status, int os_error, int gpu_error,
@@ -6473,13 +6510,18 @@ struct Member {
         return word(primary);
     }
 
+    uint64_t estimated_ram() const noexcept {
+        return uint64_t(size) + (filter ? uint64_t(size) : 0ULL) +
+               (primary && primary < verbatim_member ? uint64_t(size + 1u) * sizeof(unsigned) : 0ULL) +
+               uint64_t(raw);
+    }
+
     fg_status check_memlimit() const {
         if (const uint64_t limit = fg::decode_memlimit()) {
-            const uint64_t need = uint64_t(size) + (filter ? uint64_t(size) : 0ULL) +
-                (primary && primary < verbatim_member ? uint64_t(size + 1u) * sizeof(unsigned) : 0ULL) +
-                uint64_t(raw);
+            const uint64_t need = estimated_ram();
             if (need > limit) {
-                fg::set_last_error_fmt(
+                fg::set_last_error_detail(
+                    FG_NO_MEMORY, 0, 0,
                     "FBW member requires ~%llu MiB RAM, exceeding decode memory limit of %llu MiB",
                     static_cast<unsigned long long>((need + (1ULL << 20) - 1) >> 20),
                     static_cast<unsigned long long>((limit + (1ULL << 20) - 1) >> 20));
@@ -6719,12 +6761,14 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
         // Small inverse transforms use one thread per queued member.
         // Bound read-ahead as well as worker creation by the caller's budget.
         const unsigned batch_limit = pipeline ? std::clamp(available_threads(), 1u, unsigned(batch.size())) : 1u;
+        const uint64_t memlim = fg::decode_memlimit();
         unsigned lz_limit = std::min(batch_limit, 3u);
-        if (const uint64_t memlim = fg::decode_memlimit()) {
+        if (memlim > 0u) {
             if (memlim < (192ULL << 20)) lz_limit = 1u;
             else lz_limit = std::min(lz_limit, std::max(1u, unsigned(memlim / (128ULL << 20))));
         }
         unsigned count = 0, head = 0;
+        uint64_t queued_ram = 0u;
         // Jobs finish before batch storage is released, including on
         // early return from either callback. Only the caller writes.
         using Worker = StreamJobWorker<StreamMember, decltype(&StreamMember::run)>;
@@ -6734,6 +6778,8 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
             auto &entry = batch[head];
             if (jobs[head]) jobs[head]->wait();
             if (entry.status != FG_OK) return entry.status;
+            const uint64_t est = entry.estimated_ram();
+            queued_ram = queued_ram > est ? queued_ram - est : 0u;
             --count;
             head = (head + 1) % lz_limit;
             return writer(user, entry.restored.bytes.get(), entry.raw);
@@ -6745,6 +6791,7 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
                     if (result != FG_OK) return result;
                 }
                 head = 0;
+                queued_ram = 0u;
                 return FG_OK;
             }
             if (!count) return FG_OK;
@@ -6762,6 +6809,7 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
                 if (status != FG_OK) return status;
             }
             count = 0;
+            queued_ram = 0u;
             return FG_OK;
         };
         for (;;) {
@@ -6775,7 +6823,11 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
             const bool lz = ready && primary == lz_member && !member.filter && lz_limit > 1;
             const bool eligible = lz || (ready && raw <= (1u << 20) && primary && primary <= raw);
             first_member = false;
-            if (!eligible || lz != lz_batch) {
+            const uint64_t member_ram = (status == FG_OK && raw) ? member.estimated_ram() : 0u;
+            const bool exceeds_batch_budget =
+                memlim > 0u && count > 0u && member_ram > 0u &&
+                (member_ram > memlim || queued_ram > memlim - member_ram);
+            if (!eligible || lz != lz_batch || exceeds_batch_budget) {
                 const auto pending = flush();
                 if (pending != FG_OK) return pending;
             }
@@ -6823,10 +6875,14 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
                 if (!job && can_start) can_start = start_stream_worker(job, &StreamMember::run);
                 if (job) job->submit(entry);
                 else entry.run();
+                queued_ram += member_ram;
                 if (++count == lz_limit) status = publish();
             } else {
                 ++count;
-                if (!eligible || count == batch_limit) status = flush();
+                queued_ram += member_ram;
+                if (!eligible || count == batch_limit ||
+                    (memlim > 0u && queued_ram >= memlim))
+                    status = flush();
             }
             if (status != FG_OK) return status;
         }

@@ -97,10 +97,10 @@ def test_roundtrip(runtime, alloc, mode):
         if mode == "inferred":
             packed.__cuda_array_interface__["stream"] = handle.value
         stream = handle.value if mode == "explicit" else None
-        enc = stack.enter_context(fg.CudaEncoder("fast", queues=2))
+        enc = stack.enter_context(fg.CudaEncoder("lz", queues=2))
         dec = stack.enter_context(fg.CudaDecoder())
         assert enc.device == dec.device == 0
-        assert enc.queues == 2 and enc.level == "fast"
+        assert enc.queues == 2 and enc.level == "lz"
         n = enc.compress_into(src, packed, stream)
         assert fg.decompress(packed.get(n)) == data
         frame = packed.view(shape=(n,))
@@ -123,7 +123,7 @@ def test_roundtrip(runtime, alloc, mode):
 
 def test_cpu_frame(alloc):
     data = b"a long repeating sequence" * 8192
-    frame = fg.compress(data, "fast", "cpu")
+    frame = fg.compress(data, "lz", "cpu")
     src = alloc(len(frame))
     src.put(frame)
     dst = alloc(len(data))
@@ -136,7 +136,7 @@ def test_cpu_frame(alloc):
         assert host == data
         assert dec.decompress_into(src, dst) == len(data)
         assert dst.get(len(data)) == data
-        fbw = fg.compress(data, "max-ratio", "cpu", checked=True)
+        fbw = fg.compress(data, "extreme", "cpu", checked=True)
         assert dec.decompress_host(fbw) == data
         assert dec.last_backend == "cpu"
         with pytest.raises(fg.FulgurError):
@@ -180,7 +180,7 @@ def test_validation(alloc):
         assert error.value.status == fg.FG_NO_SPACE
 
 
-@pytest.mark.parametrize("level", ["fast", "high"])
+@pytest.mark.parametrize("level", ["lz", "fast", "high"])
 def test_batch_roundtrip(runtime, alloc, level):
     payloads = [
         b"batch chunk zero " * 128,
@@ -221,21 +221,41 @@ def test_batch_roundtrip(runtime, alloc, level):
                 frames,
                 dsts,
                 stream=handle.value,
-                fast_only=(level == "fast"),
+                lz_only=(level == "lz"),
                 max_chunk_bytes=max_chunk,
             )
             assert dec_sizes == [len(p) for p in payloads]
             for i, data in enumerate(payloads):
                 assert dsts[i].get(len(data)) == data
 
-            # Validation: mismatched lengths, negative max_chunk_bytes, corrupt frame
+            # Validation: mismatched lengths, negative max_chunk_bytes, cross-item aliases, mutating list, corrupt frame
             with pytest.raises(ValueError):
                 enc.compress_batch_into(srcs[:2], packed[:1])
             with pytest.raises(ValueError):
                 enc.compress_batch_into(srcs, packed, max_chunk_bytes=-1)
+            # Duplicate destination across batch items (I10)
+            with pytest.raises(ValueError, match="overlap"):
+                enc.compress_batch_into([srcs[0], srcs[1]], [packed[0], packed[0]])
+            # Cross-item source/destination alias (I10)
+            with pytest.raises(ValueError, match="overlap"):
+                enc.compress_batch_into([srcs[0], srcs[1]], [srcs[1], packed[1]])
+            # Mutating input list inside __cuda_array_interface__ must not crash (B3)
+            mut_dsts = [packed[0], packed[1]]
+
+            class MutatingExporter:
+                def __init__(self, inner):
+                    self._inner = inner
+
+                @property
+                def __cuda_array_interface__(self):
+                    mut_dsts.clear()
+                    return self._inner.__cuda_array_interface__
+
+            mut_lens = enc.compress_batch_into([MutatingExporter(srcs[0]), srcs[1]], mut_dsts, stream=handle.value)
+            assert len(mut_lens) == 2 and all(x > 0 for x in mut_lens)
             packed[1].put(b"BAD!")
             with pytest.raises(fg.FulgurError):
-                dec.decompress_batch_into(frames, dsts, fast_only=(level == "fast"))
+                dec.decompress_batch_into(frames, dsts, lz_only=(level == "lz"))
         with pytest.raises(RuntimeError):
             enc.compress_batch_into([], [])
     finally:
@@ -266,7 +286,7 @@ def test_device_preservation(runtime):
             packed = Buffer(runtime, stack, fg.compress_bound(len(raw)))
             dst = Buffer(runtime, stack, len(raw))
             check(runtime.cudaSetDevice(original))
-            with fg.CudaEncoder("fast", other) as enc, fg.CudaDecoder(other) as dec:
+            with fg.CudaEncoder("lz", other) as enc, fg.CudaDecoder(other) as dec:
                 assert current() == original
                 n = enc.compress_into(src, packed)
                 assert current() == original

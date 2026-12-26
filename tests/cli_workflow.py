@@ -474,7 +474,7 @@ with tempfile.TemporaryDirectory() as temporary:
     assert run("-qdc", "-", input_data=encoded).stdout == payload
     assert run("-tc", input_data=encoded, expected=2).stdout == b""
 
-    for level in ("fast", "balanced", "high", "extreme"):
+    for level in ("lz", "fast", "high", "extreme"):
         reference = run("--backend=cpu", "--level=" + level, "--output=-", "-", input_data=payload).stdout
         assert run("--backend=cpu", "--preset", level, "-c", "-", input_data=payload).stdout == reference
         if level == "high":

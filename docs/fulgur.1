@@ -296,6 +296,21 @@ override the regular-file software cutoff in MiB.
 .BI \-\-device " index"
 Select a CUDA device for compression or restoration.
 .TP
+.BR \-T ", " \-\-threads " " \fIN\fR
+Cap internal CPU worker threads (1 to 256; 0 selects automatic Linux
+cgroup/affinity detection). Setting a positive value keeps execution in the
+calling process rather than reusing a shared GPU session.
+.TP
+.BI \-\-memlimit " SIZE"
+Cap decode host RAM usage (accepts K/M/G/KiB/MiB/GiB suffixes; 0 disables).
+.TP
+.BI \-\-vram\-limit " SIZE"
+Cap CUDA workspace VRAM usage (accepts K/M/G/KiB/MiB/GiB suffixes; 0 selects automatic).
+.TP
+.B \-\-sync
+Flush staged file outputs and parent directories with fsync before publication
+for power\-loss durability (enabled automatically by \-\-rm).
+.TP
 .B \-\-no\-gpu\-session
 Disable session reuse for one invocation. CUDA remains eligible and runs
 in the calling process if selected.
@@ -460,6 +475,15 @@ is accepted as a fallback alias.)
 .B FULGUR_AUTO_LIMIT_MIB
 Override the regular\-file software cutoff in MiB for automatic backend
 selection.
+.TP
+.B FULGUR_THREADS
+Cap internal CPU worker threads (1 to 256). Overridden by \-\-threads.
+.TP
+.B FULGUR_MEMLIMIT
+Cap decode host RAM usage (e.g. 512M or 2G). Invalid values exit with status 2.
+.TP
+.B FULGUR_MAX_VRAM_MIB
+Cap CUDA workspace VRAM usage in MiB. Overridden by \-\-vram\-limit.
 .SH EXIT STATUS
 .TP
 .B 0
@@ -486,4 +510,10 @@ fulgur \-\-extract \-o restored project.tar.fg
 .SS Restore to standard output
 .nf
 fulgur \-dc \- < report.bin.fg > report.streamed
+.fi
+.SS Use as a GNU tar compression filter
+.nf
+tar \-I fulgur \-cf backup.tar.fg src/
+tar \-I 'fulgur \-l extreme' \-cf archive.tar.fg src/
+tar \-I 'fulgur \-d' \-xf backup.tar.fg
 .fi

@@ -270,13 +270,18 @@ struct Member {
         return word(primary);
     }
 
+    uint64_t estimated_ram() const noexcept {
+        return uint64_t(size) + (filter ? uint64_t(size) : 0ULL) +
+               (primary && primary < verbatim_member ? uint64_t(size + 1u) * sizeof(unsigned) : 0ULL) +
+               uint64_t(raw);
+    }
+
     fg_status check_memlimit() const {
         if (const uint64_t limit = fg::decode_memlimit()) {
-            const uint64_t need = uint64_t(size) + (filter ? uint64_t(size) : 0ULL) +
-                (primary && primary < verbatim_member ? uint64_t(size + 1u) * sizeof(unsigned) : 0ULL) +
-                uint64_t(raw);
+            const uint64_t need = estimated_ram();
             if (need > limit) {
-                fg::set_last_error_fmt(
+                fg::set_last_error_detail(
+                    FG_NO_MEMORY, 0, 0,
                     "FBW member requires ~%llu MiB RAM, exceeding decode memory limit of %llu MiB",
                     static_cast<unsigned long long>((need + (1ULL << 20) - 1) >> 20),
                     static_cast<unsigned long long>((limit + (1ULL << 20) - 1) >> 20));
@@ -516,12 +521,14 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
         // Small inverse transforms use one thread per queued member.
         // Bound read-ahead as well as worker creation by the caller's budget.
         const unsigned batch_limit = pipeline ? std::clamp(available_threads(), 1u, unsigned(batch.size())) : 1u;
+        const uint64_t memlim = fg::decode_memlimit();
         unsigned lz_limit = std::min(batch_limit, 3u);
-        if (const uint64_t memlim = fg::decode_memlimit()) {
+        if (memlim > 0u) {
             if (memlim < (192ULL << 20)) lz_limit = 1u;
             else lz_limit = std::min(lz_limit, std::max(1u, unsigned(memlim / (128ULL << 20))));
         }
         unsigned count = 0, head = 0;
+        uint64_t queued_ram = 0u;
         // Jobs finish before batch storage is released, including on
         // early return from either callback. Only the caller writes.
         using Worker = StreamJobWorker<StreamMember, decltype(&StreamMember::run)>;
@@ -531,6 +538,8 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
             auto &entry = batch[head];
             if (jobs[head]) jobs[head]->wait();
             if (entry.status != FG_OK) return entry.status;
+            const uint64_t est = entry.estimated_ram();
+            queued_ram = queued_ram > est ? queued_ram - est : 0u;
             --count;
             head = (head + 1) % lz_limit;
             return writer(user, entry.restored.bytes.get(), entry.raw);
@@ -542,6 +551,7 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
                     if (result != FG_OK) return result;
                 }
                 head = 0;
+                queued_ram = 0u;
                 return FG_OK;
             }
             if (!count) return FG_OK;
@@ -559,6 +569,7 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
                 if (status != FG_OK) return status;
             }
             count = 0;
+            queued_ram = 0u;
             return FG_OK;
         };
         for (;;) {
@@ -572,7 +583,11 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
             const bool lz = ready && primary == lz_member && !member.filter && lz_limit > 1;
             const bool eligible = lz || (ready && raw <= (1u << 20) && primary && primary <= raw);
             first_member = false;
-            if (!eligible || lz != lz_batch) {
+            const uint64_t member_ram = (status == FG_OK && raw) ? member.estimated_ram() : 0u;
+            const bool exceeds_batch_budget =
+                memlim > 0u && count > 0u && member_ram > 0u &&
+                (member_ram > memlim || queued_ram > memlim - member_ram);
+            if (!eligible || lz != lz_batch || exceeds_batch_budget) {
                 const auto pending = flush();
                 if (pending != FG_OK) return pending;
             }
@@ -620,10 +635,14 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
                 if (!job && can_start) can_start = start_stream_worker(job, &StreamMember::run);
                 if (job) job->submit(entry);
                 else entry.run();
+                queued_ram += member_ram;
                 if (++count == lz_limit) status = publish();
             } else {
                 ++count;
-                if (!eligible || count == batch_limit) status = flush();
+                queued_ram += member_ram;
+                if (!eligible || count == batch_limit ||
+                    (memlim > 0u && queued_ram >= memlim))
+                    status = flush();
             }
             if (status != FG_OK) return status;
         }
