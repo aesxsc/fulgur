@@ -4,18 +4,34 @@
 
 Definitive first public release of Fulgur.
 
-### GPU Fast, Balanced, and High performance (zero wire changes)
+### Data-driven preset architecture (`lz`, `fast`, `high`, `extreme`)
 
-- Upgraded GPU `fast` (`FULG v7`) matchfinding to a packed 2-way set-associative
-  8 KiB SMEM hash with `rep0` probing, lazy+1/+2 parsing, and 16B backward
-  match extension. Resident VRAM `fast` improved from `78.55%` to **77.18%**
-  (smaller than `nvCOMP LZ4` at 77.43%) at **8.96 GB/s** encode (**1.75×** LZ4).
+- Consolidated the public preset ABI around four distinct Pareto frontiers:
+  `FG_LZ = 1` (`lz`, raw GPU/CPU `FULG v7`), `FG_FAST = 2` (`fast`, promoted
+  `FULG v17` GPU / 2-way CPU), `FG_HIGH = 3` (`high`, default `FULG v19` GPU /
+  `v10` CPU), reserved slot `4`, and `FG_EXTREME = 5` (`extreme`, `FBW v56`).
+  Retired pre-release `balanced` and `max-ratio` with actionable migration
+  hints while preserving permanent decoding of all historical `FULG v1–v19` and
+  `FBW v51–v56` archives (verified across all 25 pinned fixtures).
+- Renamed `FG_CUDA_BATCH_FAST_ONLY` → `FG_CUDA_BATCH_LZ_ONLY` (`lz_only` in
+  Python) and `FG_FEATURE_CUDA_MAX_RATIO` → `FG_FEATURE_CUDA_EXTREME`
+  (`BuildFeatures.cuda_extreme` in Python).
+
+### GPU LZ, Fast, and High performance (zero wire changes)
+
 - Added a 64-way parallel speculative `FULG v7` GPU device scanner, pinned
   `DeviceScanPlan` pre-launch wave pipelining, vectorized 16B funnel-shift
-  verbatim copying with fused Adler-32 on pure-verbatim batches, and vectorized
-  literal expansion — boosting resident VRAM decode to **37.35 GB/s** on Fast
-  (**+70.6%** vs `0.1.0-rc.4`), **20.10 GB/s** on High (**+12.2%**), and
-  **19.51 GB/s** on Balanced (**+9.4%**).
+  verbatim copying with fused Adler-32 on pure-verbatim batches, vectorized
+  literal expansion, and `AlignedSrc` compile-time specialization on `FG_LZ` —
+  reaching **12.14 / 37.03 GB/s** on resident VRAM **LZ** (**2.36×** `nvCOMP
+  LZ4` encode, **+65%** decode vs `0.1.0-rc.4`), **8.27 / 19.56 GB/s** on VRAM
+  **Fast** (`56.56%`), and **5.17 / 20.16 GB/s** on VRAM **High** (`52.85%`).
+- On the 18-file production suite (10.37 GB), warm CLI **Fast** hits
+  **4.03 GB/s** at **37.58%** (**2.01× faster** and **1.57 GB smaller** than
+  `lz4 -1`; **2.73× faster** and **324 MB smaller** than `zstd -3`).
+- Extended `bench/regression_check.py` to 23 gates covering all four presets
+  and execution modes (VRAM resident, batched CUDA, cold/warm/pipe/CPU CLI,
+  Extreme, mixed-6, and GPU session idle lifecycle).
 
 ### Extreme (`FBW v56`) tabular density and CPU restore speed (zero wire changes)
 
@@ -28,16 +44,17 @@ Definitive first public release of Fulgur.
   token-boundary self-synchronization, lifted `bwt_forward_links()` (with
   per-symbol write-combining buffers) and LZP chunk restoration to 32 workers,
   balanced `inverse_bwt_sampled()`, and parallelized final Adler-32 — cutting
-  `enwik9` Extreme CPU restore from `6.33 s` to **5.05 s**.
+  `enwik9` Extreme CPU restore from `6.33 s` to **5.46 s** (`5.05–5.46 s`).
 
 ### Batched CUDA Device API, C ABI diagnostics, and Python streaming
 
 - Added GPU-native pointer-array batched APIs `fg_cuda_compress_batch()` and
   `fg_cuda_decompress_batch()` (`fg_cuda_batch_options`,
-  `FG_CUDA_BATCH_FAST_ONLY`) with zero temporary workspace VRAM and zero host
-  synchronization on non-NULL streams for `FG_FAST`. At 64 KiB, beats
-  `nvCOMP 6.1 LZ4` on size (**78.17%**), encode (**9.34 GB/s**), and decode
-  (**48.79 GB/s**); at 256 KiB, runs **2.58× / 2.45× faster**.
+  `FG_CUDA_BATCH_LZ_ONLY`) with zero temporary workspace VRAM and zero host
+  synchronization on non-NULL streams for `FG_LZ`. At 16 KiB, **LZ** reaches
+  **18.93 / 42.95 GB/s** (**2.51×** `nvCOMP LZ4` encode); at 64 KiB,
+  **17.76 / 49.84 GB/s** (**2.77× / 1.34×** `nvCOMP LZ4`); at 256 KiB,
+  **13.97 / 27.03 GB/s** (**5.27× / 2.42×** `nvCOMP LZ4`).
 - Added structured thread-local diagnostics (`fg_error_info`,
   `fg_get_last_error()`, `fg_clear_last_error()`), resource-control C APIs
   (`fg_set_thread_limit()`, `fg_set_decode_memory_limit()`,
@@ -55,10 +72,11 @@ Definitive first public release of Fulgur.
   `fsync`, and `close` failures (verified with 12 `LD_PRELOAD` fault cases).
 - Added native Blackwell `sm_100` + `sm_120` SASS coverage, native **ARM64
   NEON SIMD** (`adler32`, `FBW` joint mixer, `v16` rANS refill & delta
-  literals), **macOS** portability (`ArchiveLocale` UTF-8 fallback,
-  `@loader_path`, `release/macos.sh`, Homebrew formula), **musl/128 KiB
-  thread-stack safety** (eliminating all >32 KiB codec stack frames), and
-  deterministic CycloneDX 1.5 SBOM generation (`release/sbom.py`).
+  literals; 12/12 AArch64 CTest pass), **macOS** portability (`ArchiveLocale`
+  UTF-8 fallback, `@loader_path`, `release/macos.sh`, Homebrew formula),
+  **Alpine/musl** portability & 128 KiB thread-stack safety (12/12 musl CTest
+  pass), deterministic CycloneDX 1.5 SBOM generation (`release/sbom.py`), and
+  hardened release staging verification (`ops/verify_release_stage.sh`).
 
 ## 0.1.0-rc.4
 

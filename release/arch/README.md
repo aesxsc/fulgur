@@ -21,7 +21,7 @@ Run `stage-aur.sh` against a verified release upload directory containing
 packages without fetching unpublished URLs:
 
 ```sh
-release/arch/stage-aur.sh https://github.com/aesxsc/fulgur /path/to/upload /path/to/aur-stage 0.1.0-rc.4
+release/arch/stage-aur.sh https://github.com/aesxsc/fulgur /path/to/upload /path/to/aur-stage 0.1.0
 ```
 
 Before pushing to `aur.archlinux.org`:

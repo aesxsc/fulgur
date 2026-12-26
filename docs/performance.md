@@ -1,20 +1,25 @@
 # Performance
 
-For a single file, start with [cold `enwik9`](#enwik9). For repeated commands,
-compare [cold and warm CLI runs](#one-process-per-file). For an application,
-choose the boundary where your data lives: [host memory](#reused-encoders-on-host-buffers),
+For a single file, start with [`enwik9`](#large-text-compression-benchmark).
+For repeated commands, compare [cold and warm CLI runs](#one-process-per-file).
+For an application, choose the boundary where your data lives:
+[host memory](#reused-encoders-on-host-buffers),
 [whole VRAM buffers](#data-already-on-the-gpu), or
 [batched device chunks](#batched-device-buffers).
 
-![Host SDK, device buffers and single-file CLI results with separate speed scales](../assets/performance-overview.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/performance-overview-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="../assets/performance-overview-light.svg">
+  <img alt="Host SDK, device buffers and single-file CLI results with separate speed scales" src="../assets/performance-overview-light.svg" width="100%">
+</picture>
 
 ## Reading the results
 
 - **Machine and binaries.** Linux x86-64, Ryzen 9 5900XT (16 cores / 32
   threads), RTX 4070 Ti SUPER, CUDA 13.5. CLI measurements used native `0.1.0`
-  CUDA and CPU-shared release builds (SHA-256 prefixes `379796c1` and
-  `657b0954`). [Raw JSON](../bench/public/) identifies the executables,
-  including the separate SDK benchmark binaries.
+  CUDA and CPU-shared release builds. [Raw JSON](../bench/public/) records the
+  exact executable SHA-256 hashes, including the separate SDK benchmark
+  binaries.
 - **Integrity.** Each timed comparison required a complete byte comparison
   outside the timers. CLI times include startup, file I/O and process exit.
   Outputs went to tmpfs without a durability flush. Each codec restored its own
@@ -44,44 +49,54 @@ seconds it runs three pairs and reports separate medians; otherwise one run.
 
 | Encoder | Archive bytes | Encode s | CPU restore s |
 | --- | ---: | ---: | ---: |
-| High · cold auto | 273,641,579 | 0.481 (0.471–0.489) | 0.438 (0.437–0.446) |
-| High · forced CUDA | 272,066,300 | 0.468 (0.456–0.468) | 0.435 (0.434–0.435) |
-| High · CPU | 309,150,001 | 1.234 (1.227–1.236) | 0.428 (0.423–0.429) |
-| zstd -3 -T0 | 312,109,709 | 0.581 (0.579–0.607) | 0.743 (0.742–0.755) |
-| lz4 -1 | 506,335,921 | 0.485 (0.484–0.487) | 0.447 (0.445–0.464) |
+| High · cold auto | 274,018,358 | 0.528 (0.483–0.546) | 0.438 (0.433–0.447) |
+| High · forced CUDA | 272,066,300 | 0.505 (0.474–0.566) | 0.444 (0.441–0.448) |
+| High · CPU | 309,150,001 | 1.269 (1.268–1.359) | 0.439 (0.437–0.440) |
+| zstd -3 -T0 | 312,109,709 | 0.607 (0.594–0.620) | 0.740 (0.738–0.746) |
+| lz4 -1 | 506,335,921 | 0.489 (0.487–0.491) | 0.451 (0.447–0.453) |
 
-Cold `auto` High matched `lz4 -1` in both timing directions (**0.481 s** vs
-0.485 s encode, ranges 0.471–0.489 vs 0.484–0.487; **0.438 s** vs 0.447 s CPU
-restore, ranges 0.437–0.446 vs 0.445–0.464) while cutting archive size nearly
-in half (**273.6 MB** against LZ4's **506.3 MB**). High restored at **1.70×**
-Zstandard level 3's rate. With a warm GPU session (`v010-daemonless.json`),
-High encoded `enwik9` in **0.284 s (3,521 MB/s)** at 272.1 MB.
+Cold `auto` High beat `zstd -3 -T0` in both directions (**0.528 s** vs 0.607 s
+encode; **0.438 s** vs 0.740 s CPU restore, **1.69×** faster) while cutting
+**38.1 MB**, and matched `lz4 -1` CPU restore (**0.438 s** vs 0.451 s) at
+nearly half the archive size (**274.0 MB** against LZ4's **506.3 MB**). With a
+warm GPU session (`v010-daemonless.json`), High encoded `enwik9` in **0.284 s
+(3,521 MB/s)** at 272.1 MB.
 
-![enwik9 archive size, encode speed, and CPU restore speed](../assets/performance-enwik9.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/performance-frontier-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="../assets/performance-frontier-light.svg">
+  <img alt="enwik9 speed-density Pareto frontier and CPU restore speed" src="../assets/performance-frontier-light.svg" width="100%">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/performance-enwik9-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="../assets/performance-enwik9-light.svg">
+  <img alt="enwik9 archive size, encode speed, and CPU restore speed" src="../assets/performance-enwik9-light.svg" width="100%">
+</picture>
 
 ### Single observations
 
 | Encoder | Archive bytes | Encode s | CPU restore s |
 | --- | ---: | ---: | ---: |
-| Extreme · CUDA | 164,034,776 | 6.428 | 5.045 |
-| Extreme · CPU | 186,281,303 | 91.766 | 9.302 |
-| xz -6 -T0 | 233,403,104 | 28.844 | 0.728 |
-| zstd -19 -T0 | 235,328,939 | 43.739 | 0.747 |
-| bzip2 -9 | 253,977,891 | 45.063 | 22.284 |
-| gzip -6 | 323,742,882 | 25.276 | 2.579 |
+| Extreme · CUDA | 164,034,776 | 6.950 | 5.464 |
+| Extreme · CPU | 186,281,303 | 100.270 | 9.511 |
+| xz -6 -T0 | 233,403,104 | 29.181 | 0.750 |
+| zstd -19 -T0 | 235,328,939 | 44.091 | 0.739 |
+| bzip2 -9 | 253,977,891 | 45.040 | 22.398 |
+| gzip -6 | 323,742,882 | 25.325 | 2.601 |
 
 CUDA Extreme cut `enwik9` to **164.0 MB** against **233.4 MB** for `xz -6`
-(and parallelized `restore_words` + 32-thread `bwt_forward_links` cut CPU
-restore from 6.33 s in RC.4 to **5.045 s**). `xz -6` and `zstd -19` still
-restore much faster on CPU (0.73–0.75 s).
+(with parallelized `restore_words` + 32-thread `bwt_forward_links`). `xz -6`
+and `zstd -19` still restore much faster on CPU (0.74–0.75 s).
 
 [Text trials, command templates and hashes](../bench/public/v010-ltcb.json)
 
 ## One process per file
 
-The frozen [holdout](../bench/real-general-v2-holdout-manifest.json) has 33
-files in 14 categories, totaling 4,596,643,260 bytes. The
-[production suite](../bench/real-workloads-2026-manifest.json) has 18 files
+The frozen [33-file multi-category suite](../bench/real-general-v2-holdout-manifest.json)
+spans 14 file categories totaling 4,596,643,260 bytes (originally frozen as a
+validation set and re-evaluated across release candidates to track regressions).
+The [production suite](../bench/real-workloads-2026-manifest.json) has 18 files
 totaling 10,369,035,949 bytes and includes `enwik9`. The
 [CLI harness](../bench/run.py) reads prechecked source files, writes named
 archives and restores to tmpfs, rotates configuration order, and compares every
@@ -91,54 +106,78 @@ restored byte before recording a trial.
 fresh CLI connects to an existing per-user GPU session (`FULGUR_GPU_SESSION=1`).
 Warm comparisons reference Zstandard and LZ4 from the matching cold suite.
 
-### Frozen holdout · three rounds
+### 33-file multi-category suite · three rounds
 
 | Encoder | Archive bytes | Stored | Encode MB/s | CPU restore MB/s |
 | --- | ---: | ---: | ---: | ---: |
-| Fulgur High (warm session) | 2,615,621,559 | 56.90% | 2,844 (2,807–2,841) | 1,749 (1,738–1,756) |
-| Fulgur High (warm CUDA) | 2,615,621,559 | 56.90% | 2,843 (2,815–2,846) | 1,746 (1,728–1,755) |
-| Fulgur High (cold auto) | 2,648,753,671 | 57.62% | 1,038 (1,016–1,042) | 1,875 (1,858–1,885) |
-| Fulgur High (cold CUDA) | 2,615,621,559 | 56.90% | 601 (591–607) | 1,735 (1,717–1,736) |
-| Fulgur High (CPU) | 2,752,475,369 | 59.88% | 760 (749–778) | 1,965 (1,946–1,991) |
-| zstd -6 -T0 | 2,742,775,522 | 59.67% | 879 (871–885) | 1,643 (1,635–1,651) |
-| zstd -3 -T0 | 2,811,922,005 | 61.17% | 1,194 (1,187–1,194) | 1,592 (1,579–1,597) |
-| lz4 -1 -T0 | 3,315,109,706 | 72.12% | 1,789 (1,786–1,791) | 2,174 (2,131–2,176) |
+| Fulgur Fast (warm session) | 2,706,833,966 | 58.89% | 2,941 (2,913–2,939) | 1,626 (1,610–1,692) |
+| Fulgur High (warm session) | 2,615,621,559 | 56.90% | 2,745 (2,635–2,739) | 1,615 (1,597–1,687) |
+| Fulgur High (warm CUDA) | 2,615,621,559 | 56.90% | 2,692 (2,567–2,683) | 1,630 (1,596–1,674) |
+| Fulgur LZ (warm session) | 3,512,575,077 | 76.42% | 2,538 (2,421–2,549) | 1,702 (1,668–1,736) |
+| Fulgur Fast (cold auto) | 2,888,796,618 | 62.85% | 1,333 (1,128–1,345) | 1,678 (1,651–1,703) |
+| Fulgur High (cold auto) | 2,652,514,551 | 57.71% | 955 (896–957) | 1,742 (1,723–1,745) |
+| Fulgur High (cold CUDA) | 2,615,621,559 | 56.90% | 594 (478–554) | 1,613 (1,603–1,619) |
+| Fulgur High (CPU) | 2,752,475,369 | 59.88% | 762 (750–780) | 1,847 (1,820–1,859) |
+| zstd -6 -T0 | 2,742,775,522 | 59.67% | 847 (835–855) | 1,615 (1,570–1,618) |
+| zstd -3 -T0 | 2,811,922,005 | 61.17% | 1,143 (1,138–1,147) | 1,554 (1,538–1,561) |
+| lz4 -1 -T0 | 3,315,109,706 | 72.12% | 1,650 (1,643–1,666) | 2,063 (2,026–2,085) |
 
-Warm High `auto` encoded at **2.38×** `zstd -3 -T0` and **1.59×** `lz4 -1 -T0`
-with exact parity against warm forced CUDA (`2,844` vs `2,843 MB/s`). Warm High
-saved **196.3 MB** vs `zstd -3` with smaller byte totals in **14/14
-categories**. Cold `auto` lost to `zstd -3` and `lz4 -1` on single-file cold
-encode speed (dominated by cold CUDA initialization on medium files), and LZ4
-restored faster on CPU.
+Warm High `auto` encoded at **2.40×** `zstd -3 -T0` and **1.66×** `lz4 -1 -T0`
+while saving **196.3 MB** vs `zstd -3` with smaller byte totals in **14/14
+categories**. Warm Fast reached **2,941 MB/s** at **58.89%** — faster and
+**105 MB smaller** than `zstd -3 -T0` (and faster + 806 MB smaller than warm
+`lz` because writing half the archive bytes dominates CLI I/O). Cold `auto`
+High lost to `zstd -3` and `lz4 -1` on single-file cold encode speed
+(dominated by cold CUDA initialization on medium files), and LZ4 restored
+faster on CPU.
 
-![Cold and warm High archive sizes relative to Zstandard by holdout category](../assets/performance-holdout.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/performance-holdout-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="../assets/performance-holdout-light.svg">
+  <img alt="Cold and warm High archive sizes relative to Zstandard across 14 categories" src="../assets/performance-holdout-light.svg" width="100%">
+</picture>
 
-[Cold holdout and peers](../bench/public/v010-holdout-cli.json) ·
-[Warm holdout](../bench/public/v010-holdout-resident.json)
+[Cold 33-file suite and peers](../bench/public/v010-holdout-cli.json) ·
+[Warm 33-file suite](../bench/public/v010-holdout-resident.json)
 
 ## 18 production files (2026)
 
 | Encoder | Archive bytes | Stored | Encode MB/s | CPU restore MB/s |
 | --- | ---: | ---: | ---: | ---: |
-| Fulgur High (warm session) | 3,777,022,031 | 36.43% | 3,295 (3,285–3,306) | 2,205 (2,194–2,216) |
-| Fulgur High (warm CUDA) | 3,777,022,031 | 36.43% | 3,317 (3,309–3,325) | 2,204 (2,196–2,211) |
-| Fulgur High (cold auto) | 3,804,746,615 | 36.69% | 1,763 (1,759–1,768) | 2,284 (2,278–2,290) |
-| Fulgur High (cold CUDA) | 3,777,022,031 | 36.43% | 1,545 (1,535–1,555) | 2,213 (2,207–2,220) |
-| Fulgur High (CPU) | 4,054,676,703 | 39.10% | 1,020 (1,019–1,021) | 2,423 (2,412–2,433) |
-| zstd -6 -T0 | 4,078,785,422 | 39.34% | 1,261 (1,256–1,266) | 1,760 (1,760–1,761) |
-| zstd -3 -T0 | 4,220,734,624 | 40.71% | 1,607 (1,591–1,623) | 1,698 (1,697–1,698) |
-| lz4 -1 -T0 | 5,467,165,463 | 52.73% | 2,016 (2,008–2,023) | 2,429 (2,423–2,436) |
+| Fulgur Fast (warm session) | 3,896,472,354 | 37.58% | 4,032 (3,958–4,109) | 2,266 (2,256–2,276) |
+| Fulgur High (warm session) | 3,777,022,031 | 36.43% | 3,192 (3,170–3,215) | 2,266 (2,257–2,275) |
+| Fulgur High (warm CUDA) | 3,777,022,031 | 36.43% | 3,258 (3,230–3,286) | 2,251 (2,245–2,257) |
+| Fulgur LZ (warm session) | 5,841,966,996 | 56.34% | 3,206 (3,170–3,242) | 2,186 (2,183–2,188) |
+| Fulgur Fast (cold auto) | 4,013,904,138 | 38.71% | 1,710 (1,666–1,757) | 2,291 (2,272–2,312) |
+| Fulgur High (cold auto) | 3,813,896,346 | 36.78% | 1,652 (1,546–1,775) | 2,326 (2,315–2,337) |
+| Fulgur High (cold CUDA) | 3,777,022,031 | 36.43% | 1,417 (1,381–1,455) | 2,291 (2,284–2,299) |
+| Fulgur High (CPU) | 4,054,676,703 | 39.10% | 1,000 (993–1,006) | 2,482 (2,480–2,483) |
+| zstd -6 -T0 | 4,078,785,422 | 39.34% | 1,240 (1,234–1,246) | 1,767 (1,763–1,771) |
+| zstd -3 -T0 | 4,220,734,624 | 40.71% | 1,475 (1,378–1,586) | 1,696 (1,692–1,700) |
+| lz4 -1 -T0 | 5,467,165,463 | 52.73% | 2,009 (1,996–2,022) | 2,422 (2,415–2,429) |
 
-In two rounds, warm `auto` High saved **443.7 MB** against `zstd -3 -T0` at
-**2.05×** its encode throughput and **1.63×** LZ4's. Even cold `auto` High
-(**1,763 MB/s**) outperformed `zstd -3 -T0` (`1,607 MB/s`) while saving
-**416.0 MB**. The [Extreme subset](../bench/public/v010-workloads-2026-extreme.json)
-records 10 SHA-256-verified production files, including `ghcn-2020.csv`
-(**5.07%**, 67.6 MB) and `openalex-sources-2026-02-09.jsonl` (**2.30%**,
-212.6 KB); on dense FP32/BF16 ML weights (`bert-base-uncased.safetensors`,
+In two rounds, warm `auto` Fast reached **4,032 MB/s** (**2.01×** `lz4 -1 -T0`
+at **1.57 GB smaller**, and **2.73×** `zstd -3 -T0` at **324 MB smaller**),
+while warm `auto` High saved **443.7 MB** against `zstd -3 -T0` at **2.16×**
+its encode throughput. Even cold `auto` High (**1,652 MB/s**) outperformed
+`zstd -3 -T0` (`1,475 MB/s`) while saving **406.8 MB**. The
+[Extreme subset](../bench/public/v010-workloads-2026-extreme.json) records 10
+SHA-256-verified production files, including `ghcn-2020.csv` (**5.07%**,
+67.6 MB) and `openalex-sources-2026-02-09.jsonl` (**2.30%**, 212.6 KB); on
+dense FP32/BF16 ML weights (`bert-base-uncased.safetensors`,
 `smollm2-135m-bf16.safetensors`), CUDA High stores less than CUDA Extreme.
 
-![All production files, cold and warm High relative to Zstandard level 3](../assets/performance-workloads-2026.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/performance-cli-hero-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="../assets/performance-cli-hero-light.svg">
+  <img alt="18 production files everyday CLI throughput and archive size" src="../assets/performance-cli-hero-light.svg" width="100%">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/performance-workloads-2026-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="../assets/performance-workloads-2026-light.svg">
+  <img alt="All 18 production files, cold and warm High relative to Zstandard level 3" src="../assets/performance-workloads-2026-light.svg" width="100%">
+</picture>
 
 [Cold production and peers](../bench/public/v010-workloads-2026.json) ·
 [Warm production](../bench/public/v010-workloads-2026-resident.json)
@@ -146,7 +185,11 @@ records 10 SHA-256-verified production files, including `ghcn-2020.csv`
 <details>
 <summary>Compare both CLI suites graphically</summary>
 
-![CLI throughput, round ranges and archive shares for both corpora](../assets/performance-cli.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/performance-cli-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="../assets/performance-cli-light.svg">
+  <img alt="CLI throughput, round ranges and archive shares for both corpora" src="../assets/performance-cli-light.svg" width="100%">
+</picture>
 
 </details>
 
@@ -180,7 +223,11 @@ existing decoders). Trade-offs: GPU `bsc -b128 -e2 -G` is faster in both
 directions and wins `linux-6.12.tar` by 1.3 MB, and `xz -6` / `zstd -19`
 restore far faster on CPU.
 
-![Archival BWT and LZMA2 comparison across 5.46 GB](../assets/performance-bwt.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/performance-bwt-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="../assets/performance-bwt-light.svg">
+  <img alt="Archival BWT and LZMA2 comparison across 5.46 GB" src="../assets/performance-bwt-light.svg" width="100%">
+</picture>
 
 [BWT raw trials and per-file commands](../bench/public/v010-bwt-compare.json)
 
@@ -199,7 +246,11 @@ sequence (528.7 MB total: `go-8MB`, `go-217MB`, `go-40MB`, `whisper-151MB`,
 | `zstd -3 -T0` | 536 ms (535–536 ms) | 987 MB/s | 35.44% |
 | Fulgur High (`--no-gpu-session`) | 576 ms (572–607 ms) | 917 MB/s | 29.51% |
 
-![Realistic 6-command CLI workflow](../assets/performance-daemonless.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/performance-daemonless-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="../assets/performance-daemonless-light.svg">
+  <img alt="Realistic 6-command CLI workflow" src="../assets/performance-daemonless-light.svg" width="100%">
+</picture>
 
 ## One command for many files
 
@@ -222,21 +273,25 @@ call across three rotated runs ([raw trials](../bench/public/v010-warm-host.json
 
 | Encoder | Archive bytes | Stored | Encode GB/s | SDK restore GB/s |
 | --- | ---: | ---: | ---: | ---: |
-| Fulgur High | 2,154,145,444 | 60.78% | 4.57 (4.57–4.58) | 9.80 (9.79–9.80) |
-| Fulgur Balanced | 2,271,643,016 | 64.09% | 6.27 (6.25–6.29) | 9.66 (9.64–9.67) |
-| Fulgur Fast | 2,882,703,632 | 81.34% | 6.60 (6.55–6.64) | 8.34 (8.34–8.36) |
-| nvCOMP Zstd 256 KiB | 2,463,636,091 | 69.51% | 1.77 (1.77–1.77) | 5.85 (5.84–5.85) |
-| nvCOMP Zstd | 2,521,147,330 | 71.13% | 1.96 (1.95–1.96) | 6.17 (6.14–6.17) |
-| nvCOMP GDeflate 1 | 2,703,945,724 | 76.29% | 2.55 (2.55–2.55) | 6.41 (6.36–6.43) |
-| nvCOMP LZ4 | 2,869,391,083 | 80.96% | 2.84 (2.80–2.85) | 6.44 (6.36–6.49) |
+| Fulgur High | 2,154,145,444 | 60.78% | 4.57 (4.55–4.60) | 9.76 (9.70–9.77) |
+| Fulgur Fast | 2,271,643,016 | 64.09% | 6.31 (6.26–6.33) | 9.64 (9.63–9.65) |
+| Fulgur LZ | 2,919,292,125 | 82.37% | 6.71 (6.65–6.73) | 8.11 (8.12–8.14) |
+| nvCOMP Zstd 256 KiB | 2,463,636,091 | 69.51% | 1.77 (1.77–1.77) | 5.83 (5.82–5.84) |
+| nvCOMP Zstd | 2,521,147,330 | 71.13% | 1.95 (1.95–1.95) | 6.13 (6.12–6.15) |
+| nvCOMP GDeflate 1 | 2,703,945,724 | 76.29% | 2.56 (2.55–2.56) | 6.40 (6.37–6.41) |
+| nvCOMP LZ4 | 2,869,391,083 | 80.96% | 2.84 (2.84–2.84) | 6.47 (6.46–6.49) |
 
-High and Balanced stored fewer bytes and ran faster **in both directions** than
-all four tested `nvCOMP 6.1` configurations. Across the 45 High host
+High and Fast stored fewer bytes and ran faster **in both directions** than
+all four tested `nvCOMP 6.1` configurations. Across the High host
 observations, Fulgur tracked **496 MiB peak explicit device allocations** with
 **131 ms** median initialization. The SDK used CPU fallback for
 `luxembourg-261210.osm.pbf` on all three Fulgur presets.
 
-![Host-buffer results including transfers and SDK CPU fallback](../assets/performance-host.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/performance-host-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="../assets/performance-host-light.svg">
+  <img alt="Host-buffer results including transfers and SDK CPU fallback" src="../assets/performance-host-light.svg" width="100%">
+</picture>
 
 ## Data already on the GPU
 
@@ -247,53 +302,66 @@ VRAM, excluding PCIe transfers ([raw trials](../bench/public/v010-resident.json)
 
 | Encoder | Archive bytes | Stored | Encode GB/s | GPU decode GB/s |
 | --- | ---: | ---: | ---: | ---: |
-| Fulgur High | 387,755,579 | 52.85% | 5.14 (5.10–5.18) | 20.10 (20.08–20.21) |
-| Fulgur Balanced | 415,009,068 | 56.56% | 8.24 (8.24–8.26) | 19.51 (19.40–19.60) |
-| Fulgur Fast | 566,236,474 | 77.18% | 8.96 (8.95–8.97) | 37.35 (37.22–37.50) |
-| nvCOMP Zstd 256 KiB | 451,395,269 | 61.52% | 2.68 (2.67–2.69) | 14.67 (14.59–14.69) |
-| nvCOMP GDeflate 1 | 507,400,204 | 69.16% | 4.18 (4.17–4.18) | 30.16 (30.07–30.21) |
-| nvCOMP LZ4 | 568,097,295 | 77.43% | 5.13 (5.11–5.14) | 39.23 (38.78–39.30) |
+| Fulgur High | 387,755,579 | 52.85% | 5.17 | 20.16 |
+| Fulgur Fast | 415,009,068 | 56.56% | 8.27 | 19.56 |
+| Fulgur LZ | 576,303,960 | 78.55% | 12.14 | 37.03 |
+| nvCOMP Zstd 256 KiB | 451,395,269 | 61.52% | 2.67 | 14.69 |
+| nvCOMP GDeflate 1 | 507,400,204 | 69.16% | 4.18 | 30.81 |
+| nvCOMP LZ4 | 568,097,295 | 77.43% | 5.14 | 39.70 |
 
-In `0.1.0`, **Fulgur Fast** matches `nvCOMP LZ4` density within the 0.5% parity
-band (**77.18%** vs 77.43%, smaller observed archive) while encoding **1.75×
-faster** (**8.96** vs 5.13 GB/s) and decoding at **37.35 GB/s** (**+70.6%**
-over RC.4 via 64-way parallel speculative v7 scanning), surpassing
-`nvCOMP GDeflate 1` (30.16 GB/s) and closing within 4.8% of `nvCOMP LZ4`
-(39.23 GB/s) while retaining per-tile Adler-32 integrity and portable CPU
-decoding. **Fulgur High** reaches **20.10 GB/s** GPU decode (**1.37×**
-`nvCOMP Zstd-256k`) at **52.85%** stored and **5.14 GB/s** encode (**1.92×**
-Zstd-256k).
+**Fulgur LZ** encodes **2.36× faster** than `nvCOMP LZ4` (**12.14** vs
+5.14 GB/s) and decodes at **37.03 GB/s** (**+65%** vs RC.4 via 64-way parallel
+speculative v7 scanning), surpassing `nvCOMP GDeflate 1` (30.81 GB/s) and
+retaining per-tile Adler-32 integrity and portable CPU decoding (with
+`nvCOMP LZ4` storing 1.1 pp less and decoding at 39.70 GB/s). **Fulgur Fast**
+cuts archive size by **20.9 pp** vs `nvCOMP LZ4` (**56.56%** vs 77.43%) while
+still encoding **1.61× faster** (**8.27 GB/s**). **Fulgur High** reaches
+**20.16 GB/s** GPU decode (**1.37×** `nvCOMP Zstd-256k`) at **52.85%** stored
+and **5.17 GB/s** encode (**1.94×** Zstd-256k).
 
-![Device-to-device encode and GPU decode rates with warm iteration ranges](../assets/performance-device.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/performance-device-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="../assets/performance-device-light.svg">
+  <img alt="Device-to-device encode and GPU decode rates with warm iteration ranges" src="../assets/performance-device-light.svg" width="100%">
+</picture>
 
 ## Batched device buffers
 
 `fg_cuda_compress_batch` and `fg_cuda_decompress_batch` process independent
 device pointer arrays in a single launch with **zero temporary workspace VRAM**
-and **zero host synchronization** on non-NULL streams for `FG_FAST`. Benchmarked
+and **zero host synchronization** on non-NULL streams for `FG_LZ`. Benchmarked
 via `fg_cuda_batch_bench` across 6 real-world files (up to 64 MiB each,
 394.7 MB / 376.4 MiB total, 5 repeats, byte-verified; [raw trials](../bench/public/v010-cuda-batch.json)):
 
 | Chunk size | Codec | Stored | Encode GB/s | Decode GB/s | Temp VRAM |
 | ---: | --- | ---: | ---: | ---: | ---: |
-| 16 KiB | **Fulgur Fast Batch** | **78.26%** | **9.72** | 42.72 | **0 B** |
-| 16 KiB | `nvCOMP 6.1 LZ4` | 79.40% | 7.55 | 60.91 | caller-allocated |
-| 16 KiB | `nvCOMP 6.1 Snappy` | 75.53% | 9.75 | **118.89** | caller-allocated |
-| 16 KiB | `nvCOMP 6.1 Zstd` | 65.41% | 3.12 | 26.96 | caller-allocated |
-| 64 KiB | **Fulgur Fast Batch** | **78.17%** | **9.34** | 48.79 | **0 B** |
-| 64 KiB | `nvCOMP 6.1 LZ4` | 78.33% | 6.38 | 37.03 | caller-allocated |
-| 64 KiB | `nvCOMP 6.1 Snappy` | 74.91% | 7.29 | **109.03** | caller-allocated |
-| 64 KiB | `nvCOMP 6.1 Zstd` | 64.44% | 2.77 | 17.84 | caller-allocated |
-| 256 KiB | **Fulgur Fast Batch** | 78.14% | **6.81** | 27.33 | **0 B** |
-| 256 KiB | `nvCOMP 6.1 LZ4` | 77.83% | 2.64 | 11.16 | caller-allocated |
-| 256 KiB | `nvCOMP 6.1 Snappy` | 74.75% | 3.39 | **48.13** | caller-allocated |
-| 256 KiB | `nvCOMP 6.1 Zstd` | 63.58% | 2.37 | 10.39 | caller-allocated |
+| 16 KiB | **Fulgur LZ Batch** | 79.72% | **18.93** | 42.95 | **0 B** |
+| 16 KiB | `nvCOMP 6.1 LZ4` | 79.40% | 7.55 | 61.10 | caller-allocated |
+| 16 KiB | `nvCOMP 6.1 Snappy` | 75.53% | 9.78 | **118.53** | caller-allocated |
+| 16 KiB | `nvCOMP 6.1 Zstd` | 65.41% | 3.13 | 27.05 | caller-allocated |
+| 64 KiB | **Fulgur LZ Batch** | 79.62% | **17.76** | 49.84 | **0 B** |
+| 64 KiB | `nvCOMP 6.1 LZ4` | 78.33% | 6.42 | 37.17 | caller-allocated |
+| 64 KiB | `nvCOMP 6.1 Snappy` | 74.91% | 7.29 | **109.34** | caller-allocated |
+| 64 KiB | `nvCOMP 6.1 Zstd` | 64.44% | 2.78 | 17.92 | caller-allocated |
+| 256 KiB | **Fulgur LZ Batch** | 79.60% | **13.97** | 27.03 | **0 B** |
+| 256 KiB | `nvCOMP 6.1 LZ4` | 77.83% | 2.65 | 11.17 | caller-allocated |
+| 256 KiB | `nvCOMP 6.1 Snappy` | 74.75% | 3.40 | **48.31** | caller-allocated |
+| 256 KiB | `nvCOMP 6.1 Zstd` | 63.58% | 2.38 | 10.42 | caller-allocated |
 
 Every compressed chunk produced by `fg_cuda_compress_batch` is a standalone,
-Adler-32 verified `.fg` frame decodable on any CPU. Trade-off: `nvCOMP Snappy`
-decodes faster across all three chunk sizes without checksum verification.
+Adler-32 verified `.fg` frame decodable on any CPU. At 64 KiB, **Fulgur LZ
+Batch** encodes **2.77× faster** than `nvCOMP LZ4` (**17.76** vs 6.42 GB/s)
+and decodes **1.34× faster** (**49.84** vs 37.17 GB/s); at 256 KiB, it encodes
+**5.27× faster** (**13.97** vs 2.65 GB/s) and decodes **2.42× faster**
+(**27.03** vs 11.17 GB/s). Trade-off: `nvCOMP Snappy` decodes faster across
+all three chunk sizes without checksum verification, and `nvCOMP LZ4` stores
+0.3–1.8 pp less across chunks.
 
-![Batched CUDA Device API vs nvCOMP 6.1](../assets/performance-batch.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/performance-batch-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="../assets/performance-batch-light.svg">
+  <img alt="Batched CUDA Device API vs nvCOMP 6.1" src="../assets/performance-batch-light.svg" width="100%">
+</picture>
 
 ## Reproduce
 

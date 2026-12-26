@@ -100,8 +100,12 @@ jobs:
             cmp README.md restored.md
             rm -f packed.fg restored.md
           done
-      - name: Retain private ${{ matrix.os }}-${{ matrix.arch }} packages
-        if: github.event.repository.private
+      - name: Verify Homebrew formula syntax (macOS)
+        if: matrix.os == 'macos'
+        run: |
+          set -euo pipefail
+          ruby -c release/homebrew/fulgur.rb
+      - name: Retain ${{ matrix.os }}-${{ matrix.arch }} packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.os }}-${{ matrix.arch }}-cpu

@@ -12,6 +12,7 @@
 #endif
 #ifdef _WIN32
 #include <io.h>
+#include <fstream>
 #else
 #include <sys/ioctl.h>
 #include <sys/wait.h>
@@ -74,9 +75,10 @@ struct Options {
     std::vector<std::string> inputs, peers;
     int runs = 0;
     int level = 0, device = -1, duration = 0;
-    bool help = false, extended = false, json = false, verbose = false, quiet = false;
+    bool help = false, extended = false, full = false, json = false, verbose = false, quiet = false;
     bool cold = false, warm = false;
     std::string color = "auto";
+    std::string save_path;
 };
 
 const char usage[] =
@@ -92,8 +94,10 @@ const char usage[] =
 #if defined(FG_CUDA) && !defined(FG_BWT)
     "                            extreme requires the CPU in this build\n"
 #endif
-    "  --duration SECONDS        Total target, 1..600 (22 s, extreme 90 s)\n"
+    "  --full                    Extensive shareable suite across 6 workloads (~1-2 min)\n"
+    "  --duration SECONDS        Total target, 1..600 (22 s, full 90 s, extreme 90 s)\n"
     "  --extended                Larger workload including Extreme (180 s)\n"
+    "  --save FILE               Save machine-readable JSON report to FILE\n"
     "  -v, --verbose             Per-workload sizes and rates for every row\n"
     "  -q, --quiet               Suppress progress and non-error notes\n"
     "  --color MODE              auto (default), always or never\n"
@@ -186,6 +190,8 @@ Options parse(const std::vector<std::string> &args) {
                 throw std::invalid_argument("unknown preset '" + name +
                                             "'. Presets: fast, high (default), extreme, lz");
         } else if (arg == "--extended") opt.extended = true;
+        else if (arg == "--full") opt.full = true;
+        else if (option == "--save") opt.save_path = value();
         else if (arg == "--json") opt.json = true;
         else if (arg == "--verbose" || arg == "-v") opt.verbose = true;
         else if (arg == "--quiet" || arg == "-q") opt.quiet = true;
@@ -194,6 +200,8 @@ Options parse(const std::vector<std::string> &args) {
         else if (!arg.empty() && arg.front() != '-') opt.inputs.push_back(arg);
         else throw std::invalid_argument("unexpected argument: " + arg);
     }
+    if (opt.full && opt.extended)
+        throw std::invalid_argument("--full conflicts with --extended");
     if (opt.cold && opt.warm)
         throw std::invalid_argument("--cold conflicts with --warm");
     if (opt.warm && opt.backend == FG_BACKEND_CPU)
@@ -201,10 +209,12 @@ Options parse(const std::vector<std::string> &args) {
     if (opt.device >= 0 && opt.backend == FG_BACKEND_CPU)
         throw std::invalid_argument("--device cannot be used with --backend cpu");
     if (opt.runs || !opt.inputs.empty() || !opt.peers.empty() || opt.cold || opt.warm) {
+        if (opt.full) throw std::invalid_argument("--full cannot be combined with file or --compare CLI runs");
         if (opt.duration) throw std::invalid_argument("use --runs instead of --duration for CLI benchmarks");
         return opt;
     }
-    if (!opt.duration) opt.duration = opt.extended ? 180 :
+    if (!opt.duration) opt.duration = opt.full ? 90 :
+        opt.extended ? 180 :
         opt.level == FG_EXTREME ? 90 : 22;
     return opt;
 }
@@ -245,6 +255,7 @@ struct Stream {
 struct GPU {
     std::string model;
     int device = 0, major = 0, minor = 0, driver = 0, runtime = 0;
+    int sm_count = 0, bus_width = 0, l2_bytes = 0;
     size_t total = 0, initial_free = 0, largest_drop = 0, buffers = 0;
     double init = 0;
 #ifdef FG_CUDA
@@ -276,6 +287,9 @@ struct GPU {
             total = prop.totalGlobalMem;
             major = prop.major;
             minor = prop.minor;
+            sm_count = prop.multiProcessorCount;
+            bus_width = prop.memoryBusWidth;
+            l2_bytes = prop.l2CacheSize;
             memory();
             return {};
         }
@@ -936,12 +950,10 @@ const char *cli_boundary(const Options &opt, bool warmed) {
 }
 
 void show_cli(const Report &r, const std::vector<Tool> &tools, const std::vector<Entry> &rows,
-              size_t files, uint64_t raw, bool warmed) {
-    auto &out = std::cout;
+              size_t files, uint64_t raw, bool warmed, std::ostream &out, bool json_mode) {
     auto &roots = r.opt.inputs;
     auto dataset = roots.empty() ? std::string("corpus v1") : roots.front();
     const char *boundary = cli_boundary(r.opt, warmed);
-    bool json_mode = r.opt.json;
     if (json_mode) {
         out << std::setprecision(12) << std::boolalpha
             << R"({"schema":1,"boundary":)" << quote(boundary)
@@ -1142,25 +1154,34 @@ void compare(Report &r, std::string self, const std::atomic<int> &stop) {
 #endif
     measure(rows, files, o, dir, stop);
     poll(stop);
-    show_cli(r, tools, rows, files.size(), raw, warmed);
+    if (!o.save_path.empty()) {
+        std::ofstream sf(o.save_path, std::ios::binary | std::ios::trunc);
+        if (!sf) throw std::runtime_error("cannot write " + o.save_path);
+        show_cli(r, tools, rows, files.size(), raw, warmed, sf, true);
+        sf.flush();
+        if (!sf) throw std::runtime_error("cannot write " + o.save_path);
+    }
+    show_cli(r, tools, rows, files.size(), raw, warmed, std::cout, o.json);
 }
 #endif
+std::string quote(const std::string &text);
+std::string metric(uint64_t n);
 void present(const Report &r);
-void json(const Report &r);
+void write_json(const Report &r, std::ostream &out);
+#include "bench_full.h"
 } // namespace
 
 int run(const std::vector<std::string> &args, const std::atomic<int> &stop) {
     auto start = Clock::now();
     try {
-        Report r;
-        r.opt = parse(args);
-        bench_out_caps = fg_term::detect(stdout, r.opt.color, false, r.opt.json, false);
+        Options opt = parse(args);
+        bench_out_caps = fg_term::detect(stdout, opt.color, false, opt.json, false);
         bench_out_style = fg_term::style(bench_out_caps);
         bench_out_glyphs = fg_term::glyphs(bench_out_caps);
-        bench_err_caps = fg_term::detect(stderr, r.opt.color, r.opt.quiet, r.opt.json, false);
+        bench_err_caps = fg_term::detect(stderr, opt.color, opt.quiet, opt.json, false);
         bench_err_style = fg_term::style(bench_err_caps);
         bench_err_glyphs = fg_term::glyphs(bench_err_caps);
-        if (r.opt.help) {
+        if (opt.help) {
             const auto &s = bench_out_style;
             if (*s.accent) {
                 const char *end = std::strchr(usage, '\n');
@@ -1171,17 +1192,43 @@ int run(const std::vector<std::string> &args, const std::atomic<int> &stop) {
             }
             return 0;
         }
-        if (!r.opt.duration) {
+        if (opt.full) {
+            FullReport fr;
+            fr.opt = std::move(opt);
+            execute_full(fr, stop, start);
+            fr.rss = peak_rss();
+            fr.elapsed = since(start);
+            if (!fr.opt.save_path.empty()) {
+                std::ofstream sf(fr.opt.save_path, std::ios::binary | std::ios::trunc);
+                if (!sf) throw std::runtime_error("cannot write " + fr.opt.save_path);
+                write_json_full(fr, sf);
+                sf.flush();
+                if (!sf) throw std::runtime_error("cannot write " + fr.opt.save_path);
+            }
+            if (fr.opt.json) write_json_full(fr, std::cout);
+            else present_full(fr);
+        } else if (!opt.duration) {
 #ifdef _WIN32
             throw std::invalid_argument("file and comparison benchmarks require POSIX");
 #else
+            Report r;
+            r.opt = std::move(opt);
             compare(r, args.front(), stop);
 #endif
         } else {
+            Report r;
+            r.opt = std::move(opt);
             execute(r, stop, start);
             r.rss = peak_rss();
             r.elapsed = since(start);
-            if (r.opt.json) json(r);
+            if (!r.opt.save_path.empty()) {
+                std::ofstream sf(r.opt.save_path, std::ios::binary | std::ios::trunc);
+                if (!sf) throw std::runtime_error("cannot write " + r.opt.save_path);
+                write_json(r, sf);
+                sf.flush();
+                if (!sf) throw std::runtime_error("cannot write " + r.opt.save_path);
+            }
+            if (r.opt.json) write_json(r, std::cout);
             else present(r);
         }
         std::cout.flush();
@@ -1206,10 +1253,9 @@ std::string quote(const std::string &text) {
     return "\"" + fg_cli::json_escape(text) + "\"";
 }
 std::string metric(uint64_t n) { return n ? std::to_string(n) : "null"; }
-void json(const Report &r) {
+void write_json(const Report &r, std::ostream &out) {
     const auto &s = r.sys;
     const auto &g = r.gpu;
-    auto &out = std::cout;
     out << std::setprecision(12) << std::boolalpha
         << R"({"schema":1,"version":)" << quote(fg_version_string()) << R"(,"build":{"cpu":true)"
 #ifdef FG_CUDA
@@ -1352,9 +1398,6 @@ void present(const Report &r) {
         std::printf("%s\n", buf);
     }
     const std::string cuda_header = std::string("cuda") + times;
-    std::printf("\n%s%-10s%-11s%13s%13s%9s%8s%4s   %-16s%s%s\n", s.accent, "preset", "path",
-                "encode", "restore", "stored", "ratio", "n", "spread", cuda_header.c_str(),
-                s.reset);
     auto host_rate = [&](double mbps) {
         char buf[48];
         std::snprintf(buf, sizeof buf, "%s MB/s",
@@ -1370,50 +1413,63 @@ void present(const Report &r) {
                           bench_commas(static_cast<uint64_t>(std::llround(mbps))).c_str());
         return std::string(buf);
     };
-    for (int l = 1; l <= FG_EXTREME; ++l) {
-        if (!levels[l][0]) continue;
-        bool first = true;
-        for (int p = Buffer; p <= Device; ++p) {
-            const Result *chosen = nullptr;
-            const Result *cpu = nullptr;
-            for (const auto &row : r.results) {
-                if (int(row.job.level) != l || int(row.job.path) != p) continue;
-                if (row.job.backend == FG_BACKEND_CUDA) chosen = &row;
-                else cpu = &row;
-            }
-            if (!chosen) chosen = cpu;
-            if (!chosen) continue;
-            const auto t = totals(r, *chosen);
-            char stored_buf[32], ratio_buf[32], spread_buf[48];
-            std::snprintf(stored_buf, sizeof stored_buf, "%.1f%%", 100.0 * t.stored / t.raw);
-            std::snprintf(ratio_buf, sizeof ratio_buf, "%.2f%s", double(t.raw) / t.stored,
-                          times.c_str());
-            if (chosen->samples.size() >= 3)
-                std::snprintf(spread_buf, sizeof spread_buf, "%.1f / %.1f%%",
-                              t.enc_mad, t.dec_mad);
-            else
-                std::snprintf(spread_buf, sizeof spread_buf, "low count");
-            const double encode = t.encode();
-            const double restore = p == Device ? t.gpu_decode() : t.decode();
-            const std::string encode_text = p == Device ? device_rate(encode) : host_rate(encode);
-            const std::string restore_text = p == Device ? device_rate(restore) : host_rate(restore);
-            std::string preset_padded = first ? levels[l] : "";
-            while (preset_padded.size() < 10) preset_padded += ' ';
-            const std::string preset_text = (first && *s.accent)
-                ? std::string(s.accent) + preset_padded + s.reset : preset_padded;
-            std::string cuda_text;
-            if (auto x = speedup(r, *chosen, t))
-                cuda_text = [&] {
+    const bool has_cpu = std::any_of(r.results.begin(), r.results.end(),
+        [](const Result &row) { return row.job.backend == FG_BACKEND_CPU; });
+    const bool has_cuda = std::any_of(r.results.begin(), r.results.end(),
+        [](const Result &row) { return row.job.backend == FG_BACKEND_CUDA; });
+    auto print_backend = [&](fg_backend backend) {
+        if (has_cpu && has_cuda)
+            std::printf("\n%s%s%s\n", s.bold, backend == FG_BACKEND_CPU ? "CPU" : "CUDA", s.reset);
+        else
+            std::putchar('\n');
+        std::printf("%s%-10s%-11s%13s%13s%9s%8s%4s   %-16s%s%s\n", s.accent, "preset", "path",
+                    "encode", "restore", "stored", "ratio", "n", "spread",
+                    backend == FG_BACKEND_CUDA ? cuda_header.c_str() : "", s.reset);
+        for (int l = 1; l <= FG_EXTREME; ++l) {
+            if (!levels[l][0]) continue;
+            bool first = true;
+            for (int p = Buffer; p <= Device; ++p) {
+                const Result *chosen = nullptr;
+                for (const auto &row : r.results) {
+                    if (row.job.backend == backend && int(row.job.level) == l && int(row.job.path) == p) {
+                        chosen = &row;
+                        break;
+                    }
+                }
+                if (!chosen) continue;
+                const auto t = totals(r, *chosen);
+                char stored_buf[32], ratio_buf[32], spread_buf[48];
+                std::snprintf(stored_buf, sizeof stored_buf, "%.1f%%", 100.0 * t.stored / t.raw);
+                std::snprintf(ratio_buf, sizeof ratio_buf, "%.2f%s", double(t.raw) / t.stored,
+                              times.c_str());
+                if (chosen->samples.size() >= 3)
+                    std::snprintf(spread_buf, sizeof spread_buf, "%.1f / %.1f%%",
+                                  t.enc_mad, t.dec_mad);
+                else
+                    std::snprintf(spread_buf, sizeof spread_buf, "low count");
+                const double encode = t.encode();
+                const double restore = p == Device ? t.gpu_decode() : t.decode();
+                const std::string encode_text = p == Device ? device_rate(encode) : host_rate(encode);
+                const std::string restore_text = p == Device ? device_rate(restore) : host_rate(restore);
+                std::string preset_padded = first ? levels[l] : "";
+                while (preset_padded.size() < 10) preset_padded += ' ';
+                const std::string preset_text = (first && *s.accent)
+                    ? std::string(s.accent) + preset_padded + s.reset : preset_padded;
+                std::string cuda_text;
+                if (auto x = speedup(r, *chosen, t)) {
                     char buf[32];
                     std::snprintf(buf, sizeof buf, "%.2f%s", x, times.c_str());
-                    return std::string(buf);
-                }();
-            std::printf("%s%-11s%13s%13s%9s%8s%4zu%16s%s\n", preset_text.c_str(),
-                        paths[p], encode_text.c_str(), restore_text.c_str(), stored_buf,
-                        ratio_buf, chosen->samples.size(), spread_buf, cuda_text.c_str());
-            first = false;
+                    cuda_text = buf;
+                }
+                std::printf("%s%-11s%13s%13s%9s%8s%4zu   %-16s%s\n", preset_text.c_str(),
+                            paths[p], encode_text.c_str(), restore_text.c_str(), stored_buf,
+                            ratio_buf, chosen->samples.size(), spread_buf, cuda_text.c_str());
+                first = false;
+            }
         }
-    }
+    };
+    if (has_cpu) print_backend(FG_BACKEND_CPU);
+    if (has_cuda) print_backend(FG_BACKEND_CUDA);
     if (r.opt.verbose) {
         for (const auto &row : r.results) {
             const auto t = totals(r, row);

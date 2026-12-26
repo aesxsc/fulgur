@@ -73,7 +73,7 @@ HostInput read_input(const char *path, uint64_t start, bool whole, bool page_loc
 
 int main(int argc, char **argv) try {
     require(argc >= 4 && argc <= 10,
-            "Usage: fg_device_bench fast|balanced|high INPUT OFFSET [--whole] [--reverse] "
+            "Usage: fg_device_bench lz|fast|high INPUT OFFSET [--whole] [--reverse] "
             "[--queues=1..8] [--check-caller-stream] [--page-locked-input] [--decode]");
     bool whole = false, reverse = false, check_caller_stream = false;
     bool page_locked = false;
@@ -99,8 +99,8 @@ int main(int argc, char **argv) try {
     }
     if (!queue_count) queue_count = 1;
     const std::string_view mode = argv[1];
-    require(mode == "fast" || mode == "balanced" || mode == "high", "Unknown CUDA preset");
-    const fg_preset preset = mode == "fast" ? FG_FAST : mode == "balanced" ? FG_BALANCED : FG_HIGH;
+    require(mode == "lz" || mode == "fast" || mode == "high", "Unknown CUDA preset");
+    const fg_preset preset = mode == "lz" ? FG_LZ : mode == "fast" ? FG_FAST : FG_HIGH;
     char *end = nullptr;
     const auto offset = std::strtoull(argv[3], &end, 10);
     require(*argv[3] && !*end && *argv[3] != '-', "Invalid input offset");

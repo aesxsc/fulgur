@@ -11,7 +11,9 @@ _fulgur_bench() {
         '--quick[Run one CLI pass]' \
         '--runs=[Run 1 to 100 CLI passes]:passes:' \
         '--duration=[Target benchmark duration in seconds]:seconds:(5 10 22 60 90 180)' \
+        '--full[Run extensive shareable suite across 6 workloads (~1-2 min)]' \
         '--extended[Run larger workload including extreme]' \
+        '--save=[Save machine-readable JSON report to file]:file:_files' \
         '--color=[Select terminal colors]:mode:(auto always never)' \
         '(-q --quiet)'{-q,--quiet}'[Suppress progress and non-error notes]' \
         '(-v --verbose)'{-v,--verbose}'[Show per-workload sizes and rates]' \

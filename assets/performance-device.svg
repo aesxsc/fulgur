@@ -1,109 +1,92 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="505" viewBox="0 0 1040 505" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="479" viewBox="0 0 1000 479" role="img" aria-labelledby="title desc">
 <title id="title">Device buffers · 7 samples · 734 MB</title>
 <desc id="desc">Ready VRAM buffers to synchronized completion · PCIe excluded</desc>
-<style>
-text { font-family:Inter,'DejaVu Sans',sans-serif; font-size:16px; font-variant-numeric:tabular-nums; fill:#12223c }
-.title { font-size:23px; font-weight:700 }
-.head { font-size:14px; font-weight:700; letter-spacing:.6px }
-.note { font-size:14px }
-.value { font-size:18px; font-weight:700 }
-.bg { fill:#fafcff }
-.grid { fill:#dce4ef }
-.peer { fill:#78889f }
-.bar { fill:#165bd7 }
-.loss { fill:#b1471d }
-.hi { fill:#104db8; font-weight:700 }
-.note,.head { fill:#415773 }
-@media (prefers-color-scheme: dark) {
-  text { fill:#eff5ff }
-  .bg { fill:#101a2e }
-  .grid { fill:#293952 }
-  .peer { fill:#9babbe }
-  .bar { fill:#64b0ff }
-  .loss { fill:#ffad7f }
-  .hi { fill:#88c4ff }
-  .note,.head { fill:#bdcde3 }
-}
-</style>
-<rect x="0.00" y="0" width="1040.00" height="505" class="bg"/>
-<text x="26" y="38" class="title" text-anchor="start">Device buffers · 7 samples · 734 MB</text>
-<text x="26" y="65" class="note" text-anchor="start">Ready VRAM buffers to synchronized completion · PCIe excluded</text>
-<text x="26" y="102" class="head" text-anchor="start">ENCODER</text>
-<text x="520" y="102" class="head" text-anchor="end">ENCODE · GB/s</text>
-<text x="804" y="102" class="head" text-anchor="end">GPU DECODE · GB/s</text>
-<text x="1012" y="102" class="head" text-anchor="end">STORED</text>
-<rect x="26.00" y="112" width="986.00" height="1" class="grid"/>
-<text x="26" y="143" class="hi" text-anchor="start">Fulgur High</text>
-<rect x="293.00" y="132" width="142.00" height="9" class="grid"/>
-<rect x="293.00" y="132" width="81.47" height="9" class="bar"/>
-<text x="520" y="143" class="value" text-anchor="end">5.14</text>
-<text x="520" y="162" class="note" text-anchor="end">5.10–5.18</text>
-<rect x="577.00" y="132" width="142.00" height="9" class="grid"/>
-<rect x="577.00" y="132" width="72.78" height="9" class="bar"/>
-<text x="804" y="143" class="value" text-anchor="end">20.10</text>
-<text x="804" y="162" class="note" text-anchor="end">20.08–20.21</text>
-<rect x="845.00" y="132" width="82.00" height="9" class="grid"/>
-<rect x="845.00" y="132" width="43.34" height="9" class="bar"/>
-<text x="1012" y="143" class="value" text-anchor="end">52.85%</text>
-<text x="26" y="198" class="hi" text-anchor="start">Fulgur Balanced</text>
-<rect x="293.00" y="187" width="142.00" height="9" class="grid"/>
-<rect x="293.00" y="187" width="130.55" height="9" class="bar"/>
-<text x="520" y="198" class="value" text-anchor="end">8.24</text>
-<text x="520" y="217" class="note" text-anchor="end">8.24–8.26</text>
-<rect x="577.00" y="187" width="142.00" height="9" class="grid"/>
-<rect x="577.00" y="187" width="70.62" height="9" class="bar"/>
-<text x="804" y="198" class="value" text-anchor="end">19.51</text>
-<text x="804" y="217" class="note" text-anchor="end">19.40–19.60</text>
-<rect x="845.00" y="187" width="82.00" height="9" class="grid"/>
-<rect x="845.00" y="187" width="46.38" height="9" class="bar"/>
-<text x="1012" y="198" class="value" text-anchor="end">56.56%</text>
-<text x="26" y="253" class="hi" text-anchor="start">Fulgur Fast</text>
-<rect x="293.00" y="242" width="142.00" height="9" class="grid"/>
-<rect x="293.00" y="242" width="142.00" height="9" class="bar"/>
-<text x="520" y="253" class="value" text-anchor="end">8.96</text>
-<text x="520" y="272" class="note" text-anchor="end">8.95–8.97</text>
-<rect x="577.00" y="242" width="142.00" height="9" class="grid"/>
-<rect x="577.00" y="242" width="135.20" height="9" class="bar"/>
-<text x="804" y="253" class="value" text-anchor="end">37.35</text>
-<text x="804" y="272" class="note" text-anchor="end">37.22–37.50</text>
-<rect x="845.00" y="242" width="82.00" height="9" class="grid"/>
-<rect x="845.00" y="242" width="63.28" height="9" class="bar"/>
-<text x="1012" y="253" class="value" text-anchor="end">77.18%</text>
-<text x="26" y="308" class="" text-anchor="start">nvCOMP Zstd 256 KiB</text>
-<rect x="293.00" y="297" width="142.00" height="9" class="grid"/>
-<rect x="293.00" y="297" width="42.51" height="9" class="peer"/>
-<text x="520" y="308" class="value" text-anchor="end">2.68</text>
-<text x="520" y="327" class="note" text-anchor="end">2.67–2.69</text>
-<rect x="577.00" y="297" width="142.00" height="9" class="grid"/>
-<rect x="577.00" y="297" width="53.11" height="9" class="peer"/>
-<text x="804" y="308" class="value" text-anchor="end">14.67</text>
-<text x="804" y="327" class="note" text-anchor="end">14.59–14.69</text>
-<rect x="845.00" y="297" width="82.00" height="9" class="grid"/>
-<rect x="845.00" y="297" width="50.45" height="9" class="peer"/>
-<text x="1012" y="308" class="value" text-anchor="end">61.52%</text>
-<text x="26" y="363" class="" text-anchor="start">nvCOMP GDeflate 1</text>
-<rect x="293.00" y="352" width="142.00" height="9" class="grid"/>
-<rect x="293.00" y="352" width="66.20" height="9" class="peer"/>
-<text x="520" y="363" class="value" text-anchor="end">4.18</text>
-<text x="520" y="382" class="note" text-anchor="end">4.17–4.18</text>
-<rect x="577.00" y="352" width="142.00" height="9" class="grid"/>
-<rect x="577.00" y="352" width="109.17" height="9" class="peer"/>
-<text x="804" y="363" class="value" text-anchor="end">30.16</text>
-<text x="804" y="382" class="note" text-anchor="end">30.07–30.21</text>
-<rect x="845.00" y="352" width="82.00" height="9" class="grid"/>
-<rect x="845.00" y="352" width="56.71" height="9" class="peer"/>
-<text x="1012" y="363" class="value" text-anchor="end">69.16%</text>
-<text x="26" y="418" class="" text-anchor="start">nvCOMP LZ4</text>
-<rect x="293.00" y="407" width="142.00" height="9" class="grid"/>
-<rect x="293.00" y="407" width="81.32" height="9" class="peer"/>
-<text x="520" y="418" class="value" text-anchor="end">5.13</text>
-<text x="520" y="437" class="note" text-anchor="end">5.11–5.14</text>
-<rect x="577.00" y="407" width="142.00" height="9" class="grid"/>
-<rect x="577.00" y="407" width="142.00" height="9" class="peer"/>
-<text x="804" y="418" class="value" text-anchor="end">39.23</text>
-<text x="804" y="437" class="note" text-anchor="end">38.78–39.30</text>
-<rect x="845.00" y="407" width="82.00" height="9" class="grid"/>
-<rect x="845.00" y="407" width="63.49" height="9" class="peer"/>
-<text x="1012" y="418" class="value" text-anchor="end">77.43%</text>
-<text x="26" y="477" class="note" text-anchor="start">Ranges across warm iterations · first call excluded</text>
+<style>svg{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,'Helvetica Neue',Arial,sans-serif;font-variant-numeric:tabular-nums}text{fill:#101633;font-size:14px}.kicker{font-size:10.5px;font-weight:700;letter-spacing:1.25px;fill:#2741db}.title{font-size:20px;font-weight:700;letter-spacing:-0.3px;fill:#101633}.subtitle{font-size:13px;fill:#4a556e}.htitle{font-size:22px;font-weight:700;letter-spacing:-0.35px;fill:#101633}.hsub{font-size:13.8px;fill:#4a556e}.hcol{font-size:12.5px;font-weight:600;fill:#66728a}.hsec{font-size:14px;font-weight:700;fill:#101633}.hlbl{font-size:15px;font-weight:500;fill:#101633}.hlbl-hi{font-size:15px;font-weight:700;fill:#2741db}.hlbl-v{font-size:15px;font-weight:700;fill:#6b4fd6}.hval{font-size:15px;font-weight:600;fill:#101633}.hval-hi{font-size:15.5px;font-weight:700;fill:#2741db}.hval-c{font-size:13px;font-weight:600;fill:#117f9e}.hmeta{font-size:12.5px;fill:#66728a}.haxis{font-size:13.2px;fill:#66728a}.hanno{font-size:15.5px;font-weight:700;fill:#2741db}.hanno-sm{font-size:14.2px;font-weight:700;fill:#2741db}.hanno-v{font-size:15.5px;font-weight:700;fill:#6b4fd6}.hanno-sub{font-size:13.2px;fill:#4a556e}.hanno-c{font-size:13px;font-weight:600;fill:#117f9e}.hanno-peer{font-size:14px;font-weight:500;fill:#4a556e}.hcure{font-size:12.8px;font-weight:600;fill:#2741db;opacity:.85}.sec{font-size:11px;font-weight:700;letter-spacing:.95px;fill:#66728a}.lbl{font-size:13.5px;fill:#101633}.lbl-hi{font-size:13.5px;font-weight:700;fill:#2741db}.lbl-v{font-size:13.5px;font-weight:700;fill:#6b4fd6}.val{font-size:14.5px;font-weight:700;fill:#101633}.val-hi{font-size:14.5px;font-weight:700;fill:#2741db}.val-v{font-size:14.5px;font-weight:700;fill:#6b4fd6}.note{font-size:12px;fill:#66728a}.subval{font-size:11.5px;fill:#4a556e}.axis{font-size:11.5px;fill:#66728a}.anno{font-size:12px;font-weight:600;fill:#2741db}.anno-v{font-size:12px;font-weight:600;fill:#6b4fd6}.anno-sub{font-size:11px;fill:#4a556e}.anno-peer{font-size:11.5px;font-weight:500;fill:#4a556e}.bg{fill:#ffffff}.well{fill:#f7f8fc}.rule{fill:#e3e7f0}.accent-bar{fill:#2741db}.accent-v{fill:#6b4fd6}.track{fill:#edf1f8}.bar-fg{fill:#2741db}.bar-v{fill:#6b4fd6}.bar-cyan{fill:#117f9e}.bar-soft{fill:#dbe4ff}.bar-peer{fill:#8c98ab}.bar-peer-sub{fill:#c5cedc}.bar-peer-alt{fill:#68788c}.bar-loss{fill:#c2410c}.gline{stroke:#e9edf6;stroke-width:1}.gline-m{stroke:#f2f4fa;stroke-width:1}.axis-line{stroke:#e3e7f0;stroke-width:1.25}.stem{stroke:#e3e7f0;stroke-width:1.25}.frontier{fill:none;stroke:#2741db;stroke-width:2;stroke-dasharray:4 4;opacity:.75}.halo-fg{fill:#2741db;stroke:#ffffff;stroke-width:2.5}.halo-v{fill:#6b4fd6;stroke:#ffffff;stroke-width:2.5}.halo-cpu{fill:#ffffff;stroke:#2741db;stroke-width:2.2}.pt-zstd{fill:#5c748d;stroke:#ffffff;stroke-width:1.8}.pt-lz4{fill:#8d7968;stroke:#ffffff;stroke-width:1.8}.pt-bwt{fill:#527a72;stroke:#ffffff;stroke-width:1.8}.pt-slow{fill:#8a94a6;stroke:#ffffff;stroke-width:1.8}.pt-nv{fill:#8c98ab;stroke:#ffffff;stroke-width:1.8}.pill{fill:#eef2ff}.pill-t{font-size:11px;font-weight:700;fill:#2338b8}.mark{fill:#2741db;opacity:.82}@media(prefers-color-scheme:dark){text{fill:#edf2ff;font-size:14px}.kicker{font-size:10.5px;font-weight:700;letter-spacing:1.25px;fill:#6fa8ff}.title{font-size:20px;font-weight:700;letter-spacing:-0.3px;fill:#edf2ff}.subtitle{font-size:13px;fill:#9eb0c8}.htitle{font-size:22px;font-weight:700;letter-spacing:-0.35px;fill:#edf2ff}.hsub{font-size:13.8px;fill:#9eb0c8}.hcol{font-size:12.5px;font-weight:600;fill:#7d8fa8}.hsec{font-size:14px;font-weight:700;fill:#edf2ff}.hlbl{font-size:15px;font-weight:500;fill:#edf2ff}.hlbl-hi{font-size:15px;font-weight:700;fill:#6fa8ff}.hlbl-v{font-size:15px;font-weight:700;fill:#b49bff}.hval{font-size:15px;font-weight:600;fill:#edf2ff}.hval-hi{font-size:15.5px;font-weight:700;fill:#6fa8ff}.hval-c{font-size:13px;font-weight:600;fill:#6cdcf7}.hmeta{font-size:12.5px;fill:#7d8fa8}.haxis{font-size:13.2px;fill:#7d8fa8}.hanno{font-size:15.5px;font-weight:700;fill:#6fa8ff}.hanno-sm{font-size:14.2px;font-weight:700;fill:#6fa8ff}.hanno-v{font-size:15.5px;font-weight:700;fill:#b49bff}.hanno-sub{font-size:13.2px;fill:#9eb0c8}.hanno-c{font-size:13px;font-weight:600;fill:#6cdcf7}.hanno-peer{font-size:14px;font-weight:500;fill:#9eb0c8}.hcure{font-size:12.8px;font-weight:600;fill:#6fa8ff;opacity:.85}.sec{font-size:11px;font-weight:700;letter-spacing:.95px;fill:#7d8fa8}.lbl{font-size:13.5px;fill:#edf2ff}.lbl-hi{font-size:13.5px;font-weight:700;fill:#6fa8ff}.lbl-v{font-size:13.5px;font-weight:700;fill:#b49bff}.val{font-size:14.5px;font-weight:700;fill:#edf2ff}.val-hi{font-size:14.5px;font-weight:700;fill:#6fa8ff}.val-v{font-size:14.5px;font-weight:700;fill:#b49bff}.note{font-size:12px;fill:#7d8fa8}.subval{font-size:11.5px;fill:#9eb0c8}.axis{font-size:11.5px;fill:#7d8fa8}.anno{font-size:12px;font-weight:600;fill:#6fa8ff}.anno-v{font-size:12px;font-weight:600;fill:#b49bff}.anno-sub{font-size:11px;fill:#9eb0c8}.anno-peer{font-size:11.5px;font-weight:500;fill:#9eb0c8}.bg{fill:#0d1117}.well{fill:#121822}.rule{fill:#252f40}.accent-bar{fill:#6fa8ff}.accent-v{fill:#b49bff}.track{fill:#1a2332}.bar-fg{fill:#6fa8ff}.bar-v{fill:#b49bff}.bar-cyan{fill:#6cdcf7}.bar-soft{fill:#1f3254}.bar-peer{fill:#68798f}.bar-peer-sub{fill:#3b4c63}.bar-peer-alt{fill:#8899ae}.bar-loss{fill:#f59e6c}.gline{stroke:#1f2938;stroke-width:1}.gline-m{stroke:#171f2c;stroke-width:1}.axis-line{stroke:#252f40;stroke-width:1.25}.stem{stroke:#252f40;stroke-width:1.25}.frontier{fill:none;stroke:#6fa8ff;stroke-width:2;stroke-dasharray:4 4;opacity:.75}.halo-fg{fill:#6fa8ff;stroke:#0d1117;stroke-width:2.5}.halo-v{fill:#b49bff;stroke:#0d1117;stroke-width:2.5}.halo-cpu{fill:#0d1117;stroke:#6fa8ff;stroke-width:2.2}.pt-zstd{fill:#8ca6bd;stroke:#0d1117;stroke-width:1.8}.pt-lz4{fill:#bda997;stroke:#0d1117;stroke-width:1.8}.pt-bwt{fill:#7fa89e;stroke:#0d1117;stroke-width:1.8}.pt-slow{fill:#77869c;stroke:#0d1117;stroke-width:1.8}.pt-nv{fill:#68798f;stroke:#0d1117;stroke-width:1.8}.pill{fill:#172544}.pill-t{font-size:11px;font-weight:700;fill:#9cc4ff}.mark{fill:#6fa8ff;opacity:.82}}</style>
+<rect x="0.00" y="0.00" width="1000.00" height="479.00" class="bg"/>
+<rect x="28.00" y="14.00" width="944.00" height="1.00" class="rule"/>
+<rect x="28.00" y="13.00" width="96.00" height="2.50" class="accent-bar"/>
+<g transform="translate(956.0 22.0) scale(0.1150)"><path class="mark" d="M101 12L35 90L75 83L57 144L126 59L86 66Z"/></g>
+<text x="28.0" y="36.0" class="kicker">RESIDENT VRAM</text>
+<text x="28.0" y="62.0" class="title">Device buffers · 7 samples · 734 MB</text>
+<text x="28.0" y="83.0" class="subtitle">Ready VRAM buffers to synchronized completion · PCIe excluded</text>
+<text x="28.0" y="114.0" class="sec">ENCODER</text>
+<text x="512.0" y="114.0" class="sec" text-anchor="end">ENCODE · GB/s</text>
+<text x="782.0" y="114.0" class="sec" text-anchor="end">GPU DECODE · GB/s</text>
+<text x="972.0" y="114.0" class="sec" text-anchor="end">STORED</text>
+<rect x="28.00" y="123.00" width="944.00" height="1.00" class="rule"/>
+<text x="28.0" y="151.0" class="lbl-hi">Fulgur High</text>
+<rect x="298.00" y="141.00" width="136.00" height="8.50" rx="2.5" class="track"/>
+<rect x="298.00" y="141.00" width="57.88" height="8.50" rx="2.5" class="bar-fg"/>
+<text x="512.0" y="151.0" class="val-hi" text-anchor="end">5.17</text>
+<text x="512.0" y="167.0" class="note" text-anchor="end">5.13–5.19</text>
+<rect x="568.00" y="141.00" width="136.00" height="8.50" rx="2.5" class="track"/>
+<rect x="568.00" y="141.00" width="69.06" height="8.50" rx="2.5" class="bar-cyan"/>
+<text x="782.0" y="151.0" class="val-hi" text-anchor="end">20.16</text>
+<text x="782.0" y="167.0" class="note" text-anchor="end">20.00–20.21</text>
+<rect x="818.00" y="141.00" width="76.00" height="8.50" rx="2.5" class="track"/>
+<rect x="818.00" y="141.00" width="40.17" height="8.50" rx="2.5" class="bar-fg"/>
+<text x="972.0" y="151.0" class="val-hi" text-anchor="end">52.85%</text>
+<text x="28.0" y="200.0" class="lbl-hi">Fulgur Fast</text>
+<rect x="298.00" y="190.00" width="136.00" height="8.50" rx="2.5" class="track"/>
+<rect x="298.00" y="190.00" width="92.65" height="8.50" rx="2.5" class="bar-fg"/>
+<text x="512.0" y="200.0" class="val-hi" text-anchor="end">8.27</text>
+<text x="512.0" y="216.0" class="note" text-anchor="end">8.25–8.29</text>
+<rect x="568.00" y="190.00" width="136.00" height="8.50" rx="2.5" class="track"/>
+<rect x="568.00" y="190.00" width="67.01" height="8.50" rx="2.5" class="bar-cyan"/>
+<text x="782.0" y="200.0" class="val-hi" text-anchor="end">19.56</text>
+<text x="782.0" y="216.0" class="note" text-anchor="end">19.45–19.90</text>
+<rect x="818.00" y="190.00" width="76.00" height="8.50" rx="2.5" class="track"/>
+<rect x="818.00" y="190.00" width="42.99" height="8.50" rx="2.5" class="bar-fg"/>
+<text x="972.0" y="200.0" class="val-hi" text-anchor="end">56.56%</text>
+<text x="28.0" y="249.0" class="lbl-hi">Fulgur LZ</text>
+<rect x="298.00" y="239.00" width="136.00" height="8.50" rx="2.5" class="track"/>
+<rect x="298.00" y="239.00" width="136.00" height="8.50" rx="2.5" class="bar-fg"/>
+<text x="512.0" y="249.0" class="val-hi" text-anchor="end">12.14</text>
+<text x="512.0" y="265.0" class="note" text-anchor="end">12.12–12.15</text>
+<rect x="568.00" y="239.00" width="136.00" height="8.50" rx="2.5" class="track"/>
+<rect x="568.00" y="239.00" width="126.86" height="8.50" rx="2.5" class="bar-cyan"/>
+<text x="782.0" y="249.0" class="val-hi" text-anchor="end">37.03</text>
+<text x="782.0" y="265.0" class="note" text-anchor="end">36.93–37.20</text>
+<rect x="818.00" y="239.00" width="76.00" height="8.50" rx="2.5" class="track"/>
+<rect x="818.00" y="239.00" width="59.70" height="8.50" rx="2.5" class="bar-fg"/>
+<text x="972.0" y="249.0" class="val-hi" text-anchor="end">78.55%</text>
+<text x="28.0" y="298.0" class="lbl">nvCOMP Zstd 256 KiB</text>
+<rect x="298.00" y="288.00" width="136.00" height="8.50" rx="2.5" class="track"/>
+<rect x="298.00" y="288.00" width="29.95" height="8.50" rx="2.5" class="bar-peer"/>
+<text x="512.0" y="298.0" class="val" text-anchor="end">2.67</text>
+<text x="512.0" y="314.0" class="note" text-anchor="end">2.67–2.68</text>
+<rect x="568.00" y="288.00" width="136.00" height="8.50" rx="2.5" class="track"/>
+<rect x="568.00" y="288.00" width="50.34" height="8.50" rx="2.5" class="bar-peer"/>
+<text x="782.0" y="298.0" class="val" text-anchor="end">14.69</text>
+<text x="782.0" y="314.0" class="note" text-anchor="end">14.68–14.75</text>
+<rect x="818.00" y="288.00" width="76.00" height="8.50" rx="2.5" class="track"/>
+<rect x="818.00" y="288.00" width="46.76" height="8.50" rx="2.5" class="bar-peer"/>
+<text x="972.0" y="298.0" class="val" text-anchor="end">61.52%</text>
+<text x="28.0" y="347.0" class="lbl">nvCOMP GDeflate 1</text>
+<rect x="298.00" y="337.00" width="136.00" height="8.50" rx="2.5" class="track"/>
+<rect x="298.00" y="337.00" width="46.79" height="8.50" rx="2.5" class="bar-peer"/>
+<text x="512.0" y="347.0" class="val" text-anchor="end">4.18</text>
+<text x="512.0" y="363.0" class="note" text-anchor="end">4.17–4.18</text>
+<rect x="568.00" y="337.00" width="136.00" height="8.50" rx="2.5" class="track"/>
+<rect x="568.00" y="337.00" width="105.55" height="8.50" rx="2.5" class="bar-peer"/>
+<text x="782.0" y="347.0" class="val" text-anchor="end">30.81</text>
+<text x="782.0" y="363.0" class="note" text-anchor="end">30.67–30.84</text>
+<rect x="818.00" y="337.00" width="76.00" height="8.50" rx="2.5" class="track"/>
+<rect x="818.00" y="337.00" width="52.56" height="8.50" rx="2.5" class="bar-peer"/>
+<text x="972.0" y="347.0" class="val" text-anchor="end">69.16%</text>
+<text x="28.0" y="396.0" class="lbl">nvCOMP LZ4</text>
+<rect x="298.00" y="386.00" width="136.00" height="8.50" rx="2.5" class="track"/>
+<rect x="298.00" y="386.00" width="57.61" height="8.50" rx="2.5" class="bar-peer"/>
+<text x="512.0" y="396.0" class="val" text-anchor="end">5.14</text>
+<text x="512.0" y="412.0" class="note" text-anchor="end">5.13–5.16</text>
+<rect x="568.00" y="386.00" width="136.00" height="8.50" rx="2.5" class="track"/>
+<rect x="568.00" y="386.00" width="136.00" height="8.50" rx="2.5" class="bar-peer"/>
+<text x="782.0" y="396.0" class="val" text-anchor="end">39.70</text>
+<text x="782.0" y="412.0" class="note" text-anchor="end">39.62–39.77</text>
+<rect x="818.00" y="386.00" width="76.00" height="8.50" rx="2.5" class="track"/>
+<rect x="818.00" y="386.00" width="58.85" height="8.50" rx="2.5" class="bar-peer"/>
+<text x="972.0" y="396.0" class="val" text-anchor="end">77.43%</text>
+<rect x="28.00" y="445.00" width="944.00" height="1.00" class="rule"/>
+<text x="28.0" y="463.0" class="note">Ranges across warm iterations · first call excluded</text>
+<text x="972.0" y="463.0" class="note" text-anchor="end">v010-resident.json</text>
 </svg>

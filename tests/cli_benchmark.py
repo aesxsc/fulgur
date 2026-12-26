@@ -39,10 +39,11 @@ for name in ("bench", "-b", "--benchmark"):
     assert b"--duration" in run(name, "--help").stdout
 for arg in ("--duration 0", "--duration 3s", "--level other", "--backend bad",
             "--backend cpu --device 0", "--device -1", "extra", "--json -o file",
-            "--cold --warm", "--cold --duration 2"):
+            "--cold --warm", "--cold --duration 2", "--full --extended",
+            "--full --compare zstd", "--full --quick", "--full --cold", "--save"):
     assert not run("bench", *arg.split(), status=2).stdout
 for flag in ("--duration=", "--device=", "--backend=", "--level=", "--preset=", "--json=1",
-             "--extended=yes", "--verbose=", "--quiet=1", "--cold=1", "--warm=1", "--help=true", "-l"):
+             "--extended=yes", "--full=1", "--save=", "--verbose=", "--quiet=1", "--cold=1", "--warm=1", "--help=true", "-l"):
     assert not run("bench", "--help", flag, status=2).stdout
 for flag in ("-1", "-19"):
     error = run("bench", flag, status=2)
@@ -115,7 +116,40 @@ for row in doc["rows"]:
         rate = row["input_bytes"] / sum(v[field + "_s"] for v in samples) / 1e6
         assert math.isclose(row[field + "_mb_s"], rate, rel_tol=1e-8)
 if require_gpu:
+    with tempfile.TemporaryDirectory() as tmp:
+        saved = Path(tmp) / "full-gpu.json"
+        fp = run("bench", "--full", "--duration", "12", "-l", "lz", "--save", str(saved))
+        assert b"fulgur bench --full" in fp.stdout
+        assert b"Host & Streaming" in fp.stdout and b"CUDA" in fp.stdout
+        assert b"Resident VRAM" in fp.stdout and b"Batched VRAM" in fp.stdout
+        fdoc = json.loads(saved.read_text(encoding="utf-8"))
+        assert fdoc["schema"] == 2 and fdoc["profile"] == "full" and fdoc["corpus_version"] == 2
+        assert fdoc["verified"] is True and len(fdoc["workloads"]) == 6
+        assert [w["name"] for w in fdoc["workloads"]] == ["prose", "logs", "tabular", "source", "binary", "random"]
+        assert any(r["backend"] == "CPU" for r in fdoc["rows"])
+        assert any(r["backend"] == "CUDA" and r["path"] == "device" for r in fdoc["rows"])
+        assert len(fdoc["cuda_batch"]) == 3
+        assert [b["chunk_bytes"] for b in fdoc["cuda_batch"]] == [16384, 65536, 262144]
+        assert all(b["temp_vram_bytes"] == 0 and b["cpu_sample_verified"] and b["encode_gb_s"] > 0 and b["decode_gb_s"] > 0
+                   for b in fdoc["cuda_batch"])
+        assert fdoc["cpu_scaling"] is not None and fdoc["cpu_scaling"]["threads_1_encode_mb_s"] > 0
+        assert len(fdoc["cold_probes"]) >= 2
     sys.exit(0)
+
+with tempfile.TemporaryDirectory() as tmp:
+    saved = Path(tmp) / "full-cpu.json"
+    fp = run("bench", "--full", "--duration", "6", "-l", "fast", "--save", str(saved))
+    assert b"fulgur bench --full" in fp.stdout and b"Host & Streaming" in fp.stdout
+    fdoc = json.loads(saved.read_text(encoding="utf-8"))
+    assert fdoc["schema"] == 2 and fdoc["profile"] == "full" and fdoc["corpus_version"] == 2
+    assert fdoc["verified"] is True and len(fdoc["workloads"]) == 6
+    assert [w["name"] for w in fdoc["workloads"]] == ["prose", "logs", "tabular", "source", "binary", "random"]
+    assert all(r["backend"] == "CPU" for r in fdoc["rows"])
+    assert all(len(r["per_workload"]) == 6 for r in fdoc["rows"])
+    assert fdoc["cuda_batch"] == []
+    assert fdoc["cpu_scaling"] is not None and fdoc["cpu_scaling"]["threads_1_encode_mb_s"] > 0
+    assert len(fdoc["cold_probes"]) == 2
+    assert fdoc["system"]["isa"] and fdoc["timestamp_utc"].endswith("Z")
 
 with tempfile.TemporaryDirectory() as tmp:
     Path(tmp, "bench").write_bytes(b"original")

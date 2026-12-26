@@ -127,7 +127,7 @@ static void test_fulgur(const char *name, const Bytes &input, const char *codec,
               (backend == FG_BACKEND_CPU || backend == FG_BACKEND_CUDA));
         if (instrumented) {
             fg_check(fg::gpu_measure(ctx, &metrics));
-            if (preset != FG_MAX_RATIO && !input.empty())
+            if (preset != FG_EXTREME && !input.empty())
                 check("incomplete CUDA batch profile", metrics.batches == 1 + (input.size() - 1) / fg::batch);
         }
         std::printf("%s,%s,%d,%zu,%zu,%.6f,%.6f,%.6f,%.6f,%.6f,%zu,%zu,%zu,"
@@ -272,8 +272,8 @@ int main(int argc, char **argv) {
     const int first_file = select ? 3 + int(measure_memory || resident || sdk_decode) : 1 + int(probe);
     check(usage, first_file < argc);
     constexpr std::pair<const char *, fg_preset> presets[] = {
-        {"fulgur-fast", FG_FAST}, {"fulgur-balanced", FG_BALANCED},
-        {"fulgur-high", FG_HIGH}, {"fulgur-max-ratio", FG_MAX_RATIO},
+        {"fulgur-lz", FG_LZ}, {"fulgur-fast", FG_FAST},
+        {"fulgur-high", FG_HIGH}, {"fulgur-extreme", FG_EXTREME},
     };
     bool known = !select;
     for (const auto &preset : presets) known |= codec == preset.first;
@@ -315,7 +315,7 @@ int main(int argc, char **argv) {
             continue;
         }
         for (const auto &preset : presets)
-            if (codec == preset.first || (!select && preset.second != FG_MAX_RATIO))
+            if (codec == preset.first || (!select && preset.second != FG_EXTREME))
                 test_fulgur(name.c_str(), input, preset.first, preset.second, measure_memory, sdk_decode);
 #ifdef FG_NVCOMP
         if (!select || codec == "nvcomp-lz4")

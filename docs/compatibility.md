@@ -10,7 +10,7 @@ Fulgur defines four public framing families (see [docs/format.md](format.md) for
 
 | Format | Magic | Scope | Compatibility guarantee |
 | --- | --- | --- | --- |
-| **FULG** | `FULG` + version `u32` | Fast (`v7`), Balanced/High (`v10`, `v12`, `v16`–`v19`, `v64`) | Backward-decoded by all newer CPU and rescue decoders; direct CUDA device APIs (`fg_cuda_decompress`, `fg_cuda_decompress_batch`) accelerate `v7`, `v16`–`v19`, and `v64` (returning `FG_UNSUPPORTED` on `v10`/`v12`); high-level CUDA host/stream APIs (`fg_cuda_decompress_host`, `fg_cuda_decompress_stream`) fall back to CPU automatically. |
+| **FULG** | `FULG` + version `u32` | LZ (`v7`), Fast/High (`v10`, `v12`, `v16`–`v19`, `v64`) | Backward-decoded by all newer CPU and rescue decoders; direct CUDA device APIs (`fg_cuda_decompress`, `fg_cuda_decompress_batch`) accelerate `v7`, `v16`–`v19`, and `v64` (returning `FG_UNSUPPORTED` on `v10`/`v12`); high-level CUDA host/stream APIs (`fg_cuda_decompress_host`, `fg_cuda_decompress_stream`) fall back to CPU automatically. |
 | **FBW** | `FBW` + version + log2 tile/block | Archival BWT (`v51`–`v56`, Extreme) | Backward-decoded by all newer CPU and rescue decoders (and high-level CUDA host/stream APIs via CPU fallback). |
 | **FGIC** | `FGIC` envelope | Optional whole-stream XXH3-128 integrity wrapper | Accepted transparently by the CLI, rescue decoder, host/stream C APIs (`fg_decompress*`, `fg_cuda_decompress_host`, `fg_cuda_decompress_stream`), and Python high-level APIs. Direct device-buffer APIs (`fg_cuda_decompress`, `fg_cuda_decompress_batch`) operate on raw `FULG` streams and return `FG_UNSUPPORTED` on `FGIC`. |
 | **FGAR** | `FGAR` | Multi-file archive envelope (`fulgur -a`) | Backward-decoded and inspectable by all newer releases. |
@@ -38,7 +38,7 @@ Fulgur's primary library contract is the C ABI declared in [include/fulgur.h](..
 - **Opaque handles:** `fg_encoder`, `fg_decoder`, `fg_cuda_encoder`, and `fg_cuda_decoder` are opaque pointers; callers never depend on internal struct sizes.
 - **Versioned structs:** Public input/output structs (`fg_frame_info`, `fg_error_info`, `fg_cuda_batch_options`) carry a leading `uint32_t struct_size` field initialized by the caller to `sizeof(...)`. Future minor releases may only append fields at the end, and functions validate `struct_size` before reading or writing.
 - **Symbol visibility:** Shared libraries export only `fg_*` symbols listed in [cmake/fulgur.map](../cmake/fulgur.map). C++ internal namespaces, STL types, and exceptions never cross the C ABI boundary.
-- **Deprecated aliases:** `FG_MAX_RATIO` remains a source- and ABI-compatible alias for `FG_EXTREME` throughout the `0.x` series.
+- **Reserved enum slots:** Enum value `4` (former pre-release `FG_MAX_RATIO`) is permanently reserved; `FG_LZ = 1`, `FG_FAST = 2`, `FG_HIGH = 3`, `FG_DEFAULT = FG_HIGH`, and `FG_EXTREME = 5` form the public `0.1.0` preset ABI. Historical FBW v53 and FULG v7/v10/v12/v16–v19/v64 archives decode permanently.
 
 ---
 

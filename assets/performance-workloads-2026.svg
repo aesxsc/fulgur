@@ -1,127 +1,110 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="784" viewBox="0 0 1040 784" role="img" aria-labelledby="title desc">
-<title id="title">High vs zstd -3 -T0  /  18 production files</title>
-<desc id="desc">CLI archive bytes relative to zstd. Left is smaller. Gray indicates size parity within 0.5%.</desc>
-<style>
-text { font-family:Inter,'DejaVu Sans',sans-serif; font-size:16px; font-variant-numeric:tabular-nums; fill:#12223c }
-.title { font-size:23px; font-weight:700 }
-.head { font-size:14px; font-weight:700; letter-spacing:.6px }
-.note { font-size:14px }
-.value { font-size:18px; font-weight:700 }
-.bg { fill:#fafcff }
-.grid { fill:#dce4ef }
-.peer { fill:#78889f }
-.bar { fill:#165bd7 }
-.loss { fill:#b1471d }
-.hi { fill:#104db8; font-weight:700 }
-.note,.head { fill:#415773 }
-@media (prefers-color-scheme: dark) {
-  text { fill:#eff5ff }
-  .bg { fill:#101a2e }
-  .grid { fill:#293952 }
-  .peer { fill:#9babbe }
-  .bar { fill:#64b0ff }
-  .loss { fill:#ffad7f }
-  .hi { fill:#88c4ff }
-  .note,.head { fill:#bdcde3 }
-}
-</style>
-<rect x="0.00" y="0" width="1040.00" height="784" class="bg"/>
-<text x="26" y="36" class="title" text-anchor="start">High vs zstd -3 -T0  /  18 production files</text>
-<text x="26" y="65" class="note" text-anchor="start">CLI archive bytes relative to zstd. Left is smaller. Gray indicates size parity within 0.5%.</text>
-<text x="26" y="103" class="head" text-anchor="start">FILE</text>
-<text x="512" y="103" class="head" text-anchor="middle">COLD AUTO</text>
-<rect x="512.00" y="116" width="1.00" height="612" class="grid"/>
-<text x="825" y="103" class="head" text-anchor="middle">WARM SESSION</text>
-<rect x="825.00" y="116" width="1.00" height="612" class="grid"/>
-<text x="26" y="138" class="note" text-anchor="start">whisper-tiny.safetensors</text>
-<rect x="418.35" y="126" width="93.65" height="12" class="bar"/>
-<text x="698" y="138" class="" text-anchor="end">-26.78%</text>
-<rect x="731.00" y="126" width="94.00" height="12" class="bar"/>
-<text x="1011" y="138" class="" text-anchor="end">-26.88%</text>
-<text x="26" y="172" class="note" text-anchor="start">ghcn-2020.csv</text>
-<rect x="432.53" y="160" width="79.47" height="12" class="bar"/>
-<text x="698" y="172" class="" text-anchor="end">-22.73%</text>
-<rect x="741.70" y="160" width="83.30" height="12" class="bar"/>
-<text x="1011" y="172" class="" text-anchor="end">-23.82%</text>
-<text x="26" y="206" class="note" text-anchor="start">HDFS.log</text>
-<rect x="443.44" y="194" width="68.56" height="12" class="bar"/>
-<text x="698" y="206" class="" text-anchor="end">-19.61%</text>
-<rect x="750.41" y="194" width="74.59" height="12" class="bar"/>
-<text x="1011" y="206" class="" text-anchor="end">-21.33%</text>
-<text x="26" y="240" class="note" text-anchor="start">librispeech-dev.s16le</text>
-<rect x="449.55" y="228" width="62.45" height="12" class="bar"/>
-<text x="698" y="240" class="" text-anchor="end">-17.86%</text>
-<rect x="761.15" y="228" width="63.85" height="12" class="bar"/>
-<text x="1011" y="240" class="" text-anchor="end">-18.26%</text>
-<text x="26" y="274" class="note" text-anchor="start">kodak-rgb.tar</text>
-<rect x="494.30" y="262" width="17.70" height="12" class="bar"/>
-<text x="698" y="274" class="" text-anchor="end">-5.06%</text>
-<rect x="762.64" y="262" width="62.36" height="12" class="bar"/>
-<text x="1011" y="274" class="" text-anchor="end">-17.83%</text>
-<text x="26" y="308" class="note" text-anchor="start">linux-6.12.tar</text>
-<rect x="461.04" y="296" width="50.96" height="12" class="bar"/>
-<text x="698" y="308" class="" text-anchor="end">-14.57%</text>
-<rect x="770.94" y="296" width="54.06" height="12" class="bar"/>
-<text x="1011" y="308" class="" text-anchor="end">-15.46%</text>
-<text x="26" y="342" class="note" text-anchor="start">go-1.25.1-linux.tar</text>
-<rect x="473.82" y="330" width="38.18" height="12" class="bar"/>
-<text x="698" y="342" class="" text-anchor="end">-10.92%</text>
-<rect x="772.13" y="330" width="52.87" height="12" class="bar"/>
-<text x="1011" y="342" class="" text-anchor="end">-15.12%</text>
-<text x="26" y="376" class="note" text-anchor="start">smollm2-135m-bf16.safetensors</text>
-<rect x="462.93" y="364" width="49.07" height="12" class="bar"/>
-<text x="698" y="376" class="" text-anchor="end">-14.03%</text>
-<rect x="775.15" y="364" width="49.85" height="12" class="bar"/>
-<text x="1011" y="376" class="" text-anchor="end">-14.26%</text>
-<text x="26" y="410" class="note" text-anchor="start">openalex-sources-2026-02-09.jsonl</text>
-<rect x="512.00" y="398" width="13.74" height="12" class="loss"/>
-<text x="698" y="410" class="" text-anchor="end">+3.93%</text>
-<rect x="777.37" y="398" width="47.63" height="12" class="bar"/>
-<text x="1011" y="410" class="" text-anchor="end">-13.62%</text>
-<text x="26" y="444" class="note" text-anchor="start">enwik9</text>
-<rect x="469.32" y="432" width="42.68" height="12" class="bar"/>
-<text x="698" y="444" class="" text-anchor="end">-12.20%</text>
-<rect x="780.14" y="432" width="44.86" height="12" class="bar"/>
-<text x="1011" y="444" class="" text-anchor="end">-12.83%</text>
-<text x="26" y="478" class="note" text-anchor="start">ubuntu-24.04-oci-amd64-root.tar</text>
-<rect x="508.38" y="466" width="3.62" height="12" class="bar"/>
-<text x="698" y="478" class="" text-anchor="end">-1.04%</text>
-<rect x="784.06" y="466" width="40.94" height="12" class="bar"/>
-<text x="1011" y="478" class="" text-anchor="end">-11.71%</text>
-<text x="26" y="512" class="note" text-anchor="start">linux-firmware.tar</text>
-<rect x="476.31" y="500" width="35.69" height="12" class="bar"/>
-<text x="698" y="512" class="" text-anchor="end">-10.21%</text>
-<rect x="786.33" y="500" width="38.67" height="12" class="bar"/>
-<text x="1011" y="512" class="" text-anchor="end">-11.06%</text>
-<text x="26" y="546" class="note" text-anchor="start">bert-base-uncased.safetensors</text>
-<rect x="478.09" y="534" width="33.91" height="12" class="bar"/>
-<text x="698" y="546" class="" text-anchor="end">-9.70%</text>
-<rect x="790.48" y="534" width="34.52" height="12" class="bar"/>
-<text x="1011" y="546" class="" text-anchor="end">-9.87%</text>
-<text x="26" y="580" class="note" text-anchor="start">qwen2.5-0.5b-instruct-q4_k_m.gguf</text>
-<rect x="505.95" y="568" width="6.05" height="12" class="bar"/>
-<text x="698" y="580" class="" text-anchor="end">-1.73%</text>
-<rect x="817.87" y="568" width="7.13" height="12" class="bar"/>
-<text x="1011" y="580" class="" text-anchor="end">-2.04%</text>
-<text x="26" y="614" class="note" text-anchor="start">nyc-yellow-2025-01.parquet</text>
-<rect x="512.00" y="602" width="1.19" height="12" class="peer"/>
-<text x="698" y="614" class="" text-anchor="end">+0.34%</text>
-<rect x="824.40" y="602" width="0.60" height="12" class="peer"/>
-<text x="1011" y="614" class="" text-anchor="end">-0.17%</text>
-<text x="26" y="648" class="note" text-anchor="start">ncep-air-2023.nc</text>
-<rect x="511.95" y="636" width="0.05" height="12" class="peer"/>
-<text x="698" y="648" class="" text-anchor="end">-0.02%</text>
-<rect x="824.75" y="636" width="0.25" height="12" class="peer"/>
-<text x="1011" y="648" class="" text-anchor="end">-0.07%</text>
-<text x="26" y="682" class="note" text-anchor="start">big-buck-bunny.ogv</text>
-<rect x="510.37" y="670" width="1.63" height="12" class="peer"/>
-<text x="698" y="682" class="" text-anchor="end">-0.47%</text>
-<rect x="825.00" y="670" width="0.07" height="12" class="peer"/>
-<text x="1011" y="682" class="" text-anchor="end">+0.02%</text>
-<text x="26" y="716" class="note" text-anchor="start">librispeech-dev.flac</text>
-<rect x="512.00" y="704" width="0.99" height="12" class="peer"/>
-<text x="698" y="716" class="" text-anchor="end">+0.28%</text>
-<rect x="825.00" y="704" width="0.68" height="12" class="peer"/>
-<text x="1011" y="716" class="" text-anchor="end">+0.20%</text>
-<text x="26" y="758" class="note" text-anchor="start">Fresh CLI per file · tmpfs outputs · largest complete round per configuration</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="738" viewBox="0 0 1000 738" role="img" aria-labelledby="title desc">
+<title id="title">Fulgur High vs. zstd -3 -T0 · 18 production files</title>
+<desc id="desc">CLI archive bytes relative to zstd -3 -T0. Left (indigo) is smaller; neutral gray indicates parity within 0.5%.</desc>
+<style>svg{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,'Helvetica Neue',Arial,sans-serif;font-variant-numeric:tabular-nums}text{fill:#101633;font-size:14px}.kicker{font-size:10.5px;font-weight:700;letter-spacing:1.25px;fill:#2741db}.title{font-size:20px;font-weight:700;letter-spacing:-0.3px;fill:#101633}.subtitle{font-size:13px;fill:#4a556e}.htitle{font-size:22px;font-weight:700;letter-spacing:-0.35px;fill:#101633}.hsub{font-size:13.8px;fill:#4a556e}.hcol{font-size:12.5px;font-weight:600;fill:#66728a}.hsec{font-size:14px;font-weight:700;fill:#101633}.hlbl{font-size:15px;font-weight:500;fill:#101633}.hlbl-hi{font-size:15px;font-weight:700;fill:#2741db}.hlbl-v{font-size:15px;font-weight:700;fill:#6b4fd6}.hval{font-size:15px;font-weight:600;fill:#101633}.hval-hi{font-size:15.5px;font-weight:700;fill:#2741db}.hval-c{font-size:13px;font-weight:600;fill:#117f9e}.hmeta{font-size:12.5px;fill:#66728a}.haxis{font-size:13.2px;fill:#66728a}.hanno{font-size:15.5px;font-weight:700;fill:#2741db}.hanno-sm{font-size:14.2px;font-weight:700;fill:#2741db}.hanno-v{font-size:15.5px;font-weight:700;fill:#6b4fd6}.hanno-sub{font-size:13.2px;fill:#4a556e}.hanno-c{font-size:13px;font-weight:600;fill:#117f9e}.hanno-peer{font-size:14px;font-weight:500;fill:#4a556e}.hcure{font-size:12.8px;font-weight:600;fill:#2741db;opacity:.85}.sec{font-size:11px;font-weight:700;letter-spacing:.95px;fill:#66728a}.lbl{font-size:13.5px;fill:#101633}.lbl-hi{font-size:13.5px;font-weight:700;fill:#2741db}.lbl-v{font-size:13.5px;font-weight:700;fill:#6b4fd6}.val{font-size:14.5px;font-weight:700;fill:#101633}.val-hi{font-size:14.5px;font-weight:700;fill:#2741db}.val-v{font-size:14.5px;font-weight:700;fill:#6b4fd6}.note{font-size:12px;fill:#66728a}.subval{font-size:11.5px;fill:#4a556e}.axis{font-size:11.5px;fill:#66728a}.anno{font-size:12px;font-weight:600;fill:#2741db}.anno-v{font-size:12px;font-weight:600;fill:#6b4fd6}.anno-sub{font-size:11px;fill:#4a556e}.anno-peer{font-size:11.5px;font-weight:500;fill:#4a556e}.bg{fill:#ffffff}.well{fill:#f7f8fc}.rule{fill:#e3e7f0}.accent-bar{fill:#2741db}.accent-v{fill:#6b4fd6}.track{fill:#edf1f8}.bar-fg{fill:#2741db}.bar-v{fill:#6b4fd6}.bar-cyan{fill:#117f9e}.bar-soft{fill:#dbe4ff}.bar-peer{fill:#8c98ab}.bar-peer-sub{fill:#c5cedc}.bar-peer-alt{fill:#68788c}.bar-loss{fill:#c2410c}.gline{stroke:#e9edf6;stroke-width:1}.gline-m{stroke:#f2f4fa;stroke-width:1}.axis-line{stroke:#e3e7f0;stroke-width:1.25}.stem{stroke:#e3e7f0;stroke-width:1.25}.frontier{fill:none;stroke:#2741db;stroke-width:2;stroke-dasharray:4 4;opacity:.75}.halo-fg{fill:#2741db;stroke:#ffffff;stroke-width:2.5}.halo-v{fill:#6b4fd6;stroke:#ffffff;stroke-width:2.5}.halo-cpu{fill:#ffffff;stroke:#2741db;stroke-width:2.2}.pt-zstd{fill:#5c748d;stroke:#ffffff;stroke-width:1.8}.pt-lz4{fill:#8d7968;stroke:#ffffff;stroke-width:1.8}.pt-bwt{fill:#527a72;stroke:#ffffff;stroke-width:1.8}.pt-slow{fill:#8a94a6;stroke:#ffffff;stroke-width:1.8}.pt-nv{fill:#8c98ab;stroke:#ffffff;stroke-width:1.8}.pill{fill:#eef2ff}.pill-t{font-size:11px;font-weight:700;fill:#2338b8}.mark{fill:#2741db;opacity:.82}@media(prefers-color-scheme:dark){text{fill:#edf2ff;font-size:14px}.kicker{font-size:10.5px;font-weight:700;letter-spacing:1.25px;fill:#6fa8ff}.title{font-size:20px;font-weight:700;letter-spacing:-0.3px;fill:#edf2ff}.subtitle{font-size:13px;fill:#9eb0c8}.htitle{font-size:22px;font-weight:700;letter-spacing:-0.35px;fill:#edf2ff}.hsub{font-size:13.8px;fill:#9eb0c8}.hcol{font-size:12.5px;font-weight:600;fill:#7d8fa8}.hsec{font-size:14px;font-weight:700;fill:#edf2ff}.hlbl{font-size:15px;font-weight:500;fill:#edf2ff}.hlbl-hi{font-size:15px;font-weight:700;fill:#6fa8ff}.hlbl-v{font-size:15px;font-weight:700;fill:#b49bff}.hval{font-size:15px;font-weight:600;fill:#edf2ff}.hval-hi{font-size:15.5px;font-weight:700;fill:#6fa8ff}.hval-c{font-size:13px;font-weight:600;fill:#6cdcf7}.hmeta{font-size:12.5px;fill:#7d8fa8}.haxis{font-size:13.2px;fill:#7d8fa8}.hanno{font-size:15.5px;font-weight:700;fill:#6fa8ff}.hanno-sm{font-size:14.2px;font-weight:700;fill:#6fa8ff}.hanno-v{font-size:15.5px;font-weight:700;fill:#b49bff}.hanno-sub{font-size:13.2px;fill:#9eb0c8}.hanno-c{font-size:13px;font-weight:600;fill:#6cdcf7}.hanno-peer{font-size:14px;font-weight:500;fill:#9eb0c8}.hcure{font-size:12.8px;font-weight:600;fill:#6fa8ff;opacity:.85}.sec{font-size:11px;font-weight:700;letter-spacing:.95px;fill:#7d8fa8}.lbl{font-size:13.5px;fill:#edf2ff}.lbl-hi{font-size:13.5px;font-weight:700;fill:#6fa8ff}.lbl-v{font-size:13.5px;font-weight:700;fill:#b49bff}.val{font-size:14.5px;font-weight:700;fill:#edf2ff}.val-hi{font-size:14.5px;font-weight:700;fill:#6fa8ff}.val-v{font-size:14.5px;font-weight:700;fill:#b49bff}.note{font-size:12px;fill:#7d8fa8}.subval{font-size:11.5px;fill:#9eb0c8}.axis{font-size:11.5px;fill:#7d8fa8}.anno{font-size:12px;font-weight:600;fill:#6fa8ff}.anno-v{font-size:12px;font-weight:600;fill:#b49bff}.anno-sub{font-size:11px;fill:#9eb0c8}.anno-peer{font-size:11.5px;font-weight:500;fill:#9eb0c8}.bg{fill:#0d1117}.well{fill:#121822}.rule{fill:#252f40}.accent-bar{fill:#6fa8ff}.accent-v{fill:#b49bff}.track{fill:#1a2332}.bar-fg{fill:#6fa8ff}.bar-v{fill:#b49bff}.bar-cyan{fill:#6cdcf7}.bar-soft{fill:#1f3254}.bar-peer{fill:#68798f}.bar-peer-sub{fill:#3b4c63}.bar-peer-alt{fill:#8899ae}.bar-loss{fill:#f59e6c}.gline{stroke:#1f2938;stroke-width:1}.gline-m{stroke:#171f2c;stroke-width:1}.axis-line{stroke:#252f40;stroke-width:1.25}.stem{stroke:#252f40;stroke-width:1.25}.frontier{fill:none;stroke:#6fa8ff;stroke-width:2;stroke-dasharray:4 4;opacity:.75}.halo-fg{fill:#6fa8ff;stroke:#0d1117;stroke-width:2.5}.halo-v{fill:#b49bff;stroke:#0d1117;stroke-width:2.5}.halo-cpu{fill:#0d1117;stroke:#6fa8ff;stroke-width:2.2}.pt-zstd{fill:#8ca6bd;stroke:#0d1117;stroke-width:1.8}.pt-lz4{fill:#bda997;stroke:#0d1117;stroke-width:1.8}.pt-bwt{fill:#7fa89e;stroke:#0d1117;stroke-width:1.8}.pt-slow{fill:#77869c;stroke:#0d1117;stroke-width:1.8}.pt-nv{fill:#68798f;stroke:#0d1117;stroke-width:1.8}.pill{fill:#172544}.pill-t{font-size:11px;font-weight:700;fill:#9cc4ff}.mark{fill:#6fa8ff;opacity:.82}}</style>
+<rect x="0.00" y="0.00" width="1000.00" height="738.00" class="bg"/>
+<rect x="28.00" y="14.00" width="944.00" height="1.00" class="rule"/>
+<rect x="28.00" y="13.00" width="96.00" height="2.50" class="accent-bar"/>
+<g transform="translate(956.0 22.0) scale(0.1150)"><path class="mark" d="M101 12L35 90L75 83L57 144L126 59L86 66Z"/></g>
+<text x="28.0" y="36.0" class="kicker">PER-FILE SIZE COMPARISON</text>
+<text x="28.0" y="62.0" class="title">Fulgur High vs. zstd -3 -T0 · 18 production files</text>
+<text x="28.0" y="83.0" class="subtitle">CLI archive bytes relative to zstd -3 -T0. Left (indigo) is smaller; neutral gray indicates parity within 0.5%.</text>
+<text x="28.0" y="114.0" class="sec">FILE</text>
+<text x="512.0" y="114.0" class="sec" text-anchor="middle">COLD AUTO</text>
+<rect x="512.00" y="125.00" width="1.00" height="558.00" class="rule"/>
+<text x="812.0" y="114.0" class="sec" text-anchor="middle">WARM SESSION</text>
+<rect x="812.00" y="125.00" width="1.00" height="558.00" class="rule"/>
+<text x="28.0" y="146.0" class="subval">whisper-tiny.safetensors</text>
+<rect x="418.35" y="136.00" width="93.65" height="10.00" rx="2" class="bar-fg"/>
+<text x="674.0" y="146.0" class="subval" text-anchor="end">-26.78%</text>
+<rect x="718.00" y="136.00" width="94.00" height="10.00" rx="2" class="bar-fg"/>
+<text x="974.0" y="146.0" class="subval" text-anchor="end">-26.88%</text>
+<text x="28.0" y="177.0" class="subval">ghcn-2020.csv</text>
+<rect x="436.38" y="167.00" width="75.62" height="10.00" rx="2" class="bar-fg"/>
+<text x="674.0" y="177.0" class="subval" text-anchor="end">-21.63%</text>
+<rect x="728.70" y="167.00" width="83.30" height="10.00" rx="2" class="bar-fg"/>
+<text x="974.0" y="177.0" class="subval" text-anchor="end">-23.82%</text>
+<text x="28.0" y="208.0" class="subval">HDFS.log</text>
+<rect x="443.80" y="198.00" width="68.20" height="10.00" rx="2" class="bar-fg"/>
+<text x="674.0" y="208.0" class="subval" text-anchor="end">-19.51%</text>
+<rect x="737.41" y="198.00" width="74.59" height="10.00" rx="2" class="bar-fg"/>
+<text x="974.0" y="208.0" class="subval" text-anchor="end">-21.33%</text>
+<text x="28.0" y="239.0" class="subval">librispeech-dev.s16le</text>
+<rect x="449.55" y="229.00" width="62.45" height="10.00" rx="2" class="bar-fg"/>
+<text x="674.0" y="239.0" class="subval" text-anchor="end">-17.86%</text>
+<rect x="748.15" y="229.00" width="63.85" height="10.00" rx="2" class="bar-fg"/>
+<text x="974.0" y="239.0" class="subval" text-anchor="end">-18.26%</text>
+<text x="28.0" y="270.0" class="subval">kodak-rgb.tar</text>
+<rect x="494.30" y="260.00" width="17.70" height="10.00" rx="2" class="bar-fg"/>
+<text x="674.0" y="270.0" class="subval" text-anchor="end">-5.06%</text>
+<rect x="749.64" y="260.00" width="62.36" height="10.00" rx="2" class="bar-fg"/>
+<text x="974.0" y="270.0" class="subval" text-anchor="end">-17.83%</text>
+<text x="28.0" y="301.0" class="subval">linux-6.12.tar</text>
+<rect x="460.71" y="291.00" width="51.29" height="10.00" rx="2" class="bar-fg"/>
+<text x="674.0" y="301.0" class="subval" text-anchor="end">-14.67%</text>
+<rect x="757.94" y="291.00" width="54.06" height="10.00" rx="2" class="bar-fg"/>
+<text x="974.0" y="301.0" class="subval" text-anchor="end">-15.46%</text>
+<text x="28.0" y="332.0" class="subval">go-1.25.1-linux.tar</text>
+<rect x="504.81" y="322.00" width="7.19" height="10.00" rx="2" class="bar-fg"/>
+<text x="674.0" y="332.0" class="subval" text-anchor="end">-2.06%</text>
+<rect x="759.13" y="322.00" width="52.87" height="10.00" rx="2" class="bar-fg"/>
+<text x="974.0" y="332.0" class="subval" text-anchor="end">-15.12%</text>
+<text x="28.0" y="363.0" class="subval">smollm2-135m-bf16.safetensors</text>
+<rect x="462.93" y="353.00" width="49.07" height="10.00" rx="2" class="bar-fg"/>
+<text x="674.0" y="363.0" class="subval" text-anchor="end">-14.03%</text>
+<rect x="762.15" y="353.00" width="49.85" height="10.00" rx="2" class="bar-fg"/>
+<text x="974.0" y="363.0" class="subval" text-anchor="end">-14.26%</text>
+<text x="28.0" y="394.0" class="subval">openalex-sources-2026-02-09.jsonl</text>
+<rect x="512.00" y="384.00" width="13.74" height="10.00" rx="2" class="bar-loss"/>
+<text x="674.0" y="394.0" class="subval" text-anchor="end">+3.93%</text>
+<rect x="764.37" y="384.00" width="47.63" height="10.00" rx="2" class="bar-fg"/>
+<text x="974.0" y="394.0" class="subval" text-anchor="end">-13.62%</text>
+<text x="28.0" y="425.0" class="subval">enwik9</text>
+<rect x="472.86" y="415.00" width="39.14" height="10.00" rx="2" class="bar-fg"/>
+<text x="674.0" y="425.0" class="subval" text-anchor="end">-11.19%</text>
+<rect x="767.14" y="415.00" width="44.86" height="10.00" rx="2" class="bar-fg"/>
+<text x="974.0" y="425.0" class="subval" text-anchor="end">-12.83%</text>
+<text x="28.0" y="456.0" class="subval">ubuntu-24.04-oci-amd64-root.tar</text>
+<rect x="508.38" y="446.00" width="3.62" height="10.00" rx="2" class="bar-fg"/>
+<text x="674.0" y="456.0" class="subval" text-anchor="end">-1.04%</text>
+<rect x="771.06" y="446.00" width="40.94" height="10.00" rx="2" class="bar-fg"/>
+<text x="974.0" y="456.0" class="subval" text-anchor="end">-11.71%</text>
+<text x="28.0" y="487.0" class="subval">linux-firmware.tar</text>
+<rect x="475.87" y="477.00" width="36.13" height="10.00" rx="2" class="bar-fg"/>
+<text x="674.0" y="487.0" class="subval" text-anchor="end">-10.33%</text>
+<rect x="773.33" y="477.00" width="38.67" height="10.00" rx="2" class="bar-fg"/>
+<text x="974.0" y="487.0" class="subval" text-anchor="end">-11.06%</text>
+<text x="28.0" y="518.0" class="subval">bert-base-uncased.safetensors</text>
+<rect x="478.11" y="508.00" width="33.89" height="10.00" rx="2" class="bar-fg"/>
+<text x="674.0" y="518.0" class="subval" text-anchor="end">-9.69%</text>
+<rect x="777.48" y="508.00" width="34.52" height="10.00" rx="2" class="bar-fg"/>
+<text x="974.0" y="518.0" class="subval" text-anchor="end">-9.87%</text>
+<text x="28.0" y="549.0" class="subval">qwen2.5-0.5b-instruct-q4_k_m.gguf</text>
+<rect x="505.95" y="539.00" width="6.05" height="10.00" rx="2" class="bar-fg"/>
+<text x="674.0" y="549.0" class="subval" text-anchor="end">-1.73%</text>
+<rect x="804.87" y="539.00" width="7.13" height="10.00" rx="2" class="bar-fg"/>
+<text x="974.0" y="549.0" class="subval" text-anchor="end">-2.04%</text>
+<text x="28.0" y="580.0" class="subval">nyc-yellow-2025-01.parquet</text>
+<rect x="512.00" y="570.00" width="1.19" height="10.00" rx="2" class="bar-peer"/>
+<text x="674.0" y="580.0" class="subval" text-anchor="end">+0.34%</text>
+<rect x="811.40" y="570.00" width="0.60" height="10.00" rx="2" class="bar-peer"/>
+<text x="974.0" y="580.0" class="subval" text-anchor="end">-0.17%</text>
+<text x="28.0" y="611.0" class="subval">ncep-air-2023.nc</text>
+<rect x="511.90" y="601.00" width="0.10" height="10.00" rx="2" class="bar-peer"/>
+<text x="674.0" y="611.0" class="subval" text-anchor="end">-0.03%</text>
+<rect x="811.75" y="601.00" width="0.25" height="10.00" rx="2" class="bar-peer"/>
+<text x="974.0" y="611.0" class="subval" text-anchor="end">-0.07%</text>
+<text x="28.0" y="642.0" class="subval">big-buck-bunny.ogv</text>
+<rect x="510.37" y="632.00" width="1.63" height="10.00" rx="2" class="bar-peer"/>
+<text x="674.0" y="642.0" class="subval" text-anchor="end">-0.47%</text>
+<rect x="812.00" y="632.00" width="0.07" height="10.00" rx="2" class="bar-peer"/>
+<text x="974.0" y="642.0" class="subval" text-anchor="end">+0.02%</text>
+<text x="28.0" y="673.0" class="subval">librispeech-dev.flac</text>
+<rect x="512.00" y="663.00" width="0.99" height="10.00" rx="2" class="bar-peer"/>
+<text x="674.0" y="673.0" class="subval" text-anchor="end">+0.28%</text>
+<rect x="812.00" y="663.00" width="0.68" height="10.00" rx="2" class="bar-peer"/>
+<text x="974.0" y="673.0" class="subval" text-anchor="end">+0.20%</text>
+<rect x="28.00" y="704.00" width="944.00" height="1.00" class="rule"/>
+<text x="28.0" y="722.0" class="note">Fresh CLI per file · tmpfs outputs · largest complete round per configuration.</text>
+<text x="972.0" y="722.0" class="note" text-anchor="end">v010-workloads-2026*.json</text>
 </svg>

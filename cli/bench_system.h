@@ -1,14 +1,10 @@
 #pragma once
 
 #include <cstdint>
+#include <cstdio>
+#include <ctime>
 #include <string>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <psapi.h>
 #if defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386__)
 #ifdef _MSC_VER
 #include <intrin.h>
@@ -16,10 +12,18 @@
 #include <cpuid.h>
 #endif
 #endif
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <psapi.h>
 #include <cstring>
 #include <vector>
 #else
 #include <sys/resource.h>
+#include <sys/utsname.h>
 #include <unistd.h>
 #ifdef __linux__
 #include <fstream>
@@ -34,10 +38,74 @@
 namespace fg_bench {
 // Zero or an empty string denotes unavailable data. Memory sizes are bytes.
 struct System {
-    std::string os, arch, cpu;
+    std::string os, os_version, arch, isa, cpu, compiler, timestamp_utc;
     unsigned cores = 0, logical = 0, available = 0;
     uint64_t ram = 0, free_ram = 0;
 };
+
+inline std::string compiler_info() {
+    char buf[64]{};
+#if defined(__clang__)
+    std::snprintf(buf, sizeof(buf), "Clang %d.%d.%d", __clang_major__, __clang_minor__, __clang_patchlevel__);
+#elif defined(_MSC_VER)
+    std::snprintf(buf, sizeof(buf), "MSVC %d", int(_MSC_VER));
+#elif defined(__GNUC__)
+    std::snprintf(buf, sizeof(buf), "GCC %d.%d.%d", __GNUC__, __GNUC_MINOR__, __GNUC_PATCHLEVEL__);
+#else
+    return "unknown";
+#endif
+    return buf;
+}
+
+inline std::string utc_timestamp() {
+    const std::time_t now = std::time(nullptr);
+    std::tm utc{};
+#ifdef _WIN32
+    if (gmtime_s(&utc, &now) != 0) return {};
+#else
+    if (!gmtime_r(&now, &utc)) return {};
+#endif
+    char buf[32]{};
+    if (!std::strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &utc)) return {};
+    return buf;
+}
+
+inline std::string detect_isa() {
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+    auto cpuid = [](unsigned leaf, unsigned subleaf, int (&regs)[4]) {
+#ifdef _MSC_VER
+        __cpuidex(regs, static_cast<int>(leaf), static_cast<int>(subleaf));
+#else
+        __cpuid_count(leaf, subleaf, regs[0], regs[1], regs[2], regs[3]);
+#endif
+    };
+    int regs[4]{};
+    cpuid(0, 0, regs);
+    const unsigned max_leaf = static_cast<unsigned>(regs[0]);
+    bool sse42 = false, avx2 = false, avx512 = false;
+    if (max_leaf >= 1) {
+        cpuid(1, 0, regs);
+        sse42 = (static_cast<unsigned>(regs[2]) & (1u << 20)) != 0;
+        const bool osxsave = (static_cast<unsigned>(regs[2]) & (1u << 27)) != 0;
+        const bool avx = (static_cast<unsigned>(regs[2]) & (1u << 28)) != 0;
+        if (osxsave && avx && max_leaf >= 7) {
+            cpuid(7, 0, regs);
+            avx2 = (static_cast<unsigned>(regs[1]) & (1u << 5)) != 0;
+            const bool avx512f = (static_cast<unsigned>(regs[1]) & (1u << 16)) != 0;
+            const bool avx512bw = (static_cast<unsigned>(regs[1]) & (1u << 30)) != 0;
+            avx512 = avx512f && avx512bw;
+        }
+    }
+    if (avx512) return "AVX-512";
+    if (avx2) return "AVX2";
+    if (sse42) return "SSE4.2";
+    return "x86-64";
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    return "NEON";
+#else
+    return "portable";
+#endif
+}
 
 inline uint64_t peak_rss() {
 #ifdef _WIN32
@@ -59,6 +127,9 @@ inline uint64_t peak_rss() {
 
 inline System system_info() {
     System sys;
+    sys.compiler = compiler_info();
+    sys.timestamp_utc = utc_timestamp();
+    sys.isa = detect_isa();
 #if defined(__x86_64__) || defined(_M_X64)
     sys.arch = "x86_64";
 #elif defined(__aarch64__) || defined(_M_ARM64)
@@ -69,6 +140,20 @@ inline System system_info() {
 
 #ifdef _WIN32
     sys.os = "Windows";
+    if (HMODULE ntdll = GetModuleHandleA("ntdll.dll")) {
+        using RtlGetVersionFn = LONG(WINAPI *)(OSVERSIONINFOEXW *);
+        auto fn = reinterpret_cast<RtlGetVersionFn>(GetProcAddress(ntdll, "RtlGetVersion"));
+        OSVERSIONINFOEXW ver{};
+        ver.dwOSVersionInfoSize = sizeof(ver);
+        if (fn && fn(&ver) == 0) {
+            char vbuf[64]{};
+            std::snprintf(vbuf, sizeof(vbuf), "%lu.%lu.%lu",
+                          static_cast<unsigned long>(ver.dwMajorVersion),
+                          static_cast<unsigned long>(ver.dwMinorVersion),
+                          static_cast<unsigned long>(ver.dwBuildNumber));
+            sys.os_version = vbuf;
+        }
+    }
     MEMORYSTATUSEX memory{};
     memory.dwLength = sizeof(memory);
     if (GlobalMemoryStatusEx(&memory)) {
@@ -115,6 +200,8 @@ inline System system_info() {
 #else
     const long count = sysconf(_SC_NPROCESSORS_ONLN);
     if (count > 0) sys.logical = static_cast<unsigned>(count);
+    struct utsname uts{};
+    if (uname(&uts) == 0) sys.os_version = uts.release;
 #ifdef __linux__
     sys.os = "Linux";
     cpu_set_t mask{};
@@ -130,7 +217,7 @@ inline System system_info() {
     }
 
     std::ifstream cpu("/proc/cpuinfo");
-    std::string line, package, core;
+    std::string line, package, core, arm_impl, arm_part;
     std::set<std::pair<std::string, std::string>> cores;
     while (std::getline(cpu, line)) {
         const auto colon = line.find(':');
@@ -142,19 +229,28 @@ inline System system_info() {
         if (key == "processor") {
             package.clear();
             core.clear();
-        } else if (key == "model name" && sys.cpu.empty()) sys.cpu = line.substr(start);
+        } else if ((key == "model name" || key == "Model") && sys.cpu.empty()) sys.cpu = line.substr(start);
+        else if (key == "CPU implementer" && arm_impl.empty()) arm_impl = line.substr(start);
+        else if (key == "CPU part" && arm_part.empty()) arm_part = line.substr(start);
         else if (key == "physical id") package = line.substr(start);
         else if (key == "core id") core = line.substr(start);
         else continue;
         if (!package.empty() && !core.empty()) cores.emplace(package, core);
     }
+    if (sys.cpu.empty() && (!arm_impl.empty() || !arm_part.empty()))
+        sys.cpu = "ARM64 (" + arm_impl + ":" + arm_part + ")";
     sys.cores = static_cast<unsigned>(cores.size());
 #elif defined(__APPLE__)
     sys.os = "macOS";
     sys.available = sys.logical;
     {
+        char prod[64]{};
+        size_t len = sizeof(prod) - 1;
+        if (sysctlbyname("kern.osproductversion", prod, &len, nullptr, 0) == 0 && len > 0) {
+            sys.os_version.assign(prod, prod[len - 1] == '\0' ? len - 1 : len);
+        }
         char brand[256]{};
-        size_t len = sizeof(brand) - 1;
+        len = sizeof(brand) - 1;
         if (sysctlbyname("machdep.cpu.brand_string", brand, &len, nullptr, 0) == 0 && len > 0) {
             sys.cpu.assign(brand, brand[len - 1] == '\0' ? len - 1 : len);
         }
@@ -169,8 +265,12 @@ inline System system_info() {
     }
 #endif
 #endif
-    sys.cpu.erase(0, sys.cpu.find_first_not_of(" \t"));
-    sys.cpu.erase(sys.cpu.find_last_not_of(" \t") + 1);
+    const auto first = sys.cpu.find_first_not_of(" \t");
+    if (first == std::string::npos) sys.cpu.clear();
+    else {
+        sys.cpu.erase(0, first);
+        sys.cpu.erase(sys.cpu.find_last_not_of(" \t") + 1);
+    }
     return sys;
 }
 } // namespace fg_bench

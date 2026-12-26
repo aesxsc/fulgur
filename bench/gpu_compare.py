@@ -15,7 +15,7 @@ from stream_compare import sha256
 
 ROOT = Path(__file__).resolve().parent.parent
 CODECS = (
-    "fulgur-fast", "fulgur-balanced", "fulgur-high", "fulgur-max-ratio",
+    "fulgur-lz", "fulgur-fast", "fulgur-high", "fulgur-extreme",
     "nvcomp-lz4", "nvcomp-zstd", "nvcomp-gdeflate-1", "nvcomp-gdeflate-2",
     "nvcomp-gdeflate-4", "nvcomp-gdeflate-5", "nvcomp-snappy",
 )

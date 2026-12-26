@@ -88,15 +88,15 @@ int main(int argc, char **argv) {
         else if (arg == "--trials" && i + 1 < argc) trials = unsigned(std::atoi(argv[++i]));
         else if (arg == "--preset" && i + 1 < argc) {
             std::string p = argv[++i];
-            if (p == "fast") preset = FG_FAST;
-            else if (p == "balanced") preset = FG_BALANCED;
+            if (p == "lz") preset = FG_LZ;
+            else if (p == "fast") preset = FG_FAST;
             else if (p == "high") preset = FG_HIGH;
             else return 2;
         } else if (arg == "--faults") faults = true;
         else files.push_back(argv[i]);
     }
     if (files.empty() || width < 1 || width > 16) {
-        std::fprintf(stderr, "Usage: fg_high_decode_bench [--width 1..16] [--trials N] [--preset fast|balanced|high] [--faults] FILE...\n");
+        std::fprintf(stderr, "Usage: fg_high_decode_bench [--width 1..16] [--trials N] [--preset lz|fast|high] [--faults] FILE...\n");
         return 2;
     }
 

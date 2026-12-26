@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="522" viewBox="0 0 1000 522" role="img" aria-labelledby="title desc">
+<title id="title">Batched CUDA Device API vs. nvCOMP 6.1 · 64 KiB &amp; 256 KiB chunks</title>
+<desc id="desc">395 MB across 6 real-world files in VRAM · zero host payload copy · 0 B temp VRAM for Fulgur LZ · 5 repeats verified</desc>
+<style>svg{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,'Helvetica Neue',Arial,sans-serif;font-variant-numeric:tabular-nums}text{fill:#101633;font-size:14px}.kicker{font-size:10.5px;font-weight:700;letter-spacing:1.25px;fill:#2741db}.title{font-size:20px;font-weight:700;letter-spacing:-0.3px;fill:#101633}.subtitle{font-size:13px;fill:#4a556e}.htitle{font-size:22px;font-weight:700;letter-spacing:-0.35px;fill:#101633}.hsub{font-size:13.8px;fill:#4a556e}.hcol{font-size:12.5px;font-weight:600;fill:#66728a}.hsec{font-size:14px;font-weight:700;fill:#101633}.hlbl{font-size:15px;font-weight:500;fill:#101633}.hlbl-hi{font-size:15px;font-weight:700;fill:#2741db}.hlbl-v{font-size:15px;font-weight:700;fill:#6b4fd6}.hval{font-size:15px;font-weight:600;fill:#101633}.hval-hi{font-size:15.5px;font-weight:700;fill:#2741db}.hval-c{font-size:13px;font-weight:600;fill:#117f9e}.hmeta{font-size:12.5px;fill:#66728a}.haxis{font-size:13.2px;fill:#66728a}.hanno{font-size:15.5px;font-weight:700;fill:#2741db}.hanno-sm{font-size:14.2px;font-weight:700;fill:#2741db}.hanno-v{font-size:15.5px;font-weight:700;fill:#6b4fd6}.hanno-sub{font-size:13.2px;fill:#4a556e}.hanno-c{font-size:13px;font-weight:600;fill:#117f9e}.hanno-peer{font-size:14px;font-weight:500;fill:#4a556e}.hcure{font-size:12.8px;font-weight:600;fill:#2741db;opacity:.85}.sec{font-size:11px;font-weight:700;letter-spacing:.95px;fill:#66728a}.lbl{font-size:13.5px;fill:#101633}.lbl-hi{font-size:13.5px;font-weight:700;fill:#2741db}.lbl-v{font-size:13.5px;font-weight:700;fill:#6b4fd6}.val{font-size:14.5px;font-weight:700;fill:#101633}.val-hi{font-size:14.5px;font-weight:700;fill:#2741db}.val-v{font-size:14.5px;font-weight:700;fill:#6b4fd6}.note{font-size:12px;fill:#66728a}.subval{font-size:11.5px;fill:#4a556e}.axis{font-size:11.5px;fill:#66728a}.anno{font-size:12px;font-weight:600;fill:#2741db}.anno-v{font-size:12px;font-weight:600;fill:#6b4fd6}.anno-sub{font-size:11px;fill:#4a556e}.anno-peer{font-size:11.5px;font-weight:500;fill:#4a556e}.bg{fill:#ffffff}.well{fill:#f7f8fc}.rule{fill:#e3e7f0}.accent-bar{fill:#2741db}.accent-v{fill:#6b4fd6}.track{fill:#edf1f8}.bar-fg{fill:#2741db}.bar-v{fill:#6b4fd6}.bar-cyan{fill:#117f9e}.bar-soft{fill:#dbe4ff}.bar-peer{fill:#8c98ab}.bar-peer-sub{fill:#c5cedc}.bar-peer-alt{fill:#68788c}.bar-loss{fill:#c2410c}.gline{stroke:#e9edf6;stroke-width:1}.gline-m{stroke:#f2f4fa;stroke-width:1}.axis-line{stroke:#e3e7f0;stroke-width:1.25}.stem{stroke:#e3e7f0;stroke-width:1.25}.frontier{fill:none;stroke:#2741db;stroke-width:2;stroke-dasharray:4 4;opacity:.75}.halo-fg{fill:#2741db;stroke:#ffffff;stroke-width:2.5}.halo-v{fill:#6b4fd6;stroke:#ffffff;stroke-width:2.5}.halo-cpu{fill:#ffffff;stroke:#2741db;stroke-width:2.2}.pt-zstd{fill:#5c748d;stroke:#ffffff;stroke-width:1.8}.pt-lz4{fill:#8d7968;stroke:#ffffff;stroke-width:1.8}.pt-bwt{fill:#527a72;stroke:#ffffff;stroke-width:1.8}.pt-slow{fill:#8a94a6;stroke:#ffffff;stroke-width:1.8}.pt-nv{fill:#8c98ab;stroke:#ffffff;stroke-width:1.8}.pill{fill:#eef2ff}.pill-t{font-size:11px;font-weight:700;fill:#2338b8}.mark{fill:#2741db;opacity:.82}</style>
+<rect x="0.00" y="0.00" width="1000.00" height="522.00" class="bg"/>
+<rect x="28.00" y="14.00" width="944.00" height="1.00" class="rule"/>
+<rect x="28.00" y="13.00" width="96.00" height="2.50" class="accent-bar"/>
+<g transform="translate(956.0 22.0) scale(0.1150)"><path class="mark" d="M101 12L35 90L75 83L57 144L126 59L86 66Z"/></g>
+<text x="28.0" y="36.0" class="kicker">BATCHED DEVICE MEMORY</text>
+<text x="28.0" y="62.0" class="title">Batched CUDA Device API vs. nvCOMP 6.1 · 64 KiB &amp; 256 KiB chunks</text>
+<text x="28.0" y="83.0" class="subtitle">395 MB across 6 real-world files in VRAM · zero host payload copy · 0 B temp VRAM for Fulgur LZ · 5 repeats verified</text>
+<text x="28.0" y="114.0" class="sec">64 KiB CHUNKS (1,024 / 64 MiB)</text>
+<text x="548.0" y="114.0" class="sec" text-anchor="end">ENCODE · GB/s</text>
+<text x="818.0" y="114.0" class="sec" text-anchor="end">DECODE · GB/s</text>
+<text x="972.0" y="114.0" class="sec" text-anchor="end">STORED</text>
+<rect x="28.00" y="123.00" width="944.00" height="1.00" class="rule"/>
+<text x="28.0" y="152.0" class="lbl-hi">Fulgur LZ Batch (0 B temp VRAM)</text>
+<rect x="348.00" y="142.00" width="120.00" height="9.00" rx="2.5" class="track"/>
+<rect x="348.00" y="142.00" width="120.00" height="9.00" rx="2.5" class="bar-fg"/>
+<text x="548.0" y="152.0" class="val-hi" text-anchor="end">17.76</text>
+<rect x="604.00" y="142.00" width="132.00" height="9.00" rx="2.5" class="track"/>
+<rect x="604.00" y="142.00" width="60.17" height="9.00" rx="2.5" class="bar-cyan"/>
+<text x="818.0" y="152.0" class="val-hi" text-anchor="end">49.84</text>
+<text x="972.0" y="152.0" class="val-hi" text-anchor="end">79.62%</text>
+<text x="28.0" y="186.0" class="lbl">nvCOMP 6.1 LZ4 Batch</text>
+<rect x="348.00" y="176.00" width="120.00" height="9.00" rx="2.5" class="track"/>
+<rect x="348.00" y="176.00" width="43.38" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="548.0" y="186.0" class="val" text-anchor="end">6.42</text>
+<rect x="604.00" y="176.00" width="132.00" height="9.00" rx="2.5" class="track"/>
+<rect x="604.00" y="176.00" width="44.87" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="818.0" y="186.0" class="val" text-anchor="end">37.17</text>
+<text x="972.0" y="186.0" class="lbl" text-anchor="end">78.33%</text>
+<text x="28.0" y="220.0" class="lbl">nvCOMP 6.1 Snappy Batch</text>
+<rect x="348.00" y="210.00" width="120.00" height="9.00" rx="2.5" class="track"/>
+<rect x="348.00" y="210.00" width="49.26" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="548.0" y="220.0" class="val" text-anchor="end">7.29</text>
+<rect x="604.00" y="210.00" width="132.00" height="9.00" rx="2.5" class="track"/>
+<rect x="604.00" y="210.00" width="132.00" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="818.0" y="220.0" class="val" text-anchor="end">109.34</text>
+<text x="972.0" y="220.0" class="lbl" text-anchor="end">74.91%</text>
+<text x="28.0" y="254.0" class="lbl">nvCOMP 6.1 Zstd Batch</text>
+<rect x="348.00" y="244.00" width="120.00" height="9.00" rx="2.5" class="track"/>
+<rect x="348.00" y="244.00" width="18.78" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="548.0" y="254.0" class="val" text-anchor="end">2.78</text>
+<rect x="604.00" y="244.00" width="132.00" height="9.00" rx="2.5" class="track"/>
+<rect x="604.00" y="244.00" width="21.63" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="818.0" y="254.0" class="val" text-anchor="end">17.92</text>
+<text x="972.0" y="254.0" class="lbl" text-anchor="end">64.44%</text>
+<text x="28.0" y="306.0" class="sec">256 KiB CHUNKS (256 / 64 MiB)</text>
+<text x="548.0" y="306.0" class="sec" text-anchor="end">ENCODE · GB/s</text>
+<text x="818.0" y="306.0" class="sec" text-anchor="end">DECODE · GB/s</text>
+<text x="972.0" y="306.0" class="sec" text-anchor="end">STORED</text>
+<rect x="28.00" y="315.00" width="944.00" height="1.00" class="rule"/>
+<text x="28.0" y="344.0" class="lbl-hi">Fulgur LZ Batch (0 B temp VRAM)</text>
+<rect x="348.00" y="334.00" width="120.00" height="9.00" rx="2.5" class="track"/>
+<rect x="348.00" y="334.00" width="120.00" height="9.00" rx="2.5" class="bar-fg"/>
+<text x="548.0" y="344.0" class="val-hi" text-anchor="end">13.97</text>
+<rect x="604.00" y="334.00" width="132.00" height="9.00" rx="2.5" class="track"/>
+<rect x="604.00" y="334.00" width="73.86" height="9.00" rx="2.5" class="bar-cyan"/>
+<text x="818.0" y="344.0" class="val-hi" text-anchor="end">27.03</text>
+<text x="972.0" y="344.0" class="val-hi" text-anchor="end">79.60%</text>
+<text x="28.0" y="378.0" class="lbl">nvCOMP 6.1 LZ4 Batch</text>
+<rect x="348.00" y="368.00" width="120.00" height="9.00" rx="2.5" class="track"/>
+<rect x="348.00" y="368.00" width="22.76" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="548.0" y="378.0" class="val" text-anchor="end">2.65</text>
+<rect x="604.00" y="368.00" width="132.00" height="9.00" rx="2.5" class="track"/>
+<rect x="604.00" y="368.00" width="30.52" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="818.0" y="378.0" class="val" text-anchor="end">11.17</text>
+<text x="972.0" y="378.0" class="lbl" text-anchor="end">77.83%</text>
+<text x="28.0" y="412.0" class="lbl">nvCOMP 6.1 Snappy Batch</text>
+<rect x="348.00" y="402.00" width="120.00" height="9.00" rx="2.5" class="track"/>
+<rect x="348.00" y="402.00" width="29.21" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="548.0" y="412.0" class="val" text-anchor="end">3.40</text>
+<rect x="604.00" y="402.00" width="132.00" height="9.00" rx="2.5" class="track"/>
+<rect x="604.00" y="402.00" width="132.00" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="818.0" y="412.0" class="val" text-anchor="end">48.31</text>
+<text x="972.0" y="412.0" class="lbl" text-anchor="end">74.75%</text>
+<text x="28.0" y="446.0" class="lbl">nvCOMP 6.1 Zstd Batch</text>
+<rect x="348.00" y="436.00" width="120.00" height="9.00" rx="2.5" class="track"/>
+<rect x="348.00" y="436.00" width="20.44" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="548.0" y="446.0" class="val" text-anchor="end">2.38</text>
+<rect x="604.00" y="436.00" width="132.00" height="9.00" rx="2.5" class="track"/>
+<rect x="604.00" y="436.00" width="28.47" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="818.0" y="446.0" class="val" text-anchor="end">10.42</text>
+<text x="972.0" y="446.0" class="lbl" text-anchor="end">63.58%</text>
+<rect x="28.00" y="486.00" width="944.00" height="1.00" class="rule"/>
+<text x="28.0" y="504.0" class="note">Standalone Adler-32 verified .fg chunks (CPU-decodable). 16 KiB: 18.93 / 42.95 GB/s (79.72% vs LZ4 79.40%).</text>
+<text x="972.0" y="504.0" class="note" text-anchor="end">v010-cuda-batch.json</text>
+</svg>

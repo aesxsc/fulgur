@@ -410,7 +410,7 @@ first and third modulo 256 in each complete RGB triple.
 
 ## Version 17 WPPE and 4 KiB-parallel x86 BCJ records
 
-CUDA `balanced` writes version 17. CUDA `high` writes version 19, which
+CUDA `fast` writes version 17. CUDA `high` writes version 19, which
 retains these features and the version 18 extensions below.
 
 Version 17 extends version 16 with two GPU-native features:
@@ -521,7 +521,7 @@ the prediction. On zero, force the last bit to differ if still matching.
 
 The buffer and stream decoders accept the six-byte hexadecimal headers
 `46 42 57 33 12 1a` for version 51, `46 42 57 35 12 1a` for version 53
-(`max-ratio`), and `46 42 57 36 12 1a` for version 54 (`extreme`). All three
+(retired pre-release `max-ratio`), and `46 42 57 36 12 1a` for version 54 (`extreme`). All three
 use 256 KiB entropy tiles. Version 55 uses 2 MiB tiles and starts with
 `46 42 57 37 15 1c` for a 256 MiB limit. The earlier v55 header ending
 in `1a` and all previous versions limit blocks to 64 MiB. Version 56
@@ -567,9 +567,9 @@ exponent/run modeling and an optional per-member reversible prefilter: `0`
 `2..32` (byte-plane stride transposition), or `33` (4 KiB-parallel x86-64 BCJ).
 Nested FULG members in versions 54 through 56 are restricted to versions 7 and 49.
 
-Both encoders write version 53 for `max-ratio` and version 56 for `extreme`.
-Software members currently consume up to 1 MiB each (`max-ratio`) or 64 MiB each (`extreme`). The optional CUDA encoder (`FULGUR_BWT=ON`) uses
-up to 64 MiB for max-ratio and 64, 128, 256, 512 or 1024 MiB for extreme.
+Both encoders write version 56 for `extreme` (historical version 51–55 streams decode permanently).
+Software members currently consume up to 64 MiB each. The optional CUDA encoder (`FULGUR_BWT=ON`) uses
+64, 128, 256, 512 or 1024 MiB for extreme.
 The encoder samples free VRAM at creation and can retry an allocation
 failure with smaller members down to 64 MiB. FBW decoding is portable, multi-threaded on CPU, and uses
 the same `fg_decompress` and `fg_decompress_stream` APIs as FULG.

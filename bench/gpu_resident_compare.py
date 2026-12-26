@@ -72,7 +72,7 @@ def main():
     parser.add_argument("--order-offset", type=int, default=0)
     args = parser.parse_args()
     fulgur, nvcomp = (path.resolve(strict=True) for path in (args.fulgur, args.nvcomp))
-    probes = {f"fulgur-{preset}": fulgur for preset in ("high", "balanced", "fast")}
+    probes = {f"fulgur-{preset}": fulgur for preset in ("high", "fast", "lz")}
     probes.update({codec: nvcomp for codec in args.codec or REFERENCES})
     names = list(dict.fromkeys(args.file or CASES))
     reverse = bool(args.order_offset % 2)

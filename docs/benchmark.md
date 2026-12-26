@@ -2,12 +2,59 @@
 
 | What do you want to measure? | Command |
 | --- | --- |
-| In-memory codec calls on generated inputs | `fulgur bench --duration 2` |
+| Extensive shareable benchmark across 6 representative workloads (~1–2 min, all platforms) | `fulgur bench --full --save fulgur-bench.json` |
+| Quick in-memory codec check on generated inputs | `fulgur bench --duration 2` |
 | Fresh CLI processes on your files, including startup and I/O (POSIX) | `fulgur bench --quick --compare zstd,lz4 -l high ./data/` |
 
-Both modes compare restored bytes with the input. For the [file comparison](#compare-local-tools-and-datasets-on-posix),
-install the `zstd` and `lz4` commands on a trusted PATH. The in-memory
-benchmark has no external tool dependencies.
+All modes compare every restored byte with the input. For the [file comparison](#compare-local-tools-and-datasets-on-posix),
+install the `zstd` and `lz4` commands on a trusted PATH. Both `--full` and the
+standard in-memory benchmark work on Linux, macOS, and Windows with no external
+tool dependencies.
+
+## Extensive shareable benchmark (`--full`)
+
+```sh
+fulgur bench --full
+fulgur bench --full --save fulgur-bench.json
+fulgur bench --full --json > fulgur-bench.json
+fulgur bench --full --backend cpu
+```
+
+`fulgur bench --full` is designed to be run on any machine (Linux x86-64/ARM64,
+macOS Apple Silicon/Intel, or Windows x64) and shared directly in issues or
+performance notes. It targets **1–2 minutes** (default 90 s adaptive budget;
+pass `--duration N` to adjust) and runs **CPU-only** on CPU systems or **both
+CPU and CUDA** sequentially on NVIDIA GPU systems.
+
+Every `--full` report captures:
+
+- **Privacy-safe hardware & build telemetry** — Fulgur version, UTC timestamp,
+  compiler, OS & kernel version, CPU model/cores/threads/affinity/SIMD ISA,
+  RAM, peak RSS, and (on CUDA systems) GPU model, compute capability, SM count,
+  L2 cache, bus width, VRAM, driver, CUDA runtime, VRAM drop, and init time.
+  No hostnames, usernames, or file paths are recorded.
+- **Corpus v2 (6 representative deterministic archetypes, 16 MiB + 317 B each = 96 MiB):**
+  - `prose` (seed `464c4731`) — technical English prose with Zipfian vocabulary, headings, and long-range recurring passages
+  - `logs` (seed `abbacafe`) — structured JSON/HTTP observability events
+  - `tabular` (seed `7ab01a52`) — wide CSV numeric sensor telemetry with drifting floats and monotonic counters
+  - `source` (seed `50c0de77`) — C/C++-style indented source code and repeated symbols
+  - `binary` (seed `c001d00d`) — mixed 4 KiB pages with counters, BF16-like clustered-exponent floats, lookup tables, and mutated snapshots
+  - `random` (seed `97531bdf`) — full-width incompressible bytes exercising verbatim bypass
+- **All four presets and execution boundaries** — CPU `lz`/`fast`/`high`
+  (`buffer` + `checked`) and CPU `extreme` (`24 MiB` slice so slow CPUs stay
+  within 1–2 minutes); on CUDA systems, CUDA `lz`/`fast`/`high`/`extreme`
+  (`buffer` + `checked` with both portable CPU restore and CUDA SDK restore),
+  resident VRAM (`device` wall + CUDA event rates), and **batched VRAM**
+  (`FG_LZ` with `0 B` temp workspace at `16 KiB`, `64 KiB`, and `256 KiB`
+  chunks, verifying GPU restore plus portable CPU spot-checks).
+- **Reliable statistics & diagnostics** — Median whole-pass rates, min/max pass
+  times, relative MAD% (from 3 passes onward), per-workload breakdown across
+  all 6 archetypes, **1-thread vs. auto-thread CPU scaling** (`high` on 16 MiB
+  `prose`), and fresh-encoder **cold-start latency probes** (`1 MiB` and `8 MiB`
+  `logs`).
+- **`--save FILE`** — Writes the versioned UTF-8 JSON report (schema 2 for
+  `--full`, schema 1 for standard/extended, or CLI JSON for `--compare`) to
+  `FILE` while still printing the formatted terminal report.
 
 ## Generated in-memory benchmark
 
@@ -42,7 +89,7 @@ MAD is median absolute deviation of whole-pass times as a percentage of
 the median, reported from three passes onward. Treat low counts as
 preliminary. CUDA speedup divides encoding rates for the same preset and
 host path. The Decode column always measures portable CPU restoration.
-With the CUDA device API enabled, Fast, Balanced and High can also report
+With the CUDA device API enabled, LZ, Fast and High can also report
 a separate GPU decode rate. Extreme uses the CPU for restoration.
 
 - **buffer** measures synchronous memory calls including CUDA transfers.
@@ -51,7 +98,7 @@ a separate GPU decode rate. Extreme uses the CPU for restoration.
   The time includes callback copies and checksum processing in each direction.
 - **device** uses two CUDA queues. Wall time includes submission and stream
   completion, excluding input upload and verification downloads. The CUDA
-  API supports Fast, Balanced and High. Buffer and device archives use the
+  API supports LZ, Fast and High. Buffer and device archives use the
   ordinary framing without the stream checksum. The GPU decoder reads the
   same resident archive and writes into the cleared upload buffer. Its timer
   includes submission and stream completion. Both decoders must reproduce
@@ -136,7 +183,7 @@ entries. Each occurrence counts, including overlapping roots. Keep the inputs
 unchanged and save reports outside the dataset. The dataset must contain at
 least one byte. Windows builds support the in-memory benchmark only.
 
-Fulgur runs Fast, Balanced and High with automatic backend selection and
+Fulgur runs LZ, Fast and High with automatic backend selection and
 normal stream checksums. Use `--level` to select one preset or `--extended`
 to add Extreme. `--backend` and `--device` select the encoder.
 Fulgur always restores with `-d -c --backend cpu`. Peer names are

@@ -66,7 +66,7 @@ def main():
                         help='development suite to replay, repeatable (default: real-extended and real-specialized)')
     parser.add_argument('--file', action='append', dest='files', metavar='NAME',
                         help='limit the replay to the named manifest member, repeatable')
-    parser.add_argument('--preset', choices=('fast', 'balanced', 'high'), default='high')
+    parser.add_argument('--preset', choices=('lz', 'fast', 'high'), default='high')
     parser.add_argument('--whole', action='store_true')
     parser.add_argument('--reverse', action='store_true')
     parser.add_argument('--queues', type=int, choices=range(1, 9), nargs='+', default=[1])

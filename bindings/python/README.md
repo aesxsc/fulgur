@@ -77,7 +77,7 @@ compiler. The extension has no Python runtime dependencies.
 python -m pip install ./bindings/python -Ccmake.define.FULGUR_CUDA=ON
 ```
 
-This accelerates Fast, Balanced and High. Extreme runs on the CPU.
+This accelerates LZ, Fast and High. Extreme runs on the CPU.
 
 ### CUDA Extreme (FBW v56)
 
@@ -110,18 +110,17 @@ GPUs. `fulgur.__version__` identifies the linked codec.
 
 ## Host buffers
 
-Use `fast`, `balanced`, `high` (default), or `extreme`. One-shot `compress`
+Use `fast`, `high` (default), `extreme`, or `lz`. One-shot `compress`
 and `compress_into` calls with `backend="auto"` use CPU directly for buffers
 under 256 KiB and try CUDA above that threshold. A reusable `Encoder` with
 `backend="auto"` selects CUDA at creation (falling back to CPU) and keeps its
 backend and workspaces between calls. Select `backend="cpu"` for software
 encoding or `backend="cuda", device=0` for a specific GPU. Use `Decoder` (or
 module-level `decompress` / `decompress_into` / `decompress_batch`) for portable
-host decoding. CUDA `extreme` requires `features().cuda_max_ratio` (built with
+host decoding. CUDA `extreme` requires `features().cuda_extreme` (built with
 `FULGUR_BWT=ON` and `libcubwt`, or linked against a release CUDA SDK); otherwise
 `backend="auto"` keeps the requested preset on CPU and `backend="cuda"` raises
-`FulgurError` (`FG_UNSUPPORTED`). The deprecated `level="max-ratio"` remains
-accepted for FBW v53 compatibility and emits a `DeprecationWarning`.
+`FulgurError` (`FG_UNSUPPORTED`).
 
 ```python
 import fulgur as fg
@@ -130,7 +129,7 @@ import numpy as np
 src = np.arange(4096, dtype=np.float32)
 dst = np.empty_like(src)
 packed = bytearray(fg.compress_bound(src.nbytes, checked=True))
-with fg.Encoder("balanced", backend="cpu") as encoder:
+with fg.Encoder("fast", backend="cpu") as encoder:
     n = encoder.compress_into(src, packed, checked=True)
     written = fg.decompress_into(memoryview(packed)[:n], dst)
 assert written == src.nbytes
@@ -147,8 +146,8 @@ or call `close()` when finished.
 
 Compress or restore many independent buffers in one call with `compress_batch`
 (`Encoder.compress_batch`) and `decompress_batch`. CPU encoders parallelize
-across threads; CUDA encoders coalesce Fast tiles into single-wave GPU batches
-and run concurrent queues for Balanced and High.
+across threads; CUDA encoders coalesce LZ tiles into single-wave GPU batches
+and run concurrent queues for Fast and High.
 
 ```python
 import fulgur as fg
@@ -188,12 +187,12 @@ and pass the current stream when the exporter omits it.
 For many independent device buffers (chunked columnar pages, tile caches,
 KV-cache blocks), call `CudaEncoder.compress_batch_into` and
 `CudaDecoder.decompress_batch_into` to launch a single GPU batch with zero
-temporary workspace VRAM on `fast`:
+temporary workspace VRAM on `lz`:
 
 ```python
 comp_sizes = enc.compress_batch_into(src_chunks, dst_chunks, stream=stream.ptr)
 frames = [dst[:n] for dst, n in zip(dst_chunks, comp_sizes)]
-dec_sizes = dec.decompress_batch_into(frames, out_chunks, stream=stream.ptr, fast_only=True)
+dec_sizes = dec.decompress_batch_into(frames, out_chunks, stream=stream.ptr, lz_only=True)
 ```
 
 ```python
@@ -221,7 +220,7 @@ Conflicting streams require explicit ordering and a stream argument. Pass
 2 for ordered work. Reserved stream values 1 and 2 are rejected, including
 in array metadata. Use an explicit non-default CuPy stream as shown above.
 
-Device encoding supports Fast, Balanced and High. Direct device decoding accepts
+Device encoding supports LZ, Fast and High. Direct device decoding accepts
 complete FULG v7, v16, v17, v18, v19 and v64 frames. For other frames or host data,
 use `CudaDecoder.decompress_host` or `decompress_host_into`. Check
 `last_backend` for `"cuda"`, `"cpu"` or `"none"`. Call `enc.trim()` or

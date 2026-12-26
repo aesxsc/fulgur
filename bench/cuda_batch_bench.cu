@@ -139,14 +139,14 @@ int main(int argc, char **argv) {
         }
     };
 
-    // 1. Fulgur Fast batched (GPU-native, zero workspace, zero sync)
+    // 1. Fulgur LZ batched (GPU-native, zero workspace, zero sync)
     {
         fg_cuda_encoder *enc = nullptr;
         fg_cuda_decoder *dec = nullptr;
-        check_fg(fg_cuda_encoder_create(&enc, FG_FAST, -1, 2), "enc create");
+        check_fg(fg_cuda_encoder_create(&enc, FG_LZ, -1, 2), "enc create");
         check_fg(fg_cuda_decoder_create(&dec), "dec create");
         fg_cuda_batch_options eopts{uint32_t(sizeof(fg_cuda_batch_options)), 0u, chunk_bytes};
-        fg_cuda_batch_options dopts{uint32_t(sizeof(fg_cuda_batch_options)), FG_CUDA_BATCH_FAST_ONLY, chunk_bytes};
+        fg_cuda_batch_options dopts{uint32_t(sizeof(fg_cuda_batch_options)), FG_CUDA_BATCH_LZ_ONLY, chunk_bytes};
 
         std::vector<double> et, dt;
         size_t comp_total = 0;
@@ -169,7 +169,7 @@ int main(int argc, char **argv) {
             float dms = 0;
             check_cuda(cudaEventElapsedTime(&dms, ev0, ev1), "elapsed dec");
             if (t == 0) {
-                verify_output("fulgur-fast-batch");
+                verify_output("fulgur-lz-batch");
                 check_cuda(cudaMemcpy(h_written.data(), d_written, num_chunks * sizeof(size_t), cudaMemcpyDeviceToHost), "written");
                 for (size_t w : h_written) comp_total += w;
             } else {
@@ -177,7 +177,7 @@ int main(int argc, char **argv) {
                 dt.push_back(dms);
             }
         }
-        results.push_back({"fulgur-fast-batch", total_bytes, comp_total, median_of(et), median_of(dt)});
+        results.push_back({"fulgur-lz-batch", total_bytes, comp_total, median_of(et), median_of(dt)});
         fg_cuda_decoder_destroy(dec);
         fg_cuda_encoder_destroy(enc);
     }

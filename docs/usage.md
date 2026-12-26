@@ -343,10 +343,10 @@ arguments. A handled interrupt returns 130. A handled SIGTERM on Linux returns
 
 | Preset | When to use it |
 | --- | --- |
-| `high` (default) | Everyday compression and frequent restores |
-| `fast` | Write throughput matters most |
-| `balanced` | Trade some speed for smaller files than `fast` |
-| `extreme` | Spend more time on compression to reduce storage |
+| `high` (default) | Everyday compression and frequent restores (`FULG v19` GPU / `v10` CPU) |
+| `fast` | High throughput with strong ratio (`FULG v17` GPU / `v7` CPU) |
+| `extreme` | Spend more time on compression to reduce storage (`FBW v56`, CPU restore) |
+| `lz` | Raw GPU-native LZ (`FULG v7`) for minimum VRAM and maximum GPU/batched throughput |
 
 `extreme` restores on the CPU and uses reversible filters and adaptive
 joint coding (FBW v56). On GPUs, the encoder automatically selects its maximum
@@ -374,10 +374,11 @@ time fulgur -dc extreme.fg > /dev/null
 
 ### Compatibility
 
-`max-ratio` is retired on the command line. `fulgur -l max-ratio` maps to
-`extreme` and prints one note to stderr (suppressed by `-q` and `--json`).
-Archives written by the retired preset (FBW v53) remain readable. The C ABI value `FG_MAX_RATIO` and Python `level="max-ratio"` remain
-deprecated ABI-compatible interfaces with their existing FBW v53 semantics.
+The pre-release preset names `balanced` and `max-ratio` are retired. Passing
+either name exits with status 2 and a migration hint (`fast` replaces
+`balanced`; `extreme` replaces `max-ratio`). Archives written by earlier
+releases (`FULG v1–v19`, `FBW v51–v56`) decode permanently. In the C ABI, enum
+value `4` is permanently reserved.
 
 Use `-v` to see which backend handled a compression job and how many bytes were processed.
 In CUDA builds, `-v` also explains automatic encoder selection on stderr,
@@ -390,7 +391,7 @@ requires a build with `FULGUR_BWT=ON`.
 
 ### Backend selection
 
-With `--backend auto`, Fast, Balanced and High can start on the CPU while
+With `--backend auto`, LZ, Fast and High can start on the CPU while
 CUDA initializes. Small jobs can finish entirely on the CPU. Larger jobs
 can switch to GPU encoding mid-stream. The resulting archive still restores
 on the CPU.

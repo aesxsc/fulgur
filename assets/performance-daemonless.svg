@@ -1,72 +1,55 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="439" viewBox="0 0 1040 439" role="img" aria-labelledby="title desc">
-<title id="title">Realistic 6-command CLI workflow  /  528.7 MB</title>
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="416" viewBox="0 0 1000 416" role="img" aria-labelledby="title desc">
+<title id="title">Realistic 6-command CLI workflow · 528.7 MB</title>
 <desc id="desc">Fresh CLI invocations on tmpfs · median of 3 full sequences · every output SHA-256 verified</desc>
-<style>
-text { font-family:Inter,'DejaVu Sans',sans-serif; font-size:16px; font-variant-numeric:tabular-nums; fill:#12223c }
-.title { font-size:23px; font-weight:700 }
-.head { font-size:14px; font-weight:700; letter-spacing:.6px }
-.note { font-size:14px }
-.value { font-size:18px; font-weight:700 }
-.bg { fill:#fafcff }
-.grid { fill:#dce4ef }
-.peer { fill:#78889f }
-.bar { fill:#165bd7 }
-.loss { fill:#b1471d }
-.hi { fill:#104db8; font-weight:700 }
-.note,.head { fill:#415773 }
-@media (prefers-color-scheme: dark) {
-  text { fill:#eff5ff }
-  .bg { fill:#101a2e }
-  .grid { fill:#293952 }
-  .peer { fill:#9babbe }
-  .bar { fill:#64b0ff }
-  .loss { fill:#ffad7f }
-  .hi { fill:#88c4ff }
-  .note,.head { fill:#bdcde3 }
-}
-</style>
-<rect x="0.00" y="0" width="1040.00" height="439" class="bg"/>
-<text x="26" y="38" class="title" text-anchor="start">Realistic 6-command CLI workflow  /  528.7 MB</text>
-<text x="26" y="66" class="note" text-anchor="start">Fresh CLI invocations on tmpfs · median of 3 full sequences · every output SHA-256 verified</text>
-<text x="26" y="108" class="head" text-anchor="start">MODE</text>
-<text x="620" y="108" class="head" text-anchor="end">TOTAL TIME</text>
-<text x="820" y="108" class="head" text-anchor="end">THROUGHPUT</text>
-<text x="1012" y="108" class="head" text-anchor="end">STORED</text>
-<rect x="26.00" y="119" width="986.00" height="1" class="grid"/>
-<text x="26" y="155" class="hi" text-anchor="start">Fulgur High (warm session, zero flags)</text>
-<rect x="375.00" y="143" width="145.00" height="10" class="grid"/>
-<rect x="375.00" y="143" width="42.86" height="10" class="bar"/>
-<text x="620" y="155" class="value" text-anchor="end">170 ms</text>
-<text x="620" y="173" class="note" text-anchor="end">170–173 ms</text>
-<text x="820" y="155" class="value" text-anchor="end">3,103 MB/s</text>
-<text x="1012" y="155" class="hi" text-anchor="end">28.23%</text>
-<text x="26" y="205" class="hi" text-anchor="start">Fulgur High (cold → warm, zero flags)</text>
-<rect x="375.00" y="193" width="145.00" height="10" class="grid"/>
-<rect x="375.00" y="193" width="99.16" height="10" class="bar"/>
-<text x="620" y="205" class="value" text-anchor="end">394 ms</text>
-<text x="620" y="223" class="note" text-anchor="end">333–395 ms</text>
-<text x="820" y="205" class="value" text-anchor="end">1,341 MB/s</text>
-<text x="1012" y="205" class="hi" text-anchor="end">28.79%</text>
-<text x="26" y="255" class="" text-anchor="start">lz4 -1</text>
-<rect x="375.00" y="243" width="145.00" height="10" class="grid"/>
-<rect x="375.00" y="243" width="75.98" height="10" class="peer"/>
-<text x="620" y="255" class="value" text-anchor="end">302 ms</text>
-<text x="620" y="273" class="note" text-anchor="end">301–304 ms</text>
-<text x="820" y="255" class="value" text-anchor="end">1,751 MB/s</text>
-<text x="1012" y="255" class="" text-anchor="end">55.46%</text>
-<text x="26" y="305" class="" text-anchor="start">zstd -3 -T0</text>
-<rect x="375.00" y="293" width="145.00" height="10" class="grid"/>
-<rect x="375.00" y="293" width="134.83" height="10" class="peer"/>
-<text x="620" y="305" class="value" text-anchor="end">536 ms</text>
-<text x="620" y="323" class="note" text-anchor="end">535–536 ms</text>
-<text x="820" y="305" class="value" text-anchor="end">987 MB/s</text>
-<text x="1012" y="305" class="" text-anchor="end">35.44%</text>
-<text x="26" y="355" class="hi" text-anchor="start">Fulgur High (--no-gpu-session)</text>
-<rect x="375.00" y="343" width="145.00" height="10" class="grid"/>
-<rect x="375.00" y="343" width="145.00" height="10" class="bar"/>
-<text x="620" y="355" class="value" text-anchor="end">576 ms</text>
-<text x="620" y="373" class="note" text-anchor="end">572–607 ms</text>
-<text x="820" y="355" class="value" text-anchor="end">917 MB/s</text>
-<text x="1012" y="355" class="hi" text-anchor="end">29.51%</text>
-<text x="26" y="413" class="note" text-anchor="start">Sequence: go-8MB, go-217MB, go-40MB, whisper-151MB, cpython-110MB, go-2MB. GPU session trims at 5 s and exits at 60 s.</text>
+<style>svg{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,'Helvetica Neue',Arial,sans-serif;font-variant-numeric:tabular-nums}text{fill:#101633;font-size:14px}.kicker{font-size:10.5px;font-weight:700;letter-spacing:1.25px;fill:#2741db}.title{font-size:20px;font-weight:700;letter-spacing:-0.3px;fill:#101633}.subtitle{font-size:13px;fill:#4a556e}.htitle{font-size:22px;font-weight:700;letter-spacing:-0.35px;fill:#101633}.hsub{font-size:13.8px;fill:#4a556e}.hcol{font-size:12.5px;font-weight:600;fill:#66728a}.hsec{font-size:14px;font-weight:700;fill:#101633}.hlbl{font-size:15px;font-weight:500;fill:#101633}.hlbl-hi{font-size:15px;font-weight:700;fill:#2741db}.hlbl-v{font-size:15px;font-weight:700;fill:#6b4fd6}.hval{font-size:15px;font-weight:600;fill:#101633}.hval-hi{font-size:15.5px;font-weight:700;fill:#2741db}.hval-c{font-size:13px;font-weight:600;fill:#117f9e}.hmeta{font-size:12.5px;fill:#66728a}.haxis{font-size:13.2px;fill:#66728a}.hanno{font-size:15.5px;font-weight:700;fill:#2741db}.hanno-sm{font-size:14.2px;font-weight:700;fill:#2741db}.hanno-v{font-size:15.5px;font-weight:700;fill:#6b4fd6}.hanno-sub{font-size:13.2px;fill:#4a556e}.hanno-c{font-size:13px;font-weight:600;fill:#117f9e}.hanno-peer{font-size:14px;font-weight:500;fill:#4a556e}.hcure{font-size:12.8px;font-weight:600;fill:#2741db;opacity:.85}.sec{font-size:11px;font-weight:700;letter-spacing:.95px;fill:#66728a}.lbl{font-size:13.5px;fill:#101633}.lbl-hi{font-size:13.5px;font-weight:700;fill:#2741db}.lbl-v{font-size:13.5px;font-weight:700;fill:#6b4fd6}.val{font-size:14.5px;font-weight:700;fill:#101633}.val-hi{font-size:14.5px;font-weight:700;fill:#2741db}.val-v{font-size:14.5px;font-weight:700;fill:#6b4fd6}.note{font-size:12px;fill:#66728a}.subval{font-size:11.5px;fill:#4a556e}.axis{font-size:11.5px;fill:#66728a}.anno{font-size:12px;font-weight:600;fill:#2741db}.anno-v{font-size:12px;font-weight:600;fill:#6b4fd6}.anno-sub{font-size:11px;fill:#4a556e}.anno-peer{font-size:11.5px;font-weight:500;fill:#4a556e}.bg{fill:#ffffff}.well{fill:#f7f8fc}.rule{fill:#e3e7f0}.accent-bar{fill:#2741db}.accent-v{fill:#6b4fd6}.track{fill:#edf1f8}.bar-fg{fill:#2741db}.bar-v{fill:#6b4fd6}.bar-cyan{fill:#117f9e}.bar-soft{fill:#dbe4ff}.bar-peer{fill:#8c98ab}.bar-peer-sub{fill:#c5cedc}.bar-peer-alt{fill:#68788c}.bar-loss{fill:#c2410c}.gline{stroke:#e9edf6;stroke-width:1}.gline-m{stroke:#f2f4fa;stroke-width:1}.axis-line{stroke:#e3e7f0;stroke-width:1.25}.stem{stroke:#e3e7f0;stroke-width:1.25}.frontier{fill:none;stroke:#2741db;stroke-width:2;stroke-dasharray:4 4;opacity:.75}.halo-fg{fill:#2741db;stroke:#ffffff;stroke-width:2.5}.halo-v{fill:#6b4fd6;stroke:#ffffff;stroke-width:2.5}.halo-cpu{fill:#ffffff;stroke:#2741db;stroke-width:2.2}.pt-zstd{fill:#5c748d;stroke:#ffffff;stroke-width:1.8}.pt-lz4{fill:#8d7968;stroke:#ffffff;stroke-width:1.8}.pt-bwt{fill:#527a72;stroke:#ffffff;stroke-width:1.8}.pt-slow{fill:#8a94a6;stroke:#ffffff;stroke-width:1.8}.pt-nv{fill:#8c98ab;stroke:#ffffff;stroke-width:1.8}.pill{fill:#eef2ff}.pill-t{font-size:11px;font-weight:700;fill:#2338b8}.mark{fill:#2741db;opacity:.82}@media(prefers-color-scheme:dark){text{fill:#edf2ff;font-size:14px}.kicker{font-size:10.5px;font-weight:700;letter-spacing:1.25px;fill:#6fa8ff}.title{font-size:20px;font-weight:700;letter-spacing:-0.3px;fill:#edf2ff}.subtitle{font-size:13px;fill:#9eb0c8}.htitle{font-size:22px;font-weight:700;letter-spacing:-0.35px;fill:#edf2ff}.hsub{font-size:13.8px;fill:#9eb0c8}.hcol{font-size:12.5px;font-weight:600;fill:#7d8fa8}.hsec{font-size:14px;font-weight:700;fill:#edf2ff}.hlbl{font-size:15px;font-weight:500;fill:#edf2ff}.hlbl-hi{font-size:15px;font-weight:700;fill:#6fa8ff}.hlbl-v{font-size:15px;font-weight:700;fill:#b49bff}.hval{font-size:15px;font-weight:600;fill:#edf2ff}.hval-hi{font-size:15.5px;font-weight:700;fill:#6fa8ff}.hval-c{font-size:13px;font-weight:600;fill:#6cdcf7}.hmeta{font-size:12.5px;fill:#7d8fa8}.haxis{font-size:13.2px;fill:#7d8fa8}.hanno{font-size:15.5px;font-weight:700;fill:#6fa8ff}.hanno-sm{font-size:14.2px;font-weight:700;fill:#6fa8ff}.hanno-v{font-size:15.5px;font-weight:700;fill:#b49bff}.hanno-sub{font-size:13.2px;fill:#9eb0c8}.hanno-c{font-size:13px;font-weight:600;fill:#6cdcf7}.hanno-peer{font-size:14px;font-weight:500;fill:#9eb0c8}.hcure{font-size:12.8px;font-weight:600;fill:#6fa8ff;opacity:.85}.sec{font-size:11px;font-weight:700;letter-spacing:.95px;fill:#7d8fa8}.lbl{font-size:13.5px;fill:#edf2ff}.lbl-hi{font-size:13.5px;font-weight:700;fill:#6fa8ff}.lbl-v{font-size:13.5px;font-weight:700;fill:#b49bff}.val{font-size:14.5px;font-weight:700;fill:#edf2ff}.val-hi{font-size:14.5px;font-weight:700;fill:#6fa8ff}.val-v{font-size:14.5px;font-weight:700;fill:#b49bff}.note{font-size:12px;fill:#7d8fa8}.subval{font-size:11.5px;fill:#9eb0c8}.axis{font-size:11.5px;fill:#7d8fa8}.anno{font-size:12px;font-weight:600;fill:#6fa8ff}.anno-v{font-size:12px;font-weight:600;fill:#b49bff}.anno-sub{font-size:11px;fill:#9eb0c8}.anno-peer{font-size:11.5px;font-weight:500;fill:#9eb0c8}.bg{fill:#0d1117}.well{fill:#121822}.rule{fill:#252f40}.accent-bar{fill:#6fa8ff}.accent-v{fill:#b49bff}.track{fill:#1a2332}.bar-fg{fill:#6fa8ff}.bar-v{fill:#b49bff}.bar-cyan{fill:#6cdcf7}.bar-soft{fill:#1f3254}.bar-peer{fill:#68798f}.bar-peer-sub{fill:#3b4c63}.bar-peer-alt{fill:#8899ae}.bar-loss{fill:#f59e6c}.gline{stroke:#1f2938;stroke-width:1}.gline-m{stroke:#171f2c;stroke-width:1}.axis-line{stroke:#252f40;stroke-width:1.25}.stem{stroke:#252f40;stroke-width:1.25}.frontier{fill:none;stroke:#6fa8ff;stroke-width:2;stroke-dasharray:4 4;opacity:.75}.halo-fg{fill:#6fa8ff;stroke:#0d1117;stroke-width:2.5}.halo-v{fill:#b49bff;stroke:#0d1117;stroke-width:2.5}.halo-cpu{fill:#0d1117;stroke:#6fa8ff;stroke-width:2.2}.pt-zstd{fill:#8ca6bd;stroke:#0d1117;stroke-width:1.8}.pt-lz4{fill:#bda997;stroke:#0d1117;stroke-width:1.8}.pt-bwt{fill:#7fa89e;stroke:#0d1117;stroke-width:1.8}.pt-slow{fill:#77869c;stroke:#0d1117;stroke-width:1.8}.pt-nv{fill:#68798f;stroke:#0d1117;stroke-width:1.8}.pill{fill:#172544}.pill-t{font-size:11px;font-weight:700;fill:#9cc4ff}.mark{fill:#6fa8ff;opacity:.82}}</style>
+<rect x="0.00" y="0.00" width="1000.00" height="416.00" class="bg"/>
+<rect x="28.00" y="14.00" width="944.00" height="1.00" class="rule"/>
+<rect x="28.00" y="13.00" width="96.00" height="2.50" class="accent-bar"/>
+<g transform="translate(956.0 22.0) scale(0.1150)"><path class="mark" d="M101 12L35 90L75 83L57 144L126 59L86 66Z"/></g>
+<text x="28.0" y="36.0" class="kicker">SESSION WORKFLOW</text>
+<text x="28.0" y="62.0" class="title">Realistic 6-command CLI workflow · 528.7 MB</text>
+<text x="28.0" y="83.0" class="subtitle">Fresh CLI invocations on tmpfs · median of 3 full sequences · every output SHA-256 verified</text>
+<text x="28.0" y="114.0" class="sec">MODE</text>
+<text x="620.0" y="114.0" class="sec" text-anchor="end">TOTAL TIME</text>
+<text x="810.0" y="114.0" class="sec" text-anchor="end">THROUGHPUT</text>
+<text x="972.0" y="114.0" class="sec" text-anchor="end">STORED</text>
+<rect x="28.00" y="123.00" width="944.00" height="1.00" class="rule"/>
+<text x="28.0" y="154.0" class="lbl-hi">Fulgur High (warm session, zero flags)</text>
+<rect x="378.00" y="144.00" width="148.00" height="9.00" rx="2.5" class="track"/>
+<rect x="378.00" y="144.00" width="43.75" height="9.00" rx="2.5" class="bar-fg"/>
+<text x="620.0" y="154.0" class="val-hi" text-anchor="end">170 ms</text>
+<text x="620.0" y="170.0" class="note" text-anchor="end">170–173 ms</text>
+<text x="810.0" y="154.0" class="val" text-anchor="end">3,103 MB/s</text>
+<text x="972.0" y="154.0" class="val-hi" text-anchor="end">28.23%</text>
+<text x="28.0" y="200.0" class="lbl-hi">Fulgur High (cold → warm, zero flags)</text>
+<rect x="378.00" y="190.00" width="148.00" height="9.00" rx="2.5" class="track"/>
+<rect x="378.00" y="190.00" width="101.22" height="9.00" rx="2.5" class="bar-fg"/>
+<text x="620.0" y="200.0" class="val-hi" text-anchor="end">394 ms</text>
+<text x="620.0" y="216.0" class="note" text-anchor="end">333–395 ms</text>
+<text x="810.0" y="200.0" class="val" text-anchor="end">1,341 MB/s</text>
+<text x="972.0" y="200.0" class="val-hi" text-anchor="end">28.79%</text>
+<text x="28.0" y="246.0" class="lbl">lz4 -1</text>
+<rect x="378.00" y="236.00" width="148.00" height="9.00" rx="2.5" class="track"/>
+<rect x="378.00" y="236.00" width="77.55" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="620.0" y="246.0" class="val" text-anchor="end">302 ms</text>
+<text x="620.0" y="262.0" class="note" text-anchor="end">301–304 ms</text>
+<text x="810.0" y="246.0" class="val" text-anchor="end">1,751 MB/s</text>
+<text x="972.0" y="246.0" class="lbl" text-anchor="end">55.46%</text>
+<text x="28.0" y="292.0" class="lbl">zstd -3 -T0</text>
+<rect x="378.00" y="282.00" width="148.00" height="9.00" rx="2.5" class="track"/>
+<rect x="378.00" y="282.00" width="137.62" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="620.0" y="292.0" class="val" text-anchor="end">536 ms</text>
+<text x="620.0" y="308.0" class="note" text-anchor="end">535–536 ms</text>
+<text x="810.0" y="292.0" class="val" text-anchor="end">987 MB/s</text>
+<text x="972.0" y="292.0" class="lbl" text-anchor="end">35.44%</text>
+<text x="28.0" y="338.0" class="lbl-hi">Fulgur High (--no-gpu-session)</text>
+<rect x="378.00" y="328.00" width="148.00" height="9.00" rx="2.5" class="track"/>
+<rect x="378.00" y="328.00" width="148.00" height="9.00" rx="2.5" class="bar-fg"/>
+<text x="620.0" y="338.0" class="val-hi" text-anchor="end">576 ms</text>
+<text x="620.0" y="354.0" class="note" text-anchor="end">572–607 ms</text>
+<text x="810.0" y="338.0" class="val" text-anchor="end">917 MB/s</text>
+<text x="972.0" y="338.0" class="val-hi" text-anchor="end">29.51%</text>
+<rect x="28.00" y="380.00" width="944.00" height="1.00" class="rule"/>
+<text x="28.0" y="398.0" class="note">Sequence: go-8MB, go-217MB, go-40MB, whisper-151MB, cpython-110MB, go-2MB. Session trims at 5 s, exits at 60 s.</text>
+<text x="972.0" y="398.0" class="note" text-anchor="end">v010-daemonless.json</text>
 </svg>

@@ -1,158 +1,141 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="738" viewBox="0 0 1040 738" role="img" aria-labelledby="title desc">
-<title id="title">Archival BWT &amp; LZMA2  /  4 real-world files (5.46 GB)</title>
-<desc id="desc">enwik9 (1.00 GB), HDFS.log (1.58 GB), linux-6.12.tar (1.55 GB), ghcn-2020.csv (1.33 GB). Verified CPU restores on tmpfs.</desc>
-<style>
-text { font-family:Inter,'DejaVu Sans',sans-serif; font-size:16px; font-variant-numeric:tabular-nums; fill:#12223c }
-.title { font-size:23px; font-weight:700 }
-.head { font-size:14px; font-weight:700; letter-spacing:.6px }
-.note { font-size:14px }
-.value { font-size:18px; font-weight:700 }
-.bg { fill:#fafcff }
-.grid { fill:#dce4ef }
-.peer { fill:#78889f }
-.bar { fill:#165bd7 }
-.loss { fill:#b1471d }
-.hi { fill:#104db8; font-weight:700 }
-.note,.head { fill:#415773 }
-@media (prefers-color-scheme: dark) {
-  text { fill:#eff5ff }
-  .bg { fill:#101a2e }
-  .grid { fill:#293952 }
-  .peer { fill:#9babbe }
-  .bar { fill:#64b0ff }
-  .loss { fill:#ffad7f }
-  .hi { fill:#88c4ff }
-  .note,.head { fill:#bdcde3 }
-}
-</style>
-<rect x="0.00" y="0" width="1040.00" height="738" class="bg"/>
-<text x="26" y="36" class="title" text-anchor="start">Archival BWT &amp; LZMA2  /  4 real-world files (5.46 GB)</text>
-<text x="26" y="63" class="note" text-anchor="start">enwik9 (1.00 GB), HDFS.log (1.58 GB), linux-6.12.tar (1.55 GB), ghcn-2020.csv (1.33 GB). Verified CPU restores on tmpfs.</text>
-<text x="26" y="100" class="head" text-anchor="start">ENCODER</text>
-<text x="558" y="100" class="head" text-anchor="end">TOTAL SIZE (5.46 GB IN)</text>
-<text x="782" y="100" class="head" text-anchor="end">ENCODE · MB/s</text>
-<text x="1012" y="100" class="head" text-anchor="end">CPU RESTORE · MB/s</text>
-<rect x="26.00" y="111" width="986.00" height="1" class="grid"/>
-<text x="26" y="144" class="hi" text-anchor="start">Fulgur Extreme (CUDA)</text>
-<rect x="262.00" y="133" width="108.00" height="10" class="grid"/>
-<rect x="262.00" y="133" width="79.67" height="10" class="bar"/>
-<text x="558" y="144" class="hi" text-anchor="end">437.5 MB (8.02%)</text>
-<rect x="596.00" y="133" width="98.00" height="10" class="grid"/>
-<rect x="596.00" y="133" width="48.92" height="10" class="bar"/>
-<text x="782" y="144" class="value" text-anchor="end">228</text>
-<rect x="822.00" y="133" width="98.00" height="10" class="grid"/>
-<rect x="822.00" y="133" width="16.34" height="10" class="bar"/>
-<text x="1012" y="144" class="value" text-anchor="end">319</text>
-<text x="26" y="182" class="" text-anchor="start">bzip3 -b 256 -j 32</text>
-<rect x="262.00" y="171" width="108.00" height="10" class="grid"/>
-<rect x="262.00" y="171" width="94.86" height="10" class="peer"/>
-<text x="558" y="182" class="" text-anchor="end">520.9 MB (9.55%)</text>
-<rect x="596.00" y="171" width="98.00" height="10" class="grid"/>
-<rect x="596.00" y="171" width="14.37" height="10" class="peer"/>
-<text x="782" y="182" class="value" text-anchor="end">67</text>
-<rect x="822.00" y="171" width="98.00" height="10" class="grid"/>
-<rect x="822.00" y="171" width="4.09" height="10" class="peer"/>
-<text x="1012" y="182" class="value" text-anchor="end">80</text>
-<text x="26" y="220" class="" text-anchor="start">bsc -b128 -e2 -G (GPU)</text>
-<rect x="262.00" y="209" width="108.00" height="10" class="grid"/>
-<rect x="262.00" y="209" width="94.87" height="10" class="peer"/>
-<text x="558" y="220" class="" text-anchor="end">521.0 MB (9.55%)</text>
-<rect x="596.00" y="209" width="98.00" height="10" class="grid"/>
-<rect x="596.00" y="209" width="98.00" height="10" class="peer"/>
-<text x="782" y="220" class="value" text-anchor="end">457</text>
-<rect x="822.00" y="209" width="98.00" height="10" class="grid"/>
-<rect x="822.00" y="209" width="22.38" height="10" class="peer"/>
-<text x="1012" y="220" class="value" text-anchor="end">437</text>
-<text x="26" y="258" class="" text-anchor="start">bsc -b128 -e2 (CPU)</text>
-<rect x="262.00" y="247" width="108.00" height="10" class="grid"/>
-<rect x="262.00" y="247" width="94.87" height="10" class="peer"/>
-<text x="558" y="258" class="" text-anchor="end">521.0 MB (9.55%)</text>
-<rect x="596.00" y="247" width="98.00" height="10" class="grid"/>
-<rect x="596.00" y="247" width="20.73" height="10" class="peer"/>
-<text x="782" y="258" class="value" text-anchor="end">97</text>
-<rect x="822.00" y="247" width="98.00" height="10" class="grid"/>
-<rect x="822.00" y="247" width="22.18" height="10" class="peer"/>
-<text x="1012" y="258" class="value" text-anchor="end">433</text>
-<text x="26" y="296" class="" text-anchor="start">bzip3 -b 64 -j 32</text>
-<rect x="262.00" y="285" width="108.00" height="10" class="grid"/>
-<rect x="262.00" y="285" width="97.09" height="10" class="peer"/>
-<text x="558" y="296" class="" text-anchor="end">533.1 MB (9.77%)</text>
-<rect x="596.00" y="285" width="98.00" height="10" class="grid"/>
-<rect x="596.00" y="285" width="23.18" height="10" class="peer"/>
-<text x="782" y="296" class="value" text-anchor="end">108</text>
-<rect x="822.00" y="285" width="98.00" height="10" class="grid"/>
-<rect x="822.00" y="285" width="10.69" height="10" class="peer"/>
-<text x="1012" y="296" class="value" text-anchor="end">209</text>
-<text x="26" y="334" class="" text-anchor="start">bsc default (CPU)</text>
-<rect x="262.00" y="323" width="108.00" height="10" class="grid"/>
-<rect x="262.00" y="323" width="99.92" height="10" class="peer"/>
-<text x="558" y="334" class="" text-anchor="end">548.7 MB (10.05%)</text>
-<rect x="596.00" y="323" width="98.00" height="10" class="grid"/>
-<rect x="596.00" y="323" width="25.44" height="10" class="peer"/>
-<text x="782" y="334" class="value" text-anchor="end">119</text>
-<rect x="822.00" y="323" width="98.00" height="10" class="grid"/>
-<rect x="822.00" y="323" width="28.20" height="10" class="peer"/>
-<text x="1012" y="334" class="value" text-anchor="end">551</text>
-<text x="26" y="372" class="" text-anchor="start">bzip3 default (-j 32)</text>
-<rect x="262.00" y="361" width="108.00" height="10" class="grid"/>
-<rect x="262.00" y="361" width="101.18" height="10" class="peer"/>
-<text x="558" y="372" class="" text-anchor="end">555.6 MB (10.18%)</text>
-<rect x="596.00" y="361" width="98.00" height="10" class="grid"/>
-<rect x="596.00" y="361" width="27.02" height="10" class="peer"/>
-<text x="782" y="372" class="value" text-anchor="end">126</text>
-<rect x="822.00" y="361" width="98.00" height="10" class="grid"/>
-<rect x="822.00" y="361" width="14.56" height="10" class="peer"/>
-<text x="1012" y="372" class="value" text-anchor="end">285</text>
-<text x="26" y="410" class="" text-anchor="start">xz -6 -T0</text>
-<rect x="262.00" y="399" width="108.00" height="10" class="grid"/>
-<rect x="262.00" y="399" width="106.10" height="10" class="peer"/>
-<text x="558" y="410" class="" text-anchor="end">582.7 MB (10.68%)</text>
-<rect x="596.00" y="399" width="98.00" height="10" class="grid"/>
-<rect x="596.00" y="399" width="13.31" height="10" class="peer"/>
-<text x="782" y="410" class="value" text-anchor="end">62</text>
-<rect x="822.00" y="399" width="98.00" height="10" class="grid"/>
-<rect x="822.00" y="399" width="83.53" height="10" class="peer"/>
-<text x="1012" y="410" class="value" text-anchor="end">1,632</text>
-<text x="26" y="448" class="" text-anchor="start">zstd -19 -T0</text>
-<rect x="262.00" y="437" width="108.00" height="10" class="grid"/>
-<rect x="262.00" y="437" width="108.00" height="10" class="peer"/>
-<text x="558" y="448" class="" text-anchor="end">593.1 MB (10.87%)</text>
-<rect x="596.00" y="437" width="98.00" height="10" class="grid"/>
-<rect x="596.00" y="437" width="5.86" height="10" class="peer"/>
-<text x="782" y="448" class="value" text-anchor="end">27</text>
-<rect x="822.00" y="437" width="98.00" height="10" class="grid"/>
-<rect x="822.00" y="437" width="98.00" height="10" class="peer"/>
-<text x="1012" y="448" class="value" text-anchor="end">1,915</text>
-<rect x="26.00" y="486" width="986.00" height="1" class="grid"/>
-<text x="26" y="510" class="head" text-anchor="start">PER-FILE ARCHIVE SIZE (MB · SMALLER IS BETTER)</text>
-<text x="540" y="510" class="head" text-anchor="end">enwik9</text>
-<text x="695" y="510" class="head" text-anchor="end">HDFS.log</text>
-<text x="855" y="510" class="head" text-anchor="end">linux-6.12</text>
-<text x="1012" y="510" class="head" text-anchor="end">ghcn-2020.csv</text>
-<text x="26" y="542" class="hi" text-anchor="start">Fulgur Extreme (CUDA)</text>
-<text x="540" y="542" class="hi" text-anchor="end">164.0 MB</text>
-<text x="695" y="542" class="hi" text-anchor="end">62.8 MB</text>
-<text x="855" y="542" class="" text-anchor="end">143.1 MB</text>
-<text x="1012" y="542" class="hi" text-anchor="end">67.6 MB</text>
-<text x="26" y="574" class="" text-anchor="start">bzip3 -b 256 -j 32</text>
-<text x="540" y="574" class="" text-anchor="end">175.2 MB</text>
-<text x="695" y="574" class="" text-anchor="end">82.3 MB</text>
-<text x="855" y="574" class="" text-anchor="end">142.2 MB</text>
-<text x="1012" y="574" class="" text-anchor="end">121.1 MB</text>
-<text x="26" y="606" class="" text-anchor="start">bsc -b128 -e2 -G (GPU)</text>
-<text x="540" y="606" class="" text-anchor="end">180.2 MB</text>
-<text x="695" y="606" class="" text-anchor="end">80.8 MB</text>
-<text x="855" y="606" class="hi" text-anchor="end">141.8 MB</text>
-<text x="1012" y="606" class="" text-anchor="end">118.2 MB</text>
-<text x="26" y="638" class="" text-anchor="start">xz -6 -T0</text>
-<text x="540" y="638" class="" text-anchor="end">233.4 MB</text>
-<text x="695" y="638" class="" text-anchor="end">100.3 MB</text>
-<text x="855" y="638" class="" text-anchor="end">150.9 MB</text>
-<text x="1012" y="638" class="" text-anchor="end">98.0 MB</text>
-<text x="26" y="670" class="" text-anchor="start">zstd -19 -T0</text>
-<text x="540" y="670" class="" text-anchor="end">235.3 MB</text>
-<text x="695" y="670" class="" text-anchor="end">98.3 MB</text>
-<text x="855" y="670" class="" text-anchor="end">152.5 MB</text>
-<text x="1012" y="670" class="" text-anchor="end">107.0 MB</text>
-<text x="26" y="712" class="note" text-anchor="start">Fulgur Extreme leads enwik9 (-11.2 MB), HDFS.log (-18.0 MB), ghcn-2020.csv (-30.4 MB vs xz, -50.6 MB vs bsc/bzip3), and total (-83.4 MB).</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="687" viewBox="0 0 1000 687" role="img" aria-labelledby="title desc">
+<title id="title">Archival BWT &amp; LZMA2 · 4 real-world files (5.46 GB)</title>
+<desc id="desc">enwik9 (1.00 GB), HDFS.log (1.58 GB), linux-6.12.tar (1.55 GB), ghcn-2020.csv (1.33 GB) · SHA-256 verified CPU restore</desc>
+<style>svg{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,'Helvetica Neue',Arial,sans-serif;font-variant-numeric:tabular-nums}text{fill:#101633;font-size:14px}.kicker{font-size:10.5px;font-weight:700;letter-spacing:1.25px;fill:#2741db}.title{font-size:20px;font-weight:700;letter-spacing:-0.3px;fill:#101633}.subtitle{font-size:13px;fill:#4a556e}.htitle{font-size:22px;font-weight:700;letter-spacing:-0.35px;fill:#101633}.hsub{font-size:13.8px;fill:#4a556e}.hcol{font-size:12.5px;font-weight:600;fill:#66728a}.hsec{font-size:14px;font-weight:700;fill:#101633}.hlbl{font-size:15px;font-weight:500;fill:#101633}.hlbl-hi{font-size:15px;font-weight:700;fill:#2741db}.hlbl-v{font-size:15px;font-weight:700;fill:#6b4fd6}.hval{font-size:15px;font-weight:600;fill:#101633}.hval-hi{font-size:15.5px;font-weight:700;fill:#2741db}.hval-c{font-size:13px;font-weight:600;fill:#117f9e}.hmeta{font-size:12.5px;fill:#66728a}.haxis{font-size:13.2px;fill:#66728a}.hanno{font-size:15.5px;font-weight:700;fill:#2741db}.hanno-sm{font-size:14.2px;font-weight:700;fill:#2741db}.hanno-v{font-size:15.5px;font-weight:700;fill:#6b4fd6}.hanno-sub{font-size:13.2px;fill:#4a556e}.hanno-c{font-size:13px;font-weight:600;fill:#117f9e}.hanno-peer{font-size:14px;font-weight:500;fill:#4a556e}.hcure{font-size:12.8px;font-weight:600;fill:#2741db;opacity:.85}.sec{font-size:11px;font-weight:700;letter-spacing:.95px;fill:#66728a}.lbl{font-size:13.5px;fill:#101633}.lbl-hi{font-size:13.5px;font-weight:700;fill:#2741db}.lbl-v{font-size:13.5px;font-weight:700;fill:#6b4fd6}.val{font-size:14.5px;font-weight:700;fill:#101633}.val-hi{font-size:14.5px;font-weight:700;fill:#2741db}.val-v{font-size:14.5px;font-weight:700;fill:#6b4fd6}.note{font-size:12px;fill:#66728a}.subval{font-size:11.5px;fill:#4a556e}.axis{font-size:11.5px;fill:#66728a}.anno{font-size:12px;font-weight:600;fill:#2741db}.anno-v{font-size:12px;font-weight:600;fill:#6b4fd6}.anno-sub{font-size:11px;fill:#4a556e}.anno-peer{font-size:11.5px;font-weight:500;fill:#4a556e}.bg{fill:#ffffff}.well{fill:#f7f8fc}.rule{fill:#e3e7f0}.accent-bar{fill:#2741db}.accent-v{fill:#6b4fd6}.track{fill:#edf1f8}.bar-fg{fill:#2741db}.bar-v{fill:#6b4fd6}.bar-cyan{fill:#117f9e}.bar-soft{fill:#dbe4ff}.bar-peer{fill:#8c98ab}.bar-peer-sub{fill:#c5cedc}.bar-peer-alt{fill:#68788c}.bar-loss{fill:#c2410c}.gline{stroke:#e9edf6;stroke-width:1}.gline-m{stroke:#f2f4fa;stroke-width:1}.axis-line{stroke:#e3e7f0;stroke-width:1.25}.stem{stroke:#e3e7f0;stroke-width:1.25}.frontier{fill:none;stroke:#2741db;stroke-width:2;stroke-dasharray:4 4;opacity:.75}.halo-fg{fill:#2741db;stroke:#ffffff;stroke-width:2.5}.halo-v{fill:#6b4fd6;stroke:#ffffff;stroke-width:2.5}.halo-cpu{fill:#ffffff;stroke:#2741db;stroke-width:2.2}.pt-zstd{fill:#5c748d;stroke:#ffffff;stroke-width:1.8}.pt-lz4{fill:#8d7968;stroke:#ffffff;stroke-width:1.8}.pt-bwt{fill:#527a72;stroke:#ffffff;stroke-width:1.8}.pt-slow{fill:#8a94a6;stroke:#ffffff;stroke-width:1.8}.pt-nv{fill:#8c98ab;stroke:#ffffff;stroke-width:1.8}.pill{fill:#eef2ff}.pill-t{font-size:11px;font-weight:700;fill:#2338b8}.mark{fill:#2741db;opacity:.82}@media(prefers-color-scheme:dark){text{fill:#edf2ff;font-size:14px}.kicker{font-size:10.5px;font-weight:700;letter-spacing:1.25px;fill:#6fa8ff}.title{font-size:20px;font-weight:700;letter-spacing:-0.3px;fill:#edf2ff}.subtitle{font-size:13px;fill:#9eb0c8}.htitle{font-size:22px;font-weight:700;letter-spacing:-0.35px;fill:#edf2ff}.hsub{font-size:13.8px;fill:#9eb0c8}.hcol{font-size:12.5px;font-weight:600;fill:#7d8fa8}.hsec{font-size:14px;font-weight:700;fill:#edf2ff}.hlbl{font-size:15px;font-weight:500;fill:#edf2ff}.hlbl-hi{font-size:15px;font-weight:700;fill:#6fa8ff}.hlbl-v{font-size:15px;font-weight:700;fill:#b49bff}.hval{font-size:15px;font-weight:600;fill:#edf2ff}.hval-hi{font-size:15.5px;font-weight:700;fill:#6fa8ff}.hval-c{font-size:13px;font-weight:600;fill:#6cdcf7}.hmeta{font-size:12.5px;fill:#7d8fa8}.haxis{font-size:13.2px;fill:#7d8fa8}.hanno{font-size:15.5px;font-weight:700;fill:#6fa8ff}.hanno-sm{font-size:14.2px;font-weight:700;fill:#6fa8ff}.hanno-v{font-size:15.5px;font-weight:700;fill:#b49bff}.hanno-sub{font-size:13.2px;fill:#9eb0c8}.hanno-c{font-size:13px;font-weight:600;fill:#6cdcf7}.hanno-peer{font-size:14px;font-weight:500;fill:#9eb0c8}.hcure{font-size:12.8px;font-weight:600;fill:#6fa8ff;opacity:.85}.sec{font-size:11px;font-weight:700;letter-spacing:.95px;fill:#7d8fa8}.lbl{font-size:13.5px;fill:#edf2ff}.lbl-hi{font-size:13.5px;font-weight:700;fill:#6fa8ff}.lbl-v{font-size:13.5px;font-weight:700;fill:#b49bff}.val{font-size:14.5px;font-weight:700;fill:#edf2ff}.val-hi{font-size:14.5px;font-weight:700;fill:#6fa8ff}.val-v{font-size:14.5px;font-weight:700;fill:#b49bff}.note{font-size:12px;fill:#7d8fa8}.subval{font-size:11.5px;fill:#9eb0c8}.axis{font-size:11.5px;fill:#7d8fa8}.anno{font-size:12px;font-weight:600;fill:#6fa8ff}.anno-v{font-size:12px;font-weight:600;fill:#b49bff}.anno-sub{font-size:11px;fill:#9eb0c8}.anno-peer{font-size:11.5px;font-weight:500;fill:#9eb0c8}.bg{fill:#0d1117}.well{fill:#121822}.rule{fill:#252f40}.accent-bar{fill:#6fa8ff}.accent-v{fill:#b49bff}.track{fill:#1a2332}.bar-fg{fill:#6fa8ff}.bar-v{fill:#b49bff}.bar-cyan{fill:#6cdcf7}.bar-soft{fill:#1f3254}.bar-peer{fill:#68798f}.bar-peer-sub{fill:#3b4c63}.bar-peer-alt{fill:#8899ae}.bar-loss{fill:#f59e6c}.gline{stroke:#1f2938;stroke-width:1}.gline-m{stroke:#171f2c;stroke-width:1}.axis-line{stroke:#252f40;stroke-width:1.25}.stem{stroke:#252f40;stroke-width:1.25}.frontier{fill:none;stroke:#6fa8ff;stroke-width:2;stroke-dasharray:4 4;opacity:.75}.halo-fg{fill:#6fa8ff;stroke:#0d1117;stroke-width:2.5}.halo-v{fill:#b49bff;stroke:#0d1117;stroke-width:2.5}.halo-cpu{fill:#0d1117;stroke:#6fa8ff;stroke-width:2.2}.pt-zstd{fill:#8ca6bd;stroke:#0d1117;stroke-width:1.8}.pt-lz4{fill:#bda997;stroke:#0d1117;stroke-width:1.8}.pt-bwt{fill:#7fa89e;stroke:#0d1117;stroke-width:1.8}.pt-slow{fill:#77869c;stroke:#0d1117;stroke-width:1.8}.pt-nv{fill:#68798f;stroke:#0d1117;stroke-width:1.8}.pill{fill:#172544}.pill-t{font-size:11px;font-weight:700;fill:#9cc4ff}.mark{fill:#6fa8ff;opacity:.82}}</style>
+<rect x="0.00" y="0.00" width="1000.00" height="687.00" class="bg"/>
+<rect x="28.00" y="14.00" width="944.00" height="1.00" class="rule"/>
+<rect x="28.00" y="13.00" width="96.00" height="2.50" class="accent-bar"/>
+<g transform="translate(956.0 22.0) scale(0.1150)"><path class="mark" d="M101 12L35 90L75 83L57 144L126 59L86 66Z"/></g>
+<text x="28.0" y="36.0" class="kicker">ARCHIVAL COMPRESSION</text>
+<text x="28.0" y="62.0" class="title">Archival BWT &amp; LZMA2 · 4 real-world files (5.46 GB)</text>
+<text x="28.0" y="83.0" class="subtitle">enwik9 (1.00 GB), HDFS.log (1.58 GB), linux-6.12.tar (1.55 GB), ghcn-2020.csv (1.33 GB) · SHA-256 verified CPU restore</text>
+<text x="28.0" y="114.0" class="sec">ENCODER</text>
+<text x="544.0" y="114.0" class="sec" text-anchor="end">TOTAL SIZE (5.46 GB IN)</text>
+<text x="758.0" y="114.0" class="sec" text-anchor="end">ENCODE · MB/s</text>
+<text x="972.0" y="114.0" class="sec" text-anchor="end">CPU RESTORE · MB/s</text>
+<rect x="28.00" y="123.00" width="944.00" height="1.00" class="rule"/>
+<text x="28.0" y="152.0" class="lbl-v">Fulgur Extreme (CUDA)</text>
+<rect x="256.00" y="142.00" width="110.00" height="9.00" rx="2.5" class="track"/>
+<rect x="256.00" y="142.00" width="81.14" height="9.00" rx="2.5" class="bar-v"/>
+<text x="544.0" y="152.0" class="val-v" text-anchor="end">437.5 MB (8.02%)</text>
+<rect x="584.00" y="142.00" width="96.00" height="9.00" rx="2.5" class="track"/>
+<rect x="584.00" y="142.00" width="47.92" height="9.00" rx="2.5" class="bar-v"/>
+<text x="758.0" y="152.0" class="val" text-anchor="end">228</text>
+<rect x="794.00" y="142.00" width="96.00" height="9.00" rx="2.5" class="track"/>
+<rect x="794.00" y="142.00" width="16.01" height="9.00" rx="2.5" class="bar-v"/>
+<text x="972.0" y="152.0" class="val" text-anchor="end">319</text>
+<text x="28.0" y="186.0" class="lbl">bzip3 -b 256 -j 32</text>
+<rect x="256.00" y="176.00" width="110.00" height="9.00" rx="2.5" class="track"/>
+<rect x="256.00" y="176.00" width="96.61" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="544.0" y="186.0" class="lbl" text-anchor="end">520.9 MB (9.55%)</text>
+<rect x="584.00" y="176.00" width="96.00" height="9.00" rx="2.5" class="track"/>
+<rect x="584.00" y="176.00" width="14.07" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="758.0" y="186.0" class="val" text-anchor="end">67</text>
+<rect x="794.00" y="176.00" width="96.00" height="9.00" rx="2.5" class="track"/>
+<rect x="794.00" y="176.00" width="4.01" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="972.0" y="186.0" class="val" text-anchor="end">80</text>
+<text x="28.0" y="220.0" class="lbl">bsc -b128 -e2 -G (GPU)</text>
+<rect x="256.00" y="210.00" width="110.00" height="9.00" rx="2.5" class="track"/>
+<rect x="256.00" y="210.00" width="96.62" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="544.0" y="220.0" class="lbl" text-anchor="end">521.0 MB (9.55%)</text>
+<rect x="584.00" y="210.00" width="96.00" height="9.00" rx="2.5" class="track"/>
+<rect x="584.00" y="210.00" width="96.00" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="758.0" y="220.0" class="val" text-anchor="end">457</text>
+<rect x="794.00" y="210.00" width="96.00" height="9.00" rx="2.5" class="track"/>
+<rect x="794.00" y="210.00" width="21.93" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="972.0" y="220.0" class="val" text-anchor="end">437</text>
+<text x="28.0" y="254.0" class="lbl">bsc -b128 -e2 (CPU)</text>
+<rect x="256.00" y="244.00" width="110.00" height="9.00" rx="2.5" class="track"/>
+<rect x="256.00" y="244.00" width="96.62" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="544.0" y="254.0" class="lbl" text-anchor="end">521.0 MB (9.55%)</text>
+<rect x="584.00" y="244.00" width="96.00" height="9.00" rx="2.5" class="track"/>
+<rect x="584.00" y="244.00" width="20.31" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="758.0" y="254.0" class="val" text-anchor="end">97</text>
+<rect x="794.00" y="244.00" width="96.00" height="9.00" rx="2.5" class="track"/>
+<rect x="794.00" y="244.00" width="21.72" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="972.0" y="254.0" class="val" text-anchor="end">433</text>
+<text x="28.0" y="288.0" class="lbl">bzip3 -b 64 -j 32</text>
+<rect x="256.00" y="278.00" width="110.00" height="9.00" rx="2.5" class="track"/>
+<rect x="256.00" y="278.00" width="98.88" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="544.0" y="288.0" class="lbl" text-anchor="end">533.1 MB (9.77%)</text>
+<rect x="584.00" y="278.00" width="96.00" height="9.00" rx="2.5" class="track"/>
+<rect x="584.00" y="278.00" width="22.71" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="758.0" y="288.0" class="val" text-anchor="end">108</text>
+<rect x="794.00" y="278.00" width="96.00" height="9.00" rx="2.5" class="track"/>
+<rect x="794.00" y="278.00" width="10.47" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="972.0" y="288.0" class="val" text-anchor="end">209</text>
+<text x="28.0" y="322.0" class="lbl">bsc default (CPU)</text>
+<rect x="256.00" y="312.00" width="110.00" height="9.00" rx="2.5" class="track"/>
+<rect x="256.00" y="312.00" width="101.77" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="544.0" y="322.0" class="lbl" text-anchor="end">548.7 MB (10.05%)</text>
+<rect x="584.00" y="312.00" width="96.00" height="9.00" rx="2.5" class="track"/>
+<rect x="584.00" y="312.00" width="24.92" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="758.0" y="322.0" class="val" text-anchor="end">119</text>
+<rect x="794.00" y="312.00" width="96.00" height="9.00" rx="2.5" class="track"/>
+<rect x="794.00" y="312.00" width="27.62" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="972.0" y="322.0" class="val" text-anchor="end">551</text>
+<text x="28.0" y="356.0" class="lbl">bzip3 default (-j 32)</text>
+<rect x="256.00" y="346.00" width="110.00" height="9.00" rx="2.5" class="track"/>
+<rect x="256.00" y="346.00" width="103.05" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="544.0" y="356.0" class="lbl" text-anchor="end">555.6 MB (10.18%)</text>
+<rect x="584.00" y="346.00" width="96.00" height="9.00" rx="2.5" class="track"/>
+<rect x="584.00" y="346.00" width="26.46" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="758.0" y="356.0" class="val" text-anchor="end">126</text>
+<rect x="794.00" y="346.00" width="96.00" height="9.00" rx="2.5" class="track"/>
+<rect x="794.00" y="346.00" width="14.26" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="972.0" y="356.0" class="val" text-anchor="end">285</text>
+<text x="28.0" y="390.0" class="lbl">xz -6 -T0</text>
+<rect x="256.00" y="380.00" width="110.00" height="9.00" rx="2.5" class="track"/>
+<rect x="256.00" y="380.00" width="108.07" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="544.0" y="390.0" class="lbl" text-anchor="end">582.7 MB (10.68%)</text>
+<rect x="584.00" y="380.00" width="96.00" height="9.00" rx="2.5" class="track"/>
+<rect x="584.00" y="380.00" width="13.04" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="758.0" y="390.0" class="val" text-anchor="end">62</text>
+<rect x="794.00" y="380.00" width="96.00" height="9.00" rx="2.5" class="track"/>
+<rect x="794.00" y="380.00" width="81.82" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="972.0" y="390.0" class="val" text-anchor="end">1,632</text>
+<text x="28.0" y="424.0" class="lbl">zstd -19 -T0</text>
+<rect x="256.00" y="414.00" width="110.00" height="9.00" rx="2.5" class="track"/>
+<rect x="256.00" y="414.00" width="110.00" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="544.0" y="424.0" class="lbl" text-anchor="end">593.1 MB (10.87%)</text>
+<rect x="584.00" y="414.00" width="96.00" height="9.00" rx="2.5" class="track"/>
+<rect x="584.00" y="414.00" width="5.74" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="758.0" y="424.0" class="val" text-anchor="end">27</text>
+<rect x="794.00" y="414.00" width="96.00" height="9.00" rx="2.5" class="track"/>
+<rect x="794.00" y="414.00" width="96.00" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="972.0" y="424.0" class="val" text-anchor="end">1,915</text>
+<rect x="28.00" y="456.00" width="944.00" height="1.00" class="rule"/>
+<text x="28.0" y="478.0" class="sec">PER-FILE ARCHIVE SIZE (MB · SMALLER IS BETTER)</text>
+<text x="520.0" y="478.0" class="sec" text-anchor="end">enwik9</text>
+<text x="670.0" y="478.0" class="sec" text-anchor="end">HDFS.log</text>
+<text x="822.0" y="478.0" class="sec" text-anchor="end">linux-6.12</text>
+<text x="972.0" y="478.0" class="sec" text-anchor="end">ghcn-2020.csv</text>
+<text x="28.0" y="506.0" class="lbl-v">Fulgur Extreme (CUDA)</text>
+<text x="520.0" y="506.0" class="val-v" text-anchor="end">164.0 MB</text>
+<text x="670.0" y="506.0" class="val-v" text-anchor="end">62.8 MB</text>
+<text x="822.0" y="506.0" class="subval" text-anchor="end">143.1 MB</text>
+<text x="972.0" y="506.0" class="val-v" text-anchor="end">67.6 MB</text>
+<text x="28.0" y="535.0" class="lbl">bzip3 -b 256 -j 32</text>
+<text x="520.0" y="535.0" class="subval" text-anchor="end">175.2 MB</text>
+<text x="670.0" y="535.0" class="subval" text-anchor="end">82.3 MB</text>
+<text x="822.0" y="535.0" class="subval" text-anchor="end">142.2 MB</text>
+<text x="972.0" y="535.0" class="subval" text-anchor="end">121.1 MB</text>
+<text x="28.0" y="564.0" class="lbl">bsc -b128 -e2 -G (GPU)</text>
+<text x="520.0" y="564.0" class="subval" text-anchor="end">180.2 MB</text>
+<text x="670.0" y="564.0" class="subval" text-anchor="end">80.8 MB</text>
+<text x="822.0" y="564.0" class="val" text-anchor="end">141.8 MB</text>
+<text x="972.0" y="564.0" class="subval" text-anchor="end">118.2 MB</text>
+<text x="28.0" y="593.0" class="lbl">xz -6 -T0</text>
+<text x="520.0" y="593.0" class="subval" text-anchor="end">233.4 MB</text>
+<text x="670.0" y="593.0" class="subval" text-anchor="end">100.3 MB</text>
+<text x="822.0" y="593.0" class="subval" text-anchor="end">150.9 MB</text>
+<text x="972.0" y="593.0" class="subval" text-anchor="end">98.0 MB</text>
+<text x="28.0" y="622.0" class="lbl">zstd -19 -T0</text>
+<text x="520.0" y="622.0" class="subval" text-anchor="end">235.3 MB</text>
+<text x="670.0" y="622.0" class="subval" text-anchor="end">98.3 MB</text>
+<text x="822.0" y="622.0" class="subval" text-anchor="end">152.5 MB</text>
+<text x="972.0" y="622.0" class="subval" text-anchor="end">107.0 MB</text>
+<rect x="28.00" y="653.00" width="944.00" height="1.00" class="rule"/>
+<text x="28.0" y="671.0" class="note">Fulgur Extreme leads total (−83.4 MB), enwik9, HDFS.log, and ghcn-2020.csv (−31% vs xz -6). bsc -G encodes faster; xz/zstd restore faster.</text>
+<text x="972.0" y="671.0" class="note" text-anchor="end">v010-bwt-compare.json</text>
 </svg>

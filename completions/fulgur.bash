@@ -23,7 +23,7 @@ _fulgur_complete() {
     local presets="fast high extreme lz"
     local backends="auto cpu cuda"
     local devices="0 1 2 3"
-    local bench_opts="-l --level --preset --backend --device --duration --compare --cold --warm --quick --runs --extended -q --quiet -v --verbose --color --json -h --help"
+    local bench_opts="-l --level --preset --backend --device --full --duration --save --compare --cold --warm --quick --runs --extended -q --quiet -v --verbose --color --json -h --help"
     local gpu_cmds="status stop warm"
     local gpu_opts="--device --idle --trim -h --help"
     local main_opts="
@@ -111,6 +111,10 @@ _fulgur_complete() {
                 ;;
             --duration)
                 COMPREPLY=($(compgen -P "$eq_prefix" -W "5 10 22 60 90 180" -- "$cur"))
+                return
+                ;;
+            --save)
+                COMPREPLY=($(compgen -f -- "$cur"))
                 return
                 ;;
         esac

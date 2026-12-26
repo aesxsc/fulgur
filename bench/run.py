@@ -81,7 +81,7 @@ def cpu_configurations(zstd, zip7, lz4):
     return controls
 
 
-FULGUR_PRESETS = ("fast", "balanced", "high", "max-ratio", "extreme")
+FULGUR_PRESETS = ("lz", "fast", "high", "extreme")
 
 
 def main():
@@ -210,7 +210,7 @@ def main():
             parser.error("this Fulgur build has no selectable CPU encoder")
         if args.fulgur_point and not flags:
             parser.error("--fulgur-point requires a selectable backend")
-        fulgur_labels = args.fulgur_point or args.preset or ("fast", "balanced")
+        fulgur_labels = args.fulgur_point or args.preset or ("lz", "fast")
         for label in fulgur_labels:
             preset, options = label, flags
             if args.fulgur_point:

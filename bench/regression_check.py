@@ -24,6 +24,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 from statistics import median
 import subprocess
@@ -38,15 +39,27 @@ from exclusive import guarded
 # tight 0.95 gates. Cold NVRM process start/teardown paths without persistence
 # mode exhibit ~8-12% bimodal kernel-driver jitter and use 0.88 gates.
 DEFAULT_REGRESSION_GATES = {
+    "resident_lz.encode_mb_s": {"min_ratio": 0.95, "label": "VRAM-resident LZ encode"},
+    "resident_lz.decode_mb_s": {"min_ratio": 0.95, "label": "VRAM-resident LZ decode"},
+    "resident_fast.encode_mb_s": {"min_ratio": 0.95, "label": "VRAM-resident Fast encode"},
+    "resident_fast.decode_mb_s": {"min_ratio": 0.95, "label": "VRAM-resident Fast decode"},
     "resident_high.encode_mb_s": {"min_ratio": 0.95, "label": "VRAM-resident High encode"},
     "resident_high.decode_mb_s": {"min_ratio": 0.95, "label": "VRAM-resident High decode"},
+    "batch_lz_64k.encode_mb_s": {"min_ratio": 0.94, "label": "Batched CUDA LZ 64 KiB encode"},
+    "batch_lz_64k.decode_mb_s": {"min_ratio": 0.94, "label": "Batched CUDA LZ 64 KiB decode"},
     "enwik9.cold_default_mb_s": {"min_ratio": 0.88, "label": "enwik9 cold default encode"},
     "enwik9.warm_default_mb_s": {"min_ratio": 0.95, "label": "enwik9 warm default encode"},
     "enwik9.warm_cuda_mb_s": {"min_ratio": 0.95, "label": "enwik9 warm forced CUDA encode"},
+    "enwik9.warm_fast_mb_s": {"min_ratio": 0.95, "label": "enwik9 warm Fast encode"},
+    "enwik9.warm_lz_mb_s": {"min_ratio": 0.95, "label": "enwik9 warm LZ encode"},
     "enwik9.warm_pipe_mb_s": {"min_ratio": 0.94, "label": "enwik9 warm SHM pipe encode"},
     "enwik9.optout_mb_s": {"min_ratio": 0.88, "label": "enwik9 --no-gpu-session encode"},
+    "enwik9.cpu_fast_mb_s": {"min_ratio": 0.94, "label": "enwik9 CPU Fast encode"},
+    "enwik9.cpu_high_mb_s": {"min_ratio": 0.94, "label": "enwik9 CPU High encode"},
     "enwik9.cpu_restore_mb_s": {"min_ratio": 0.94, "label": "enwik9 CPU file restore"},
     "enwik9.cpu_restore_pipe_mb_s": {"min_ratio": 0.94, "label": "enwik9 CPU pipe restore"},
+    "extreme_sample.encode_mb_s": {"min_ratio": 0.90, "label": "Extreme (enwik9+ghcn 32MB) encode"},
+    "extreme_sample.cpu_restore_mb_s": {"min_ratio": 0.92, "label": "Extreme (enwik9+ghcn 32MB) CPU restore"},
     "mixed6.cold_to_warm_mb_s": {"min_ratio": 0.88, "label": "mixed-6 cold->warm encode"},
     "mixed6.warm_mb_s": {"min_ratio": 0.95, "label": "mixed-6 warm repeat encode"},
 }
@@ -160,6 +173,13 @@ def detect_gpu_cmd(exe: Path) -> bool:
     return "--no-gpu-session" in help_text
 
 
+def detect_preset_map(exe: Path) -> dict[str, str]:
+    help_text = subprocess.run([str(exe), "--help"], capture_output=True, text=True).stdout
+    if "balanced" in help_text:
+        return {"lz": "fast", "fast": "balanced", "high": "high", "extreme": "extreme"}
+    return {"lz": "lz", "fast": "fast", "high": "high", "extreme": "extreme"}
+
+
 def stop_session(exe: Path, supports_gpu_cmd: bool, env=None) -> None:
     run_cmd([str(exe), "gpu" if supports_gpu_cmd else "daemon", "stop"], env=env, check=False)
     # Brief settle so older baselines whose stop command unlinks the socket
@@ -168,40 +188,65 @@ def stop_session(exe: Path, supports_gpu_cmd: bool, env=None) -> None:
     time.sleep(0.25)
 
 
-def bench_resident_round(build_dir: Path, files: list[Path]) -> dict:
+def bench_resident_round(build_dir: Path, files: list[Path], preset_map: dict[str, str]) -> dict:
     dev_bench = build_dir / "fg_device_bench"
     if not dev_bench.is_file():
         return {}
-    raw_total = 0
-    comp_total = 0
-    enc_s = 0.0
-    dec_s = 0.0
-    for f in files:
-        _, p = run_cmd([str(dev_bench), "high", str(f), "0", "--whole", "--queues=2", "--decode"])
-        rows = [line.split(",") for line in p.stdout.decode().splitlines() if line.strip()]
-        measured = [r for r in rows if int(r[2]) >= 1] or rows
-        raw_total += int(measured[0][3])
-        comp_total += int(measured[0][4])
-        enc_s += median(float(r[6]) for r in measured) / 1000.0
-        dec_s += median(float(r[7]) for r in measured) / 1000.0
-    return {
-        "input_bytes": raw_total,
-        "compressed_bytes": comp_total,
-        "stored_pct": 100.0 * comp_total / raw_total,
-        "encode_mb_s": raw_total / 1e6 / enc_s,
-        "decode_mb_s": raw_total / 1e6 / dec_s,
-    }
+    out = {}
+    for canonical in ("lz", "fast", "high"):
+        cli_preset = preset_map[canonical]
+        raw_total = 0
+        comp_total = 0
+        enc_s = 0.0
+        dec_s = 0.0
+        for f in files:
+            _, p = run_cmd([str(dev_bench), cli_preset, str(f), "0", "--whole", "--queues=2", "--decode"])
+            rows = [line.split(",") for line in p.stdout.decode().splitlines() if line.strip()]
+            measured = [r for r in rows if int(r[2]) >= 1] or rows
+            raw_total += int(measured[0][3])
+            comp_total += int(measured[0][4])
+            enc_s += median(float(r[6]) for r in measured) / 1000.0
+            dec_s += median(float(r[7]) for r in measured) / 1000.0
+        out[canonical] = {
+            "input_bytes": raw_total,
+            "compressed_bytes": comp_total,
+            "stored_pct": 100.0 * comp_total / raw_total,
+            "encode_mb_s": raw_total / 1e6 / enc_s,
+            "decode_mb_s": raw_total / 1e6 / dec_s,
+        }
+    return out
+
+
+def bench_cuda_batch_round(build_dir: Path, enwik9: Path) -> dict:
+    batch_bench = build_dir / "fg_cuda_batch_bench"
+    if not batch_bench.is_file():
+        return {}
+    _, p = run_cmd([str(batch_bench), str(enwik9), "65536", "67108864", "3"])
+    pat = re.compile(
+        r"ratio=\s*([0-9.]+)%\s+enc=\s*([0-9.]+)\s*GB/s\s*\(\s*([0-9.]+)\s*ms\)\s+"
+        r"dec=\s*([0-9.]+)\s*GB/s\s*\(\s*([0-9.]+)\s*ms\)"
+    )
+    for line in p.stdout.decode().splitlines():
+        if "fulgur-" in line and "-batch" in line:
+            m = pat.search(line)
+            if m:
+                return {
+                    "stored_pct": float(m.group(1)),
+                    "encode_mb_s": float(m.group(2)) * 1000.0,
+                    "decode_mb_s": float(m.group(4)) * 1000.0,
+                }
+    return {}
 
 
 def bench_enwik9_round(exe: Path, src: Path, sha: str, tmp: Path, supports_gpu_cmd: bool,
-                       verify_this_round: bool, round_idx: int) -> dict:
+                       preset_map: dict[str, str], verify_this_round: bool, round_idx: int) -> dict:
     raw = src.stat().st_size
     out = tmp / "enwik9.fg"
     optout_flag = "--no-gpu-session" if supports_gpu_cmd else "--no-daemon"
 
     # 1. Cold first invocation (default flags, session stopped beforehand)
     stop_session(exe, supports_gpu_cmd)
-    cold_s, _ = run_cmd([str(exe), "-f", "-l", "high", "-o", str(out), str(src)])
+    cold_s, _ = run_cmd([str(exe), "-f", "-l", preset_map["high"], "-o", str(out), str(src)])
     cold_size = out.stat().st_size
     if verify_this_round:
         verify_decode(exe, out, sha, tmp)
@@ -210,14 +255,14 @@ def bench_enwik9_round(exe: Path, src: Path, sha: str, tmp: Path, supports_gpu_c
     # 2 & 3. Warm default vs warm forced CUDA (alternate order across rounds to
     # cancel any first-call direct-FD buffer-warmup bias).
     def run_warm_default():
-        s, _ = run_cmd([str(exe), "-f", "-l", "high", "-o", str(out), str(src)])
+        s, _ = run_cmd([str(exe), "-f", "-l", preset_map["high"], "-o", str(out), str(src)])
         sz = out.stat().st_size
         df, dp = verify_decode(exe, out, sha, tmp)
         out.unlink()
         return s, sz, df, dp
 
     def run_warm_cuda():
-        s, _ = run_cmd([str(exe), "-f", "-l", "high", "--backend", "cuda", "-o", str(out), str(src)])
+        s, _ = run_cmd([str(exe), "-f", "-l", preset_map["high"], "--backend", "cuda", "-o", str(out), str(src)])
         sz = out.stat().st_size
         if verify_this_round:
             verify_decode(exe, out, sha, tmp)
@@ -231,20 +276,41 @@ def bench_enwik9_round(exe: Path, src: Path, sha: str, tmp: Path, supports_gpu_c
         warm_cuda_s, warm_cuda_size = run_warm_cuda()
         warm_s, warm_size, dec_file_s, dec_pipe_s = run_warm_default()
 
+    # 3b. Warm Fast & LZ on the active GPU session
+    warm_fast_s, _ = run_cmd([str(exe), "-f", "-l", preset_map["fast"], "-o", str(out), str(src)])
+    warm_fast_size = out.stat().st_size
+    if verify_this_round:
+        verify_decode(exe, out, sha, tmp)
+    out.unlink()
+
+    warm_lz_s, _ = run_cmd([str(exe), "-f", "-l", preset_map["lz"], "-o", str(out), str(src)])
+    warm_lz_size = out.stat().st_size
+    if verify_this_round:
+        verify_decode(exe, out, sha, tmp)
+    out.unlink()
+
     # 4. Warm SHM pipe invocation (stdin -> file, exercises memfd + eventfd path)
-    warm_pipe_s, _ = run_cmd([str(exe), "-f", "-l", "high", "-o", str(out), "-"], stdin_file=src)
+    warm_pipe_s, _ = run_cmd([str(exe), "-f", "-l", preset_map["high"], "-o", str(out), "-"], stdin_file=src)
     if verify_this_round:
         verify_decode(exe, out, sha, tmp)
     out.unlink()
 
     # 5. Explicit opt-out (--no-gpu-session / --no-daemon)
     stop_session(exe, supports_gpu_cmd)
-    optout_s, _ = run_cmd([str(exe), optout_flag, "-f", "-l", "high", "-o", str(out), str(src)])
+    optout_s, _ = run_cmd([str(exe), optout_flag, "-f", "-l", preset_map["high"], "-o", str(out), str(src)])
     optout_size = out.stat().st_size
     if verify_this_round:
         verify_decode(exe, out, sha, tmp)
     out.unlink()
     stop_session(exe, supports_gpu_cmd)
+
+    # 6. CPU-only Fast & High on enwik9 (64 MiB prefix to stay fast while saturating 32T)
+    cpu_src = tmp / "enwik9_64m"
+    cpu_raw = cpu_src.stat().st_size
+    cpu_fast_s, _ = run_cmd([str(exe), "-f", "--backend", "cpu", "-l", preset_map["fast"], "-o", str(out), str(cpu_src)])
+    out.unlink()
+    cpu_high_s, _ = run_cmd([str(exe), "-f", "--backend", "cpu", "-l", preset_map["high"], "-o", str(out), str(cpu_src)])
+    out.unlink()
 
     return {
         "cold_default_mb_s": raw / 1e6 / cold_s,
@@ -253,11 +319,47 @@ def bench_enwik9_round(exe: Path, src: Path, sha: str, tmp: Path, supports_gpu_c
         "warm_default_pct": 100.0 * warm_size / raw,
         "warm_cuda_mb_s": raw / 1e6 / warm_cuda_s,
         "warm_cuda_pct": 100.0 * warm_cuda_size / raw,
+        "warm_fast_mb_s": raw / 1e6 / warm_fast_s,
+        "warm_fast_pct": 100.0 * warm_fast_size / raw,
+        "warm_lz_mb_s": raw / 1e6 / warm_lz_s,
+        "warm_lz_pct": 100.0 * warm_lz_size / raw,
         "warm_pipe_mb_s": raw / 1e6 / warm_pipe_s,
         "optout_mb_s": raw / 1e6 / optout_s,
         "optout_pct": 100.0 * optout_size / raw,
+        "cpu_fast_mb_s": cpu_raw / 1e6 / cpu_fast_s,
+        "cpu_high_mb_s": cpu_raw / 1e6 / cpu_high_s,
         "cpu_restore_mb_s": raw / 1e6 / dec_file_s,
         "cpu_restore_pipe_mb_s": raw / 1e6 / dec_pipe_s,
+    }
+
+
+def bench_extreme_round(exe: Path, extreme_files: list[tuple[Path, str]], tmp: Path,
+                        supports_gpu_cmd: bool, preset_map: dict[str, str],
+                        verify_this_round: bool) -> dict:
+    raw = sum(f.stat().st_size for f, _ in extreme_files)
+    enc_s = 0.0
+    dec_s = 0.0
+    comp = 0
+    optout_flag = "--no-gpu-session" if supports_gpu_cmd else "--no-daemon"
+    for idx, (f, sha) in enumerate(extreme_files):
+        out = tmp / f"ext_{idx}.fg"
+        dt_e, _ = run_cmd([str(exe), optout_flag, "-f", "--backend", "cuda", "-l",
+                           preset_map["extreme"], "-o", str(out), str(f)])
+        enc_s += dt_e
+        comp += out.stat().st_size
+        rest = tmp / f"ext_{idx}.bin"
+        dt_d, _ = run_cmd([str(exe), "-d", "-f", "--backend", "cpu", "-o", str(rest), str(out)])
+        dec_s += dt_d
+        if verify_this_round and sha256_file(rest) != sha:
+            raise ValueError(f"Extreme roundtrip mismatch on {f}")
+        rest.unlink()
+        out.unlink()
+    return {
+        "input_bytes": raw,
+        "compressed_bytes": comp,
+        "stored_pct": 100.0 * comp / raw,
+        "encode_mb_s": raw / 1e6 / enc_s,
+        "cpu_restore_mb_s": raw / 1e6 / dec_s,
     }
 
 
@@ -292,26 +394,46 @@ def bench_mixed6_round(exe: Path, seq_files: list[tuple[Path, str]], tmp: Path,
     }
 
 
-def aggregate_subject(res_rounds: list[dict], enwik_rounds: list[dict],
+def aggregate_subject(res_rounds: list[dict], batch_rounds: list[dict],
+                      enwik_rounds: list[dict], ext_rounds: list[dict],
                       m6_rounds: list[dict], version: str) -> dict:
     out = {"version": version}
     if res_rounds and res_rounds[0]:
-        out["resident_high"] = {
-            "input_bytes": res_rounds[0]["input_bytes"],
-            "compressed_bytes": res_rounds[0]["compressed_bytes"],
-            "stored_pct": round(res_rounds[0]["stored_pct"], 4),
-            "encode_mb_s": summarize_rates([r["encode_mb_s"] for r in res_rounds]),
-            "decode_mb_s": summarize_rates([r["decode_mb_s"] for r in res_rounds]),
+        for preset in ("lz", "fast", "high"):
+            out[f"resident_{preset}"] = {
+                "input_bytes": res_rounds[0][preset]["input_bytes"],
+                "compressed_bytes": res_rounds[0][preset]["compressed_bytes"],
+                "stored_pct": round(res_rounds[0][preset]["stored_pct"], 4),
+                "encode_mb_s": summarize_rates([r[preset]["encode_mb_s"] for r in res_rounds]),
+                "decode_mb_s": summarize_rates([r[preset]["decode_mb_s"] for r in res_rounds]),
+            }
+    if batch_rounds and batch_rounds[0]:
+        out["batch_lz_64k"] = {
+            "stored_pct": round(median(r["stored_pct"] for r in batch_rounds), 4),
+            "encode_mb_s": summarize_rates([r["encode_mb_s"] for r in batch_rounds]),
+            "decode_mb_s": summarize_rates([r["decode_mb_s"] for r in batch_rounds]),
         }
     out["enwik9"] = {
         "cold_default_pct": round(median(r["cold_default_pct"] for r in enwik_rounds), 4),
         "warm_default_pct": round(median(r["warm_default_pct"] for r in enwik_rounds), 4),
         "warm_cuda_pct": round(median(r["warm_cuda_pct"] for r in enwik_rounds), 4),
+        "warm_fast_pct": round(median(r["warm_fast_pct"] for r in enwik_rounds), 4),
+        "warm_lz_pct": round(median(r["warm_lz_pct"] for r in enwik_rounds), 4),
         "optout_pct": round(median(r["optout_pct"] for r in enwik_rounds), 4),
     }
     for key in ("cold_default_mb_s", "warm_default_mb_s", "warm_cuda_mb_s",
-                "warm_pipe_mb_s", "optout_mb_s", "cpu_restore_mb_s", "cpu_restore_pipe_mb_s"):
+                "warm_fast_mb_s", "warm_lz_mb_s", "warm_pipe_mb_s", "optout_mb_s",
+                "cpu_fast_mb_s", "cpu_high_mb_s",
+                "cpu_restore_mb_s", "cpu_restore_pipe_mb_s"):
         out["enwik9"][key] = summarize_rates([r[key] for r in enwik_rounds])
+    if ext_rounds and ext_rounds[0]:
+        out["extreme_sample"] = {
+            "input_bytes": ext_rounds[0]["input_bytes"],
+            "compressed_bytes": ext_rounds[0]["compressed_bytes"],
+            "stored_pct": round(median(r["stored_pct"] for r in ext_rounds), 4),
+            "encode_mb_s": summarize_rates([r["encode_mb_s"] for r in ext_rounds]),
+            "cpu_restore_mb_s": summarize_rates([r["cpu_restore_mb_s"] for r in ext_rounds]),
+        }
     out["mixed6"] = {
         "raw_bytes": m6_rounds[0]["raw_bytes"],
         "cold_to_warm_pct": round(median(r["cold_to_warm_pct"] for r in m6_rounds), 4),
@@ -367,8 +489,10 @@ def run_suite(args, report):
     root = Path(__file__).resolve().parents[1]
     cand_dir = args.candidate_build.resolve()
     base_dir = args.baseline_build.resolve() if args.baseline_build else None
-    cand_exe = cand_dir / "fulgur"
-    base_exe = (base_dir / "fulgur") if base_dir else None
+    cand_exe = (cand_dir / "fulgur-cuda") if (cand_dir / "fulgur-cuda").is_file() else (cand_dir / "fulgur")
+    base_exe = None
+    if base_dir:
+        base_exe = (base_dir / "fulgur-cuda") if (base_dir / "fulgur-cuda").is_file() else (base_dir / "fulgur")
 
     if not cand_exe.is_file():
         raise FileNotFoundError(f"Candidate fulgur binary not found: {cand_exe}")
@@ -380,11 +504,12 @@ def run_suite(args, report):
         milestone_targets = json.loads(args.targets_json.read_text(encoding="utf-8"))
 
     enwik9_src = root / "data/validation/enwik9"
+    ghcn_src = root / "data/validation/ghcn-2020.csv"
     go_tar = root / "data/real-extended/go-1.25.1-linux.tar"
     cpy_tar = root / "data/real-extended/cpython-3.13.0.tar"
     whisper = root / "data/real-extended/whisper-tiny.safetensors"
     real_dev = root / "data/real-dev"
-    for p in (enwik9_src, go_tar, cpy_tar, whisper, real_dev):
+    for p in (enwik9_src, ghcn_src, go_tar, cpy_tar, whisper, real_dev):
         if not p.exists():
             raise FileNotFoundError(f"Required dataset missing: {p}")
 
@@ -393,15 +518,19 @@ def run_suite(args, report):
 
     cand_ver = run_cmd([str(cand_exe), "-V"])[1].stdout.decode().strip()
     cand_gpu_cmd = detect_gpu_cmd(cand_exe)
+    cand_pmap = detect_preset_map(cand_exe)
     base_ver = run_cmd([str(base_exe), "-V"])[1].stdout.decode().strip() if base_exe else None
     base_gpu_cmd = detect_gpu_cmd(base_exe) if base_exe else False
+    base_pmap = detect_preset_map(base_exe) if base_exe else {}
 
-    subjects = [("candidate", cand_dir, cand_exe, cand_gpu_cmd)]
+    subjects = [("candidate", cand_dir, cand_exe, cand_gpu_cmd, cand_pmap)]
     if base_dir and base_exe:
-        subjects.append(("baseline", base_dir, base_exe, base_gpu_cmd))
+        subjects.append(("baseline", base_dir, base_exe, base_gpu_cmd, base_pmap))
 
     res_trials = {name: [] for name, *_ in subjects}
+    batch_trials = {name: [] for name, *_ in subjects}
     enw_trials = {name: [] for name, *_ in subjects}
+    ext_trials = {name: [] for name, *_ in subjects}
     m6_trials = {name: [] for name, *_ in subjects}
 
     with tempfile.TemporaryDirectory(dir="/dev/shm", prefix="fulgur-regcheck-") as tmp_str:
@@ -409,6 +538,17 @@ def run_suite(args, report):
         enwik9 = tmp / "enwik9"
         shutil.copy2(enwik9_src, enwik9)
         enwik9_sha = sha256_file(enwik9)
+
+        enwik9_64m = tmp / "enwik9_64m"
+        with enwik9.open("rb") as fi, enwik9_64m.open("wb") as fo:
+            fo.write(fi.read(64 << 20))
+
+        extreme_files = []
+        for ename, esrc in (("ext_enwik9_16m", enwik9_src), ("ext_ghcn_16m.csv", ghcn_src)):
+            ep = tmp / ename
+            with esrc.open("rb") as fi, ep.open("wb") as fo:
+                fo.write(fi.read(16 << 20))
+            extreme_files.append((ep, sha256_file(ep)))
 
         go_bytes = go_tar.read_bytes()
         seq_files = []
@@ -428,14 +568,19 @@ def run_suite(args, report):
         for rnd in range(args.rounds):
             order = list(subjects) if (rnd % 2 == 0) else list(reversed(subjects))
             verify_now = (rnd == 0)
-            for name, bdir, exe, has_gpu in order:
-                res_trials[name].append(bench_resident_round(bdir, dev_files))
-            for name, _, exe, has_gpu in order:
-                enw_trials[name].append(bench_enwik9_round(exe, enwik9, enwik9_sha, tmp, has_gpu, verify_now, rnd))
-            for name, _, exe, has_gpu in order:
+            for name, bdir, exe, has_gpu, pmap in order:
+                res_trials[name].append(bench_resident_round(bdir, dev_files, pmap))
+            for name, bdir, exe, has_gpu, pmap in order:
+                batch_trials[name].append(bench_cuda_batch_round(bdir, enwik9))
+            for name, _, exe, has_gpu, pmap in order:
+                enw_trials[name].append(bench_enwik9_round(exe, enwik9, enwik9_sha, tmp, has_gpu, pmap, verify_now, rnd))
+            for name, _, exe, has_gpu, pmap in order:
+                ext_trials[name].append(bench_extreme_round(exe, extreme_files, tmp, has_gpu, pmap, verify_now))
+            for name, _, exe, has_gpu, pmap in order:
                 m6_trials[name].append(bench_mixed6_round(exe, seq_files, tmp, has_gpu, verify_now))
 
-        cand_res = aggregate_subject(res_trials["candidate"], enw_trials["candidate"],
+        cand_res = aggregate_subject(res_trials["candidate"], batch_trials["candidate"],
+                                     enw_trials["candidate"], ext_trials["candidate"],
                                      m6_trials["candidate"], cand_ver)
         cand_res["idle_lifecycle"] = check_idle_lifecycle(cand_exe, seq_files[1][0], tmp)
         report["rounds"] = args.rounds
@@ -457,19 +602,27 @@ def run_suite(args, report):
             )
 
         if base_dir and base_exe and base_ver is not None:
-            base_res = aggregate_subject(res_trials["baseline"], enw_trials["baseline"],
+            base_res = aggregate_subject(res_trials["baseline"], batch_trials["baseline"],
+                                         enw_trials["baseline"], ext_trials["baseline"],
                                          m6_trials["baseline"], base_ver)
             report["baseline"] = base_res
 
-            # 1. Exact density non-regression check (zero noise).
-            if cand_res.get("resident_high") and base_res.get("resident_high"):
-                c_pct = cand_res["resident_high"]["stored_pct"]
-                b_pct = base_res["resident_high"]["stored_pct"]
-                if c_pct > b_pct + MAX_DENSITY_REGRESSION_PP:
-                    failures.append(
-                        f"resident High density regressed: {c_pct:.3f}% vs {b_pct:.3f}% "
-                        f"(+{c_pct - b_pct:.3f} pp > +{MAX_DENSITY_REGRESSION_PP:.2f} pp)"
-                    )
+            # 1. Exact density non-regression check across all presets (zero noise).
+            for dkey, dlabel in (
+                ("resident_lz", "resident LZ"),
+                ("resident_fast", "resident Fast"),
+                ("resident_high", "resident High"),
+                ("batch_lz_64k", "batched LZ 64 KiB"),
+                ("extreme_sample", "Extreme (enwik9+ghcn)"),
+            ):
+                if cand_res.get(dkey) and base_res.get(dkey):
+                    c_pct = cand_res[dkey]["stored_pct"]
+                    b_pct = base_res[dkey]["stored_pct"]
+                    if c_pct > b_pct + MAX_DENSITY_REGRESSION_PP:
+                        failures.append(
+                            f"{dlabel} density regressed: {c_pct:.3f}% vs {b_pct:.3f}% "
+                            f"(+{c_pct - b_pct:.3f} pp > +{MAX_DENSITY_REGRESSION_PP:.2f} pp)"
+                        )
 
             # 2. Sustainable throughput non-regression checks (noise-aware).
             for metric, gate in DEFAULT_REGRESSION_GATES.items():
@@ -570,21 +723,42 @@ def main() -> int:
             line += f" | base {cm['baseline_median']:6.0f} | {cm['verdict']}"
         print(line)
 
-    if c.get("resident_high"):
-        cr = c["resident_high"]
-        br = b["resident_high"] if b and b.get("resident_high") else None
+    for preset, label in (("lz", "VRAM LZ"), ("fast", "VRAM Fast"), ("high", "VRAM High")):
+        key = f"resident_{preset}"
+        if c.get(key):
+            cr = c[key]
+            br = b[key] if b and b.get(key) else None
+            extra = f" (base {br['stored_pct']:.3f}%)" if br else ""
+            print(f"  {label + ' stored':<24}: {cr['stored_pct']:.3f}%{extra}")
+            show(f"{key}.encode_mb_s", f"{label} encode")
+            show(f"{key}.decode_mb_s", f"{label} decode")
+
+    if c.get("batch_lz_64k"):
+        cr = c["batch_lz_64k"]
+        br = b["batch_lz_64k"] if b and b.get("batch_lz_64k") else None
         extra = f" (base {br['stored_pct']:.3f}%)" if br else ""
-        print(f"  {'VRAM High stored':<22}: {cr['stored_pct']:.3f}%{extra}")
-        show("resident_high.encode_mb_s", "VRAM High encode")
-        show("resident_high.decode_mb_s", "VRAM High decode")
+        print(f"  {'Batch LZ 64K stored':<24}: {cr['stored_pct']:.3f}%{extra}")
+        show("batch_lz_64k.encode_mb_s", "Batch LZ 64K encode")
+        show("batch_lz_64k.decode_mb_s", "Batch LZ 64K decode")
 
     show("enwik9.cold_default_mb_s", "enwik9 cold 1st")
     show("enwik9.warm_default_mb_s", "enwik9 warm auto")
     show("enwik9.warm_cuda_mb_s", "enwik9 warm cuda")
+    show("enwik9.warm_fast_mb_s", "enwik9 warm Fast")
+    show("enwik9.warm_lz_mb_s", "enwik9 warm LZ")
     show("enwik9.warm_pipe_mb_s", "enwik9 warm pipe")
     show("enwik9.optout_mb_s", "enwik9 opt-out")
+    show("enwik9.cpu_fast_mb_s", "enwik9 CPU Fast")
+    show("enwik9.cpu_high_mb_s", "enwik9 CPU High")
     show("enwik9.cpu_restore_mb_s", "enwik9 CPU file")
     show("enwik9.cpu_restore_pipe_mb_s", "enwik9 CPU pipe")
+    if c.get("extreme_sample"):
+        cr = c["extreme_sample"]
+        br = b["extreme_sample"] if b and b.get("extreme_sample") else None
+        extra = f" (base {br['stored_pct']:.3f}%)" if br else ""
+        print(f"  {'Extreme 32MB stored':<24}: {cr['stored_pct']:.3f}%{extra}")
+        show("extreme_sample.encode_mb_s", "Extreme 32MB encode")
+        show("extreme_sample.cpu_restore_mb_s", "Extreme 32MB CPU restore")
     show("mixed6.cold_to_warm_mb_s", "mixed-6 cold->warm")
     show("mixed6.warm_mb_s", "mixed-6 warm")
     print(f"  {'warm auto/cuda ratio':<22}: {report['warm_auto_vs_cuda_ratio']:.3f} (min {MIN_WARM_AUTO_VS_CUDA_RATIO:.2f})")

@@ -110,7 +110,7 @@ to let Fulgur stage the output before publishing it.
 runs verified in-memory codec calls on generated data. The duration target
 is 1 to 600 seconds, normally 22 seconds, 90 for Extreme alone or 180 with
 .BR \-\-extended .
-Standard runs cover Fast, Balanced and High. Extended adds Extreme.
+Standard runs cover LZ, Fast and High. Extended adds Extreme.
 Use \-l PRESET to select one. Decode measures portable CPU restoration.
 Device rows also time GPU restoration.
 .PP
@@ -269,7 +269,7 @@ as the destination to write binary data to standard output.
 .TP
 .BR \-l ", " \-\-level ", " \-\-preset " " \fIpreset\fR
 Choose
-.BR fast ", " balanced ", " high " (the default), or " extreme .
+.BR lz ", " fast ", " high " (the default), or " extreme .
 Extreme writes FBW version 56 and restores on the CPU.
 All four presets support CPU compression and restoration.
 CUDA compression for extreme requires a build with FULGUR_BWT enabled.
@@ -280,7 +280,7 @@ Choose
 for compression and restoration.
 CPU builds accept auto and cpu. Run
 .B fulgur \-V \-v
-to check build capabilities. With auto, Fast, Balanced and High can
+to check build capabilities. With auto, LZ, Fast and High can
 start on the CPU and switch to CUDA when enough work remains.
 File and directory compression can retry on the CPU after a GPU failure
 when the input paths and output are named.
@@ -432,18 +432,15 @@ total line. Verbose mode keeps exact bytes and timing; quiet and JSON modes
 suppress summaries. The built\-in benchmark and \-\-info use the same
 alignment conventions.
 .SH COMPATIBILITY
+The pre\-release preset names
+.B balanced
+and
 .B max\-ratio
-is retired on the command line. It is accepted as a hidden alias for
-.B extreme
-and prints one note to standard error unless
-.B \-q
-or
-.B \-\-json
-is set. Archives written by the former preset use FBW version 53 and remain readable. The C ABI value
-.B FG_MAX_RATIO
-(4) and Python
-.B level="max\-ratio"
-remain deprecated but ABI\-compatible with their existing FBW v53 semantics.
+are retired and rejected with exit status 2 and a migration hint
+.RB ( fast " replaces " balanced "; " extreme " replaces " max\-ratio ).
+All historical archives
+.RB ( FULG " v1\-v19, " FBW " v51\-v56)"
+decode permanently. In the C ABI, preset enum value 4 is permanently reserved.
 .SH ENVIRONMENT
 .TP
 .B NO_COLOR
@@ -516,4 +513,8 @@ fulgur \-dc \- < report.bin.fg > report.streamed
 tar \-I fulgur \-cf backup.tar.fg src/
 tar \-I 'fulgur \-l extreme' \-cf archive.tar.fg src/
 tar \-I 'fulgur \-d' \-xf backup.tar.fg
+.fi
+.SS Run the extensive shareable benchmark (~1\-2 minutes)
+.nf
+fulgur bench \-\-full \-\-save fulgur\-bench.json
 .fi

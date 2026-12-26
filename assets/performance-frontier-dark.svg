@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="456" viewBox="0 0 880 456" role="img" aria-labelledby="title desc">
+<title id="title">1 GB of Wikipedia (enwik9): archive size vs. compression speed</title>
+<desc id="desc">RTX 4070 Ti SUPER + 16-core Ryzen 9 · every Fulgur archive restored &amp; verified on plain CPU</desc>
+<style>svg{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,'Helvetica Neue',Arial,sans-serif;font-variant-numeric:tabular-nums}text{fill:#edf2ff;font-size:14px}.kicker{font-size:10.5px;font-weight:700;letter-spacing:1.25px;fill:#6fa8ff}.title{font-size:20px;font-weight:700;letter-spacing:-0.3px;fill:#edf2ff}.subtitle{font-size:13px;fill:#9eb0c8}.htitle{font-size:22px;font-weight:700;letter-spacing:-0.35px;fill:#edf2ff}.hsub{font-size:13.8px;fill:#9eb0c8}.hcol{font-size:12.5px;font-weight:600;fill:#7d8fa8}.hsec{font-size:14px;font-weight:700;fill:#edf2ff}.hlbl{font-size:15px;font-weight:500;fill:#edf2ff}.hlbl-hi{font-size:15px;font-weight:700;fill:#6fa8ff}.hlbl-v{font-size:15px;font-weight:700;fill:#b49bff}.hval{font-size:15px;font-weight:600;fill:#edf2ff}.hval-hi{font-size:15.5px;font-weight:700;fill:#6fa8ff}.hval-c{font-size:13px;font-weight:600;fill:#6cdcf7}.hmeta{font-size:12.5px;fill:#7d8fa8}.haxis{font-size:13.2px;fill:#7d8fa8}.hanno{font-size:15.5px;font-weight:700;fill:#6fa8ff}.hanno-sm{font-size:14.2px;font-weight:700;fill:#6fa8ff}.hanno-v{font-size:15.5px;font-weight:700;fill:#b49bff}.hanno-sub{font-size:13.2px;fill:#9eb0c8}.hanno-c{font-size:13px;font-weight:600;fill:#6cdcf7}.hanno-peer{font-size:14px;font-weight:500;fill:#9eb0c8}.hcure{font-size:12.8px;font-weight:600;fill:#6fa8ff;opacity:.85}.sec{font-size:11px;font-weight:700;letter-spacing:.95px;fill:#7d8fa8}.lbl{font-size:13.5px;fill:#edf2ff}.lbl-hi{font-size:13.5px;font-weight:700;fill:#6fa8ff}.lbl-v{font-size:13.5px;font-weight:700;fill:#b49bff}.val{font-size:14.5px;font-weight:700;fill:#edf2ff}.val-hi{font-size:14.5px;font-weight:700;fill:#6fa8ff}.val-v{font-size:14.5px;font-weight:700;fill:#b49bff}.note{font-size:12px;fill:#7d8fa8}.subval{font-size:11.5px;fill:#9eb0c8}.axis{font-size:11.5px;fill:#7d8fa8}.anno{font-size:12px;font-weight:600;fill:#6fa8ff}.anno-v{font-size:12px;font-weight:600;fill:#b49bff}.anno-sub{font-size:11px;fill:#9eb0c8}.anno-peer{font-size:11.5px;font-weight:500;fill:#9eb0c8}.bg{fill:#0d1117}.well{fill:#121822}.rule{fill:#252f40}.accent-bar{fill:#6fa8ff}.accent-v{fill:#b49bff}.track{fill:#1a2332}.bar-fg{fill:#6fa8ff}.bar-v{fill:#b49bff}.bar-cyan{fill:#6cdcf7}.bar-soft{fill:#1f3254}.bar-peer{fill:#68798f}.bar-peer-sub{fill:#3b4c63}.bar-peer-alt{fill:#8899ae}.bar-loss{fill:#f59e6c}.gline{stroke:#1f2938;stroke-width:1}.gline-m{stroke:#171f2c;stroke-width:1}.axis-line{stroke:#252f40;stroke-width:1.25}.stem{stroke:#252f40;stroke-width:1.25}.frontier{fill:none;stroke:#6fa8ff;stroke-width:2;stroke-dasharray:4 4;opacity:.75}.halo-fg{fill:#6fa8ff;stroke:#0d1117;stroke-width:2.5}.halo-v{fill:#b49bff;stroke:#0d1117;stroke-width:2.5}.halo-cpu{fill:#0d1117;stroke:#6fa8ff;stroke-width:2.2}.pt-zstd{fill:#8ca6bd;stroke:#0d1117;stroke-width:1.8}.pt-lz4{fill:#bda997;stroke:#0d1117;stroke-width:1.8}.pt-bwt{fill:#7fa89e;stroke:#0d1117;stroke-width:1.8}.pt-slow{fill:#77869c;stroke:#0d1117;stroke-width:1.8}.pt-nv{fill:#68798f;stroke:#0d1117;stroke-width:1.8}.pill{fill:#172544}.pill-t{font-size:11px;font-weight:700;fill:#9cc4ff}.mark{fill:#6fa8ff;opacity:.82}</style>
+<rect x="0.00" y="0.00" width="880.00" height="456.00" class="bg"/>
+<rect x="24.00" y="12.00" width="832.00" height="1.00" class="rule"/>
+<rect x="24.00" y="11.00" width="52.00" height="2.50" class="accent-bar"/>
+<rect x="76.00" y="11.00" width="22.00" height="2.50" class="accent-v"/>
+<g transform="translate(840.0 20.0) scale(0.1100)"><path class="mark" d="M101 12L35 90L75 83L57 144L126 59L86 66Z"/></g>
+<text x="24.0" y="44.0" class="htitle">1 GB of Wikipedia (enwik9): archive size vs. compression speed</text>
+<text x="24.0" y="67.0" class="hsub">RTX 4070 Ti SUPER + 16-core Ryzen 9 · every Fulgur archive restored &amp; verified on plain CPU</text>
+<line x1="76.00" y1="355.90" x2="852.00" y2="355.90" class="gline"/>
+<text x="64.0" y="360.4" class="haxis" text-anchor="end">150</text>
+<line x1="76.00" y1="322.41" x2="852.00" y2="322.41" class="gline"/>
+<text x="64.0" y="326.9" class="haxis" text-anchor="end">200</text>
+<line x1="76.00" y1="255.42" x2="852.00" y2="255.42" class="gline"/>
+<text x="64.0" y="259.9" class="haxis" text-anchor="end">300</text>
+<line x1="76.00" y1="188.43" x2="852.00" y2="188.43" class="gline"/>
+<text x="64.0" y="192.9" class="haxis" text-anchor="end">400</text>
+<line x1="76.00" y1="121.45" x2="852.00" y2="121.45" class="gline"/>
+<text x="64.0" y="125.9" class="haxis" text-anchor="end">500 MB</text>
+<line x1="76.00" y1="376.00" x2="852.00" y2="376.00" class="axis-line"/>
+<line x1="135.30" y1="376.00" x2="135.30" y2="381.00" class="axis-line"/>
+<text x="135.3" y="397.0" class="haxis" text-anchor="middle">25</text>
+<line x1="227.41" y1="376.00" x2="227.41" y2="381.00" class="axis-line"/>
+<text x="227.4" y="397.0" class="haxis" text-anchor="middle">50</text>
+<line x1="319.51" y1="376.00" x2="319.51" y2="381.00" class="axis-line"/>
+<text x="319.5" y="397.0" class="haxis" text-anchor="middle">100</text>
+<line x1="441.27" y1="376.00" x2="441.27" y2="381.00" class="axis-line"/>
+<text x="441.3" y="397.0" class="haxis" text-anchor="middle">250</text>
+<line x1="533.37" y1="376.00" x2="533.37" y2="381.00" class="axis-line"/>
+<text x="533.4" y="397.0" class="haxis" text-anchor="middle">500</text>
+<line x1="625.48" y1="376.00" x2="625.48" y2="381.00" class="axis-line"/>
+<text x="625.5" y="397.0" class="haxis" text-anchor="middle">1,000</text>
+<line x1="717.58" y1="376.00" x2="717.58" y2="381.00" class="axis-line"/>
+<text x="717.6" y="397.0" class="haxis" text-anchor="middle">2,000</text>
+<line x1="809.68" y1="376.00" x2="809.68" y2="381.00" class="axis-line"/>
+<text x="809.7" y="397.0" class="haxis" text-anchor="middle">4,000</text>
+<text x="464.0" y="420.0" class="haxis" text-anchor="middle">Compression speed (MB/s, log scale)</text>
+<text x="852.0" y="364.0" class="hcure" text-anchor="end">Smaller &amp; faster ↘</text>
+<polygon points="720.64,110.33 727.51,117.20 720.64,124.08 713.76,117.20" class="pt-lz4"/>
+<text x="707.6" y="122.2" class="hanno-peer" text-anchor="end">lz4 -1</text>
+<rect x="687.16" y="242.58" width="9.46" height="9.46" rx="1.5" class="pt-zstd"/>
+<text x="691.9" y="233.3" class="hanno-peer" text-anchor="middle">zstd -3</text>
+<rect x="191.31" y="234.79" width="9.46" height="9.46" rx="1.5" class="pt-slow"/>
+<text x="208.0" y="244.5" class="hanno-peer">gzip -6</text>
+<polygon points="119.53,279.38 126.75,292.09 112.31,292.09" class="pt-slow"/>
+<text x="117.5" y="273.3" class="hanno-peer">bzip2 -9</text>
+<rect x="121.21" y="294.01" width="9.46" height="9.46" rx="1.5" class="pt-zstd"/>
+<text x="123.9" y="320.7" class="hanno-peer">zstd -19</text>
+<polygon points="178.64,293.16 185.86,305.88 171.42,305.88" class="pt-slow"/>
+<text x="190.6" y="305.0" class="hanno-peer">xz -6</text>
+<polygon points="212.13,332.14 219.01,339.02 212.13,345.89 205.26,339.02" class="pt-bwt"/>
+<text x="199.1" y="344.0" class="hanno-peer" text-anchor="end">bzip3 -b 256</text>
+<polygon points="504.05,328.82 510.92,335.70 504.05,342.57 497.17,335.70" class="pt-bwt"/>
+<text x="517.0" y="340.7" class="hanno-peer">bsc -G (GPU)</text>
+<circle cx="593.87" cy="249.29" r="5.8" class="halo-cpu"/>
+<text x="580.9" y="239.3" class="hanno-peer" text-anchor="end">Fulgur High (CPU)</text>
+<line x1="378.28" y1="337.50" x2="378.28" y2="318.50" class="stem"/>
+<circle cx="378.28" cy="346.50" r="7.8" class="halo-v"/>
+<text x="378.3" y="298.5" class="hanno-v" text-anchor="middle">Fulgur Extreme</text>
+<text x="378.3" y="315.5" class="hanno-sub" text-anchor="middle">164 MB · 156 MB/s</text>
+<line x1="710.40" y1="281.83" x2="710.40" y2="294.83" class="stem"/>
+<circle cx="710.40" cy="272.83" r="6.8" class="halo-fg"/>
+<text x="710.4" y="310.8" class="hanno-sm" text-anchor="middle">Fulgur High (cold)</text>
+<text x="710.4" y="327.8" class="hanno-sub" text-anchor="middle">274 MB · 1.89 GB/s</text>
+<line x1="792.75" y1="264.13" x2="792.75" y2="210.13" class="stem"/>
+<circle cx="792.75" cy="274.13" r="8.5" class="halo-fg"/>
+<text x="852.0" y="168.1" class="hanno" text-anchor="end">Fulgur High (warm)</text>
+<text x="852.0" y="186.1" class="hanno-sub" text-anchor="end">272 MB · 3.52 GB/s</text>
+<text x="852.0" y="203.1" class="hanno-c" text-anchor="end">2.28 GB/s plain CPU restore</text>
+<text x="24.0" y="442.0" class="hmeta">Multithreaded peers run at 32 threads where supported on tmpfs. Everyday medians of 3 runs; archival 1 run each.</text>
+</svg>

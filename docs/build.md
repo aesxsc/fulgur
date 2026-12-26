@@ -55,7 +55,8 @@ CMake reports the numeric version in `Fulgur_VERSION` and the full release
 identifier, including any prerelease suffix, in `Fulgur_VERSION_STRING`.
 At runtime, `fg_version_string()` reports the loaded library's version.
 Use `fg_build_features()` to check whether it includes CUDA encoding,
-the CUDA device-buffer and decoder API, or CUDA support for Max-ratio and Extreme.
+the CUDA device-buffer and decoder API, or CUDA support for Extreme
+(`FG_FEATURE_CUDA_EXTREME`).
 These flags describe the build. Encoder or decoder creation checks device
 availability. Encoding can still fail if the workspace exceeds free VRAM.
 The static SDK links the standard library selected when Fulgur was built,
@@ -65,7 +66,7 @@ Static CUDA consumers also need a compatible CUDA Toolkit at link time.
 
 Software High writes v10. It works without CUDA and encodes in
 batches of up to 8 MiB across the buffer, stream and archive interfaces.
-Fast and Balanced write v7. Choose either preset for a v7-only reader.
+Software LZ and Fast write v7. Choose either preset for a v7-only reader.
 
 ### Library-only builds
 
@@ -102,7 +103,7 @@ The Linux shared library exports the functions declared in `fulgur.h`.
 CUDA builds with `FULGUR_CUDA_DEVICE_API=ON` also install
 `fulgur_cuda.h` and export its CUDA functions.
 
-Native Windows validation is pending for rc.4. To try a local build,
+Native Windows validation is pending for 0.1.0. To try a local build,
 use x64 Visual Studio Developer PowerShell and install the SDK with
 `cmake --install build --prefix out/install`. Use `out/install` as the prefix.
 
@@ -223,7 +224,7 @@ cmake -S examples/stream -B demo-stream -DCMAKE_PREFIX_PATH="$prefix" &&
 ```
 
 The example links `Fulgur::fulgur`, encodes a checked stream with CPU
-Balanced and restores it with the pipelined decoder. Read and write errors
+Fast and restores it with the pipelined decoder. Read and write errors
 propagate through the callbacks to the program's exit status. Keep the
 output only if all steps succeed. The SDK also ships the project under
 `share/doc/Fulgur/examples/stream`.
@@ -245,7 +246,7 @@ After a callback aborts compression, reset the input and output to retry with
 the same encoder. Publish decoded output only after the decoder returns
 `FG_OK`, which includes verification of the stream ending.
 Use `fg_compress_stream_checked` to add a whole-stream checksum. Pass zero
-to use the standard streaming path or one to let CPU Fast, Balanced and
+to use the standard streaming path or one to let CPU LZ, Fast and
 High overlap encoding with callbacks using one extra batch (about 16 MiB
 of input and output buffers). CUDA High can read two batches ahead.
 Both decoder APIs
@@ -337,7 +338,7 @@ roundtrip: roundtrip.c
 ## CUDA build
 
 With a compatible CUDA Toolkit and the CPU build prerequisites, run
-these commands from the source root for GPU Fast, Balanced and High.
+these commands from the source root for GPU LZ, Fast and High.
 
 ```sh
 cmake -S . -B build/cuda -G Ninja -DCMAKE_BUILD_TYPE=Release -DFULGUR_CUDA=ON &&
@@ -347,17 +348,17 @@ cmake -S . -B build/cuda -G Ninja -DCMAKE_BUILD_TYPE=Release -DFULGUR_CUDA=ON &&
 ```
 
 The CUDA build supports compute capability 7.5 or higher. It includes native
-targets for 7.5, 8.0, 8.9, 9.0 and 12.0, and compute-7.5 PTX for driver JIT
+targets for 7.5, 8.0, 8.9, 9.0, 10.0 and 12.0, and compute-7.5 PTX for driver JIT
 compilation on newer targets. Linux hardware validation used an RTX 4070 Ti SUPER
 (8.9) with CUDA Toolkit 13.5 on Arch Linux. The other targets have compile
-coverage. Native Windows validation is pending for rc.4. Consult NVIDIA's driver compatibility tables for driver
+coverage. Native Windows validation is pending for 0.1.0. Consult NVIDIA's driver compatibility tables for driver
 requirements. GPU workloads and available VRAM vary by preset. With
 `--backend auto`, the CLI can select software if CUDA initialization fails
 and retry eligible staged operations on the CPU after an encoding failure.
 The C API returns the encoding status to the caller.
 
 Configure with `-DFULGUR_CUDA=ON`. To enable CUDA encoding for
-Max-ratio and Extreme, also set `-DFULGUR_BWT=ON` and point
+Extreme, also set `-DFULGUR_BWT=ON` and point
 `FULGUR_LIBCUBWT_SOURCE_DIR` at the pinned libbsc source subdirectory
 `libbsc/bwt/libcubwt`. Other presets use the built-in CUDA code.
 [CUDA compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/)
@@ -380,9 +381,9 @@ instead bundle the matching redistributable via `FULGUR_CUDA_RUNTIME_DLL`.
 Both runtime packages support software compression and decompression on systems
 without NVIDIA hardware or a CUDA Toolkit.
 
-The CUDA encoder writes FULG v7 for Fast, v17 for Balanced and v19 for
+The CUDA encoder writes FULG v7 for LZ, v17 for Fast and v19 for
 High. The portable reader also accepts earlier CUDA archives, including
-v12, v16, v18 and v64. Choose Fast for a v7-only reader and disable the
+v12, v16, v18 and v64. Choose LZ for a v7-only reader and disable the
 outer stream checksum if the reader predates FGIC.
 
 For repeated CUDA High calls to `fg_compress` with host input, a CUDA
@@ -411,8 +412,8 @@ describe the installed library, independent of the machine's GPU.
 Install the development files and include `fulgur_cuda.h`
 from a C or C++ CUDA application linked to `Fulgur::fulgur`. The SDK accepts
 device input, writes complete FULG archives into a caller-provided device
-buffer, and can order work on the caller's CUDA stream. Choose Fast,
-Balanced or High and one to eight reusable queues. Max-ratio and Extreme require
+buffer, and can order work on the caller's CUDA stream. Choose LZ,
+Fast or High and one to eight reusable queues. Extreme requires
 the host-buffer or streaming API. Each active queue uses its own device workspace.
 The header describes buffer alignment, ownership and completion. The ordinary
 `fulgur.h` API remains available in both software and CUDA builds.
@@ -431,7 +432,7 @@ cmake -S examples/cuda -B demo-cuda -DCMAKE_PREFIX_PATH="$prefix" &&
 The project requires `CUDADevice` and links `Fulgur::fulgur` and
 `CUDA::cudart_static`. The caller owns the device buffers and stream.
 It synchronizes before reading lengths and decode status, then checks
-the restored length and every byte for Fast, Balanced and High. Exit
+the restored length and every byte for LZ, Fast and High. Exit
 status **77** means the test was skipped because no suitable device or
 driver was available. Only status 0 confirms a successful round trip.
 The installed project is under `share/doc/Fulgur/examples/cuda`.
@@ -618,7 +619,7 @@ Omit it on packaging hosts without a suitable GPU. The device example
 still has to compile and link, and the check reports skipped execution.
 
 Run the CUDA check with the toolkit’s `cuobjdump` on PATH. The
-`--portable-cuda` check looks for native images for SM 75, 80, 89, 90 and
+`--portable-cuda` check looks for native images for SM 75, 80, 89, 90, 100 and
 120 plus SM 75 PTX in the CLI and each CUDA object in the SDK. Omit it
 for builds targeting only your local GPU.
 
@@ -633,7 +634,7 @@ export UBSAN_OPTIONS=halt_on_error=1
 build/fuzz/fg_decode_fuzz corpus -max_total_time=120
 ```
 
-The seed generator verifies a v7 Fast archive and a v10 High archive
+The seed generator verifies a v7 LZ archive and a v10 High archive
 before writing them to `corpus`. The target exercises both buffer and
 stream decoding with AddressSanitizer and UndefinedBehaviorSanitizer.
 Add small archives from a CUDA v12 or FBW-enabled build to cover those
