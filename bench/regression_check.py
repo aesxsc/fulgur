@@ -47,6 +47,8 @@ DEFAULT_REGRESSION_GATES = {
     "resident_high.decode_mb_s": {"min_ratio": 0.95, "label": "VRAM-resident High decode"},
     "batch_lz_64k.encode_mb_s": {"min_ratio": 0.94, "label": "Batched CUDA LZ 64 KiB encode"},
     "batch_lz_64k.decode_mb_s": {"min_ratio": 0.94, "label": "Batched CUDA LZ 64 KiB decode"},
+    "batch_lz_256k.encode_mb_s": {"min_ratio": 0.94, "label": "Batched CUDA LZ 256 KiB encode"},
+    "batch_lz_256k.decode_mb_s": {"min_ratio": 0.94, "label": "Batched CUDA LZ 256 KiB decode"},
     "enwik9.cold_default_mb_s": {"min_ratio": 0.88, "label": "enwik9 cold default encode"},
     "enwik9.warm_default_mb_s": {"min_ratio": 0.95, "label": "enwik9 warm default encode"},
     "enwik9.warm_cuda_mb_s": {"min_ratio": 0.95, "label": "enwik9 warm forced CUDA encode"},
@@ -217,11 +219,11 @@ def bench_resident_round(build_dir: Path, files: list[Path], preset_map: dict[st
     return out
 
 
-def bench_cuda_batch_round(build_dir: Path, enwik9: Path) -> dict:
+def bench_cuda_batch_round(build_dir: Path, enwik9: Path, chunk_bytes: int = 65536) -> dict:
     batch_bench = build_dir / "fg_cuda_batch_bench"
     if not batch_bench.is_file():
         return {}
-    _, p = run_cmd([str(batch_bench), str(enwik9), "65536", "67108864", "3"])
+    _, p = run_cmd([str(batch_bench), str(enwik9), str(chunk_bytes), "67108864", "3"])
     pat = re.compile(
         r"ratio=\s*([0-9.]+)%\s+enc=\s*([0-9.]+)\s*GB/s\s*\(\s*([0-9.]+)\s*ms\)\s+"
         r"dec=\s*([0-9.]+)\s*GB/s\s*\(\s*([0-9.]+)\s*ms\)"
@@ -236,6 +238,73 @@ def bench_cuda_batch_round(build_dir: Path, enwik9: Path) -> dict:
                     "decode_mb_s": float(m.group(4)) * 1000.0,
                 }
     return {}
+
+
+def check_scaling_and_bottleneck_invariants(exe: Path) -> tuple[dict, list[str]]:
+    """Verify structural non-negative scaling, checked-stream retention,
+    CUDA-High CPU decode, Extreme incompressible bypass, and 256 KiB batched VRAM."""
+    failures: list[str] = []
+    info: dict = {}
+    env_4t = dict(os.environ, FULGUR_THREADS="4", CUDA_VISIBLE_DEVICES="", NO_COLOR="1")
+    _, p4 = run_cmd([str(exe), "bench", "--full", "--backend", "cpu", "-l", "high",
+                     "--duration", "8", "--json"], env=env_4t)
+    d4 = json.loads(p4.stdout)
+    env_auto = dict(os.environ, NO_COLOR="1")
+    _, pa = run_cmd([str(exe), "bench", "--full", "--duration", "45", "--json"], env=env_auto)
+    da = json.loads(pa.stdout)
+
+    def find_row(doc, be, pr, pa_name):
+        for r in doc.get("rows", []):
+            if r.get("backend") == be and r.get("preset") == pr and r.get("path") == pa_name:
+                return r
+        return None
+
+    r4_chk = find_row(d4, "CPU", "high", "checked")
+    ra_buf = find_row(da, "CPU", "high", "buffer")
+    ra_chk = find_row(da, "CPU", "high", "checked")
+    logical = da.get("system", {}).get("logical", 0) or 0
+    if r4_chk and ra_chk and ra_buf:
+        info["cpu_high_checked_4t_dec_mb_s"] = round(r4_chk["decode_mb_s"], 1)
+        info["cpu_high_checked_auto_dec_mb_s"] = round(ra_chk["decode_mb_s"], 1)
+        info["cpu_high_checked_retention"] = round(ra_chk["decode_mb_s"] / max(1.0, ra_buf["decode_mb_s"]), 3)
+        if logical >= 8 and ra_chk["decode_mb_s"] < r4_chk["decode_mb_s"] * 1.15:
+            failures.append(
+                f"negative/flat CPU checked restore scaling: auto={ra_chk['decode_mb_s']:.0f} MB/s "
+                f"vs 4T={r4_chk['decode_mb_s']:.0f} MB/s"
+            )
+        if info["cpu_high_checked_retention"] < 0.45:
+            failures.append(
+                f"CPU high checked restore retention collapsed: {info['cpu_high_checked_retention']:.2f} (< 0.45)"
+            )
+
+    cuda_hi_buf = find_row(da, "CUDA", "high", "buffer")
+    if cuda_hi_buf and logical >= 8:
+        info["cuda_high_cpu_dec_mb_s"] = round(cuda_hi_buf["decode_mb_s"], 1)
+        if cuda_hi_buf["decode_mb_s"] < 2000.0:
+            failures.append(
+                f"CUDA high CPU restore regressed: {cuda_hi_buf['decode_mb_s']:.0f} MB/s (< 2000 MB/s)"
+            )
+
+    for be in ("CPU", "CUDA"):
+        ext_buf = find_row(da, be, "extreme", "buffer")
+        if ext_buf:
+            for wk in ext_buf.get("per_workload", []):
+                if wk.get("name") == "random":
+                    info[f"{be.lower()}_extreme_random_enc_mb_s"] = round(wk["encode_mb_s"], 1)
+                    if wk["encode_mb_s"] < 500.0:
+                        failures.append(
+                            f"{be} extreme random bypass regressed: {wk['encode_mb_s']:.1f} MB/s (< 500 MB/s)"
+                        )
+
+    for b in da.get("cuda_batch", []):
+        if b.get("chunk_bytes") == 262144:
+            info["batch_256k_enc_gb_s"] = round(b["encode_gb_s"], 2)
+            info["batch_256k_dec_gb_s"] = round(b["decode_gb_s"], 2)
+            if b["encode_gb_s"] < 16.0 or b["decode_gb_s"] < 45.0:
+                failures.append(
+                    f"batched CUDA 256 KiB regressed: enc={b['encode_gb_s']:.2f} dec={b['decode_gb_s']:.2f} GB/s"
+                )
+    return info, failures
 
 
 def bench_enwik9_round(exe: Path, src: Path, sha: str, tmp: Path, supports_gpu_cmd: bool,
@@ -395,6 +464,7 @@ def bench_mixed6_round(exe: Path, seq_files: list[tuple[Path, str]], tmp: Path,
 
 
 def aggregate_subject(res_rounds: list[dict], batch_rounds: list[dict],
+                      batch256_rounds: list[dict],
                       enwik_rounds: list[dict], ext_rounds: list[dict],
                       m6_rounds: list[dict], version: str) -> dict:
     out = {"version": version}
@@ -412,6 +482,12 @@ def aggregate_subject(res_rounds: list[dict], batch_rounds: list[dict],
             "stored_pct": round(median(r["stored_pct"] for r in batch_rounds), 4),
             "encode_mb_s": summarize_rates([r["encode_mb_s"] for r in batch_rounds]),
             "decode_mb_s": summarize_rates([r["decode_mb_s"] for r in batch_rounds]),
+        }
+    if batch256_rounds and batch256_rounds[0]:
+        out["batch_lz_256k"] = {
+            "stored_pct": round(median(r["stored_pct"] for r in batch256_rounds), 4),
+            "encode_mb_s": summarize_rates([r["encode_mb_s"] for r in batch256_rounds]),
+            "decode_mb_s": summarize_rates([r["decode_mb_s"] for r in batch256_rounds]),
         }
     out["enwik9"] = {
         "cold_default_pct": round(median(r["cold_default_pct"] for r in enwik_rounds), 4),
@@ -529,6 +605,7 @@ def run_suite(args, report):
 
     res_trials = {name: [] for name, *_ in subjects}
     batch_trials = {name: [] for name, *_ in subjects}
+    batch256_trials = {name: [] for name, *_ in subjects}
     enw_trials = {name: [] for name, *_ in subjects}
     ext_trials = {name: [] for name, *_ in subjects}
     m6_trials = {name: [] for name, *_ in subjects}
@@ -571,7 +648,9 @@ def run_suite(args, report):
             for name, bdir, exe, has_gpu, pmap in order:
                 res_trials[name].append(bench_resident_round(bdir, dev_files, pmap))
             for name, bdir, exe, has_gpu, pmap in order:
-                batch_trials[name].append(bench_cuda_batch_round(bdir, enwik9))
+                batch_trials[name].append(bench_cuda_batch_round(bdir, enwik9, 65536))
+            for name, bdir, exe, has_gpu, pmap in order:
+                batch256_trials[name].append(bench_cuda_batch_round(bdir, enwik9, 262144))
             for name, _, exe, has_gpu, pmap in order:
                 enw_trials[name].append(bench_enwik9_round(exe, enwik9, enwik9_sha, tmp, has_gpu, pmap, verify_now, rnd))
             for name, _, exe, has_gpu, pmap in order:
@@ -580,6 +659,7 @@ def run_suite(args, report):
                 m6_trials[name].append(bench_mixed6_round(exe, seq_files, tmp, has_gpu, verify_now))
 
         cand_res = aggregate_subject(res_trials["candidate"], batch_trials["candidate"],
+                                     batch256_trials["candidate"],
                                      enw_trials["candidate"], ext_trials["candidate"],
                                      m6_trials["candidate"], cand_ver)
         cand_res["idle_lifecycle"] = check_idle_lifecycle(cand_exe, seq_files[1][0], tmp)
@@ -601,8 +681,13 @@ def run_suite(args, report):
                 f"{w_auto:.0f} vs {w_cuda:.0f} MB/s (ratio {auto_cuda_ratio:.3f} < {MIN_WARM_AUTO_VS_CUDA_RATIO:.2f})"
             )
 
+        scaling_info, scaling_failures = check_scaling_and_bottleneck_invariants(cand_exe)
+        report["scaling_invariants"] = scaling_info
+        failures.extend(scaling_failures)
+
         if base_dir and base_exe and base_ver is not None:
             base_res = aggregate_subject(res_trials["baseline"], batch_trials["baseline"],
+                                         batch256_trials["baseline"],
                                          enw_trials["baseline"], ext_trials["baseline"],
                                          m6_trials["baseline"], base_ver)
             report["baseline"] = base_res
@@ -733,13 +818,14 @@ def main() -> int:
             show(f"{key}.encode_mb_s", f"{label} encode")
             show(f"{key}.decode_mb_s", f"{label} decode")
 
-    if c.get("batch_lz_64k"):
-        cr = c["batch_lz_64k"]
-        br = b["batch_lz_64k"] if b and b.get("batch_lz_64k") else None
-        extra = f" (base {br['stored_pct']:.3f}%)" if br else ""
-        print(f"  {'Batch LZ 64K stored':<24}: {cr['stored_pct']:.3f}%{extra}")
-        show("batch_lz_64k.encode_mb_s", "Batch LZ 64K encode")
-        show("batch_lz_64k.decode_mb_s", "Batch LZ 64K decode")
+    for bkey, blabel in (("batch_lz_64k", "Batch LZ 64K"), ("batch_lz_256k", "Batch LZ 256K")):
+        if c.get(bkey):
+            cr = c[bkey]
+            br = b[bkey] if b and b.get(bkey) else None
+            extra = f" (base {br['stored_pct']:.3f}%)" if br else ""
+            print(f"  {blabel + ' stored':<24}: {cr['stored_pct']:.3f}%{extra}")
+            show(f"{bkey}.encode_mb_s", f"{blabel} encode")
+            show(f"{bkey}.decode_mb_s", f"{blabel} decode")
 
     show("enwik9.cold_default_mb_s", "enwik9 cold 1st")
     show("enwik9.warm_default_mb_s", "enwik9 warm auto")

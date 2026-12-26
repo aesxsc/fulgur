@@ -9,6 +9,7 @@
 #include <array>
 #include <cstring>
 #include <memory>
+#include <new>
 
 namespace fg_checksum {
 
@@ -51,7 +52,15 @@ public:
     Reader(fg_read_fn read, fg_write_fn write, void *user)
         : read_(read), write_(write), user_(user) {}
 
-    fg_status start() { return digest_.start(); }
+    fg_status start() {
+        const auto status = digest_.start();
+        if (status != FG_OK) return status;
+        buf_.reset(new (std::nothrow) unsigned char[buf_cap]);
+        if (!buf_) return FG_NO_MEMORY;
+        pos_ = avail_ = end_ = 0;
+        verified_ = false;
+        return FG_OK;
+    }
 
     static fg_status read(void *user, void *data, size_t capacity, size_t *count) {
         return static_cast<Reader *>(user)->pull(data, capacity, *count);
@@ -68,50 +77,55 @@ private:
     fg_status pull(void *data, size_t capacity, size_t &count) {
         count = 0;
         if (!capacity || verified_) return FG_OK;
-        while (buffered_ < footer_size) {
-            const size_t available = footer_size - buffered_;
-            size_t got = 0;
-            const auto status = read_(user_, tail_.data() + buffered_, available, &got);
-            if (status != FG_OK) return status;
-            if (got > available) return FG_IO_ERROR;
-            if (!got) return FG_BAD_DATA;
-            buffered_ += got;
-        }
-
-        // Place the retained prefix and new bytes contiguously. For normal
-        // payload reads this is already the decoder's final input buffer.
-        constexpr size_t direct_threshold = 2 * footer_size;
-        std::array<unsigned char, direct_threshold - 1 + footer_size> short_read;
-        const bool direct = capacity >= direct_threshold;
-        auto *buffer = direct ? static_cast<unsigned char *>(data) : short_read.data();
-        const size_t available = direct ? std::min(capacity - footer_size, chunk_size)
-                                        : capacity;
-        std::memcpy(buffer, tail_.data(), footer_size);
-        size_t got = 0;
-        const auto status = read_(user_, buffer + footer_size, available, &got);
-        if (status != FG_OK) return status;
-        if (got > available) return FG_IO_ERROR;
-        if (!got) {
-            const auto footer = digest_.finish();
-            if (std::memcmp(tail_.data(), footer.digest, footer_size)) return FG_BAD_DATA;
-            verified_ = true;
+        if (pos_ < avail_) {
+            const size_t take = std::min(capacity, avail_ - pos_);
+            std::memcpy(data, buf_.get() + pos_, take);
+            pos_ += take;
+            count = take;
             return FG_OK;
         }
-        const auto hashed = digest_.add(buffer, got);
+        const size_t rem = end_ - avail_;
+        if (rem && avail_) std::memmove(buf_.get(), buf_.get() + avail_, rem);
+        pos_ = 0;
+        avail_ = 0;
+        end_ = rem;
+        while (end_ <= footer_size) {
+            const size_t space = buf_cap - end_;
+            size_t got = 0;
+            const auto status = read_(user_, buf_.get() + end_, space, &got);
+            if (status != FG_OK) return status;
+            if (got > space) return FG_IO_ERROR;
+            if (!got) {
+                if (end_ < footer_size) return FG_BAD_DATA;
+                const auto footer = digest_.finish();
+                if (std::memcmp(buf_.get(), footer.digest, footer_size)) return FG_BAD_DATA;
+                verified_ = true;
+                return FG_OK;
+            }
+            end_ += got;
+        }
+        avail_ = end_ - footer_size;
+        const auto hashed = digest_.add(buf_.get(), avail_);
         if (hashed != FG_OK) return hashed;
-        std::memcpy(tail_.data(), buffer + got, footer_size);
-        if (!direct) std::memcpy(data, buffer, got);
-        count = got;
+        const size_t take = std::min(capacity, avail_);
+        std::memcpy(data, buf_.get(), take);
+        pos_ = take;
+        count = take;
         return FG_OK;
     }
 
-    static constexpr size_t chunk_size = 64 * 1024;
+    // Stay strictly below glibc's default 128 KiB mmap threshold so cold calls
+    // avoid mmap/munmap TLB shootdowns while keeping hashed bytes hot in L2.
+    static constexpr size_t chunk_size = 120 * 1024;
+    static constexpr size_t buf_cap = chunk_size + footer_size;
     fg_read_fn read_;
     fg_write_fn write_;
     void *user_;
     Digest digest_;
-    std::array<unsigned char, footer_size> tail_;
-    size_t buffered_ = 0;
+    std::unique_ptr<unsigned char[]> buf_;
+    size_t pos_ = 0;
+    size_t avail_ = 0;
+    size_t end_ = 0;
     bool verified_ = false;
 };
 

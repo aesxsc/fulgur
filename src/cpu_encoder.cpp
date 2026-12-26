@@ -393,11 +393,33 @@ struct Workspace {
             transformed.resize(size);
             classes.resize(1 + (size - 1) / fbw::member_stride(size));
             const unsigned step = fbw::member_stride(size);
-            unsigned at = 0;
+            const unsigned mask = step - 1u;
+            unsigned zero_row = 0u;
             for (unsigned row = 0; row <= size; ++row) {
-                const unsigned pos = rows[row];
-                if (pos < size && !(pos & (step - 1))) classes[pos / step] = row;
-                if (pos) transformed[at++] = input[pos - 1];
+                if (rows[row] == 0u) { zero_row = row; break; }
+            }
+            classes[0] = zero_row;
+            const unsigned workers = std::min(available_threads(), 16u);
+            if (size >= (1u << 20) && workers > 1u) {
+                bwt::parallel_ranges<16>(workers, workers, [&](unsigned first, unsigned last) {
+                    const unsigned *rp = rows.data();
+                    byte *tp = transformed.data();
+                    const unsigned r0 = unsigned((uint64_t(first) * (size + 1u)) / workers);
+                    const unsigned r1 = unsigned((uint64_t(last) * (size + 1u)) / workers);
+                    for (unsigned row = r0; row < r1; ++row) {
+                        const unsigned pos = rp[row];
+                        if (pos && pos < size && !(pos & mask)) classes[pos / step] = row;
+                        if (pos) tp[row < zero_row ? row : row - 1u] = input[pos - 1u];
+                    }
+                    return true;
+                });
+            } else {
+                unsigned at = 0;
+                for (unsigned row = 0; row <= size; ++row) {
+                    const unsigned pos = rows[row];
+                    if (pos < size && !(pos & mask)) classes[pos / step] = row;
+                    if (pos) transformed[at++] = input[pos - 1u];
+                }
             }
         } else {
             transform(input, size);
@@ -505,20 +527,130 @@ struct Workspace {
         if (step && periodic < info_size + size && (!Extreme || periodic <= 22))
             return emit_period();
 
-        const size_t limit = fg_compress_bound(size);
-        nested.resize(limit);
-        std::memcpy(nested.data(), magic, sizeof(magic));
-        unsigned payload = 0;
-        for (unsigned start = 0; start < size; start += member_size) {
-            unsigned used = 0;
-            const auto status = fulg(input + start, std::min(size - start, member_size),
-                                     nested.data() + sizeof(magic) + payload,
-                                     limit - sizeof(magic) - record - payload, used, FG_HIGH);
-            if (status != FG_OK) return status;
-            payload += used;
+        // Fast bypass for provably high-entropy incompressible blocks so CPU
+        // Extreme does not spend seconds sorting and range-coding pure noise.
+        if constexpr (Extreme) {
+            if (size >= 8192 && extreme::likely_incompressible(input, size)) {
+                if (info_size + size > capacity) return FG_NO_SPACE;
+                put32(output, size);
+                put32(output + 4, fbw::verbatim_member);
+                put32(output + 8, fbw::checksum(input, size));
+                std::memcpy(output + info_size, input, size);
+                written = info_size + size;
+                return FG_OK;
+            }
         }
-        std::memcpy(nested.data() + sizeof(magic) + payload, end, record);
-        const unsigned nested_size = unsigned(sizeof(magic)) + payload + record;
+
+        const auto run_nested_lz = [&](unsigned &nested_size_out) -> fg_status {
+            const size_t limit = fg_compress_bound(size);
+            nested.resize(limit);
+            std::memcpy(nested.data(), magic, sizeof(magic));
+            const unsigned n_members = 1u + (size - 1u) / member_size;
+            const unsigned lz_workers = std::min({n_members, std::max(1u, fg::available_threads()), max_workers});
+            if (lz_workers > 1u && n_members >= 2u) {
+                std::vector<std::vector<byte>> chunks_out(n_members);
+                std::atomic<unsigned> cursor{0u};
+                std::array<fg_status, max_workers> st_arr{};
+                const auto worker = [&](unsigned wid) {
+                    try {
+                        auto local = std::make_unique<Workspace>();
+                        for (;;) {
+                            const unsigned idx = cursor.fetch_add(1u, std::memory_order_relaxed);
+                            if (idx >= n_members) return;
+                            const unsigned start = idx * member_size;
+                            const unsigned raw_m = std::min(size - start, member_size);
+                            const size_t cap_m = fg_compress_bound(raw_m);
+                            chunks_out[idx].resize(cap_m);
+                            unsigned used = 0;
+                            const auto st = local->fulg(input + start, raw_m, chunks_out[idx].data(),
+                                                        cap_m, used, FG_HIGH);
+                            if (st != FG_OK) { st_arr[wid] = st; return; }
+                            chunks_out[idx].resize(used);
+                        }
+                    } catch (const std::bad_alloc &) {
+                        st_arr[wid] = FG_NO_MEMORY;
+                    }
+                };
+                std::array<std::thread, max_workers - 1> threads;
+                unsigned started = 1u;
+                try {
+                    for (; started < lz_workers; ++started)
+                        threads[started - 1u] = std::thread(worker, started);
+                } catch (...) {}
+                worker(0u);
+                for (unsigned i = 1u; i < started; ++i) threads[i - 1u].join();
+                for (unsigned i = 0u; i < started; ++i)
+                    if (st_arr[i] != FG_OK) return st_arr[i];
+                unsigned payload = 0;
+                for (unsigned i = 0u; i < n_members; ++i) {
+                    if (chunks_out[i].size() > limit - sizeof(magic) - record - payload)
+                        return FG_NO_SPACE;
+                    std::memcpy(nested.data() + sizeof(magic) + payload,
+                                chunks_out[i].data(), chunks_out[i].size());
+                    payload += unsigned(chunks_out[i].size());
+                }
+                std::memcpy(nested.data() + sizeof(magic) + payload, end, record);
+                nested_size_out = unsigned(sizeof(magic)) + payload + record;
+                return FG_OK;
+            }
+            unsigned payload = 0;
+            for (unsigned start = 0; start < size; start += member_size) {
+                unsigned used = 0;
+                const auto status = fulg(input + start, std::min(size - start, member_size),
+                                         nested.data() + sizeof(magic) + payload,
+                                         limit - sizeof(magic) - record - payload, used, FG_HIGH);
+                if (status != FG_OK) return status;
+                payload += used;
+            }
+            std::memcpy(nested.data() + sizeof(magic) + payload, end, record);
+            nested_size_out = unsigned(sizeof(magic)) + payload + record;
+            return FG_OK;
+        };
+
+        if constexpr (Extreme) {
+            // Run BWT first; skip the nested LZ trial when BWT clearly dominates
+            // on sparse printable input (same criterion as CUDA Extreme).
+            if (size >= 16) {
+                bwt_tiles<true>(input, size);
+                bool skip_lz = false;
+                if (size >= 65536u && bw_frame.size() < size / 2u) {
+                    unsigned changes = 0u, printable = 0u;
+                    const unsigned step_s = std::max(1u, (size - 1u) / 4096u);
+                    for (unsigned k = 0u; k < 4096u; ++k) {
+                        const unsigned idx = 1u + (k * step_s) % (size - 1u);
+                        changes += transformed[idx] != transformed[idx - 1u];
+                        printable += transformed[idx] >= 32u && transformed[idx] < 127u;
+                    }
+                    skip_lz = (changes < 1024u && printable > 3584u);
+                }
+                unsigned nested_size = size + 1u;
+                if (!skip_lz) {
+                    const auto st = run_nested_lz(nested_size);
+                    if (st != FG_OK) return st;
+                }
+                const unsigned smaller = std::min(size, nested_size);
+                if (periodic <= std::min<size_t>(bw_frame.size(), info_size + smaller))
+                    return emit_period();
+                if (bw_frame.size() < info_size + smaller) {
+                    if (bw_frame.size() > capacity) return FG_NO_SPACE;
+                    std::memcpy(output, bw_frame.data(), bw_frame.size());
+                    written = unsigned(bw_frame.size());
+                    return FG_OK;
+                }
+                if (info_size + smaller > capacity) return FG_NO_SPACE;
+                const bool stored = size <= nested_size;
+                put32(output, size);
+                put32(output + 4, stored ? fbw::verbatim_member : fbw::lz_member);
+                put32(output + 8, stored ? fbw::checksum(input, size) : nested_size);
+                std::memcpy(output + info_size, stored ? input : nested.data(), smaller);
+                written = info_size + smaller;
+                return FG_OK;
+            }
+        }
+
+        unsigned nested_size = 0;
+        const auto lz_status = run_nested_lz(nested_size);
+        if (lz_status != FG_OK) return lz_status;
         const unsigned smaller = std::min(size, nested_size);
         // Below 22 bytes a BWT member with even one entropy-coded tile
         // cannot beat the alternatives.

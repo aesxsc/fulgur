@@ -320,13 +320,20 @@ with tempfile.TemporaryDirectory() as temporary:
     assert_machine_clean(bad_preset.stderr, "unknown preset stderr")
 
     # Color/progress detection matrix and width handling.
+    # Use compressible non-periodic structured data (not pure random noise, which
+    # Extreme bypasses at >1 GB/s) so the live progress bar ticks reliably.
     long_source = root / "long.bin"
-    long_source.write_bytes(hashlib.shake_128(b"terminal-progress").digest(32 << 20))
+    raw_seed = hashlib.shake_128(b"terminal-progress").digest(2 << 20)
+    long_source.write_bytes(
+        b"".join(f"rec-{i:06d}:{raw_seed[i:i+24].hex()}\n".encode() for i in range(0, len(raw_seed) - 24, 16))
+    )
 
     def slow_run(cols=80, **env_updates):
         target = root / f"long-{cols}-{len(env_updates)}.fg"
+        env = base_env(**env_updates)
+        env["FULGUR_THREADS"] = "2"
         return run_pty(["--backend", "cpu", "-l", "extreme", "-f", "-o", target, long_source],
-                       env=base_env(**env_updates), cols=cols, tty_out=False, tty_err=True,
+                       env=env, cols=cols, tty_out=False, tty_err=True,
                        timeout=120)
 
     no_color = slow_run(NO_COLOR="1")

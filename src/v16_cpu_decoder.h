@@ -2,9 +2,12 @@
 #include "v16_format.h"
 #include "adler32.h"
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cstring>
 #include <memory>
 #include <new>
+#include <thread>
 
 #if defined(__x86_64__) || defined(_M_X64)
 #include <emmintrin.h>
@@ -17,6 +20,7 @@
 #include <intrin.h>
 #endif
 #endif
+
 namespace fg::v16 {
 
 inline void copy_sub_literals(byte *dst, const byte *src, unsigned n, unsigned rep0) {
@@ -62,18 +66,56 @@ inline constexpr uint8_t sub_ctx_lut[256] = {
     2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1,
 };
 
+struct BatchRecord {
+    const byte *src;
+    unsigned packed;
+    unsigned raw;
+    unsigned checksum;
+    unsigned history;
+    size_t out_off;
+    bool shared_tables;
+};
+
+struct ParsedSb {
+    unsigned num_lits = 0u;
+    unsigned num_seqs = 0u;
+    unsigned extra_bytes = 0u;
+    unsigned tile_count = 0u;
+    unsigned lit_groups = 0u;
+    unsigned ctrl_groups = 0u;
+    unsigned min_ml = 4u;
+    bool has_bcj = false;
+    bool has_v18_seq = false;
+    bool sub = false;
+    uint16_t t_seqs[sb_tiles]{};
+    uint16_t t_lits[sb_tiles]{};
+    uint32_t t_extra_off[sb_tiles + 1u]{};
+    const byte *planes_ptr = nullptr;
+    const byte *planes_end = nullptr;
+};
+
 class CpuGroup {
+    // Single packed 32-bit lookup per rANS slot:
+    //   bits 0..7   : symbol (0..255)
+    //   bits 8..19  : freq - 1 (0..4095)
+    //   bits 20..31 : slot - start[sym] (0..4095)
+    // Eliminates 2 dependent loads + subtraction per symbol.
     struct Tables {
-        uint8_t sym[v18_num_models][fg::ans12_scale];
-        uint16_t freq[v18_num_models][256];
-        uint16_t start[v18_num_models][256];
+        uint32_t entry[v18_num_models][fg::ans12_scale];
     };
     std::unique_ptr<Tables> tables_;
-    unsigned remaining_ = 0;
-    unsigned present_ = 0;
+    std::unique_ptr<byte[]> lit_scratch_;
+    size_t lit_cap_ = 0u;
+    std::unique_ptr<uint32_t[]> seq_scratch_;
+    size_t seq_cap_ = 0u;
+    unsigned remaining_ = 0u;
+    unsigned present_ = 0u;
     bool installed_v18_ = false;
 
     static unsigned rd16(const byte *p) { return unsigned(p[0]) | (unsigned(p[1]) << 8); }
+    static unsigned rd32(const byte *p) {
+        return unsigned(p[0]) | (unsigned(p[1]) << 8) | (unsigned(p[2]) << 16) | (unsigned(p[3]) << 24);
+    }
 
 #if defined(__x86_64__) || defined(_M_X64)
     static unsigned refill_mask16(const uint32_t *st) {
@@ -106,8 +148,6 @@ class CpuGroup {
     }
 #endif
 
-    // Lanes are independent within one symbol round. Refill in wire order
-    // before the next round. Callers reserve a word per lane for each round.
     static void refill(uint32_t *st, const byte *&q) {
 #if defined(__x86_64__) || defined(_M_X64) || defined(__aarch64__) || defined(_M_ARM64)
         unsigned mask = refill_mask16(st) | (refill_mask16(st + 16) << 16);
@@ -131,14 +171,8 @@ class CpuGroup {
 #endif
     }
 
-    static unsigned rd32(const byte *p) {
-        return unsigned(p[0]) | (unsigned(p[1]) << 8) | (unsigned(p[2]) << 16) | (unsigned(p[3]) << 24);
-    }
-
     static bool read_model_table(const byte *&p, const byte *end, bool dense, unsigned alpha,
-                                 uint8_t *sym_lut, uint16_t *freq_out, uint16_t *start_out) {
-        std::memset(freq_out, 0, 256 * sizeof(uint16_t));
-        std::memset(start_out, 0, 256 * sizeof(uint16_t));
+                                 uint32_t *entry_out) {
         const unsigned bmp_bytes = (alpha + 7u) / 8u;
         const byte *bitmap = nullptr;
         unsigned count = alpha;
@@ -165,9 +199,8 @@ class CpuGroup {
                 f = (f & 127u) + 128u * unsigned(*p++);
             }
             if (!f || f > fg::ans12_scale - total) return false;
-            freq_out[s] = uint16_t(f);
-            start_out[s] = uint16_t(total);
-            std::memset(sym_lut + total, int(s), f);
+            const uint32_t base = s | ((f - 1u) << 8);
+            for (unsigned k = 0u; k < f; ++k) entry_out[total + k] = base | (k << 20);
             total += f;
         }
         return total == fg::ans12_scale;
@@ -193,8 +226,7 @@ class CpuGroup {
             const unsigned bit = 1u << m;
             const unsigned alpha = is_v18 ? v18_model_alphabet(m) : model_alphabet(m);
             if ((present & bit) && !read_model_table(p, end, (bitmap & bit) != 0u,
-                                                     alpha, tables_->sym[m],
-                                                     tables_->freq[m], tables_->start[m]))
+                                                     alpha, tables_->entry[m]))
                 return FG_BAD_DATA;
         }
         remaining_ = span;
@@ -203,83 +235,73 @@ class CpuGroup {
         return FG_OK;
     }
 
-public:
-    bool valid(unsigned raw, bool linked, bool shared_rans, bool shared_tables) const {
-        if (remaining_ != 0u) return raw != 0u && linked && !shared_tables;
-        return !shared_rans || shared_tables;
-    }
-
-    void finish_record() {
-        if (remaining_) --remaining_;
-    }
-
-    bool complete() const { return remaining_ == 0u; }
-
-    fg_status decode(const byte *src, unsigned packed, byte *dst, unsigned raw,
-                     unsigned history, unsigned checksum, bool install_tables,
-                     bool is_v17 = false, bool *out_bcj = nullptr, bool is_v18 = false,
-                     bool supports_sub = false) {
-        if (out_bcj) *out_bcj = false;
-        const byte *p = src;
-        const byte *const end = src + packed;
-        if (install_tables) {
-            const auto st = install(p, end, is_v18);
-            if (st != FG_OK) return st;
-        }
+    fg_status parse_sb(const byte *p, const byte *end, unsigned raw,
+                       bool is_v17, bool is_v18, bool supports_sub, ParsedSb &sb) const {
         if (!tables_ || size_t(end - p) < sb_header_bytes) return FG_BAD_DATA;
-
-        const unsigned num_lits = rd32(p);
-        const unsigned num_seqs = rd32(p + 4);
-        const unsigned extra_bytes = rd32(p + 8);
-        const unsigned tile_count = p[12];
-        const unsigned lit_groups = p[13];
-        const unsigned ctrl_groups = p[14];
+        sb.num_lits = rd32(p);
+        sb.num_seqs = rd32(p + 4);
+        sb.extra_bytes = rd32(p + 8);
+        sb.tile_count = p[12];
+        sb.lit_groups = p[13];
+        sb.ctrl_groups = p[14];
         const unsigned reserved = p[15];
         p += sb_header_bytes;
 
         const unsigned allowed_flags = (is_v18
             ? (sb_flag_bcj_x86 | sb_flag_ml3 | sb_flag_v18_seq)
             : (is_v17 ? sb_flag_bcj_x86 : 0u)) | (supports_sub ? sb_flag_sub_rep0 : 0u);
-        const bool has_bcj = (reserved & sb_flag_bcj_x86) != 0u;
+        sb.has_bcj = (reserved & sb_flag_bcj_x86) != 0u;
         const bool has_ml3 = (reserved & sb_flag_ml3) != 0u;
-        const bool has_v18_seq = (reserved & sb_flag_v18_seq) != 0u;
-        const bool sub = (reserved & sb_flag_sub_rep0) != 0u;
-        const unsigned min_ml = has_ml3 ? 3u : 4u;
-        if (out_bcj) *out_bcj = has_bcj;
+        sb.has_v18_seq = (reserved & sb_flag_v18_seq) != 0u;
+        sb.sub = (reserved & sb_flag_sub_rep0) != 0u;
+        sb.min_ml = has_ml3 ? 3u : 4u;
+
         const unsigned expected_tiles = (raw + fg::max_tile - 1u) / fg::max_tile;
-        if ((reserved & ~allowed_flags) != 0u || (has_v18_seq && !installed_v18_) ||
-            tile_count != expected_tiles || tile_count == 0u ||
-            tile_count > sb_tiles ||
-            num_lits > raw || num_seqs > raw / min_ml ||
-            (lit_groups != 0u && lit_groups != 1u && lit_groups != 2u && lit_groups != 4u) ||
-            (ctrl_groups != 0u && ctrl_groups != 1u && ctrl_groups != 2u && ctrl_groups != 4u) ||
-            (num_seqs == 0u) != (ctrl_groups == 0u))
+        if ((reserved & ~allowed_flags) != 0u || (sb.has_v18_seq && !installed_v18_) ||
+            sb.tile_count != expected_tiles || sb.tile_count == 0u ||
+            sb.tile_count > sb_tiles ||
+            sb.num_lits > raw || sb.num_seqs > raw / sb.min_ml ||
+            (sb.lit_groups != 0u && sb.lit_groups != 1u && sb.lit_groups != 2u && sb.lit_groups != 4u) ||
+            (sb.ctrl_groups != 0u && sb.ctrl_groups != 1u && sb.ctrl_groups != 2u && sb.ctrl_groups != 4u) ||
+            (sb.num_seqs == 0u) != (sb.ctrl_groups == 0u))
             return FG_BAD_DATA;
 
-        if (size_t(end - p) < size_t(tile_count) * tile_dir_bytes) return FG_BAD_DATA;
-        uint16_t t_seqs[sb_tiles], t_lits[sb_tiles];
-        uint32_t t_extra_off[sb_tiles + 1u];
+        if (size_t(end - p) < size_t(sb.tile_count) * tile_dir_bytes) return FG_BAD_DATA;
         unsigned sum_seqs = 0u, sum_lits = 0u, prev_extra = 0u;
-        for (unsigned t = 0u; t < tile_count; ++t) {
+        for (unsigned t = 0u; t < sb.tile_count; ++t) {
             const unsigned tile_raw = std::min(wire_tile_bytes, raw - t * wire_tile_bytes);
-            t_seqs[t] = uint16_t(rd16(p));
-            t_lits[t] = uint16_t(rd16(p + 2));
-            t_extra_off[t] = rd32(p + 4);
+            sb.t_seqs[t] = uint16_t(rd16(p));
+            sb.t_lits[t] = uint16_t(rd16(p + 2));
+            sb.t_extra_off[t] = rd32(p + 4);
             p += tile_dir_bytes;
-            if ((t == 0u && t_extra_off[t] != 0u) ||
-                t_extra_off[t] < prev_extra || t_extra_off[t] > extra_bytes ||
-                t_seqs[t] > tile_raw / min_ml || t_lits[t] > tile_raw - min_ml * unsigned(t_seqs[t]))
+            if ((t == 0u && sb.t_extra_off[t] != 0u) ||
+                sb.t_extra_off[t] < prev_extra || sb.t_extra_off[t] > sb.extra_bytes ||
+                sb.t_seqs[t] > tile_raw / sb.min_ml ||
+                sb.t_lits[t] > tile_raw - sb.min_ml * unsigned(sb.t_seqs[t]))
                 return FG_BAD_DATA;
-            prev_extra = t_extra_off[t];
-            sum_seqs += t_seqs[t];
-            sum_lits += t_lits[t];
+            prev_extra = sb.t_extra_off[t];
+            sum_seqs += sb.t_seqs[t];
+            sum_lits += sb.t_lits[t];
         }
-        t_extra_off[tile_count] = extra_bytes;
-        if (sum_seqs != num_seqs || sum_lits != num_lits) return FG_BAD_DATA;
+        sb.t_extra_off[sb.tile_count] = sb.extra_bytes;
+        if (sum_seqs != sb.num_seqs || sum_lits != sb.num_lits) return FG_BAD_DATA;
+        sb.planes_ptr = p;
+        sb.planes_end = end;
+        return FG_OK;
+    }
 
-        // Decode literal plane.
-        std::unique_ptr<byte[]> lit_storage;
-        const byte *lits_ptr = nullptr;
+    fg_status decode_planes(const ParsedSb &sb, byte *lit_dst, uint32_t *seq_dst,
+                            const byte *&lits_ptr, const byte *&extra_base) const {
+        const byte *p = sb.planes_ptr;
+        const byte *const end = sb.planes_end;
+        const unsigned num_lits = sb.num_lits;
+        const unsigned num_seqs = sb.num_seqs;
+        const unsigned lit_groups = sb.lit_groups;
+        const unsigned ctrl_groups = sb.ctrl_groups;
+        const bool sub = sb.sub;
+        const bool has_v18_seq = sb.has_v18_seq;
+
+        // Literal plane.
         if (lit_groups == 0u) {
             if (size_t(end - p) < num_lits) return FG_BAD_DATA;
             lits_ptr = p;
@@ -291,9 +313,8 @@ public:
                 g_words[g] = rd32(p);
                 p += 4;
             }
-            lit_storage.reset(new (std::nothrow) byte[num_lits ? num_lits : 1u]);
-            if (!lit_storage) return FG_NO_MEMORY;
-            byte *lout = lit_storage.get();
+            byte *const lout = lit_dst;
+            const bool all_lit_models = (present_ & 0xfu) == 0xfu;
             for (unsigned g = 0u; g < lit_groups; ++g) {
                 const size_t remaining = size_t(end - p);
                 if (remaining < 128u || g_words[g] > (remaining - 128u) / 2u) return FG_BAD_DATA;
@@ -321,26 +342,21 @@ public:
                     lane_len[l] = i1 - i0;
                     ctx[l] = 2u;
                 }
-                const bool all_lit_models = (present_ & 0xfu) == 0xfu;
                 for (unsigned step = 0u; step < min_len; ++step) {
                     if (all_lit_models && size_t(g_end - q) >= 64u) {
                         if (!sub) {
                             for (unsigned l = 0u; l < 32u; ++l) {
-                                const unsigned m = ctx[l];
-                                const unsigned slot = st[l] & 4095u;
-                                const unsigned s = tables_->sym[m][slot];
-                                st[l] = unsigned(tables_->freq[m][s]) * (st[l] >> 12) +
-                                        (slot - unsigned(tables_->start[m][s]));
+                                const uint32_t e = tables_->entry[ctx[l]][st[l] & 4095u];
+                                const unsigned s = e & 255u;
+                                st[l] = (((e >> 8) & 4095u) + 1u) * (st[l] >> 12) + (e >> 20);
                                 lout[lane_off[l] + step] = byte(s);
                                 ctx[l] = uint8_t(s >> 6);
                             }
                         } else {
                             for (unsigned l = 0u; l < 32u; ++l) {
-                                const unsigned m = ctx[l];
-                                const unsigned slot = st[l] & 4095u;
-                                const unsigned s = tables_->sym[m][slot];
-                                st[l] = unsigned(tables_->freq[m][s]) * (st[l] >> 12) +
-                                        (slot - unsigned(tables_->start[m][s]));
+                                const uint32_t e = tables_->entry[ctx[l]][st[l] & 4095u];
+                                const unsigned s = e & 255u;
+                                st[l] = (((e >> 8) & 4095u) + 1u) * (st[l] >> 12) + (e >> 20);
                                 lout[lane_off[l] + step] = byte(s);
                                 ctx[l] = sub_ctx_lut[s];
                             }
@@ -350,10 +366,9 @@ public:
                         for (unsigned l = 0u; l < 32u; ++l) {
                             const unsigned m = ctx[l];
                             if (!(present_ & (1u << m))) return FG_BAD_DATA;
-                            const unsigned slot = st[l] & 4095u;
-                            const unsigned s = tables_->sym[m][slot];
-                            st[l] = unsigned(tables_->freq[m][s]) * (st[l] >> 12) +
-                                    (slot - unsigned(tables_->start[m][s]));
+                            const uint32_t e = tables_->entry[m][st[l] & 4095u];
+                            const unsigned s = e & 255u;
+                            st[l] = (((e >> 8) & 4095u) + 1u) * (st[l] >> 12) + (e >> 20);
                             if (st[l] < fg::ans16_lower) {
                                 if (size_t(g_end - q) < 2u) return FG_BAD_DATA;
                                 st[l] = (st[l] << 16) | rd16(q);
@@ -369,10 +384,9 @@ public:
                         if (min_len >= lane_len[l]) continue;
                         const unsigned m = ctx[l];
                         if (!(present_ & (1u << m))) return FG_BAD_DATA;
-                        const unsigned slot = st[l] & 4095u;
-                        const unsigned s = tables_->sym[m][slot];
-                        st[l] = unsigned(tables_->freq[m][s]) * (st[l] >> 12) +
-                                (slot - unsigned(tables_->start[m][s]));
+                        const uint32_t e = tables_->entry[m][st[l] & 4095u];
+                        const unsigned s = e & 255u;
+                        st[l] = (((e >> 8) & 4095u) + 1u) * (st[l] >> 12) + (e >> 20);
                         if (st[l] < fg::ans16_lower) {
                             if (size_t(g_end - q) < 2u) return FG_BAD_DATA;
                             st[l] = (st[l] << 16) | rd16(q);
@@ -386,11 +400,10 @@ public:
                 for (unsigned l = 0u; l < 32u; ++l)
                     if (st[l] != fg::ans16_lower) return FG_BAD_DATA;
             }
-            lits_ptr = lit_storage.get();
+            lits_ptr = lout;
         }
 
-        // Decode control plane: packed uint32_t (ll_slot | (ml_slot << 8) | (dist_slot << 16) | (align4 << 24)).
-        std::unique_ptr<uint32_t[]> seq_storage;
+        // Control plane.
         if (ctrl_groups > 0u) {
             if (!has_v18_seq) {
                 if ((present_ & ((1u << model_ll) | (1u << model_ml) | (1u << model_dist))) !=
@@ -405,15 +418,10 @@ public:
                 g_words[g] = rd32(p);
                 p += 4;
             }
-            seq_storage.reset(new (std::nothrow) uint32_t[num_seqs]);
-            if (!seq_storage) return FG_NO_MEMORY;
-            uint32_t *sout = seq_storage.get();
-            const uint8_t *sym_ll = tables_->sym[model_ll];
-            const uint16_t *fr_ll = tables_->freq[model_ll], *st_ll = tables_->start[model_ll];
-            const uint8_t *sym_ml = tables_->sym[model_ml];
-            const uint16_t *fr_ml = tables_->freq[model_ml], *st_ml = tables_->start[model_ml];
-            const uint8_t *sym_ds = tables_->sym[model_dist];
-            const uint16_t *fr_ds = tables_->freq[model_dist], *st_ds = tables_->start[model_dist];
+            uint32_t *const sout = seq_dst;
+            const uint32_t *const tab_ll = tables_->entry[model_ll];
+            const uint32_t *const tab_ml = tables_->entry[model_ml];
+            const uint32_t *const tab_ds = tables_->entry[model_dist];
             const bool all_v18_ctrl = has_v18_seq && ((present_ & 0xff0u) == 0xff0u);
 
             for (unsigned g = 0u; g < ctrl_groups; ++g) {
@@ -442,33 +450,30 @@ public:
                     lane_len[l] = i1 - i0;
                 }
                 if (has_v18_seq) {
-                    const uint8_t *sym_al = tables_->sym[v18_model_align];
-                    const uint16_t *fr_al = tables_->freq[v18_model_align], *st_al = tables_->start[v18_model_align];
+                    const uint32_t *const tab_al = tables_->entry[v18_model_align];
                     for (unsigned step = 0u; step < max_len; ++step) {
                         uint8_t ll_arr[32], ml_arr[32], ds_arr[32];
                         const bool full = step < min_len;
                         if (full && all_v18_ctrl && size_t(g_end - q) >= 256u) {
                             for (unsigned l = 0u; l < 32u; ++l) {
-                                const unsigned slot = st[l] & 4095u;
-                                const unsigned s = sym_ll[slot];
-                                st[l] = unsigned(fr_ll[s]) * (st[l] >> 12) + (slot - unsigned(st_ll[s]));
-                                ll_arr[l] = uint8_t(s);
+                                const uint32_t e = tab_ll[st[l] & 4095u];
+                                st[l] = (((e >> 8) & 4095u) + 1u) * (st[l] >> 12) + (e >> 20);
+                                ll_arr[l] = uint8_t(e);
                             }
                             refill(st, q);
                             for (unsigned l = 0u; l < 32u; ++l) {
                                 const unsigned m = v18_model_ml0 + (ll_arr[l] != 0u ? 1u : 0u);
-                                const unsigned slot = st[l] & 4095u;
-                                const unsigned s = tables_->sym[m][slot];
-                                st[l] = unsigned(tables_->freq[m][s]) * (st[l] >> 12) + (slot - unsigned(tables_->start[m][s]));
-                                ml_arr[l] = uint8_t(s);
+                                const uint32_t e = tables_->entry[m][st[l] & 4095u];
+                                st[l] = (((e >> 8) & 4095u) + 1u) * (st[l] >> 12) + (e >> 20);
+                                ml_arr[l] = uint8_t(e);
                             }
                             refill(st, q);
                             bool any_al = false;
                             for (unsigned l = 0u; l < 32u; ++l) {
                                 const unsigned m = v18_model_dist0 + (ml_arr[l] < 3u ? unsigned(ml_arr[l]) : 3u);
-                                const unsigned slot = st[l] & 4095u;
-                                const unsigned s = tables_->sym[m][slot];
-                                st[l] = unsigned(tables_->freq[m][s]) * (st[l] >> 12) + (slot - unsigned(tables_->start[m][s]));
+                                const uint32_t e = tables_->entry[m][st[l] & 4095u];
+                                const unsigned s = e & 255u;
+                                st[l] = (((e >> 8) & 4095u) + 1u) * (st[l] >> 12) + (e >> 20);
                                 ds_arr[l] = uint8_t(s);
                                 if (s >= v18_align_slot_min) any_al = true;
                             }
@@ -477,15 +482,13 @@ public:
                                 for (unsigned l = 0u; l < 32u; ++l) {
                                     unsigned al = 0u;
                                     if (ds_arr[l] >= v18_align_slot_min) {
-                                        const unsigned slot = st[l] & 4095u;
-                                        al = sym_al[slot];
-                                        st[l] = unsigned(fr_al[al]) * (st[l] >> 12) + (slot - unsigned(st_al[al]));
+                                        const uint32_t e = tab_al[st[l] & 4095u];
+                                        al = e & 255u;
+                                        st[l] = (((e >> 8) & 4095u) + 1u) * (st[l] >> 12) + (e >> 20);
                                     }
                                     sout[lane_off[l] + step] = uint32_t(ll_arr[l]) | (uint32_t(ml_arr[l]) << 8) |
                                                                (uint32_t(ds_arr[l]) << 16) | (al << 24);
                                 }
-                                // Non-aligned lanes were already normalized by the
-                                // distance refill. The fourth round still has 64 bytes reserved.
                                 refill(st, q);
                             } else {
                                 for (unsigned l = 0u; l < 32u; ++l) {
@@ -496,49 +499,46 @@ public:
                         } else {
                             for (unsigned l = 0u; l < 32u; ++l) {
                                 if (!full && step >= lane_len[l]) continue;
-                                const unsigned slot = st[l] & 4095u;
-                                const unsigned s = sym_ll[slot];
-                                st[l] = unsigned(fr_ll[s]) * (st[l] >> 12) + (slot - unsigned(st_ll[s]));
+                                const uint32_t e = tab_ll[st[l] & 4095u];
+                                st[l] = (((e >> 8) & 4095u) + 1u) * (st[l] >> 12) + (e >> 20);
                                 if (st[l] < fg::ans16_lower) {
                                     if (size_t(g_end - q) < 2u) return FG_BAD_DATA;
                                     st[l] = (st[l] << 16) | rd16(q); q += 2;
                                 }
-                                ll_arr[l] = uint8_t(s);
+                                ll_arr[l] = uint8_t(e);
                             }
                             for (unsigned l = 0u; l < 32u; ++l) {
                                 if (!full && step >= lane_len[l]) continue;
                                 const unsigned m = v18_model_ml0 + (ll_arr[l] != 0u ? 1u : 0u);
                                 if (!(present_ & (1u << m))) return FG_BAD_DATA;
-                                const unsigned slot = st[l] & 4095u;
-                                const unsigned s = tables_->sym[m][slot];
-                                st[l] = unsigned(tables_->freq[m][s]) * (st[l] >> 12) + (slot - unsigned(tables_->start[m][s]));
+                                const uint32_t e = tables_->entry[m][st[l] & 4095u];
+                                st[l] = (((e >> 8) & 4095u) + 1u) * (st[l] >> 12) + (e >> 20);
                                 if (st[l] < fg::ans16_lower) {
                                     if (size_t(g_end - q) < 2u) return FG_BAD_DATA;
                                     st[l] = (st[l] << 16) | rd16(q); q += 2;
                                 }
-                                ml_arr[l] = uint8_t(s);
+                                ml_arr[l] = uint8_t(e);
                             }
                             for (unsigned l = 0u; l < 32u; ++l) {
                                 if (!full && step >= lane_len[l]) continue;
                                 const unsigned m = v18_model_dist0 + (ml_arr[l] < 3u ? unsigned(ml_arr[l]) : 3u);
                                 if (!(present_ & (1u << m))) return FG_BAD_DATA;
-                                const unsigned slot = st[l] & 4095u;
-                                const unsigned s = tables_->sym[m][slot];
-                                st[l] = unsigned(tables_->freq[m][s]) * (st[l] >> 12) + (slot - unsigned(tables_->start[m][s]));
+                                const uint32_t e = tables_->entry[m][st[l] & 4095u];
+                                st[l] = (((e >> 8) & 4095u) + 1u) * (st[l] >> 12) + (e >> 20);
                                 if (st[l] < fg::ans16_lower) {
                                     if (size_t(g_end - q) < 2u) return FG_BAD_DATA;
                                     st[l] = (st[l] << 16) | rd16(q); q += 2;
                                 }
-                                ds_arr[l] = uint8_t(s);
+                                ds_arr[l] = uint8_t(e);
                             }
                             for (unsigned l = 0u; l < 32u; ++l) {
                                 if (!full && step >= lane_len[l]) continue;
                                 unsigned al = 0u;
                                 if (ds_arr[l] >= v18_align_slot_min) {
                                     if (!(present_ & (1u << v18_model_align))) return FG_BAD_DATA;
-                                    const unsigned slot = st[l] & 4095u;
-                                    al = sym_al[slot];
-                                    st[l] = unsigned(fr_al[al]) * (st[l] >> 12) + (slot - unsigned(st_al[al]));
+                                    const uint32_t e = tab_al[st[l] & 4095u];
+                                    al = e & 255u;
+                                    st[l] = (((e >> 8) & 4095u) + 1u) * (st[l] >> 12) + (e >> 20);
                                     if (st[l] < fg::ans16_lower) {
                                         if (size_t(g_end - q) < 2u) return FG_BAD_DATA;
                                         st[l] = (st[l] << 16) | rd16(q); q += 2;
@@ -558,63 +558,54 @@ public:
                     uint8_t ll_arr[32], ml_arr[32];
                     if (size_t(g_end - q) >= 192u) {
                         for (unsigned l = 0u; l < 32u; ++l) {
-                            const unsigned slot = st[l] & 4095u;
-                            const unsigned s = sym_ll[slot];
-                            st[l] = unsigned(fr_ll[s]) * (st[l] >> 12) + (slot - unsigned(st_ll[s]));
-                            ll_arr[l] = uint8_t(s);
+                            const uint32_t e = tab_ll[st[l] & 4095u];
+                            st[l] = (((e >> 8) & 4095u) + 1u) * (st[l] >> 12) + (e >> 20);
+                            ll_arr[l] = uint8_t(e);
                         }
                         refill(st, q);
                         for (unsigned l = 0u; l < 32u; ++l) {
-                            const unsigned slot = st[l] & 4095u;
-                            const unsigned s = sym_ml[slot];
-                            st[l] = unsigned(fr_ml[s]) * (st[l] >> 12) + (slot - unsigned(st_ml[s]));
-                            ml_arr[l] = uint8_t(s);
+                            const uint32_t e = tab_ml[st[l] & 4095u];
+                            st[l] = (((e >> 8) & 4095u) + 1u) * (st[l] >> 12) + (e >> 20);
+                            ml_arr[l] = uint8_t(e);
                         }
                         refill(st, q);
                         for (unsigned l = 0u; l < 32u; ++l) {
-                            const unsigned slot = st[l] & 4095u;
-                            const unsigned s = sym_ds[slot];
-                            st[l] = unsigned(fr_ds[s]) * (st[l] >> 12) + (slot - unsigned(st_ds[s]));
+                            const uint32_t e = tab_ds[st[l] & 4095u];
+                            st[l] = (((e >> 8) & 4095u) + 1u) * (st[l] >> 12) + (e >> 20);
                             sout[lane_off[l] + step] = uint32_t(ll_arr[l]) |
                                                        (uint32_t(ml_arr[l]) << 8) |
-                                                       (uint32_t(s) << 16);
+                                                       ((e & 255u) << 16);
                         }
                         refill(st, q);
                     } else {
                         for (unsigned l = 0u; l < 32u; ++l) {
-                            const unsigned slot = st[l] & 4095u;
-                            const unsigned s = sym_ll[slot];
-                            st[l] = unsigned(fr_ll[s]) * (st[l] >> 12) + (slot - unsigned(st_ll[s]));
+                            const uint32_t e = tab_ll[st[l] & 4095u];
+                            st[l] = (((e >> 8) & 4095u) + 1u) * (st[l] >> 12) + (e >> 20);
                             if (st[l] < fg::ans16_lower) {
                                 if (size_t(g_end - q) < 2u) return FG_BAD_DATA;
-                                st[l] = (st[l] << 16) | rd16(q);
-                                q += 2;
+                                st[l] = (st[l] << 16) | rd16(q); q += 2;
                             }
-                            ll_arr[l] = uint8_t(s);
+                            ll_arr[l] = uint8_t(e);
                         }
                         for (unsigned l = 0u; l < 32u; ++l) {
-                            const unsigned slot = st[l] & 4095u;
-                            const unsigned s = sym_ml[slot];
-                            st[l] = unsigned(fr_ml[s]) * (st[l] >> 12) + (slot - unsigned(st_ml[s]));
+                            const uint32_t e = tab_ml[st[l] & 4095u];
+                            st[l] = (((e >> 8) & 4095u) + 1u) * (st[l] >> 12) + (e >> 20);
                             if (st[l] < fg::ans16_lower) {
                                 if (size_t(g_end - q) < 2u) return FG_BAD_DATA;
-                                st[l] = (st[l] << 16) | rd16(q);
-                                q += 2;
+                                st[l] = (st[l] << 16) | rd16(q); q += 2;
                             }
-                            ml_arr[l] = uint8_t(s);
+                            ml_arr[l] = uint8_t(e);
                         }
                         for (unsigned l = 0u; l < 32u; ++l) {
-                            const unsigned slot = st[l] & 4095u;
-                            const unsigned s = sym_ds[slot];
-                            st[l] = unsigned(fr_ds[s]) * (st[l] >> 12) + (slot - unsigned(st_ds[s]));
+                            const uint32_t e = tab_ds[st[l] & 4095u];
+                            st[l] = (((e >> 8) & 4095u) + 1u) * (st[l] >> 12) + (e >> 20);
                             if (st[l] < fg::ans16_lower) {
                                 if (size_t(g_end - q) < 2u) return FG_BAD_DATA;
-                                st[l] = (st[l] << 16) | rd16(q);
-                                q += 2;
+                                st[l] = (st[l] << 16) | rd16(q); q += 2;
                             }
                             sout[lane_off[l] + step] = uint32_t(ll_arr[l]) |
                                                        (uint32_t(ml_arr[l]) << 8) |
-                                                       (uint32_t(s) << 16);
+                                                       ((e & 255u) << 16);
                         }
                     }
                 }
@@ -622,41 +613,35 @@ public:
                     uint8_t ll_arr[32], ml_arr[32];
                     for (unsigned l = 0u; l < 32u; ++l) {
                         if (min_len >= lane_len[l]) continue;
-                        const unsigned slot = st[l] & 4095u;
-                        const unsigned s = sym_ll[slot];
-                        st[l] = unsigned(fr_ll[s]) * (st[l] >> 12) + (slot - unsigned(st_ll[s]));
+                        const uint32_t e = tab_ll[st[l] & 4095u];
+                        st[l] = (((e >> 8) & 4095u) + 1u) * (st[l] >> 12) + (e >> 20);
                         if (st[l] < fg::ans16_lower) {
                             if (size_t(g_end - q) < 2u) return FG_BAD_DATA;
-                            st[l] = (st[l] << 16) | rd16(q);
-                            q += 2;
+                            st[l] = (st[l] << 16) | rd16(q); q += 2;
                         }
-                        ll_arr[l] = uint8_t(s);
+                        ll_arr[l] = uint8_t(e);
                     }
                     for (unsigned l = 0u; l < 32u; ++l) {
                         if (min_len >= lane_len[l]) continue;
-                        const unsigned slot = st[l] & 4095u;
-                        const unsigned s = sym_ml[slot];
-                        st[l] = unsigned(fr_ml[s]) * (st[l] >> 12) + (slot - unsigned(st_ml[s]));
+                        const uint32_t e = tab_ml[st[l] & 4095u];
+                        st[l] = (((e >> 8) & 4095u) + 1u) * (st[l] >> 12) + (e >> 20);
                         if (st[l] < fg::ans16_lower) {
                             if (size_t(g_end - q) < 2u) return FG_BAD_DATA;
-                            st[l] = (st[l] << 16) | rd16(q);
-                            q += 2;
+                            st[l] = (st[l] << 16) | rd16(q); q += 2;
                         }
-                        ml_arr[l] = uint8_t(s);
+                        ml_arr[l] = uint8_t(e);
                     }
                     for (unsigned l = 0u; l < 32u; ++l) {
                         if (min_len >= lane_len[l]) continue;
-                        const unsigned slot = st[l] & 4095u;
-                        const unsigned s = sym_ds[slot];
-                        st[l] = unsigned(fr_ds[s]) * (st[l] >> 12) + (slot - unsigned(st_ds[s]));
+                        const uint32_t e = tab_ds[st[l] & 4095u];
+                        st[l] = (((e >> 8) & 4095u) + 1u) * (st[l] >> 12) + (e >> 20);
                         if (st[l] < fg::ans16_lower) {
                             if (size_t(g_end - q) < 2u) return FG_BAD_DATA;
-                            st[l] = (st[l] << 16) | rd16(q);
-                            q += 2;
+                            st[l] = (st[l] << 16) | rd16(q); q += 2;
                         }
                         sout[lane_off[l] + min_len] = uint32_t(ll_arr[l]) |
                                                       (uint32_t(ml_arr[l]) << 8) |
-                                                      (uint32_t(s) << 16);
+                                                      ((e & 255u) << 16);
                     }
                 }
                 if (q != g_end) return FG_BAD_DATA;
@@ -665,22 +650,68 @@ public:
             }
         }
 
-        // Exact extra-bits section check.
-        if (size_t(end - p) != extra_bytes) return FG_BAD_DATA;
-        const byte *const extra_base = p;
+        if (size_t(end - p) != sb.extra_bytes) return FG_BAD_DATA;
+        extra_base = p;
+        return FG_OK;
+    }
 
-        // Expand each tile in order.
+    static uint64_t rd64(const byte *p) {
+#if defined(_WIN32) || (defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+        uint64_t v;
+        std::memcpy(&v, p, sizeof(v));
+        return v;
+#else
+        return uint64_t(rd32(p)) | (uint64_t(rd32(p + 4)) << 32);
+#endif
+    }
+
+    struct SlotEntry {
+        uint32_t base;
+        uint8_t nbits;
+        uint8_t valid;
+    };
+
+    static const std::array<SlotEntry, 256> &ll_ml_table() {
+        static const auto tbl = [] {
+            std::array<SlotEntry, 256> a{};
+            for (unsigned s = 0u; s < 256u; ++s) {
+                unsigned b = 0u, nb = 0u;
+                if (decode_ll_ml(s, b, nb)) a[s] = {b, uint8_t(nb), 1u};
+            }
+            return a;
+        }();
+        return tbl;
+    }
+
+    static const std::array<SlotEntry, 256> &dist_table() {
+        static const auto tbl = [] {
+            std::array<SlotEntry, 256> a{};
+            for (unsigned s = 0u; s < 256u; ++s) {
+                unsigned b = 0u, nb = 0u;
+                if (decode_dist(s, b, nb)) a[s] = {b, uint8_t(nb), 1u};
+            }
+            return a;
+        }();
+        return tbl;
+    }
+
+    template<bool Sub, bool V18>
+    static fg_status replay_sb_impl(const ParsedSb &sb, const byte *lits_ptr, const uint32_t *seq_ptr,
+                                    const byte *extra_base, byte *dst, unsigned raw,
+                                    unsigned history, unsigned checksum) {
+        const auto &ll_ml = ll_ml_table();
+        const auto &dist_lut = dist_table();
+        const unsigned min_ml = sb.min_ml;
         unsigned seq_cursor = 0u;
         unsigned lit_cursor = 0u;
         unsigned out_base = 0u;
-        for (unsigned t = 0u; t < tile_count; ++t) {
+        for (unsigned t = 0u; t < sb.tile_count; ++t) {
             const unsigned tile_raw = std::min(fg::max_tile, raw - out_base);
-            const unsigned ns = t_seqs[t];
-            const unsigned nl = t_lits[t];
-            const byte *ep = extra_base + t_extra_off[t];
-            const byte *const eend = extra_base + t_extra_off[t + 1u];
-            uint64_t bitbuf = 0ull;
-            unsigned bits_avail = 0u;
+            const unsigned ns = sb.t_seqs[t];
+            const unsigned nl = sb.t_lits[t];
+            const byte *ep = extra_base + sb.t_extra_off[t];
+            const byte *const eend = extra_base + sb.t_extra_off[t + 1u];
+            unsigned bit_off = 0u;
             const unsigned history_out = history + out_base;
 
             fg::recent_distances recent;
@@ -689,43 +720,74 @@ public:
             byte *const tout = dst + out_base;
 
             for (unsigned s = 0u; s < ns; ++s) {
-                const uint32_t packed_seq = seq_storage[seq_cursor + s];
-                unsigned ll_base, ll_nb, ml_base, ml_nb, ds_base, ds_nb;
-                if (!decode_ll_ml(packed_seq & 255u, ll_base, ll_nb) ||
-                    !decode_ll_ml((packed_seq >> 8) & 255u, ml_base, ml_nb) ||
-                    !decode_dist((packed_seq >> 16) & 255u, ds_base, ds_nb))
-                    return FG_BAD_DATA;
-                const bool use_al = has_v18_seq && ((packed_seq >> 16) & 255u) >= v18_align_slot_min;
-                const unsigned ds_read_nb = use_al ? (ds_nb - 4u) : ds_nb;
-                // Validated slots need at most 13 + 13 + 19 bits. Refill in
-                // little-endian words when they fit, then handle a short tail.
+                const uint32_t packed_seq = seq_ptr[seq_cursor + s];
+                const unsigned ll_slot = packed_seq & 255u;
+                const unsigned ml_slot = (packed_seq >> 8) & 255u;
+                const unsigned ds_slot = (packed_seq >> 16) & 255u;
+                const SlotEntry le = ll_ml[ll_slot];
+                const SlotEntry me = ll_ml[ml_slot];
+                const SlotEntry de = dist_lut[ds_slot];
+                if (!(le.valid & me.valid & de.valid)) return FG_BAD_DATA;
+
+                const bool use_al = V18 && ds_slot >= v18_align_slot_min;
+                const unsigned ll_nb = le.nbits;
+                const unsigned ml_nb = me.nbits;
+                const unsigned ds_read_nb = use_al ? (de.nbits - 4u) : de.nbits;
                 const unsigned len_nb = ll_nb + ml_nb;
                 const unsigned total_nb = len_nb + ds_read_nb;
-                while (bits_avail < total_nb) {
-                    if (bits_avail <= 32u && size_t(eend - ep) >= 4u) {
-                        bitbuf |= uint64_t(rd32(ep)) << bits_avail;
-                        ep += 4;
-                        bits_avail += 32u;
-                    } else {
-                        if (ep == eend) return FG_BAD_DATA;
-                        bitbuf |= uint64_t(*ep++) << bits_avail;
-                        bits_avail += 8u;
-                    }
+
+                uint64_t bits = 0ull;
+                if (size_t(eend - ep) >= 8u) {
+                    bits = rd64(ep) >> bit_off;
+                    const unsigned nb = bit_off + total_nb;
+                    ep += nb >> 3;
+                    bit_off = nb & 7u;
+                } else {
+                    const unsigned need_bytes = (bit_off + total_nb + 7u) >> 3;
+                    if (need_bytes > size_t(eend - ep)) return FG_BAD_DATA;
+                    for (unsigned b = 0u; b < need_bytes; ++b)
+                        bits |= uint64_t(ep[b]) << (b * 8u);
+                    bits >>= bit_off;
+                    const unsigned nb = bit_off + total_nb;
+                    ep += nb >> 3;
+                    bit_off = nb & 7u;
                 }
-                const unsigned ll_ex = unsigned(bitbuf) & ((1u << ll_nb) - 1u);
-                const unsigned ml_ex = unsigned(bitbuf >> ll_nb) & ((1u << ml_nb) - 1u);
-                unsigned ds_ex = unsigned(bitbuf >> len_nb) & ((1u << ds_read_nb) - 1u);
-                bitbuf >>= total_nb;
-                bits_avail -= total_nb;
-                if (use_al) ds_ex = (ds_ex << 4) | ((packed_seq >> 24) & 15u);
-                const unsigned ll = ll_base + ll_ex;
-                const unsigned ml = ml_base + ml_ex + min_ml;
-                const unsigned code = ds_base + ds_ex;
+
+                const unsigned ll_ex = unsigned(bits) & ((1u << ll_nb) - 1u);
+                const unsigned ml_ex = unsigned(bits >> ll_nb) & ((1u << ml_nb) - 1u);
+                unsigned ds_ex = unsigned(bits >> len_nb) & ((1u << ds_read_nb) - 1u);
+                if constexpr (V18) {
+                    if (use_al) ds_ex = (ds_ex << 4) | ((packed_seq >> 24) & 15u);
+                }
+                const unsigned ll = le.base + ll_ex;
+                const unsigned ml = me.base + ml_ex + min_ml;
+                const unsigned code = de.base + ds_ex;
                 if (ll > nl - lit_used || ll > tile_raw - pos || ml > tile_raw - pos - ll)
                     return FG_BAD_DATA;
                 if (ll) {
-                    if (sub) copy_sub_literals(tout + pos, tlits + lit_used, ll, recent.first);
-                    else std::memcpy(tout + pos, tlits + lit_used, ll);
+                    if constexpr (Sub) {
+                        const unsigned rep0 = recent.first;
+                        if (ll <= 16u && rep0 >= 16u && tile_raw - pos >= 16u && nl - lit_used >= 16u) {
+#if defined(__x86_64__) || defined(_M_X64)
+                            const __m128i sv = _mm_loadu_si128(reinterpret_cast<const __m128i *>(tlits + lit_used));
+                            const __m128i pv = _mm_loadu_si128(reinterpret_cast<const __m128i *>(tout + pos - rep0));
+                            _mm_storeu_si128(reinterpret_cast<__m128i *>(tout + pos), _mm_add_epi8(sv, pv));
+#elif defined(__aarch64__) || defined(_M_ARM64)
+                            const uint8x16_t sv = vld1q_u8(tlits + lit_used);
+                            const uint8x16_t pv = vld1q_u8(tout + pos - rep0);
+                            vst1q_u8(tout + pos, vaddq_u8(sv, pv));
+#else
+                            copy_sub_literals(tout + pos, tlits + lit_used, ll, rep0);
+#endif
+                        } else {
+                            copy_sub_literals(tout + pos, tlits + lit_used, ll, rep0);
+                        }
+                    } else {
+                        if (ll <= 16u && tile_raw - pos >= 16u && nl - lit_used >= 16u)
+                            std::memcpy(tout + pos, tlits + lit_used, 16u);
+                        else
+                            std::memcpy(tout + pos, tlits + lit_used, ll);
+                    }
                     pos += ll;
                     lit_used += ll;
                 }
@@ -735,13 +797,18 @@ public:
                 recent.use(dist);
                 byte *const m_dst = tout + pos;
                 const byte *const m_src = m_dst - dist;
-                if (dist >= ml) {
+                if (dist >= 16u && ml <= 16u && tile_raw - pos >= 16u) {
+                    std::memcpy(m_dst, m_src, 16u);
+                } else if (dist >= ml) {
                     std::memcpy(m_dst, m_src, ml);
                 } else if (dist == 1u) {
                     std::memset(m_dst, m_src[0], ml);
+                } else if (dist >= 16u) {
+                    unsigned j = 0u;
+                    for (; j + 16u <= ml; j += 16u)
+                        std::memcpy(m_dst + j, m_src + j, 16u);
+                    if (j < ml) std::memcpy(m_dst + j, m_src + j, ml - j);
                 } else if (dist >= 8u) {
-                    // Each individual copy is disjoint. Later chunks may read
-                    // bytes produced by earlier chunks of this same match.
                     unsigned j = 0u;
                     for (; j + 8u <= ml; j += 8u)
                         std::memcpy(m_dst + j, m_src + j, 8u);
@@ -751,23 +818,262 @@ public:
                 }
                 pos += ml;
             }
-            // Tail literals fill remainder of tile.
             const unsigned tail_lits = tile_raw - pos;
             if (tail_lits != nl - lit_used) return FG_BAD_DATA;
             if (tail_lits) {
-                if (sub) copy_sub_literals(tout + pos, tlits + lit_used, tail_lits, recent.first);
+                if constexpr (Sub) copy_sub_literals(tout + pos, tlits + lit_used, tail_lits, recent.first);
                 else std::memcpy(tout + pos, tlits + lit_used, tail_lits);
             }
-            // Verify exact consumption of tile's extra-bit bytes and zero padding bits.
-            if (ep != eend || bits_avail >= 8u || bitbuf != 0ull) return FG_BAD_DATA;
+            if (bit_off == 0u) {
+                if (ep != eend) return FG_BAD_DATA;
+            } else {
+                if (ep + 1 != eend || (*ep >> bit_off) != 0u) return FG_BAD_DATA;
+            }
 
             seq_cursor += ns;
             lit_cursor += nl;
             out_base += tile_raw;
         }
-
-        if (has_bcj) return FG_OK; // caller applies inverse BCJ and verifies original Adler-32
+        if (sb.has_bcj) return FG_OK;
         return adler32(dst, raw) == checksum ? FG_OK : FG_BAD_DATA;
+    }
+
+    static fg_status replay_sb(const ParsedSb &sb, const byte *lits_ptr, const uint32_t *seq_ptr,
+                               const byte *extra_base, byte *dst, unsigned raw,
+                               unsigned history, unsigned checksum) {
+        if (sb.sub) {
+            return sb.has_v18_seq
+                ? replay_sb_impl<true, true>(sb, lits_ptr, seq_ptr, extra_base, dst, raw, history, checksum)
+                : replay_sb_impl<true, false>(sb, lits_ptr, seq_ptr, extra_base, dst, raw, history, checksum);
+        }
+        return sb.has_v18_seq
+            ? replay_sb_impl<false, true>(sb, lits_ptr, seq_ptr, extra_base, dst, raw, history, checksum)
+            : replay_sb_impl<false, false>(sb, lits_ptr, seq_ptr, extra_base, dst, raw, history, checksum);
+    }
+
+public:
+    bool valid(unsigned raw, bool linked, bool shared_rans, bool shared_tables) const {
+        if (remaining_ != 0u) return raw != 0u && linked && !shared_tables;
+        return !shared_rans || shared_tables;
+    }
+
+    void finish_record() {
+        if (remaining_) --remaining_;
+    }
+
+    bool complete() const { return remaining_ == 0u; }
+
+    fg_status decode(const byte *src, unsigned packed, byte *dst, unsigned raw,
+                     unsigned history, unsigned checksum, bool install_tables,
+                     bool is_v17 = false, bool *out_bcj = nullptr, bool is_v18 = false,
+                     bool supports_sub = false) {
+        if (out_bcj) *out_bcj = false;
+        const byte *p = src;
+        const byte *const end = src + packed;
+        if (install_tables) {
+            const auto st = install(p, end, is_v18);
+            if (st != FG_OK) return st;
+        }
+        ParsedSb sb;
+        auto st = parse_sb(p, end, raw, is_v17, is_v18, supports_sub, sb);
+        if (st != FG_OK) return st;
+        if (out_bcj) *out_bcj = sb.has_bcj;
+
+        if (sb.lit_groups > 0u) {
+            const size_t need = sb.num_lits ? size_t(sb.num_lits) : 1u;
+            if (lit_cap_ < need) {
+                lit_scratch_.reset(new (std::nothrow) byte[need]);
+                if (!lit_scratch_) { lit_cap_ = 0u; return FG_NO_MEMORY; }
+                lit_cap_ = need;
+            }
+        }
+        if (sb.ctrl_groups > 0u) {
+            if (seq_cap_ < sb.num_seqs) {
+                seq_scratch_.reset(new (std::nothrow) uint32_t[sb.num_seqs]);
+                if (!seq_scratch_) { seq_cap_ = 0u; return FG_NO_MEMORY; }
+                seq_cap_ = sb.num_seqs;
+            }
+        }
+        const byte *lits_ptr = nullptr;
+        const byte *extra_base = nullptr;
+        st = decode_planes(sb, lit_scratch_.get(), seq_scratch_.get(), lits_ptr, extra_base);
+        if (st != FG_OK) return st;
+        return replay_sb(sb, lits_ptr, seq_scratch_.get(), extra_base, dst, raw, history, checksum);
+    }
+
+    // Parallel entropy + overlapped sequential LZ replay across a contiguous
+    // run of v16-v19 shared_rans records (up to max_sbs_per_batch = 32).
+    // Each shared-table group's rANS plane decode is 100% independent; workers
+    // decode groups concurrently in ascending order while the caller replays LZ
+    // sequentially as each super-block finishes entropy decoding.
+    static fg_status decode_batch_parallel(const BatchRecord *recs, unsigned count, byte *out_base,
+                                           bool is_v17, bool is_v18, bool supports_sub,
+                                           unsigned sub_workers, std::atomic<size_t> *ready,
+                                           int &batch_bcj, size_t *written_out) {
+        if (count == 0u || count > max_sbs_per_batch || !recs[0].shared_tables)
+            return FG_BAD_DATA;
+
+        struct GroupSpan { unsigned first, end; };
+        GroupSpan groups[max_sbs_per_batch];
+        unsigned ng = 0u;
+        for (unsigned i = 0u; i < count; ++i) {
+            if (recs[i].shared_tables) {
+                if (ng > 0u) groups[ng - 1u].end = i;
+                groups[ng++] = {i, count};
+            }
+        }
+        if (ng == 0u) return FG_BAD_DATA;
+
+        struct DecodedSb {
+            ParsedSb sb;
+            std::unique_ptr<byte[]> lit_buf;
+            std::unique_ptr<uint32_t[]> seq_buf;
+            const byte *lits_ptr = nullptr;
+            const byte *extra_base = nullptr;
+            fg_status status = FG_OK;
+        };
+        std::unique_ptr<DecodedSb[]> decoded(new (std::nothrow) DecodedSb[count]);
+        if (!decoded) return FG_NO_MEMORY;
+        std::array<std::atomic<uint8_t>, max_sbs_per_batch> sb_ready{};
+        for (unsigned i = 0u; i < count; ++i) sb_ready[i].store(0u, std::memory_order_relaxed);
+
+        const auto decode_group = [&](unsigned g, CpuGroup &local) {
+            const unsigned first = groups[g].first;
+            const unsigned end_idx = groups[g].end;
+            const unsigned expected_span = end_idx - first;
+            fg_status group_err = FG_OK;
+
+            const byte *p0 = recs[first].src;
+            const byte *const e0 = p0 + recs[first].packed;
+            group_err = local.install(p0, e0, is_v18);
+            if (group_err == FG_OK && local.remaining_ != expected_span)
+                group_err = FG_BAD_DATA;
+
+            for (unsigned i = first; i < end_idx; ++i) {
+                auto &slot = decoded[i];
+                if (group_err != FG_OK) {
+                    slot.status = group_err;
+                } else {
+                    const byte *p = (i == first) ? p0 : recs[i].src;
+                    const byte *const e = recs[i].src + recs[i].packed;
+                    auto st = local.parse_sb(p, e, recs[i].raw, is_v17, is_v18, supports_sub, slot.sb);
+                    if (st == FG_OK && slot.sb.lit_groups > 0u) {
+                        slot.lit_buf.reset(new (std::nothrow) byte[slot.sb.num_lits ? slot.sb.num_lits : 1u]);
+                        if (!slot.lit_buf) st = FG_NO_MEMORY;
+                    }
+                    if (st == FG_OK && slot.sb.ctrl_groups > 0u) {
+                        slot.seq_buf.reset(new (std::nothrow) uint32_t[slot.sb.num_seqs]);
+                        if (!slot.seq_buf) st = FG_NO_MEMORY;
+                    }
+                    if (st == FG_OK) {
+                        st = local.decode_planes(slot.sb, slot.lit_buf.get(), slot.seq_buf.get(),
+                                                 slot.lits_ptr, slot.extra_base);
+                    }
+                    slot.status = st;
+                    local.finish_record();
+                }
+                sb_ready[i].store(1u, std::memory_order_release);
+            }
+        };
+
+        std::atomic<unsigned> next_group{0u};
+        const unsigned helpers = std::min(sub_workers > 1u ? sub_workers - 1u : 0u,
+                                          ng > 1u ? ng - 1u : 0u);
+        std::array<std::thread, 15> threads;
+        unsigned started = 0u;
+        const auto worker_fn = [&]() {
+            CpuGroup local;
+            for (;;) {
+                const unsigned g = next_group.fetch_add(1u, std::memory_order_relaxed);
+                if (g >= ng) return;
+                decode_group(g, local);
+            }
+        };
+        struct JoinGuard {
+            std::thread *t;
+            unsigned &n;
+            ~JoinGuard() {
+                for (unsigned i = 0u; i < n; ++i)
+                    if (t[i].joinable()) t[i].join();
+            }
+        } guard{threads.data(), started};
+        try {
+            for (; started < helpers; ++started) threads[started] = std::thread(worker_fn);
+        } catch (...) {
+            // Remaining work is completed by already-started helpers and caller.
+        }
+
+        // Overlap sequential LZ replay on the caller thread with parallel
+        // entropy decoding on workers. Help decode when waiting on the next SB.
+        CpuGroup caller_local;
+        bool has_bcj_batch = false;
+        fg_status final_status = FG_OK;
+        for (unsigned i = 0u; i < count; ++i) {
+            while (!sb_ready[i].load(std::memory_order_acquire)) {
+                const unsigned g = next_group.fetch_add(1u, std::memory_order_relaxed);
+                if (g < ng) decode_group(g, caller_local);
+                else std::this_thread::yield();
+            }
+            auto &slot = decoded[i];
+            if (slot.status != FG_OK) {
+                final_status = slot.status;
+                break;
+            }
+            if (is_v17) {
+                const int flag = slot.sb.has_bcj ? 1 : 0;
+                if (batch_bcj == -1) batch_bcj = flag;
+                else if (batch_bcj != flag) {
+                    final_status = FG_BAD_DATA;
+                    break;
+                }
+                if (slot.sb.has_bcj) has_bcj_batch = true;
+            }
+            final_status = replay_sb(slot.sb, slot.lits_ptr, slot.seq_buf.get(),
+                                     slot.extra_base, out_base + recs[i].out_off,
+                                     recs[i].raw, recs[i].history, recs[i].checksum);
+            slot.lit_buf.reset();
+            slot.seq_buf.reset();
+            if (final_status != FG_OK) break;
+            const size_t end_off = recs[i].out_off + recs[i].raw;
+            if (written_out) *written_out = end_off;
+            if (ready && batch_bcj != 1 && (end_off >> 20) != (recs[i].out_off >> 20))
+                ready->store(end_off, std::memory_order_release);
+        }
+
+        // Wait for any in-flight workers before freeing decoded[] or returning.
+        for (unsigned i = 0u; i < started; ++i)
+            if (threads[i].joinable()) threads[i].join();
+        started = 0u;
+        if (final_status != FG_OK) return final_status;
+
+        if (has_bcj_batch) {
+            // Inverse x86 BCJ + Adler-32 are completely independent per SB.
+            std::atomic<unsigned> next_bcj{0u};
+            std::atomic<uint8_t> bcj_bad{0u};
+            const auto run_bcj = [&]() {
+                for (;;) {
+                    const unsigned i = next_bcj.fetch_add(1u, std::memory_order_relaxed);
+                    if (i >= count) return;
+                    byte *dst = out_base + recs[i].out_off;
+                    bcj_x86_range(dst, recs[i].raw, recs[i].history, false);
+                    if (adler32(dst, recs[i].raw) != recs[i].checksum)
+                        bcj_bad.store(1u, std::memory_order_relaxed);
+                }
+            };
+            const unsigned bcj_helpers = std::min(sub_workers > 1u ? sub_workers - 1u : 0u,
+                                                  count > 1u ? count - 1u : 0u);
+            try {
+                for (; started < bcj_helpers; ++started) threads[started] = std::thread(run_bcj);
+            } catch (...) {}
+            run_bcj();
+            for (unsigned i = 0u; i < started; ++i)
+                if (threads[i].joinable()) threads[i].join();
+            started = 0u;
+            if (bcj_bad.load(std::memory_order_relaxed)) return FG_BAD_DATA;
+            if (ready) ready->store(recs[count - 1u].out_off + recs[count - 1u].raw,
+                                    std::memory_order_release);
+        }
+        return FG_OK;
     }
 };
 

@@ -2,6 +2,7 @@
 #include "fbw_format.h"
 #include "fbw_lz.h"
 #include "bwt_inverse.h"
+#include "extreme.h"
 #include "parallelism.h"
 #include "libcubwt.cuh"
 
@@ -342,6 +343,16 @@ struct Encoder {
                 return status;
             };
 #if BWT_HYBRID_SELECT
+            if (extreme && !periodic && raw >= 8192 && fg::extreme::likely_incompressible(bytes, raw)) {
+                const auto frame_start = Clock::now();
+                pack_verbatim(bytes, raw, output);
+                if (phases) {
+                    phases->verbatim_bytes += raw;
+                    phases->framing += elapsed_ms(frame_start);
+                }
+                at += raw;
+                continue;
+            }
             if (!extreme && raw >= 4096) {
                 const auto selection_begin = Clock::now();
                 unsigned sample[4];

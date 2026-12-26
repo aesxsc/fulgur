@@ -4061,10 +4061,12 @@ __global__ void batch_decompress_v7_1warp_kernel(
     finish(0u, FG_BAD_DATA);
 }
 
-// Four-warp-per-chunk GPU-native batched FULG v7 decompressor for multi-tile chunks
-// (64 KiB, 256 KiB, 1 MiB, or mixed). Decodes 4 records/wave in parallel directly
-// into d_dsts[idx] with fused Adler-32 and zero workspace VRAM.
-__global__ void batch_decompress_v7_4warp_kernel(
+// Multi-warp-per-chunk GPU-native batched FULG v7 decompressor for multi-tile
+// chunks (64 KiB -> 4 warps, 128 KiB -> 8 warps, >=256 KiB -> 16 warps).
+// Decodes Warps records/wave in parallel directly into d_dsts[idx] with fused
+// Adler-32 and zero workspace VRAM.
+template<unsigned Warps>
+__global__ void batch_decompress_v7_nwarp_kernel(
     const void *const *d_srcs, const size_t *d_src_sizes,
     void *const *d_dsts, const size_t *d_dst_capacities,
     size_t *d_written, int32_t *d_statuses, size_t count,
@@ -4085,51 +4087,54 @@ __global__ void batch_decompress_v7_4warp_kernel(
         size_t dst_off;
         unsigned raw, plain, checksum, use_repeat;
     };
-    __shared__ WaveRec recs[4];
+    __shared__ WaveRec recs[Warps];
     __shared__ unsigned s_wave_n;
     __shared__ unsigned s_wave_stop;
+    __shared__ int32_t s_init_status;
     __shared__ int32_t s_parse_status;
-    __shared__ int32_t s_warp_status[4];
+    __shared__ int32_t s_warp_status[Warps];
     __shared__ size_t s_pos, s_out;
 
     if (!tid) {
+        s_init_status = int32_t(FG_OK);
         s_parse_status = int32_t(FG_OK);
         s_wave_stop = 0u;
         s_wave_n = 0u;
         s_pos = sizeof(fg::magic);
         s_out = 0u;
-        for (unsigned w = 0u; w < 4u; ++w) s_warp_status[w] = int32_t(FG_OK);
+        for (unsigned w = 0u; w < Warps; ++w) s_warp_status[w] = int32_t(FG_OK);
         if ((!src && sz) || (!dst && cap)) {
-            s_parse_status = int32_t(FG_INVALID_ARGUMENT);
+            s_init_status = int32_t(FG_INVALID_ARGUMENT);
             s_wave_stop = 1u;
         } else if (sz < sizeof(fg::magic) + fg::record) {
-            s_parse_status = int32_t(FG_BAD_DATA);
+            s_init_status = int32_t(FG_BAD_DATA);
             s_wave_stop = 1u;
         } else if (src[0] != 'F' || src[1] != 'U' || src[2] != 'L' || src[3] != 'G') {
-            s_parse_status = int32_t((src[0] == 'F' && src[1] == 'G' && src[2] == 'I' && src[3] == 'C')
-                                     ? FG_UNSUPPORTED : FG_BAD_DATA);
+            s_init_status = int32_t((src[0] == 'F' && src[1] == 'G' && src[2] == 'I' && src[3] == 'C')
+                                    ? FG_UNSUPPORTED : FG_BAD_DATA);
             s_wave_stop = 1u;
         } else {
             const unsigned version = rd32(src + 4u);
             if (version != 7u) {
                 if ((version == fg::run_version || v16::is_v16_like(version)) && d_any_complex)
                     atomicExch(d_any_complex, 1u);
-                s_parse_status = int32_t(FG_UNSUPPORTED);
+                s_init_status = int32_t(FG_UNSUPPORTED);
                 s_wave_stop = 1u;
             }
         }
+        s_parse_status = s_init_status;
     }
     __syncthreads();
 
-    if (s_parse_status == int32_t(FG_OK)) {
+    if (s_init_status == int32_t(FG_OK)) {
         for (;;) {
             if (!tid) {
                 unsigned wn = 0u;
                 size_t pos = s_pos;
                 size_t out_pos = s_out;
                 s_wave_stop = 0u;
-                for (unsigned w = 0u; w < 4u; ++w) s_warp_status[w] = int32_t(FG_OK);
-                while (wn < 4u) {
+                for (unsigned w = 0u; w < Warps; ++w) s_warp_status[w] = int32_t(FG_OK);
+                while (wn < Warps) {
                     if (pos > sz - fg::record) {
                         s_parse_status = int32_t(FG_BAD_DATA);
                         s_wave_stop = 1u;
@@ -4188,19 +4193,17 @@ __global__ void batch_decompress_v7_4warp_kernel(
             }
             __syncthreads();
 
-            const int done = (pst != int32_t(FG_OK)) || (stop != 0u) ||
-                             (s_warp_status[0] != int32_t(FG_OK)) ||
-                             (s_warp_status[1] != int32_t(FG_OK)) ||
-                             (s_warp_status[2] != int32_t(FG_OK)) ||
-                             (s_warp_status[3] != int32_t(FG_OK));
-            if (__syncthreads_or(done)) break;
+            int any_err = (pst != int32_t(FG_OK)) || (stop != 0u);
+            if (!any_err && warp < Warps && s_warp_status[warp] != int32_t(FG_OK))
+                any_err = 1;
+            if (__syncthreads_or(any_err)) break;
         }
     }
 
     if (!tid) {
         fg_status final_st = fg_status(s_parse_status);
         if (final_st == FG_OK) {
-            for (unsigned w = 0u; w < 4u; ++w) {
+            for (unsigned w = 0u; w < Warps; ++w) {
                 if (s_warp_status[w] != int32_t(FG_OK)) {
                     final_st = fg_status(s_warp_status[w]);
                     break;
@@ -5770,8 +5773,14 @@ public:
         if (max_chunk > 0u && max_chunk <= fg::max_tile) {
             batch_decompress_v7_1warp_kernel<<<dim3(gx, gy), 32, 0, caller_stream>>>(
                 d_srcs, d_src_sizes, d_dsts, d_dst_capacities, d_written, status_dst, count, flag_ptr);
+        } else if (max_chunk > 4u * fg::max_tile && max_chunk <= 8u * fg::max_tile) {
+            batch_decompress_v7_nwarp_kernel<8><<<dim3(gx, gy), 256, 0, caller_stream>>>(
+                d_srcs, d_src_sizes, d_dsts, d_dst_capacities, d_written, status_dst, count, flag_ptr);
+        } else if (max_chunk > 8u * fg::max_tile || (max_chunk == 0u && count <= 512u)) {
+            batch_decompress_v7_nwarp_kernel<16><<<dim3(gx, gy), 512, 0, caller_stream>>>(
+                d_srcs, d_src_sizes, d_dsts, d_dst_capacities, d_written, status_dst, count, flag_ptr);
         } else {
-            batch_decompress_v7_4warp_kernel<<<dim3(gx, gy), 128, 0, caller_stream>>>(
+            batch_decompress_v7_nwarp_kernel<4><<<dim3(gx, gy), 128, 0, caller_stream>>>(
                 d_srcs, d_src_sizes, d_dsts, d_dst_capacities, d_written, status_dst, count, flag_ptr);
         }
         if ((e = cudaGetLastError()) != cudaSuccess) return from_cuda(e);

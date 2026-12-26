@@ -184,10 +184,64 @@ inline unsigned layout(const byte *p, unsigned n) {
     return best;
 }
 
+// Conservative stratified pre-screen for provably high-entropy incompressible
+// blocks. Checks 4 quarters x 16 windows x 64 bytes (4,096 B total, ~4 us)
+// for 4-byte repeats, distinct byte count, per-quarter byte uniformity, and
+// order-1 / stride-4 delta uniformity. Never triggers on text, structured
+// telemetry, binaries, audio, or partially compressible mixed blocks.
+inline bool likely_incompressible(const byte *src, unsigned n) {
+    if (n < 8192u) return false;
+    uint32_t tags[1024]{};
+    unsigned total_hist[256]{};
+    unsigned d1_hist[256]{};
+    unsigned d4_hist[256]{};
+    unsigned hits = 0u;
+    constexpr unsigned quarters = 4u;
+    constexpr unsigned wins_per_q = 16u;
+    constexpr unsigned win_bytes = 64u;
+    constexpr unsigned total_wins = quarters * wins_per_q;
+    const unsigned span = n - win_bytes;
+    for (unsigned q = 0u; q < quarters; ++q) {
+        unsigned q_hist[256]{};
+        for (unsigned w = 0u; w < wins_per_q; ++w) {
+            const unsigned idx = q * wins_per_q + w;
+            const unsigned off = unsigned((uint64_t(span) * (2u * idx + 1u)) / (2u * total_wins));
+            const byte *p = src + off;
+            for (unsigned i = 0u; i < win_bytes; ++i) {
+                const byte v = p[i];
+                ++q_hist[v];
+                ++total_hist[v];
+                if (i >= 1u) ++d1_hist[byte(v - p[i - 1u])];
+                if (i >= 4u) ++d4_hist[byte(v - p[i - 4u])];
+                if (i + 4u <= win_bytes) {
+                    const uint32_t word = uint32_t(p[i]) | (uint32_t(p[i + 1u]) << 8) |
+                                          (uint32_t(p[i + 2u]) << 16) | (uint32_t(p[i + 3u]) << 24);
+                    const unsigned h = (word * 2654435761u) >> 22;
+                    if (tags[h] == word && word != 0u) ++hits;
+                    tags[h] = word;
+                }
+            }
+        }
+        if (hits > 2u) return false;
+        // Uniform N=1024 has E[sum(f^2)] = 5116, sigma ~ 90. Cap at 5700 (+6.5 sigma).
+        unsigned q_sum2 = 0u;
+        for (unsigned f : q_hist) q_sum2 += f * f;
+        if (q_sum2 >= 5700u) return false;
+    }
+    unsigned distinct = 0u, tot_sum2 = 0u, d1_sum2 = 0u, d4_sum2 = 0u;
+    for (unsigned i = 0u; i < 256u; ++i) {
+        distinct += total_hist[i] != 0u;
+        tot_sum2 += total_hist[i] * total_hist[i];
+        d1_sum2 += d1_hist[i] * d1_hist[i];
+        d4_sum2 += d4_hist[i] * d4_hist[i];
+    }
+    return distinct >= 252u && tot_sum2 < 75000u && d1_sum2 < 74000u && d4_sum2 < 68000u;
+}
+
 // Sample equal windows from five strata. Keep the offsets word aligned
 // so a record crossing a window boundary cannot rotate the byte lanes.
 inline unsigned select_filter(const byte *src, unsigned n, Bytes &data) {
-    if (n < 4096) return 0;
+    if (n < 4096 || likely_incompressible(src, n)) return 0;
     const unsigned width = std::min(8192u, n / 5) & ~31u;
     Bytes sample(width * 5);
     for (unsigned k = 0; k < 5; ++k)

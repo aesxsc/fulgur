@@ -530,13 +530,17 @@ __global__ void fast_batch_compress_1warp_kernel(
     }
 }
 
-// Four-warp-per-chunk GPU-native batched Fast compressor for arbitrary chunk sizes
-// (0 B to multi-MiB, uniform or mixed). Compresses 4 tiles/wave directly inside
-// d_dsts[idx] and compacts in-place through unioned SMEM with zero scratch VRAM.
-__global__ void fast_batch_compress_4warp_kernel(
+// Multi-warp-per-chunk GPU-native batched Fast compressor for arbitrary chunk sizes
+// (64 KiB -> 4 warps, >64 KiB -> 8 warps for 24 warps/SM occupancy and half the waves).
+// Compresses Warps tiles/wave directly inside d_dsts[idx] and compacts in-place
+// with direct non-overlapping copy (falling back to unioned SMEM only on overlap)
+// and zero scratch VRAM.
+template<unsigned Warps>
+__global__ void fast_batch_compress_nwarp_kernel(
     const void *const *d_srcs, const size_t *d_src_sizes,
     void *const *d_dsts, const size_t *d_dst_capacities,
     size_t *d_written, int32_t *d_statuses, size_t count) {
+    constexpr unsigned Threads = Warps * 32u;
     const size_t idx = size_t(blockIdx.x) + size_t(blockIdx.y) * size_t(gridDim.x);
     if (idx >= count) return;
     const unsigned tid = threadIdx.x;
@@ -569,16 +573,16 @@ __global__ void fast_batch_compress_4warp_kernel(
     }
 
     union alignas(16) SharedWork {
-        uint16_t tables[4][2048];
+        uint16_t tables[Warps][2048];
         byte stage[max_tile];
     };
     __shared__ SharedWork work;
-    __shared__ unsigned s_rec[4], s_adler[4], s_raw[4];
+    __shared__ unsigned s_rec[Warps], s_adler[Warps], s_raw[Warps];
 
     const size_t total_tiles = (raw_sz - 1u) / max_tile + 1u;
     size_t out_pos = 8u;
-    for (size_t t0 = 0u; t0 < total_tiles; t0 += 4u) {
-        const unsigned wave_n = unsigned(min(size_t(4u), total_tiles - t0));
+    for (size_t t0 = 0u; t0 < total_tiles; t0 += Warps) {
+        const unsigned wave_n = unsigned(min(size_t(Warps), total_tiles - t0));
         const size_t wave_base = out_pos;
         if (warp < wave_n) {
             const size_t tile_idx = t0 + warp;
@@ -607,13 +611,17 @@ __global__ void fast_batch_compress_4warp_kernel(
 
             if (payload == raw_t) {
                 const byte *tsrc = src + src_off;
-                for (unsigned i = tid; i < raw_t; i += 128u) dst_body[i] = __ldg(tsrc + i);
+                for (unsigned i = tid; i < raw_t; i += Threads) dst_body[i] = __ldg(tsrc + i);
             } else if (w > 0u) {
                 const byte *src_body = dst + wave_base + size_t(w) * (max_tile + record) + record;
                 if (dst_body != src_body) {
-                    for (unsigned i = tid; i < payload; i += 128u) work.stage[i] = src_body[i];
-                    __syncthreads();
-                    for (unsigned i = tid; i < payload; i += 128u) dst_body[i] = work.stage[i];
+                    if (dst_body + payload <= src_body) {
+                        for (unsigned i = tid; i < payload; i += Threads) dst_body[i] = src_body[i];
+                    } else {
+                        for (unsigned i = tid; i < payload; i += Threads) work.stage[i] = src_body[i];
+                        __syncthreads();
+                        for (unsigned i = tid; i < payload; i += Threads) dst_body[i] = work.stage[i];
+                    }
                 }
             }
             if (!tid) {
@@ -2142,8 +2150,11 @@ fg_status fg_cuda_compress_batch(fg_cuda_encoder *encoder,
         if (max_chunk > 0u && max_chunk <= max_tile) {
             fast_batch_compress_1warp_kernel<<<dim3(gx, gy), 32, 0, stream>>>(
                 d_srcs, d_src_sizes, d_dsts, d_dst_capacities, d_written, d_statuses, count);
+        } else if (max_chunk > 4u * max_tile || (max_chunk == 0u && count <= 512u)) {
+            fast_batch_compress_nwarp_kernel<8><<<dim3(gx, gy), 256, 0, stream>>>(
+                d_srcs, d_src_sizes, d_dsts, d_dst_capacities, d_written, d_statuses, count);
         } else {
-            fast_batch_compress_4warp_kernel<<<dim3(gx, gy), 128, 0, stream>>>(
+            fast_batch_compress_nwarp_kernel<4><<<dim3(gx, gy), 128, 0, stream>>>(
                 d_srcs, d_src_sizes, d_dsts, d_dst_capacities, d_written, d_statuses, count);
         }
         cudaError_t err = cudaGetLastError();

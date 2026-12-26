@@ -52,8 +52,19 @@ struct fg_encoder {
 #endif
 };
 
+namespace fg {
+struct StreamDecodeBank;
+void destroy_stream_bank(StreamDecodeBank *bank) noexcept;
+void trim_stream_decode_cache() noexcept;
+}
+
+struct StreamBankDeleter {
+    void operator()(fg::StreamDecodeBank *bank) const noexcept { fg::destroy_stream_bank(bank); }
+};
+
 struct fg_decoder {
     fg::BatchPool batch_pool{};
+    std::unique_ptr<fg::StreamDecodeBank, StreamBankDeleter> stream_bank{};
 };
 
 namespace fg {
@@ -2118,6 +2129,8 @@ fg_status fg_decoder_trim(fg_decoder *decoder) {
     if (!decoder) return FG_INVALID_ARGUMENT;
     try {
         decoder->batch_pool.trim();
+        decoder->stream_bank.reset();
+        fg::trim_stream_decode_cache();
         return FG_OK;
     } catch (...) {
         return FG_IO_ERROR;
@@ -2463,7 +2476,8 @@ fg_status fg_decoder_decompress_batch(fg_decoder *decoder, const void *const *sr
 template<bool ReportProgress = false, typename Observer>
 static fg_status decompress_records(const byte *input, size_t size, byte *output, size_t capacity,
                                     size_t *written, unsigned version, bool expect_end,
-                                    Observer observer, std::atomic<size_t> *ready = nullptr) {
+                                    Observer observer, std::atomic<size_t> *ready = nullptr,
+                                    unsigned sub_workers = 1u) {
     SharedRansGroup shared;
     v16::CpuGroup shared_v16;
     size_t offset = 0;
@@ -2488,6 +2502,67 @@ static fg_status decompress_records(const byte *input, size_t size, byte *output
     };
 
     while (size >= record) {
+        // Fast parallel path for v16-v19 shared_rans linked batches when
+        // multiple sub-workers are available for this range (e.g. 4-64 MiB
+        // CUDA High/Fast archives where independent 8 MiB batches < cores).
+        if constexpr (std::is_same_v<Observer, ignore_literals>) {
+            if (sub_workers > 1u && v16::is_v16_like(version) && shared_v16.complete()) {
+                const Record first_info(input, version);
+                if (first_info.raw != 0u && first_info.shared_rans && first_info.shared_tables &&
+                    !first_info.linked && first_info.valid(0u) &&
+                    first_info.packed <= size - record && first_info.raw <= capacity - offset) {
+                    const uint64_t memlim = fg::decode_memlimit();
+                    if (memlim == 0u || memlim >= (32ULL << 20)) {
+                        const auto bstat = flush_bcj();
+                        if (bstat != FG_OK) return bstat;
+                        v16::BatchRecord batch_recs[v16::max_sbs_per_batch];
+                        unsigned nrec = 0u;
+                        const byte *scan_p = input;
+                        size_t scan_rem = size;
+                        size_t scan_off = offset;
+                        unsigned scan_hist = 0u;
+                        while (nrec < v16::max_sbs_per_batch && scan_rem >= record) {
+                            const Record ri(scan_p, version);
+                            if (ri.raw == 0u || !ri.shared_rans) break;
+                            if (nrec > 0u && !ri.linked) break;
+                            if (!ri.valid(scan_hist) || ri.packed > scan_rem - record ||
+                                ri.raw > capacity - scan_off)
+                                break;
+                            batch_recs[nrec++] = {
+                                scan_p + record, ri.packed, ri.raw, ri.checksum,
+                                scan_hist, scan_off, ri.shared_tables
+                            };
+                            scan_p += record + ri.packed;
+                            scan_rem -= record + ri.packed;
+                            scan_off += ri.raw;
+                            scan_hist += ri.raw;
+                        }
+                        // Require the entire linked batch to consist solely of
+                        // shared_rans records ending cleanly at a non-linked or
+                        // terminal boundary; any mixed linked verbatim/non-BCJ
+                        // chain falls back to the exact serial decoder.
+                        const bool batch_ended = (scan_rem == 0u) ||
+                            (scan_rem >= record &&
+                             (Record(scan_p, version).raw == 0u || !Record(scan_p, version).linked));
+                        if (nrec >= 4u && batch_ended) {
+                            batch_bcj = -1;
+                            const auto st = v16::CpuGroup::decode_batch_parallel(
+                                batch_recs, nrec, output,
+                                first_info.is_v17, first_info.is_v18, first_info.is_v19,
+                                sub_workers, ReportProgress ? ready : nullptr,
+                                batch_bcj, ReportProgress ? written : nullptr);
+                            if (st != FG_OK) return st;
+                            input = scan_p;
+                            size = scan_rem;
+                            offset = scan_off;
+                            history = scan_hist;
+                            batch_bcj = -1;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
         const Record info(input, version);
         input += record;
         size -= record;
@@ -2609,6 +2684,12 @@ static DecodeRangeEnd find_decode_range(const byte *input, size_t size, size_t c
         // Stored and column-coded ranges amortize worker startup over 4 MiB.
         if constexpr (Version == contextual_group_version) {
             if (info.context_group) target = min_group_range;
+            else if (info.packed != info.raw) target = 1u << 20;
+            else target = 2u << 20;
+        } else if constexpr (Version == v7_version) {
+            if (info.entropy || info.split) target = min_group_range;
+            else if (info.packed != info.raw) target = 1u << 20;
+            else target = 2u << 20;
         }
         if (!carries_history && raw - begin.raw >= target) {
             end = {packed, raw};
@@ -2642,16 +2723,19 @@ static fg_status decompress_parallel(const byte *input, size_t size, byte *outpu
         }
 
         std::array<fg_status, window> statuses;
+        const unsigned active = count ? std::min(workers, count) : 1u;
+        const unsigned range_sub = (v16::is_v16_like(Version) && workers > active)
+            ? std::min(8u, std::max(1u, workers / active)) : 1u;
         const auto decode_range = [&](unsigned index) {
             const auto begin = ranges[index];
             const auto end = ranges[index + 1];
             size_t decoded;
             statuses[index] = decompress_records(input + begin.packed, end.packed - begin.packed,
-                output + begin.raw, end.raw - begin.raw, &decoded, Version, false, ignore_literals{});
+                output + begin.raw, end.raw - begin.raw, &decoded, Version, false,
+                ignore_literals{}, nullptr, range_sub);
         };
         if (count != 0) {
             std::array<std::thread, max_range_workers - 1> threads;
-            const unsigned active = std::min(workers, count);
             std::atomic<unsigned> cursor{active};
             const auto run = [&](unsigned index) {
                 decode_range(index);
@@ -2683,8 +2767,10 @@ static fg_status decompress_parallel(const byte *input, size_t size, byte *outpu
         if (range_end == DecodeRangeEnd::serial) {
             // The first error could be in a payload before the header that stopped lookahead.
             size_t decoded;
+            const unsigned tail_sub = v16::is_v16_like(Version) ? std::min(8u, workers) : 1u;
             const auto status = decompress_records(input + next.packed, size - next.packed,
-                output + next.raw, capacity - next.raw, &decoded, Version, true, ignore_literals{});
+                output + next.raw, capacity - next.raw, &decoded, Version, true,
+                ignore_literals{}, nullptr, tail_sub);
             if (status == FG_OK) *written = next.raw + decoded;
             return status;
         }
@@ -3015,8 +3101,7 @@ fg_status fg_decompress(const void *src, size_t size, void *dst, size_t capacity
             }
         }
         if (version == contextual_group_version ||
-            (capacity >= 2 * min_decode_range &&
-             (version == v7_version || striped_version(version)))) {
+            version == v7_version || striped_version(version)) {
             const auto workers = range_workers();
             if (workers > 1) {
                 auto *output = static_cast<byte *>(dst);
@@ -3474,37 +3559,248 @@ namespace {
 constexpr unsigned stream_decode_workers = 16;
 constexpr size_t stream_decode_raw = group_size;
 constexpr size_t short_range = 1u << 20;
+constexpr size_t stream_cache_max_bytes = 64u << 20;
 
 struct StreamDecodeSlot {
     std::unique_ptr<byte[]> owned_input, output;
+    size_t input_cap = 0, output_cap = 0;
     byte *input = nullptr;
     size_t packed = 0, raw = 0, written = 0;
     unsigned version = 0;
+    unsigned sub_workers = 1u;
     fg_status status = FG_OK;
     bool coded = false;
+    bool done = true;
 
     // Publish only complete, verified records. Later records can read
     // this prefix as history but never write to it. The caller takes one
     // snapshot, then waits for completion before touching written/status.
     std::atomic<size_t> ready{0};
 
-    bool prepare(size_t limit) {
-        if (!input) {
-            owned_input.reset(new (std::nothrow) byte[limit + (limit >> 4)]);
+    bool ensure_input(size_t need, size_t max_cap, size_t initial_hint) {
+        if (input && !owned_input) return need <= max_cap; // externally pinned GPU staging
+        if (owned_input && input_cap >= need) {
             input = owned_input.get();
+            return true;
         }
-        if (input && !output) output.reset(new (std::nothrow) byte[limit]);
-        return input && output;
+        if (need > max_cap) return false;
+        size_t cap = std::max(need, initial_hint);
+        if (input_cap && cap < input_cap * 2u) cap = input_cap * 2u;
+        cap = std::min(cap, max_cap);
+        std::unique_ptr<byte[]> next(new (std::nothrow) byte[cap]);
+        if (!next) return false;
+        if (packed && owned_input) std::memcpy(next.get(), owned_input.get(), packed);
+        owned_input = std::move(next);
+        input = owned_input.get();
+        input_cap = cap;
+        return true;
+    }
+
+    bool ensure_output(size_t need, size_t max_cap) {
+        if (output && output_cap >= need) return true;
+        if (need > max_cap) return false;
+        size_t cap = std::max(need, size_t(512u << 10));
+        if (output_cap && cap < output_cap * 2u) cap = output_cap * 2u;
+        cap = std::min(cap, max_cap);
+        std::unique_ptr<byte[]> next(new (std::nothrow) byte[cap]);
+        if (!next) return false;
+        output = std::move(next);
+        output_cap = cap;
+        return true;
+    }
+
+    size_t retained_bytes() const noexcept {
+        return (owned_input ? input_cap : 0u) + (output ? output_cap : 0u);
+    }
+
+    void reset_buffers() noexcept {
+        owned_input.reset();
+        output.reset();
+        input = nullptr;
+        input_cap = output_cap = 0;
     }
 
     void run() {
         status = decompress_records<true>(input, packed, output.get(), raw, &written,
                                          version, false, ignore_literals{},
-                                         striped_version(version) ? &ready : nullptr);
+                                         striped_version(version) ? &ready : nullptr,
+                                         sub_workers);
+    }
+};
+} // namespace
+
+namespace fg {
+struct StreamDecodeBank {
+    std::array<StreamDecodeSlot, stream_decode_workers> slots;
+
+    void trim_to(size_t budget) noexcept {
+        size_t total = 0;
+        for (auto &s : slots) {
+            if (!s.owned_input) s.input = nullptr;
+            total += s.retained_bytes();
+        }
+        if (total <= budget) return;
+        for (size_t i = slots.size(); i > 0 && total > budget; --i) {
+            auto &s = slots[i - 1];
+            const size_t had = s.retained_bytes();
+            if (!had) continue;
+            s.reset_buffers();
+            total -= had;
+        }
     }
 };
 
-using StreamDecodeWorker = StreamJobWorker<StreamDecodeSlot, decltype(&StreamDecodeSlot::run)>;
+void destroy_stream_bank(StreamDecodeBank *bank) noexcept { delete bank; }
+} // namespace fg
+
+namespace {
+class StreamSlotCache {
+    std::mutex mutex_;
+    std::unique_ptr<fg::StreamDecodeBank> cached_;
+
+public:
+    std::unique_ptr<fg::StreamDecodeBank> acquire() {
+        std::unique_ptr<fg::StreamDecodeBank> bank;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            bank = std::move(cached_);
+        }
+        if (!bank) bank.reset(new (std::nothrow) fg::StreamDecodeBank);
+        if (bank) {
+            const uint64_t memlim = fg::decode_memlimit();
+            if (memlim > 0) bank->trim_to(memlim < (32ULL << 20) ? 0u : std::min<size_t>(stream_cache_max_bytes, size_t(memlim / 2)));
+        }
+        return bank;
+    }
+
+    void release(std::unique_ptr<fg::StreamDecodeBank> bank) noexcept {
+        if (!bank) return;
+        const uint64_t memlim = fg::decode_memlimit();
+        const size_t budget = memlim > 0
+            ? (memlim < (32ULL << 20) ? 0u : std::min<size_t>(stream_cache_max_bytes, size_t(memlim / 2)))
+            : stream_cache_max_bytes;
+        if (budget == 0) return;
+        bank->trim_to(budget);
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!cached_) cached_ = std::move(bank);
+    }
+
+    void trim() noexcept {
+        std::unique_ptr<fg::StreamDecodeBank> drop;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            drop = std::move(cached_);
+        }
+    }
+};
+
+StreamSlotCache &stream_slot_cache() {
+    static StreamSlotCache cache;
+    return cache;
+}
+} // namespace
+
+namespace fg {
+void trim_stream_decode_cache() noexcept { stream_slot_cache().trim(); }
+} // namespace fg
+
+namespace {
+// Shared lazy worker pool for a single pipelined stream decode.
+// Spawns workers only when all existing workers are busy, avoiding 16-thread
+// spawn storms on fast verbatim/small streams while saturating all cores on
+// large coded streams. Destructor joins all workers before slot storage exits.
+class StreamDecodePool {
+    StreamDecodeSlot *slots_;
+    unsigned max_workers_;
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    std::condition_variable done_cv_;
+    std::array<unsigned, stream_decode_workers> queue_{};
+    unsigned q_head_ = 0, q_tail_ = 0, q_count_ = 0;
+    unsigned idle_ = 0;
+    bool closing_ = false;
+    bool can_spawn_ = true;
+    std::vector<std::thread> workers_;
+
+    void worker_loop() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        for (;;) {
+            ++idle_;
+            wake_.wait(lock, [&] { return closing_ || q_count_ > 0; });
+            --idle_;
+            if (closing_) return;
+            const unsigned idx = queue_[q_head_];
+            q_head_ = (q_head_ + 1) % stream_decode_workers;
+            --q_count_;
+            lock.unlock();
+            slots_[idx].run();
+            lock.lock();
+            slots_[idx].done = true;
+            done_cv_.notify_one();
+        }
+    }
+
+public:
+    StreamDecodePool(StreamDecodeSlot *slots, unsigned max_workers)
+        : slots_(slots), max_workers_(std::min(max_workers, stream_decode_workers)) {}
+
+    ~StreamDecodePool() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            closing_ = true;
+        }
+        wake_.notify_all();
+        for (auto &t : workers_) t.join();
+    }
+
+    bool has_workers() const noexcept { return !workers_.empty(); }
+
+    bool submit(unsigned idx, bool allow_spawn) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        slots_[idx].done = false;
+        // Ramp quickly up to 8 workers (single CCD on multi-chiplet CPUs), then
+        // only spawn additional workers when a real backlog (q_count_ >= 4) proves
+        // the decode stage is outpacing 8 cores.
+        const unsigned soft_cap = std::min(max_workers_, 8u);
+        const bool want_worker = workers_.size() < soft_cap
+            ? (q_count_ >= idle_)
+            : (idle_ == 0 && q_count_ >= 4u);
+        const bool need_worker = want_worker && (workers_.size() < max_workers_) &&
+                                 can_spawn_ && allow_spawn;
+        if (need_worker) {
+            lock.unlock();
+            bool ok = false;
+            try {
+                workers_.emplace_back(&StreamDecodePool::worker_loop, this);
+                ok = true;
+            } catch (const std::system_error &) {
+                can_spawn_ = false;
+            } catch (const std::bad_alloc &) {
+                can_spawn_ = false;
+            }
+            lock.lock();
+            if (!ok && workers_.empty()) {
+                slots_[idx].done = true;
+                return false;
+            }
+        }
+        if (workers_.empty()) {
+            slots_[idx].done = true;
+            return false;
+        }
+        queue_[q_tail_] = idx;
+        q_tail_ = (q_tail_ + 1) % stream_decode_workers;
+        ++q_count_;
+        lock.unlock();
+        wake_.notify_one();
+        return true;
+    }
+
+    void wait(unsigned idx) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        done_cv_.wait(lock, [&] { return slots_[idx].done; });
+    }
+};
 
 struct StreamDecodeScan {
     fg_read_fn reader;
@@ -3518,10 +3814,16 @@ struct StreamDecodeScan {
 
     DecodeRangeEnd stage(StreamDecodeSlot &slot, size_t limit) {
         unsigned history = 0;
-        bool prepared = false;
+        const size_t max_input = limit + (limit >> 4);
+        const size_t init_hint = version == contextual_group_version ? (256u << 10)
+                               : version == v7_version ? (512u << 10)
+                               : max_input;
         slot.version = version;
         slot.packed = slot.raw = slot.written = 0;
         slot.coded = false;
+        size_t target = version == contextual_group_version ? (2u << 20)
+                      : version == v7_version ? (2u << 20)
+                      : min_decode_range;
         for (;;) {
             if (header_bytes == 0) {
                 read_status = fill(reader, user, header, record, header_bytes);
@@ -3541,16 +3843,20 @@ struct StreamDecodeScan {
             }
             const size_t bytes = record + info.packed;
             const bool over_limit = info.raw > limit - slot.raw ||
-                                    bytes > limit + (limit >> 4) - slot.packed;
+                                    bytes > max_input - slot.packed;
             const bool carries_history = info.linked || info.context_group;
-            const auto target = version == contextual_group_version ? short_range / 2 : min_decode_range;
+            if (version == contextual_group_version) {
+                if (info.context_group) target = std::min(target, min_group_range);
+                else if (info.packed != info.raw) target = std::min(target, size_t(1u << 20));
+            } else if (version == v7_version) {
+                if (info.entropy || info.split) target = std::min(target, min_group_range);
+                else if (info.packed != info.raw) target = std::min(target, size_t(1u << 20));
+            }
             if (!carries_history && (slot.raw >= target || over_limit))
                 return DecodeRangeEnd::next;
             if (over_limit) return DecodeRangeEnd::serial;
-            if (!prepared) {
-                if (!slot.prepare(limit)) return DecodeRangeEnd::serial;
-                prepared = true;
-            }
+            if (!slot.ensure_input(slot.packed + bytes, max_input, init_hint))
+                return DecodeRangeEnd::serial;
             std::memcpy(slot.input + slot.packed, header, record);
             header_bytes = 0;
             size_t got;
@@ -3610,18 +3916,69 @@ struct StreamDecodeScan {
 } // namespace
 
 static fg_status decompress_stream_parallel(fg_read_fn reader, fg_write_fn writer, void *user,
-                                            unsigned workers, unsigned version, StreamAccelerator *gpu) {
-    std::array<StreamDecodeSlot, stream_decode_workers> slots;
-    std::array<std::optional<StreamDecodeWorker>, stream_decode_workers> decoders;
+                                            unsigned workers, unsigned version,
+                                            StreamAccelerator *gpu, fg_decoder *ctx = nullptr) {
+    // Acquire reusable slot storage (decoder-owned, global cache, or local for GPU).
+    std::unique_ptr<StreamDecodeBank> owned_bank;
+    StreamDecodeBank *bank = nullptr;
+    struct CacheRelease {
+        std::unique_ptr<StreamDecodeBank> *owned;
+        StreamDecodeBank *ctx_bank;
+        bool to_cache;
+        ~CacheRelease() {
+            if (to_cache && owned && *owned) {
+                stream_slot_cache().release(std::move(*owned));
+            } else if (ctx_bank) {
+                const uint64_t memlim = fg::decode_memlimit();
+                if (memlim > 0) {
+                    const size_t budget = memlim < (32ULL << 20) ? 0u
+                        : std::min<size_t>(stream_cache_max_bytes, size_t(memlim / 2));
+                    ctx_bank->trim_to(budget);
+                }
+            }
+        }
+    } release_guard{&owned_bank, nullptr, false};
+
+    if (!gpu && ctx) {
+        if (!ctx->stream_bank) ctx->stream_bank.reset(new (std::nothrow) StreamDecodeBank);
+        bank = ctx->stream_bank.get();
+        if (bank) {
+            const uint64_t memlim = fg::decode_memlimit();
+            if (memlim > 0) {
+                const size_t budget = memlim < (32ULL << 20) ? 0u
+                    : std::min<size_t>(stream_cache_max_bytes, size_t(memlim / 2));
+                bank->trim_to(budget);
+            }
+            release_guard.ctx_bank = bank;
+        }
+    } else if (!gpu) {
+        owned_bank = stream_slot_cache().acquire();
+        bank = owned_bank.get();
+        release_guard.to_cache = true;
+    }
+    if (!bank) {
+        owned_bank.reset(new (std::nothrow) StreamDecodeBank);
+        if (!owned_bank) return decompress_stream_serial(reader, writer, user, version);
+        bank = owned_bank.get();
+        release_guard.to_cache = false;
+    }
+
+    auto &slots = bank->slots;
+    for (auto &s : slots) {
+        if (!s.owned_input) s.input = nullptr;
+        s.done = true;
+    }
+
     StreamDecodeScan scan{reader, writer, user, version, {}};
     unsigned first = 0, count = 0;
-    bool start_workers = true;
-    bool has_workers = false;
-    // Striped records are independent linked 8 MiB chains, so CPU streaming
-    // uses the full worker window. Context groups start at four slots and
-    // widen only after seeing their smaller batches.
-    unsigned window = version == contextual_group_version ? std::min(4u, workers)
-                                                         : std::min<unsigned>(stream_decode_workers, workers);
+    // For v16-v19 8 MiB linked batches, keep <= 4 pipeline slots (staying within
+    // the 64 MiB slot cache to avoid mmap/munmap page-fault storms on large streams)
+    // and split remaining CPU cores into intra-batch parallel super-block workers!
+    const bool v16_parallel = !gpu && v16::is_v16_like(version) && workers >= 4u;
+    unsigned window = v16_parallel ? std::min(4u, workers)
+                    : version == contextual_group_version ? std::min(4u, workers)
+                                                          : std::min<unsigned>(stream_decode_workers, workers);
+    const unsigned slot_sub_workers = v16_parallel ? std::min(8u, std::max(1u, workers / window)) : 1u;
 
     bool queued[2]{};
     struct Drain {
@@ -3633,6 +3990,13 @@ static fg_status decompress_stream_parallel(fg_read_fn reader, fg_write_fn write
         }
     } drain{gpu, queued};
     if (gpu) window = 2;
+
+    // Pool is declared AFTER bank/release_guard so its destructor joins all
+    // workers BEFORE bank storage is returned to cache or freed.
+    std::optional<StreamDecodePool> pool;
+    if (!gpu) pool.emplace(slots.data(), v16_parallel ? window : workers);
+
+    std::array<bool, stream_decode_workers> async_slot{};
     const auto publish = [&]() {
         auto &slot = slots[first];
         const byte *output = slot.output.get();
@@ -3645,9 +4009,10 @@ static fg_status decompress_stream_parallel(fg_read_fn reader, fg_write_fn write
                 if (auto *pinned = gpu->finished_input(first)) {
                     slot.input = pinned;
                     slot.owned_input.reset();
+                    slot.input_cap = 0;
                 }
             }
-        } else if (decoders[first]) {
+        } else if (async_slot[first]) {
             if (striped_version(version)) {
                 sent = slot.ready.load(std::memory_order_acquire);
                 if (sent) {
@@ -3655,7 +4020,8 @@ static fg_status decompress_stream_parallel(fg_read_fn reader, fg_write_fn write
                     if (status != FG_OK) return status;
                 }
             }
-            decoders[first]->wait();
+            pool->wait(first);
+            async_slot[first] = false;
         }
         if (slot.written > sent) {
             const auto status = writer(user, output + sent, slot.written - sent);
@@ -3674,17 +4040,14 @@ static fg_status decompress_stream_parallel(fg_read_fn reader, fg_write_fn write
         }
         const unsigned index = (first + count) % window;
         auto &slot = slots[index];
-        auto &decoder = decoders[index];
-        // The initial slot admits legacy 8 MiB chains. A wider context-group
-        // window uses seven smaller slots to keep the same 32 MiB raw budget.
-        // Striped chains always use the full 8 MiB slot limit.
         const auto limit = window > 4 && index && version == contextual_group_version
             ? 3 * short_range : stream_decode_raw;
         end = scan.stage(slot, limit);
         if (end == DecodeRangeEnd::serial || slot.raw == 0) break;
-        // Copy and verify verbatim ranges on the host, without starting a
-        // device decode pipeline. A coded range can still depend on raw records
-        // in the same range, so route the range as a unit.
+        if (!slot.ensure_output(slot.raw, limit)) {
+            end = DecodeRangeEnd::serial;
+            break;
+        }
         if (gpu && slot.coded) {
             auto status = gpu->submit(index, slot.input, slot.packed, slot.output.get(),
                                       slot.raw, queued[index]);
@@ -3694,22 +4057,18 @@ static fg_status decompress_stream_parallel(fg_read_fn reader, fg_write_fn write
                 continue;
             }
         }
-        if (!has_workers && version == contextual_group_version && slot.raw <= 2 * short_range)
+        if (pool && !pool->has_workers() && version == contextual_group_version &&
+            slot.raw <= 2 * short_range)
             window = workers;
-        if (!decoder && start_workers && (has_workers || end == DecodeRangeEnd::next)) {
-            if (start_stream_worker(decoder, &StreamDecodeSlot::run)) {
-                has_workers = true;
-            } else {
-                start_workers = false;
-                if (!has_workers) {
-                    end = DecodeRangeEnd::serial;
-                    break;
-                }
-            }
-        }
+        slot.sub_workers = slot_sub_workers;
         slot.ready.store(0, std::memory_order_relaxed);
-        if (decoder) decoder->submit(slot);
-        else slot.run();
+        const bool allow_async = pool && (pool->has_workers() || end == DecodeRangeEnd::next);
+        if (allow_async && pool->submit(index, true)) {
+            async_slot[index] = true;
+        } else {
+            async_slot[index] = false;
+            slot.run();
+        }
         ++count;
     }
     while (count) {
@@ -3717,19 +4076,13 @@ static fg_status decompress_stream_parallel(fg_read_fn reader, fg_write_fn write
         if (status != FG_OK) return status;
     }
     if (end == DecodeRangeEnd::terminal) return FG_OK;
-    for (unsigned i = 0; i < slots.size(); ++i) {
-        decoders[i].reset();
-        slots[i].output.reset();
-        if (i != first || slots[i].packed == 0) {
-            slots[i].input = nullptr;
-            slots[i].owned_input.reset();
-        }
-    }
+    pool.reset();
     return scan.replay(slots[first]);
 }
 
 static fg_status decode_stream(byte (&header)[record], fg_read_fn reader,
-                               fg_write_fn writer, void *user, bool pipeline, StreamAccelerator *gpu = nullptr) {
+                               fg_write_fn writer, void *user, bool pipeline,
+                               StreamAccelerator *gpu = nullptr, fg_decoder *ctx = nullptr) {
     if (std::memcmp(header, fbw_magic, 3) == 0)
         return fbw_decompress_stream(header, reader, writer, user, pipeline);
     size_t got;
@@ -3745,7 +4098,8 @@ static fg_status decode_stream(byte (&header)[record], fg_read_fn reader,
         auto workers = std::min(stream_decode_workers, fg::available_threads());
         const uint64_t memlim = fg::decode_memlimit();
         if (memlim > 0) {
-            // Each pipelined slot reserves ~17 MiB (8 MiB decoded + 8.5 MiB encoded).
+            // Each pipelined slot reserves up to ~17 MiB for 8 MiB linked chains,
+            // though short v7/v10 ranges grow lazily to 1-2 MiB.
             if (memlim < (24ULL << 20)) workers = 1u;
             else workers = std::min(workers, std::max(1u, unsigned(memlim / (17ULL << 20))));
         }
@@ -3755,19 +4109,21 @@ static fg_status decode_stream(byte (&header)[record], fg_read_fn reader,
         if (gpu_eligible) gpu->set_version(version);
         if (workers > 1 || gpu_eligible)
             return decompress_stream_parallel(reader, writer, user, std::max(workers, 2u), version,
-                                              gpu_eligible ? gpu : nullptr);
+                                              gpu_eligible ? gpu : nullptr, ctx);
     }
     return decompress_stream_serial(reader, writer, user, version);
 }
 
-static fg_status decompress_stream(fg_read_fn reader, fg_write_fn writer, void *user, bool pipeline, StreamAccelerator *gpu = nullptr) {
+static fg_status decompress_stream(fg_read_fn reader, fg_write_fn writer, void *user, bool pipeline,
+                                   StreamAccelerator *gpu = nullptr, fg_decoder *ctx = nullptr) {
     if (!reader || !writer) return FG_INVALID_ARGUMENT;
     byte header[record];
     size_t got;
     auto status = fill(reader, user, header, sizeof(fbw_magic), got);
     if (status != FG_OK) return status;
     if (got != sizeof(fbw_magic)) return FG_BAD_DATA;
-    if (!fg_checksum::has_magic(header, got)) return decode_stream(header, reader, writer, user, pipeline, gpu);
+    if (!fg_checksum::has_magic(header, got))
+        return decode_stream(header, reader, writer, user, pipeline, gpu, ctx);
 
     constexpr size_t suffix = sizeof(fg_checksum::header) - sizeof(fbw_magic);
     status = fill(reader, user, header + sizeof(fbw_magic), suffix, got);
@@ -3782,7 +4138,7 @@ static fg_status decompress_stream(fg_read_fn reader, fg_write_fn writer, void *
     status = fill(checked.read, &checked, header, sizeof(fbw_magic), got);
     if (status != FG_OK) return status;
     if (got != sizeof(fbw_magic)) return FG_BAD_DATA;
-    status = decode_stream(header, checked.read, checked.write, &checked, pipeline, gpu);
+    status = decode_stream(header, checked.read, checked.write, &checked, pipeline, gpu, ctx);
     return status == FG_OK && !checked.verified() ? FG_BAD_DATA : status;
 }
 
@@ -3801,7 +4157,7 @@ fg_status fg_decompress_stream_pipelined(fg_read_fn reader, fg_write_fn writer, 
 fg_status fg_decoder_decompress_stream(fg_decoder *decoder, fg_read_fn reader,
                                        fg_write_fn writer, void *user, int pipelined) {
     if (!decoder) return FG_INVALID_ARGUMENT;
-    return decompress_stream(reader, writer, user, pipelined != 0);
+    return decompress_stream(reader, writer, user, pipelined != 0, nullptr, decoder);
 }
 
 #ifdef FG_CUDA

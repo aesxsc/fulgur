@@ -19,6 +19,7 @@ std::vector<unsigned> suffixes(const Symbol *input, unsigned size, unsigned alph
     const auto boundary = [&](unsigned i) { return i && small[i] && !small[i - 1]; };
     std::vector<unsigned> starts(alphabet + 2), cursor;
     std::vector<unsigned> positions;
+    positions.reserve(size / 2 + 1);
     for (unsigned i = 0; i <= size; ++i) {
         ++starts[symbol(i) + 1];
         if (boundary(i)) positions.push_back(i);
@@ -27,20 +28,28 @@ std::vector<unsigned> suffixes(const Symbol *input, unsigned size, unsigned alph
 
     constexpr unsigned empty = ~0u;
     std::vector<unsigned> rows(size + 1);
+    const unsigned char *const small_p = small.data();
     const auto induce = [&](const std::vector<unsigned> &seeds) {
         std::fill(rows.begin(), rows.end(), empty);
+        unsigned *const rows_p = rows.data();
         cursor = starts;
-        for (auto it = seeds.rbegin(); it != seeds.rend(); ++it)
-            rows[--cursor[symbol(*it) + 1]] = *it;
+        unsigned *const cur_p = cursor.data();
+        for (auto it = seeds.rbegin(); it != seeds.rend(); ++it) {
+            const unsigned p = *it;
+            const unsigned sym = p == size ? 0u : unsigned(input[p]) + 1u;
+            rows_p[--cur_p[sym + 1u]] = p;
+        }
         cursor = starts;
-        for (unsigned pos : rows)
-            if (pos != empty && pos && !small[pos - 1])
-                rows[cursor[symbol(pos - 1)]++] = pos - 1;
+        for (unsigned i = 0; i <= size; ++i) {
+            const unsigned pos = rows_p[i];
+            if (pos != empty && pos && !small_p[pos - 1u])
+                rows_p[cur_p[unsigned(input[pos - 1u]) + 1u]++] = pos - 1u;
+        }
         cursor = starts;
         for (unsigned i = size + 1; i-- > 0;) {
-            const unsigned pos = rows[i];
-            if (pos != empty && pos && small[pos - 1])
-                rows[--cursor[symbol(pos - 1) + 1]] = pos - 1;
+            const unsigned pos = rows_p[i];
+            if (pos != empty && pos && small_p[pos - 1u])
+                rows_p[--cur_p[unsigned(input[pos - 1u]) + 2u]] = pos - 1u;
         }
     };
     induce(positions);
