@@ -326,8 +326,16 @@ unsigned encode_column_record(const byte *input, unsigned size, byte *output, un
     const unsigned tail = (size - prefix) - rows * P;
 
     // Collect per-stream, per-column histograms of the transformed bytes.
-    std::array<std::array<ByteHistogram, max_column_period>, column_streams> col_samples{};
-    std::array<ByteHistogram, max_column_period> col_hist{};
+    struct ColumnWork {
+        std::array<std::array<ByteHistogram, max_column_period>, column_streams> col_samples{};
+        std::array<ByteHistogram, max_column_period> col_hist{};
+        ByteHistogram cluster_hist[max_column_period]{};
+    };
+    std::unique_ptr<ColumnWork> work(new (std::nothrow) ColumnWork);
+    if (!work) return size;
+    auto &col_samples = work->col_samples;
+    auto &col_hist = work->col_hist;
+    auto &cluster_hist = work->cluster_hist;
     const auto accum_hist = [&](auto get_byte) {
         for (unsigned stream = 0; stream < column_streams; ++stream) {
             const unsigned first = rows * stream / column_streams;
@@ -349,7 +357,6 @@ unsigned encode_column_record(const byte *input, unsigned size, byte *output, un
     // Mark nearly uniform noisy columns as verbatim bypass (model 0).
     byte pos_map[max_column_period]{};
     unsigned col_cluster[max_column_period]{};
-    ByteHistogram cluster_hist[max_column_period]{};
     double cluster_h[max_column_period]{};
     unsigned cluster_cols[max_column_period]{};
     unsigned num_models = 0u, bypass_cols = 0u;
@@ -744,10 +751,18 @@ fg_status encode_records(const byte *input, unsigned begin, unsigned size, unsig
             positions->add(MatchIndex::key(load<uint32_t>(input + pos)), pos);
     }
 
-    byte scratch[max_tile], entropy[max_tile], split_entropy[max_tile];
-    GroupSplit split;
-    ParsePrices prices;
-    GroupPool pooled;
+    struct RecordWork {
+        byte scratch[max_tile], entropy[max_tile], split_entropy[max_tile];
+        GroupSplit split;
+        ParsePrices prices;
+        GroupPool pooled;
+    };
+    std::unique_ptr<RecordWork> rwork(new (std::nothrow) RecordWork);
+    if (!rwork) return FG_NO_MEMORY;
+    byte *scratch = rwork->scratch, *entropy = rwork->entropy, *split_entropy = rwork->split_entropy;
+    GroupSplit &split = rwork->split;
+    ParsePrices &prices = rwork->prices;
+    GroupPool &pooled = rwork->pooled;
     size_t offset = 0, group_start = 0;
 
     // The baseline records are already written. A winning group replaces that

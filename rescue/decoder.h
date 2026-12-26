@@ -1423,7 +1423,9 @@ inline bool decode(const byte *src, unsigned packed, byte *dst, unsigned raw,
     }
     if (total != raw) return false;
 
-    DecodeGroup models;
+    std::unique_ptr<DecodeGroup> models_owner(new (std::nothrow) DecodeGroup);
+    if (!models_owner) return false;
+    DecodeGroup &models = *models_owner;
     for (auto &model : models.control)
         if (!model.read(cursor)) return false;
     for (unsigned i = 0; i < 16; ++i)
@@ -3009,7 +3011,9 @@ template<typename Observer>
 static bool decode_adaptive(const byte *src, unsigned packed, byte *dst, unsigned raw,
                             unsigned history, const Record &info, Observer observer) {
     if (packed < 5 || src[0] != 0) return false;
-    AdaptiveModel model;
+    std::unique_ptr<AdaptiveModel> model_owner(new (std::nothrow) AdaptiveModel);
+    if (!model_owner) return false;
+    AdaptiveModel &model = *model_owner;
     for (unsigned i = 0; i < AdaptiveModel::count; ++i)
         model.probability[i] = AdaptiveModel::initial_probability(i);
     AdaptiveRangeDecoder decoder(src, packed);
@@ -3476,7 +3480,10 @@ static bool decode_wppe_rans(const byte *src, unsigned packed, byte *dst, unsign
         return false;
     p += map_bytes;
 
-    unsigned tables[4][ans12_scale];
+    struct WppeTables { unsigned t[4][ans12_scale]; };
+    std::unique_ptr<WppeTables> tables_owner(new (std::nothrow) WppeTables);
+    if (!tables_owner) return false;
+    auto &tables = tables_owner->t;
     for (unsigned m = 0u; m < models; ++m) {
         if (p == endp) return false;
         const byte tag = *p++;
@@ -3623,7 +3630,10 @@ static bool decode_direct_rans(const byte *src, unsigned packed, byte *dst, unsi
     if (raw < models) return false;
     const byte *p = src + 1;
     const byte *const endp = src + packed;
-    unsigned tables[4][ans12_scale];
+    struct DirectTables { unsigned t[4][ans12_scale]; };
+    std::unique_ptr<DirectTables> tables_owner(new (std::nothrow) DirectTables);
+    if (!tables_owner) return false;
+    auto &tables = tables_owner->t;
     for (unsigned m = 0; m < models; ++m) {
         if (p == endp) return false;
         const byte tag = *p++;
@@ -4244,12 +4254,16 @@ static fg_status decode(const byte *src, byte *dst, const Record &info, unsigned
     }
     unsigned packed = info.packed;
     unsigned split_literals = 0;
-    byte decoded[65535];
-    SideReader sides;
+    std::unique_ptr<byte[]> decoded_owner;
+    std::unique_ptr<SideReader> sides_owner;
     if (info.entropy) {
+        decoded_owner.reset(new (std::nothrow) byte[65535]);
+        sides_owner.reset(new (std::nothrow) SideReader);
+        if (!decoded_owner || !sides_owner) return FG_NO_MEMORY;
         unsigned count = raw;
-        if (!decode_entropy(src, packed, decoded, count, info, split_literals, sides)) return FG_BAD_DATA;
-        src = decoded;
+        if (!decode_entropy(src, packed, decoded_owner.get(), count, info, split_literals, *sides_owner))
+            return FG_BAD_DATA;
+        src = decoded_owner.get();
         packed = count;
     }
     if (packed == raw) {
@@ -4260,7 +4274,7 @@ static fg_status decode(const byte *src, byte *dst, const Record &info, unsigned
         const byte *control = endp;
         const byte *literal_end = info.split ? src + split_literals : endp;
         const auto count = [&](unsigned &val, unsigned limit) {
-            if (info.slots) return control != literal_end && sides.field(*--control, limit, val);
+            if (info.slots) return control != literal_end && sides_owner->field(*--control, limit, val);
             if (info.split) return varint(control, literal_end, val, limit, true);
             return varint(src, endp, val, limit);
         };
@@ -4338,7 +4352,8 @@ static fg_status decode(const byte *src, byte *dst, const Record &info, unsigned
             copy_match(dst, out, distance, length);
             out += length;
         }
-        if (src != literal_end || (info.split && control != literal_end) || sides.remaining)
+        if (src != literal_end || (info.split && control != literal_end) ||
+            (sides_owner && sides_owner->remaining))
             return FG_BAD_DATA;
     }
     if (adler32(dst, raw) != info.checksum) return FG_BAD_DATA;
@@ -5530,6 +5545,7 @@ inline bool decode_joint(const Byte *src, unsigned size, Byte *out, unsigned raw
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <new>
 #include <system_error>
 #include <thread>
@@ -5718,7 +5734,7 @@ inline void bwt_forward_links(const std::uint8_t *transformed, unsigned size, un
     const unsigned chunks = size < (8u << 20) ? 1u :
                             std::clamp(fg::available_threads(), 1u, max_chunks);
     struct alignas(64) Histogram { unsigned next[256]{}; };
-    std::array<Histogram, max_chunks> rows;
+    std::unique_ptr<Histogram[]> rows(new Histogram[chunks]);
     const unsigned chunk_size = size / chunks;
     parallel_ranges<max_chunks>(chunks, chunks, [&](unsigned first, unsigned last) {
         for (unsigned chunk = first; chunk < last; ++chunk) {
@@ -5745,12 +5761,17 @@ inline void bwt_forward_links(const std::uint8_t *transformed, unsigned size, un
     link[0] = primary;
     parallel_ranges<max_chunks>(chunks, chunks, [&](unsigned first, unsigned last) {
         constexpr unsigned buf_cap = 16;
-        alignas(64) unsigned buf[256][buf_cap];
+        std::unique_ptr<unsigned[][buf_cap]> buf(new (std::nothrow) unsigned[256][buf_cap]);
         std::uint8_t fill[256]{};
         for (unsigned chunk = first; chunk < last; ++chunk) {
             const unsigned start = chunk * chunk_size;
             const unsigned end = chunk + 1 == chunks ? size : (chunk + 1) * chunk_size;
             auto &next = rows[chunk].next;
+            if (!buf) {
+                for (unsigned i = start; i < end; ++i)
+                    link[next[transformed[i]]++] = i + (i >= primary);
+                continue;
+            }
             for (unsigned i = start; i < end; ++i) {
                 const unsigned sym = transformed[i];
                 const unsigned val = i + (i >= primary);
@@ -6691,7 +6712,8 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
     if (!read_fbw_header(header)) return FG_UNSUPPORTED;
     try {
         StreamInput input{reader, user};
-        std::array<StreamMember, 8> batch;
+        std::unique_ptr<std::array<StreamMember, 8>> batch_owner(new std::array<StreamMember, 8>);
+        auto &batch = *batch_owner;
         // Deliver the first member without waiting for the rest of a batch.
         bool first_member = true, lz_batch = false;
         // Small inverse transforms use one thread per queued member.

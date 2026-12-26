@@ -6,6 +6,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <new>
 #include <system_error>
 #include <thread>
@@ -194,7 +195,7 @@ inline void bwt_forward_links(const std::uint8_t *transformed, unsigned size, un
     const unsigned chunks = size < (8u << 20) ? 1u :
                             std::clamp(fg::available_threads(), 1u, max_chunks);
     struct alignas(64) Histogram { unsigned next[256]{}; };
-    std::array<Histogram, max_chunks> rows;
+    std::unique_ptr<Histogram[]> rows(new Histogram[chunks]);
     const unsigned chunk_size = size / chunks;
     parallel_ranges<max_chunks>(chunks, chunks, [&](unsigned first, unsigned last) {
         for (unsigned chunk = first; chunk < last; ++chunk) {
@@ -221,12 +222,17 @@ inline void bwt_forward_links(const std::uint8_t *transformed, unsigned size, un
     link[0] = primary;
     parallel_ranges<max_chunks>(chunks, chunks, [&](unsigned first, unsigned last) {
         constexpr unsigned buf_cap = 16;
-        alignas(64) unsigned buf[256][buf_cap];
+        std::unique_ptr<unsigned[][buf_cap]> buf(new (std::nothrow) unsigned[256][buf_cap]);
         std::uint8_t fill[256]{};
         for (unsigned chunk = first; chunk < last; ++chunk) {
             const unsigned start = chunk * chunk_size;
             const unsigned end = chunk + 1 == chunks ? size : (chunk + 1) * chunk_size;
             auto &next = rows[chunk].next;
+            if (!buf) {
+                for (unsigned i = start; i < end; ++i)
+                    link[next[transformed[i]]++] = i + (i >= primary);
+                continue;
+            }
             for (unsigned i = start; i < end; ++i) {
                 const unsigned sym = transformed[i];
                 const unsigned val = i + (i >= primary);

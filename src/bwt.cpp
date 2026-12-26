@@ -509,7 +509,8 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
     if (!read_fbw_header(header)) return FG_UNSUPPORTED;
     try {
         StreamInput input{reader, user};
-        std::array<StreamMember, 8> batch;
+        std::unique_ptr<std::array<StreamMember, 8>> batch_owner(new std::array<StreamMember, 8>);
+        auto &batch = *batch_owner;
         // Deliver the first member without waiting for the rest of a batch.
         bool first_member = true, lz_batch = false;
         // Small inverse transforms use one thread per queued member.

@@ -503,7 +503,7 @@ std::string format_utc_time(int64_t seconds) {
 #else
     if (!gmtime_r(&t, &tm)) return "1970-01-01 00:00:00";
 #endif
-    char buf[32];
+    char buf[80];
     std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d %02d:%02d:%02d",
                   tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
                   tm.tm_hour, tm.tm_min, tm.tm_sec);

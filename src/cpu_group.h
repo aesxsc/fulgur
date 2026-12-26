@@ -364,7 +364,9 @@ inline bool decode(const byte *src, unsigned packed, byte *dst, unsigned raw,
     }
     if (total != raw) return false;
 
-    DecodeGroup models;
+    std::unique_ptr<DecodeGroup> models_owner(new (std::nothrow) DecodeGroup);
+    if (!models_owner) return false;
+    DecodeGroup &models = *models_owner;
     for (auto &model : models.control)
         if (!model.read(cursor)) return false;
     for (unsigned i = 0; i < 16; ++i)

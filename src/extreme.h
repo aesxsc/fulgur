@@ -164,14 +164,16 @@ inline unsigned layout(const byte *p, unsigned n) {
 
     unsigned best = 0;
     double best_gain = 0.0;
+    std::vector<unsigned> hist_storage(32u * 256u, 0u);
     for (unsigned d : {1u, 2u, 3u, 4u, 6u, 8u, 12u, 16u, 24u, 32u}) {
         if (d > n) break;
-        unsigned hist[32][256]{};
-        for (unsigned i = 0; i < count; ++i) ++hist[i % d][p[i]];
+        std::fill_n(hist_storage.data(), size_t(d) * 256u, 0u);
+        for (unsigned i = 0; i < count; ++i) ++hist_storage[(i % d) * 256u + p[i]];
         double gain = count * std::log2(double(d));
         for (unsigned j = 0; j < d; ++j)
-            for (auto freq : hist[j])
-                if (freq) gain += freq * std::log2(double(freq)) - 1.0;
+            for (unsigned s = 0; s < 256u; ++s)
+                if (const unsigned freq = hist_storage[j * 256u + s])
+                    gain += freq * std::log2(double(freq)) - 1.0;
         if (d == 1u) {
             best_gain = gain + count * 0.25;
         } else if (gain > best_gain) {
