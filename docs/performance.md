@@ -37,6 +37,15 @@ For an application, choose the boundary where your data lives:
 - **Comparisons.** A speed difference under 2% or overlapping trial ranges
   means parity. A size difference within 0.5% of the reference counts as parity
   even when exact byte counts differ.
+- **Windows x64 notes.** On identical Ryzen 9 5900XT + RTX 4070 Ti SUPER
+  hardware under Windows 11 (MSVC 19.44, WDDM), Fulgur produces bit-exact
+  archives and matches or exceeds Linux on large-file workflows (`enwik9`,
+  5.46 GB BWT), 128 MiB resident VRAM, batched VRAM, and checked CUDA
+  streaming. Fixed Windows platform overheads remain on small-buffer and
+  short-CLI boundaries: ~0.25–0.45 ms WDDM launch/sync latency on 16 MiB
+  device-API calls (amortized away at 128 MiB), ~4 ms `CreateProcessW` startup
+  plus NTFS vs. Linux `tmpfs` temp I/O on 24 MiB single-file CLI round trips,
+  and ~10–15% single-thread MSVC vs. GCC 16.2 CPU codegen on `high`/`extreme`.
 
 ## Large Text Compression Benchmark
 

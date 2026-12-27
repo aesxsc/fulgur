@@ -393,18 +393,24 @@ bool wait_overlapped(HANDLE pipe, OVERLAPPED &ov, DWORD &transferred,
     }
 }
 
+HANDLE tls_io_event() noexcept {
+    thread_local UniqueHandle ev;
+    if (!ev) ev.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    return ev.h;
+}
+
 bool pipe_write_all(HANDLE pipe, const void *buf, size_t len,
                     const std::atomic<int> *interrupted = nullptr,
                     const std::atomic<bool> *cancel = nullptr,
                     int timeout_ms = 5000) {
     const auto *p = static_cast<const uint8_t *>(buf);
-    UniqueHandle ev(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    HANDLE ev = tls_io_event();
     if (!ev) return false;
     size_t sent = 0;
     while (sent < len) {
-        ResetEvent(ev.h);
+        ResetEvent(ev);
         OVERLAPPED ov{};
-        ov.hEvent = ev.h;
+        ov.hEvent = ev;
         DWORD n = 0;
         const DWORD chunk = static_cast<DWORD>(std::min<size_t>(len - sent, 1u << 20));
         if (!WriteFile(pipe, p + sent, chunk, &n, &ov)) {
@@ -423,13 +429,13 @@ bool pipe_read_all(HANDLE pipe, void *buf, size_t len,
                    const std::atomic<bool> *cancel = nullptr,
                    int timeout_ms = -1) {
     auto *p = static_cast<uint8_t *>(buf);
-    UniqueHandle ev(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    HANDLE ev = tls_io_event();
     if (!ev) return false;
     size_t got = 0;
     while (got < len) {
-        ResetEvent(ev.h);
+        ResetEvent(ev);
         OVERLAPPED ov{};
-        ov.hEvent = ev.h;
+        ov.hEvent = ev;
         DWORD n = 0;
         const DWORD chunk = static_cast<DWORD>(std::min<size_t>(len - got, 1u << 20));
         if (!ReadFile(pipe, p + got, chunk, &n, &ov)) {
@@ -1963,7 +1969,9 @@ int run_worker_main(const std::vector<std::string> &args) {
 
     UniqueHandle accept_ev(CreateEventW(nullptr, TRUE, FALSE, nullptr));
     UniqueHandle cancel_read_ev(CreateEventW(nullptr, TRUE, FALSE, nullptr));
-    if (!accept_ev || !cancel_read_ev) {
+    UniqueHandle job_start_ev(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    UniqueHandle job_done_ev(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    if (!accept_ev || !cancel_read_ev || !job_start_ev || !job_done_ev) {
         std::error_code ec;
         if (!caps_path.empty()) fs::remove(caps_path, ec);
         return 1;
@@ -2002,38 +2010,68 @@ int run_worker_main(const std::vector<std::string> &args) {
     std::atomic<bool> job_running{false};
     std::atomic<bool> job_cancel{false};
     std::atomic<bool> job_done{false};
+    std::atomic<bool> worker_exit{false};
     bool job_is_shm = false;
     bool cancel_probe_armed = false;
     uint8_t cancel_probe_byte = 0;
     OVERLAPPED cancel_probe_ov{};
     UniqueHandle active_client_pipe;
-    std::thread job_thread;
 
-    auto join_finished_job = [&]() {
-        if (job_thread.joinable()) {
-            if (cancel_probe_armed && active_client_pipe) {
-                CancelIoEx(active_client_pipe.h, &cancel_probe_ov);
-                DWORD tr = 0;
-                GetOverlappedResult(active_client_pipe.h, &cancel_probe_ov, &tr, TRUE);
-                cancel_probe_armed = false;
+    struct ActiveJob {
+        WireRequest req{};
+        HANDLE pipe = nullptr;
+        HANDLE proc = nullptr;
+        HANDLE in_h = nullptr;
+        HANDLE out_h = nullptr;
+    } active_job{};
+
+    std::thread job_thread([&]() {
+        while (WaitForSingleObject(job_start_ev.h, INFINITE) == WAIT_OBJECT_0) {
+            if (worker_exit.load(std::memory_order_acquire)) break;
+            const ActiveJob cur = active_job;
+            if (cur.req.op == kOpShmEncode) {
+                UniqueHandle proc_guard(cur.proc);
+                rt.execute_shm_encode(cur.pipe, proc_guard.h, cur.req, job_cancel);
+            } else {
+                UniqueHandle g0(cur.in_h), g1(cur.out_h);
+                const WireResponse resp = rt.execute(
+                    cur.req, g0.h, g1.h ? g1.h : INVALID_HANDLE_VALUE, job_cancel);
+                g0.reset();
+                g1.reset();
+                uint8_t raw_resp[kRespWireSize];
+                encode_resp(resp, raw_resp);
+                pipe_write_all(cur.pipe, raw_resp, sizeof(raw_resp));
             }
-            job_thread.join();
-            job_running.store(false, std::memory_order_relaxed);
-            job_done.store(false, std::memory_order_relaxed);
-            job_is_shm = false;
-            if (active_client_pipe) {
-                FlushFileBuffers(active_client_pipe.h);
-                DisconnectNamedPipe(active_client_pipe.h);
-                active_client_pipe.reset();
-            }
-            last_active = std::chrono::steady_clock::now();
-            ++jobs_completed;
-            if (rt.fatal_gpu_error) stop_requested = true;
+            job_done.store(true, std::memory_order_release);
+            SetEvent(job_done_ev.h);
         }
+    });
+
+    auto finish_completed_job = [&]() {
+        if (!job_running.load(std::memory_order_relaxed)) return;
+        WaitForSingleObject(job_done_ev.h, INFINITE);
+        ResetEvent(job_done_ev.h);
+        if (cancel_probe_armed && active_client_pipe) {
+            CancelIoEx(active_client_pipe.h, &cancel_probe_ov);
+            DWORD tr = 0;
+            GetOverlappedResult(active_client_pipe.h, &cancel_probe_ov, &tr, TRUE);
+            cancel_probe_armed = false;
+        }
+        job_running.store(false, std::memory_order_relaxed);
+        job_done.store(false, std::memory_order_relaxed);
+        job_is_shm = false;
+        if (active_client_pipe) {
+            FlushFileBuffers(active_client_pipe.h);
+            DisconnectNamedPipe(active_client_pipe.h);
+            active_client_pipe.reset();
+        }
+        last_active = std::chrono::steady_clock::now();
+        ++jobs_completed;
+        if (rt.fatal_gpu_error) stop_requested = true;
     };
 
     while (!stop_requested) {
-        if (job_done.load(std::memory_order_acquire)) join_finished_job();
+        if (job_done.load(std::memory_order_acquire)) finish_completed_job();
 
         if (!job_running.load(std::memory_order_relaxed)) {
             const uint64_t idle_elapsed = static_cast<uint64_t>(
@@ -2048,19 +2086,33 @@ int run_worker_main(const std::vector<std::string> &args) {
         }
 
         if (!accept_ready) {
-            HANDLE waits[2] = {accept_ev.h, cancel_read_ev.h};
-            const DWORD nwait = cancel_probe_armed ? 2u : 1u;
+            HANDLE waits[3]{};
+            DWORD nwait = 0;
+            const DWORD idx_accept = nwait;
+            waits[nwait++] = accept_ev.h;
+            DWORD idx_done = DWORD(-1);
+            if (job_running.load(std::memory_order_relaxed)) {
+                idx_done = nwait;
+                waits[nwait++] = job_done_ev.h;
+            }
+            DWORD idx_cancel = DWORD(-1);
+            if (cancel_probe_armed) {
+                idx_cancel = nwait;
+                waits[nwait++] = cancel_read_ev.h;
+            }
             const DWORD wr = WaitForMultipleObjects(nwait, waits, FALSE, 250);
-            if (wr == WAIT_OBJECT_0) {
+            if (wr == WAIT_OBJECT_0 + idx_accept) {
                 DWORD tr = 0;
                 if (GetOverlappedResult(listen_pipe.h, &accept_ov, &tr, FALSE)) accept_ready = true;
-            } else if (cancel_probe_armed && wr == WAIT_OBJECT_0 + 1) {
+            } else if (idx_done != DWORD(-1) && wr == WAIT_OBJECT_0 + idx_done) {
+                finish_completed_job();
+            } else if (idx_cancel != DWORD(-1) && wr == WAIT_OBJECT_0 + idx_cancel) {
                 cancel_probe_armed = false;
                 job_cancel.store(true, std::memory_order_relaxed);
             }
         }
 
-        if (job_done.load(std::memory_order_acquire)) join_finished_job();
+        if (job_done.load(std::memory_order_acquire)) finish_completed_job();
 
         if (accept_ready) {
             UniqueHandle cpipe = std::move(listen_pipe);
@@ -2157,7 +2209,7 @@ int run_worker_main(const std::vector<std::string> &args) {
                 remote_out = get_u64(hbuf + 8u);
             }
 
-            if (job_done.load(std::memory_order_acquire)) join_finished_job();
+            if (job_done.load(std::memory_order_acquire)) finish_completed_job();
 
             if (job_running.load(std::memory_order_relaxed)) {
                 WireResponse busy_resp{};
@@ -2206,6 +2258,7 @@ int run_worker_main(const std::vector<std::string> &args) {
             active_client_pipe = std::move(cpipe);
             job_cancel.store(false, std::memory_order_relaxed);
             job_done.store(false, std::memory_order_relaxed);
+            ResetEvent(job_done_ev.h);
             job_is_shm = (req.op == kOpShmEncode);
             job_running.store(true, std::memory_order_relaxed);
 
@@ -2223,48 +2276,16 @@ int run_worker_main(const std::vector<std::string> &args) {
                 }
             }
 
-            try {
-                if (req.op == kOpShmEncode) {
-                    HANDLE raw_pipe = active_client_pipe.h;
-                    HANDLE raw_proc = client_proc.release();
-                    job_thread = std::thread([&rt, req, raw_pipe, raw_proc, &job_cancel, &job_done]() {
-                        UniqueHandle proc_guard(raw_proc);
-                        rt.execute_shm_encode(raw_pipe, proc_guard.h, req, job_cancel);
-                        job_done.store(true, std::memory_order_release);
-                    });
-                } else {
-                    HANDLE raw_pipe = active_client_pipe.h;
-                    HANDLE h0 = local_in.release();
-                    HANDLE h1 = local_out.release();
-                    job_thread = std::thread([&rt, req, raw_pipe, h0, h1, &job_cancel, &job_done]() {
-                        UniqueHandle g0(h0), g1(h1);
-                        const WireResponse resp = rt.execute(req, g0.h, g1.h ? g1.h : INVALID_HANDLE_VALUE, job_cancel);
-                        g0.reset();
-                        g1.reset();
-                        uint8_t raw_resp[kRespWireSize];
-                        encode_resp(resp, raw_resp);
-                        pipe_write_all(raw_pipe, raw_resp, sizeof(raw_resp));
-                        job_done.store(true, std::memory_order_release);
-                    });
-                }
-            } catch (...) {
-                job_running.store(false, std::memory_order_relaxed);
-                job_is_shm = false;
-                if (cancel_probe_armed) {
-                    CancelIoEx(active_client_pipe.h, &cancel_probe_ov);
-                    DWORD tr = 0;
-                    GetOverlappedResult(active_client_pipe.h, &cancel_probe_ov, &tr, TRUE);
-                    cancel_probe_armed = false;
-                }
-                WireResponse rej{};
-                rej.code = kRespRejected;
-                uint8_t raw_resp[kRespWireSize];
-                encode_resp(rej, raw_resp);
-                pipe_write_all(active_client_pipe.h, raw_resp, sizeof(raw_resp));
-                FlushFileBuffers(active_client_pipe.h);
-                DisconnectNamedPipe(active_client_pipe.h);
-                active_client_pipe.reset();
+            active_job = {};
+            active_job.req = req;
+            active_job.pipe = active_client_pipe.h;
+            if (req.op == kOpShmEncode) {
+                active_job.proc = client_proc.release();
+            } else {
+                active_job.in_h = local_in.release();
+                active_job.out_h = local_out.release();
             }
+            SetEvent(job_start_ev.h);
         }
 
         if (!job_running.load(std::memory_order_relaxed)) {
@@ -2281,7 +2302,10 @@ int run_worker_main(const std::vector<std::string> &args) {
     }
 
     job_cancel.store(true, std::memory_order_relaxed);
-    if (job_thread.joinable()) join_finished_job();
+    if (job_running.load(std::memory_order_relaxed)) finish_completed_job();
+    worker_exit.store(true, std::memory_order_release);
+    SetEvent(job_start_ev.h);
+    if (job_thread.joinable()) job_thread.join();
     if (listen_pipe) {
         CancelIoEx(listen_pipe.h, &accept_ov);
         listen_pipe.reset();

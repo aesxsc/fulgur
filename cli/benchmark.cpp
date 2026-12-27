@@ -94,12 +94,12 @@ const char usage[] =
     "  -q, --quiet               Suppress progress and non-error notes\n"
     "  --color MODE              auto (default), always or never\n"
     "  --json                    Write only versioned JSON to stdout\n"
-    "  PATH...                   Benchmark files and directories recursively (POSIX)\n"
-    "  --compare LIST            CLI comparison with zstd,lz4,xz,gzip or all (POSIX)\n"
-    "  --cold                    Force fresh CUDA init per CLI run (POSIX)\n"
-    "  --warm                    Pre-warm the GPU session before CLI runs (POSIX)\n"
-    "  --quick                   Run one CLI pass (POSIX)\n"
-    "  --runs N                  Run 1..100 CLI passes (default adaptive, POSIX)\n"
+    "  PATH...                   Benchmark files and directories recursively\n"
+    "  --compare LIST            CLI comparison with zstd,lz4,xz,gzip or all\n"
+    "  --cold                    Force fresh CUDA init per CLI run\n"
+    "  --warm                    Pre-warm the GPU session before CLI runs\n"
+    "  --quick                   Run one CLI pass\n"
+    "  --runs N                  Run 1..100 CLI passes (default adaptive)\n"
     "Use -lfast or -l fast. Long options also accept --name=value.\n"
     "Use fulgur -- bench to compress a file named bench.\n";
 
@@ -492,6 +492,20 @@ struct Runner {
         }
         if (path != Device) s.encode = since(t);
         if (!s.bytes || s.bytes > archive.size()) throw std::runtime_error("invalid archive length");
+#ifdef FG_CUDA_DEVICE_API
+        if (path == Device) {
+            // Run resident GPU decode immediately after resident GPU encode so
+            // the GPU stays in its active performance state without a CPU-only gap,
+            // then invalidate the buffer before independent CPU verification.
+            poll(stop);
+            s.device_decode = resident.restore(s.bytes, restored, s.decode_event);
+            if (!(s.device_decode > 0)) throw std::runtime_error("timer resolution too low");
+            if (std::memcmp(input.data(), restored.data(), input.size()))
+                throw std::runtime_error("CUDA restored bytes do not match");
+            std::transform(input.begin(), input.end(), restored.begin(),
+                           [](unsigned char v) { return static_cast<unsigned char>(~v); });
+        }
+#endif
         size_t written = 0;
         t = Clock::now();
         if (path == Checked) {
@@ -507,13 +521,7 @@ struct Runner {
             throw std::runtime_error("restored bytes do not match");
         if (!(s.encode > 0 && s.decode > 0)) throw std::runtime_error("timer resolution too low");
 #ifdef FG_CUDA_DEVICE_API
-        if (path == Device) {
-            poll(stop);
-            s.device_decode = resident.restore(s.bytes, restored, s.decode_event);
-            if (!(s.device_decode > 0)) throw std::runtime_error("timer resolution too low");
-            if (std::memcmp(input.data(), restored.data(), input.size()))
-                throw std::runtime_error("CUDA restored bytes do not match");
-        } else if (sdk_decoder) {
+        if (path != Device && sdk_decoder) {
             poll(stop);
             // Invalidate the CPU result before independently verifying the SDK output.
             std::transform(input.begin(), input.end(), restored.begin(),
@@ -1041,7 +1049,8 @@ Process launch(const Args &cmd, const fs::path &input, const fs::path &output,
 
     HandleGuard h_in{CreateFileW(input.c_str(), GENERIC_READ,
                                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                 &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)};
+                                 &sa, OPEN_EXISTING,
+                                 FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr)};
     if (h_in.h == INVALID_HANDLE_VALUE)
         throw std::runtime_error("cannot open input " + path_utf8(input) + ": " + win_err(GetLastError()));
 
@@ -1130,7 +1139,10 @@ Process launch(const Args &cmd, const fs::path &input, const fs::path &output,
     si.lpAttributeList = attr_list;
 
     PROCESS_INFORMATION pi{};
-    const DWORD flags_create = EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW |
+    // Do not set CREATE_NO_WINDOW here: stdout/stderr are already redirected
+    // via STARTF_USESTDHANDLES, and CREATE_NO_WINDOW spawns a headless conhost
+    // per child process (+7 ms per timed CLI invocation on Windows).
+    const DWORD flags_create = EXTENDED_STARTUPINFO_PRESENT |
                                (env_ptr ? CREATE_UNICODE_ENVIRONMENT : 0u);
     auto start = Clock::now();
     if (!CreateProcessW(app.c_str(), cmdline.data(), nullptr, nullptr, TRUE,

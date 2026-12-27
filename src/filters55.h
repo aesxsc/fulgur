@@ -351,12 +351,28 @@ inline bool encode_words(const byte *src, unsigned n, Bytes &data) {
     std::sort(words.begin(), words.begin() + cut1, rev_cmp);
     std::sort(words.begin() + cut1, words.end(), rev_cmp);
 
-    std::unordered_map<Word, unsigned> dictionary;
-    dictionary.reserve(keep * 2 + 16);
+    constexpr unsigned dict_slots = 65536u;
+    constexpr unsigned dict_mask = dict_slots - 1u;
+    struct DictSlot {
+        uint64_t hash = 0;
+        unsigned id = ~0u;
+    };
+    const auto hash_word = [](const char *p, size_t len) noexcept -> uint64_t {
+        uint64_t h = 0xcbf29ce484222325ULL ^ (uint64_t(len) * 0x9e3779b97f4a7c15ULL);
+        for (size_t i = 0; i < len; ++i) {
+            h ^= uint8_t(p[i]);
+            h *= 0x100000001b3ULL;
+        }
+        return h ? h : 1ULL;
+    };
+    std::vector<DictSlot> dict_table(dict_slots);
     data = {byte(keep), byte(keep >> 8)};
     for (unsigned id = 0; id < keep; ++id) {
         const auto &w = words[id];
-        dictionary.emplace(Word(w), id);
+        const uint64_t h = hash_word(w.data(), w.size());
+        unsigned slot = unsigned(h ^ (h >> 32)) & dict_mask;
+        while (dict_table[slot].id != ~0u) slot = (slot + 1u) & dict_mask;
+        dict_table[slot] = {h, id};
         data.push_back(byte(w.size()));
         data.insert(data.end(), w.begin(), w.end());
     }
@@ -386,27 +402,38 @@ inline bool encode_words(const byte *src, unsigned n, Bytes &data) {
                                 else au = false;
                             }
                             unsigned mod = 0;
-                            Word key;
+                            const char *kp = nullptr;
                             if (au) {
                                 mod = word_upper;
                                 for (unsigned t = 0; t < wl; ++t) lowbuf[t] = char(src[j + t] | 32);
-                                key = Word(lowbuf, wl);
+                                kp = lowbuf;
                             } else if (fu && rl) {
                                 mod = word_title;
                                 lowbuf[0] = char(src[j] | 32);
                                 std::memcpy(lowbuf + 1, src + j + 1, wl - 1);
-                                key = Word(lowbuf, wl);
+                                kp = lowbuf;
                             } else {
-                                key = Word(reinterpret_cast<const char *>(src + j), wl);
+                                kp = reinterpret_cast<const char *>(src + j);
                             }
-                            const auto it = dictionary.find(key);
-                            if (it != dictionary.end()) {
+                            const uint64_t h = hash_word(kp, wl);
+                            unsigned slot = unsigned(h ^ (h >> 32)) & dict_mask;
+                            unsigned found_id = ~0u;
+                            for (;;) {
+                                const auto &e = dict_table[slot];
+                                if (e.id == ~0u) break;
+                                if (e.hash == h && words[e.id].size() == wl &&
+                                    std::memcmp(words[e.id].data(), kp, wl) == 0) {
+                                    found_id = e.id;
+                                    break;
+                                }
+                                slot = (slot + 1u) & dict_mask;
+                            }
+                            if (found_id != ~0u) {
                                 if (mod) part.push_back(byte(mod));
-                                const unsigned id = it->second;
-                                if (id < single_codes) {
-                                    part.push_back(byte(128 + id));
+                                if (found_id < single_codes) {
+                                    part.push_back(byte(128 + found_id));
                                 } else {
-                                    const unsigned suffix = id - single_codes;
+                                    const unsigned suffix = found_id - single_codes;
                                     part.push_back(byte(128 + single_codes + (suffix >> 8)));
                                     part.push_back(byte(suffix));
                                 }
@@ -432,66 +459,42 @@ inline bool encode_words(const byte *src, unsigned n, Bytes &data) {
 // Internal result. No filter ID is written until a whole member fits.
 constexpr unsigned split_member = ~0u;
 
-inline unsigned predict_stripes(const byte *src, unsigned n, byte esc, Bytes &data) {
-    const auto pack = [&](const byte *p, unsigned size, Bytes &out, unsigned min_length) {
-        out.reserve(size);
-        std::vector<unsigned> table(slots);
-        for (unsigned i = 0; i < size;) {
-            unsigned len = 0;
-            if (i >= 5) {
-                unsigned j = table[context5(p + i)];
-                if (j && size - i >= min_length && !std::memcmp(p + i, p + j, min_length)) {
-                    len = min_length;
-                    while (len < std::min(65535u, size - i) && p[i + len] == p[j + len]) ++len;
-                }
+inline void pack_lzp_window(const byte *p, unsigned size, byte esc, Bytes &out, unsigned min_length) {
+    out.clear();
+    out.reserve(size);
+    std::vector<unsigned> table(slots);
+    for (unsigned i = 0; i < size;) {
+        unsigned len = 0;
+        if (i >= 5) {
+            unsigned j = table[context5(p + i)];
+            if (j && size - i >= min_length && !std::memcmp(p + i, p + j, min_length)) {
+                len = min_length;
+                const unsigned max_len = std::min(65535u, size - i);
+                while (len < max_len && p[i + len] == p[j + len]) ++len;
             }
-            out.push_back(len ? esc : p[i]);
-            if (len || p[i] == esc) {
-                out.push_back(byte(len));
-                out.push_back(byte(len >> 8));
-            }
-            unsigned stop = i + (len ? len : 1);
-            do {
-                if (i >= 5) table[context5(p + i)] = i;
-            } while (++i < stop);
         }
-    };
-    const unsigned window = std::min(32768u, n / 5);
-    Bytes probe;
-    // A repetitive island must not force the whole member through LZP.
-    // Require consistent savings independently in every stratum.
-    // Test min_length=32 first; if structured records repeat at 16..31 bytes
-    // (e.g. CSV/JSON rows), allow short_striped (min_length=16) when every
-    // stratum shrinks substantially (<= 65% of raw).
-    bool ok32 = true;
-    bool dense = true;
-    for (unsigned k = 0; k < 5; ++k) {
-        const auto *p = src + uint64_t(n - window) * (2 * k + 1) / 10;
-        if (ok32) {
-            probe.clear();
-            pack(p, window, probe, 32);
-            if (probe.size() * 100 > 93 * window) ok32 = false;
+        out.push_back(len ? esc : p[i]);
+        if (len || p[i] == esc) {
+            out.push_back(byte(len));
+            out.push_back(byte(len >> 8));
         }
-        // Short predictions break BWT contexts. Reserve them for
-        // streams with consistently high local repetition.
-        if (dense) {
-            probe.clear();
-            pack(p, window, probe, 16);
-            dense = ok32 ? (probe.size() * 2 < window)
-                         : (probe.size() * 100 <= 65 * window);
-        }
-        if (!ok32 && !dense) return 0;
+        unsigned stop = i + (len ? len : 1);
+        do {
+            if (i >= 5) table[context5(p + i)] = i;
+        } while (++i < stop);
     }
-    if (!ok32 && !dense) return 0;
-    // Use smaller members for moderately repetitive text so the
-    // predictor and escape symbol can adapt to changes in the source.
-    if (n > plain_limit || (!dense && n > plain_limit / 2)) return split_member;
-    unsigned count = 1 + (n - 1) / stripe;
+}
+
+inline unsigned run_predict_stripes(const byte *src, unsigned n, byte esc, Bytes &data, bool dense) {
+    if (n > plain_limit) return split_member;
+    const unsigned count = 1 + (n - 1) / stripe;
     std::vector<Bytes> parts(count);
+    const unsigned min_length = dense ? 16u : 32u;
     if (!bwt::parallel_ranges<32>(count, available_threads(), [&](unsigned first, unsigned last) {
             try {
                 for (unsigned i = first; i < last; ++i)
-                    pack(src + i * stripe, std::min(n - i * stripe, stripe), parts[i], dense ? 16u : 32u);
+                    pack_lzp_window(src + i * stripe, std::min(n - i * stripe, stripe), esc,
+                                    parts[i], min_length);
                 return true;
             } catch (const std::bad_alloc &) {
                 return false;
@@ -505,5 +508,27 @@ inline unsigned predict_stripes(const byte *src, unsigned n, byte esc, Bytes &da
     data.assign(1, esc);
     for (auto &part : parts) data.insert(data.end(), part.begin(), part.end());
     return dense ? short_striped : striped;
+}
+
+inline unsigned predict_stripes(const byte *src, unsigned n, byte esc, Bytes &data) {
+    const unsigned window = std::min(32768u, n / 5);
+    Bytes probe;
+    bool ok32 = true;
+    bool dense = true;
+    for (unsigned k = 0; k < 5; ++k) {
+        const auto *p = src + uint64_t(n - window) * (2 * k + 1) / 10;
+        if (ok32) {
+            pack_lzp_window(p, window, esc, probe, 32);
+            if (probe.size() * 100 > 93 * window) ok32 = false;
+        }
+        if (dense) {
+            pack_lzp_window(p, window, esc, probe, 16);
+            dense = ok32 ? (probe.size() * 2 < window)
+                         : (probe.size() * 100 <= 65 * window);
+        }
+        if (!ok32 && !dense) return 0;
+    }
+    if (!ok32 && !dense) return 0;
+    return run_predict_stripes(src, n, esc, data, dense);
 }
 }

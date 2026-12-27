@@ -40,6 +40,7 @@ struct GpuEncoder {
     byte *arena = nullptr;
     size_t arena_bytes = 0;
     byte *input = nullptr, *scratch = nullptr, *packed = nullptr, *host = nullptr;
+    unsigned *host_route = nullptr;
     size_t host_capacity = 0;
     bool host_pinned = false;
     bool host_registered = false;
@@ -76,12 +77,12 @@ struct GpuEncoder {
     void release_host_buffer() {
         if (!host) return;
         if (host_registered) {
-            if (cudaHostUnregister(host) == cudaSuccess) std::free(host);
+            if (cudaHostUnregister(host) == cudaSuccess) fg::free_page_aligned(host);
             else cudaGetLastError();
         } else if (host_pinned) {
             cudaFreeHost(host);
         } else {
-            std::free(host);
+            fg::free_page_aligned(host);
         }
         host = nullptr;
         host_capacity = 0;
@@ -990,29 +991,22 @@ size_t layout_buffers(GpuEncoder &enc, unsigned count) {
 constexpr size_t host_pin_promote_bytes = 32u << 20;
 
 byte *alloc_pageable_host(size_t bytes) {
-#ifndef _WIN32
-    void *pages = nullptr;
-    if (posix_memalign(&pages, 4096, bytes) == 0) return static_cast<byte *>(pages);
-    return nullptr;
-#else
-    return static_cast<byte *>(std::malloc(bytes));
-#endif
+    return static_cast<byte *>(fg::alloc_page_aligned(bytes));
 }
 
 cudaError_t reserve_host(GpuEncoder &enc, size_t needed, bool want_pinned) {
     if (!needed) return cudaSuccess;
     if (enc.host && enc.host_capacity >= needed) {
         if (!want_pinned || enc.host_pinned || enc.host_registered) return cudaSuccess;
-#ifndef _WIN32
         if (cudaHostRegister(enc.host, enc.host_capacity, cudaHostRegisterDefault) == cudaSuccess) {
             enc.host_registered = true;
             return cudaSuccess;
         }
         cudaGetLastError();
-#else
+#ifdef _WIN32
         byte *pinned = nullptr;
         if (cudaMallocHost(&pinned, enc.host_capacity) == cudaSuccess) {
-            std::free(enc.host);
+            fg::free_page_aligned(enc.host);
             enc.host = pinned;
             enc.host_pinned = true;
             return cudaSuccess;
@@ -1023,7 +1017,6 @@ cudaError_t reserve_host(GpuEncoder &enc, size_t needed, bool want_pinned) {
     }
     enc.release_host_buffer();
     if (want_pinned) {
-#ifndef _WIN32
         if (byte *pages = alloc_pageable_host(needed)) {
             if (cudaHostRegister(pages, needed, cudaHostRegisterDefault) == cudaSuccess) {
                 enc.host = pages;
@@ -1032,18 +1025,19 @@ cudaError_t reserve_host(GpuEncoder &enc, size_t needed, bool want_pinned) {
                 return cudaSuccess;
             }
             cudaGetLastError();
+#ifdef _WIN32
+            if (cudaMallocHost(&enc.host, needed) == cudaSuccess) {
+                fg::free_page_aligned(pages);
+                enc.host_capacity = needed;
+                enc.host_pinned = true;
+                return cudaSuccess;
+            }
+            cudaGetLastError();
+#endif
             enc.host = pages;
             enc.host_capacity = needed;
             return cudaSuccess;
         }
-#else
-        if (cudaMallocHost(&enc.host, needed) == cudaSuccess) {
-            enc.host_capacity = needed;
-            enc.host_pinned = true;
-            return cudaSuccess;
-        }
-        cudaGetLastError();
-#endif
     }
     byte *pages = alloc_pageable_host(needed);
     if (!pages) return cudaErrorMemoryAllocation;
@@ -1374,6 +1368,10 @@ void fg::gpu_destroy(GpuEncoder *encoder) {
         fbw::destroy_encoder(encoder->hybrid);
 #endif
         encoder->release_buffers();
+        if (encoder->host_route) {
+            cudaFreeHost(encoder->host_route);
+            encoder->host_route = nullptr;
+        }
 #ifdef FG_BENCHMARK
         for (auto event : encoder->marks)
             if (event) cudaEventDestroy(event);
@@ -1383,13 +1381,17 @@ void fg::gpu_destroy(GpuEncoder *encoder) {
     } else {
         if (encoder->host) {
             if (encoder->host_registered) {
-                if (cudaHostUnregister(encoder->host) == cudaSuccess) std::free(encoder->host);
+                if (cudaHostUnregister(encoder->host) == cudaSuccess) fg::free_page_aligned(encoder->host);
             } else if (encoder->host_pinned) {
                 cudaFreeHost(encoder->host);
             } else {
-                std::free(encoder->host);
+                fg::free_page_aligned(encoder->host);
             }
             encoder->host = nullptr;
+        }
+        if (encoder->host_route) {
+            cudaFreeHost(encoder->host_route);
+            encoder->host_route = nullptr;
         }
         cudaGetLastError();
     }
@@ -1493,17 +1495,14 @@ byte *fg::gpu_allocate_upload_slab(const GpuEncoder &encoder, size_t bytes, bool
     const CudaContextScope current(encoder.context);
     if (current.result != FG_OK) return nullptr;
     byte *buffer = nullptr;
-#ifndef _WIN32
-    void *pages = nullptr;
-    if (posix_memalign(&pages, 4096, bytes) == 0) {
+    if (void *pages = fg::alloc_page_aligned(bytes)) {
         if (cudaHostRegister(pages, bytes, cudaHostRegisterDefault) == cudaSuccess) {
             registered = true;
             return static_cast<byte *>(pages);
         }
         cudaGetLastError();
-        std::free(pages);
+        fg::free_page_aligned(pages);
     }
-#endif
     if (cudaHostAlloc(&buffer, bytes, cudaHostAllocPortable) != cudaSuccess) {
         cudaGetLastError();
         return nullptr;
@@ -1515,7 +1514,7 @@ void fg::gpu_free_upload_slab(const GpuEncoder &encoder, byte *buffer, bool regi
     const CudaContextScope current(encoder.context);
     if (current.result != FG_OK) return;
     if (registered) {
-        if (cudaHostUnregister(buffer) == cudaSuccess) std::free(buffer);
+        if (cudaHostUnregister(buffer) == cudaSuccess) fg::free_page_aligned(buffer);
     } else {
         cudaFreeHost(buffer);
     }
@@ -1601,11 +1600,60 @@ struct DeviceArchiveBatch {
 };
 
 template<bool device_output>
+static cudaError_t launch_ranked_probe(GpuEncoder &enc, const byte *input, unsigned size,
+                                       unsigned count, byte *host_output,
+                                       void *&route_dst, unsigned &route_word) {
+    const unsigned num_sb = (count + superblock_tiles - 1u) / superblock_tiles;
+    unsigned anchor_log = 13u;
+    const unsigned max_slots = enc.tiles * max_tile;
+    while (anchor_log < 19u && (1u << (anchor_log + 1u)) <= max_slots &&
+           (1u << (anchor_log + 1u)) <= (size >> 4))
+        ++anchor_log;
+    const unsigned anchor_slots = 1u << anchor_log;
+    const unsigned anchor_cap = ae::route_anchor_capacity(max_slots);
+    auto *const anchor_list = reinterpret_cast<uint2 *>(enc.positions[1]);
+    const auto ws = ae::make_workspace(enc.positions[0], count, num_sb);
+    cudaError_t err;
+    if ((err = cudaMemsetAsync(enc.keys[0], 0xff, size_t(anchor_slots) * sizeof(unsigned),
+                               enc.stream)) != cudaSuccess ||
+        (err = cudaMemsetAsync(enc.positions[0], 0, ws.zero_bytes, enc.stream)) != cudaSuccess)
+        return err;
+    ae::probe_tiles_fast<<<count, 128, 0, enc.stream>>>(
+        input, size, enc.keys[0], anchor_log, anchor_list, anchor_cap,
+        ws.stats, ws.tile_m8, ws.tile_hot, ws.batch_hist, ws.sb_coinc, ws.sb_pairs);
+    if ((err = cudaGetLastError()) != cudaSuccess) return err;
+    ae::decide_batch_route_early<<<1, 256, 0, enc.stream>>>(
+        size, num_sb, ws.batch_hist, ws.sb_coinc, ws.sb_pairs, ws.stats);
+    if ((err = cudaGetLastError()) != cudaSuccess) return err;
+    const unsigned anchor_blocks = count < 256u ? count : 256u;
+    ae::probe_long_anchors_fast<<<anchor_blocks, 256, 0, enc.stream>>>(
+        input, size, enc.keys[0], anchor_list, anchor_cap, ws.tile_hot, ws.stats);
+    if ((err = cudaGetLastError()) != cudaSuccess) return err;
+    ae::scan_batch_bcj<device_output><<<ae::bcj_scan_blocks, 32, 0, enc.stream>>>(
+        input, size, ws.stats);
+    if ((err = cudaGetLastError()) != cudaSuccess) return err;
+    ae::decide_batch_route_final<<<1, 256, 0, enc.stream>>>(size, ws.stats, enc.lengths);
+    if ((err = cudaGetLastError()) != cudaSuccess) return err;
+    if (!host_output && !enc.host_route) {
+        if (cudaHostAlloc(&enc.host_route, sizeof(unsigned), cudaHostAllocDefault) != cudaSuccess) {
+            cudaGetLastError();
+            enc.host_route = nullptr;
+        }
+    }
+    route_dst = host_output ? static_cast<void *>(host_output)
+              : (enc.host_route ? static_cast<void *>(enc.host_route)
+                                : static_cast<void *>(&route_word));
+    return cudaMemcpyAsync(route_dst, enc.lengths, sizeof(unsigned),
+                           cudaMemcpyDeviceToHost, enc.stream);
+}
+
+template<bool device_output>
 static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned size,
                                 byte *dst, size_t capacity, unsigned *written,
                                 const byte **borrowed, const DeviceArchiveBatch *device = nullptr,
                                 byte *shared_staging = nullptr,
-                                bool compact_raw = false) {
+                                bool compact_raw = false,
+                                bool probe_launched = false) {
     auto &enc = *encoder;
     cudaError_t err;
 #ifdef FG_BWT
@@ -1623,8 +1671,10 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
     const bool ranked = is_ranked_preset(enc.preset);
     const bool direct_host_dst = !device_output && !borrowed && !shared_staging &&
                                  !(enc.host_pinned || enc.host_registered);
-    err = reserve(enc, count, shared_staging != nullptr, !direct_host_dst);
-    if (err != cudaSuccess) return status(err);
+    if (!probe_launched) {
+        err = reserve(enc, count, shared_staging != nullptr, !direct_host_dst);
+        if (err != cudaSuccess) return status(err);
+    }
     // In-place stream staging receives output after the upload on this stream.
     byte *const host_output = shared_staging ? shared_staging : (direct_host_dst ? nullptr : enc.host);
     const byte *const input = device_output ? src : enc.input;
@@ -1640,16 +1690,18 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
         cudaStreamSynchronize(enc.stream);
         return status(error);
     };
+    if (!probe_launched) {
 #ifdef FG_BENCHMARK
-    if ((err = mark(enc, upload_begin)) != cudaSuccess) return fail(err);
+        if ((err = mark(enc, upload_begin)) != cudaSuccess) return fail(err);
 #endif
-    if constexpr (!device_output) {
-        err = cudaMemcpyAsync(enc.input, src, size, cudaMemcpyHostToDevice, enc.stream);
-        if (err != cudaSuccess) return fail(err);
+        if constexpr (!device_output) {
+            err = cudaMemcpyAsync(enc.input, src, size, cudaMemcpyHostToDevice, enc.stream);
+            if (err != cudaSuccess) return fail(err);
+        }
+#ifdef FG_BENCHMARK
+        if ((err = mark(enc, directory_begin)) != cudaSuccess) return fail(err);
+#endif
     }
-#ifdef FG_BENCHMARK
-    if ((err = mark(enc, directory_begin)) != cudaSuccess) return fail(err);
-#endif
     bool used_fast_path = false;
     bool use_bcj = false;
     bool known_total = false;
@@ -1657,43 +1709,20 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
     unsigned record_count = count;
     if (ranked && size >= 1024u) {
         const unsigned num_sb = (count + superblock_tiles - 1u) / superblock_tiles;
-        unsigned anchor_log = 13u;
-        const unsigned max_slots = enc.tiles * max_tile;
-        while (anchor_log < 19u && (1u << (anchor_log + 1u)) <= max_slots &&
-               (1u << (anchor_log + 1u)) <= (size >> 4))
-            ++anchor_log;
-        const unsigned anchor_slots = 1u << anchor_log;
-        const unsigned anchor_cap = ae::route_anchor_capacity(max_slots);
-        auto *const anchor_list = reinterpret_cast<uint2 *>(enc.positions[1]);
         const auto ws = ae::make_workspace(enc.positions[0], count, num_sb);
-        if ((err = cudaMemsetAsync(enc.keys[0], 0xff, size_t(anchor_slots) * sizeof(unsigned),
-                                   enc.stream)) != cudaSuccess ||
-            (err = cudaMemsetAsync(enc.positions[0], 0, ws.zero_bytes, enc.stream)) != cudaSuccess)
-            return fail(err);
-        ae::probe_tiles_fast<<<count, 128, 0, enc.stream>>>(
-            input, size, enc.keys[0], anchor_log, anchor_list, anchor_cap,
-            ws.stats, ws.tile_m8, ws.tile_hot, ws.batch_hist, ws.sb_coinc, ws.sb_pairs);
-        if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
-        ae::decide_batch_route_early<<<1, 256, 0, enc.stream>>>(
-            size, num_sb, ws.batch_hist, ws.sb_coinc, ws.sb_pairs, ws.stats);
-        if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
-        const unsigned anchor_blocks = count < 256u ? count : 256u;
-        ae::probe_long_anchors_fast<<<anchor_blocks, 256, 0, enc.stream>>>(
-            input, size, enc.keys[0], anchor_list, anchor_cap, ws.tile_hot, ws.stats);
-        if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
-        ae::scan_batch_bcj<device_output><<<ae::bcj_scan_blocks, 32, 0, enc.stream>>>(
-            input, size, ws.stats);
-        if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
-        ae::decide_batch_route_final<<<1, 256, 0, enc.stream>>>(size, ws.stats, enc.lengths);
-        if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
         unsigned route_word = ae::route_ranked;
-        void *const route_dst = host_output ? static_cast<void *>(host_output)
-                                            : static_cast<void *>(&route_word);
-        if ((err = cudaMemcpyAsync(route_dst, enc.lengths, sizeof(unsigned),
-                                   cudaMemcpyDeviceToHost, enc.stream)) != cudaSuccess ||
-            (err = cudaStreamSynchronize(enc.stream)) != cudaSuccess)
+        void *route_dst = host_output ? static_cast<void *>(host_output)
+                        : (enc.host_route ? static_cast<void *>(enc.host_route)
+                                          : static_cast<void *>(&route_word));
+        if (!probe_launched) {
+            if ((err = launch_ranked_probe<device_output>(
+                     enc, input, size, count, host_output, route_dst, route_word)) != cudaSuccess)
+                return fail(err);
+        }
+        if ((err = cudaStreamSynchronize(enc.stream)) != cudaSuccess)
             return fail(err);
-        if (host_output) std::memcpy(&route_word, host_output, sizeof(route_word));
+        if (route_dst != static_cast<void *>(&route_word))
+            std::memcpy(&route_word, route_dst, sizeof(route_word));
         const unsigned route_mode = route_word & ae::route_mode_mask;
         const bool has_hot_tiles = (route_word & ae::route_has_hot_flag) != 0u;
         use_bcj = (route_mode == ae::route_ranked) && ((route_word & ae::route_bcj_flag) != 0u);
@@ -2082,13 +2111,56 @@ fg_status fg::gpu_compress_device(GpuEncoder *const *queues, unsigned count,
     size_t offset = 0;
     unsigned index = 0;
     cudaEvent_t previous = nullptr;
+    const bool overlap_probes = used > 1 && is_ranked_preset(queues[0]->preset) && size > batch;
+    auto prelaunch_probe = [&](GpuEncoder &q, const byte *src_ptr, unsigned bytes) -> fg_status {
+        const unsigned tiles = (bytes + max_tile - 1u) / max_tile;
+        cudaError_t err = reserve(q, tiles, false, false);
+        if (err != cudaSuccess) return status(err);
+        if (!q.host_route) {
+            if (cudaHostAlloc(&q.host_route, sizeof(unsigned), cudaHostAllocDefault) != cudaSuccess) {
+                cudaGetLastError();
+                q.host_route = nullptr;
+                return FG_UNSUPPORTED;
+            }
+        }
+#ifdef FG_BENCHMARK
+        if ((err = mark(q, upload_begin)) != cudaSuccess ||
+            (err = mark(q, directory_begin)) != cudaSuccess)
+            return status(err);
+#endif
+        void *route_dst = nullptr;
+        unsigned dummy = 0u;
+        err = launch_ranked_probe<true>(q, src_ptr, bytes, tiles, nullptr, route_dst, dummy);
+        return err == cudaSuccess ? FG_OK : status(err);
+    };
+    bool cur_probed = false;
+    if (overlap_probes) {
+        const unsigned first_bytes = size < batch ? static_cast<unsigned>(size) : batch;
+        if (first_bytes >= 1024u) {
+            const auto st = prelaunch_probe(*queues[0], input, first_bytes);
+            if (st == FG_OK) cur_probed = true;
+            else if (st != FG_UNSUPPORTED) return fail(st);
+        }
+    }
     do {
         const size_t remaining = size - offset;
         const unsigned bytes = remaining < batch ? static_cast<unsigned>(remaining) : batch;
+        const unsigned next_index = (index + 1 == used) ? 0 : index + 1;
+        bool next_probed = false;
+        if (overlap_probes && remaining > batch) {
+            const size_t next_off = offset + bytes;
+            const size_t next_rem = size - next_off;
+            const unsigned next_bytes = next_rem < batch ? static_cast<unsigned>(next_rem) : batch;
+            if (next_bytes >= 1024u) {
+                const auto st = prelaunch_probe(*queues[next_index], input + next_off, next_bytes);
+                if (st == FG_OK) next_probed = true;
+                else if (st != FG_UNSUPPORTED) return fail(st);
+            }
+        }
         const DeviceArchiveBatch device{written, previous, offset == 0, remaining <= batch};
         auto &enc = *queues[index];
         const auto result = compress_batch<true>(&enc, input ? input + offset : nullptr, bytes,
-            archive, capacity, nullptr, nullptr, &device);
+            archive, capacity, nullptr, nullptr, &device, nullptr, false, cur_probed);
         if (result != FG_OK) return fail(result);
         if (device.last && caller_stream) {
             auto error = cudaEventRecord(enc.archive_ready, enc.stream);
@@ -2103,7 +2175,8 @@ fg_status fg::gpu_compress_device(GpuEncoder *const *queues, unsigned count,
             previous = enc.archive_ready;
         }
         offset += bytes;
-        index = (index + 1 == used) ? 0 : index + 1;
+        index = next_index;
+        cur_probed = next_probed;
     } while (offset < size);
     return FG_OK;
 }

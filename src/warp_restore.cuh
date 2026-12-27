@@ -216,12 +216,12 @@ class Decoder : public StreamAccelerator {
             if (h_meta) std::free(h_meta);
             if (h_staging) {
                 if (h_staging_registered) {
-                    if (cudaHostUnregister(h_staging) == cudaSuccess) std::free(h_staging);
+                    if (cudaHostUnregister(h_staging) == cudaSuccess) fg::free_page_aligned(h_staging);
                     else cudaGetLastError();
                 } else if (h_staging_pinned) {
                     cudaFreeHost(h_staging);
                 } else {
-                    std::free(h_staging);
+                    fg::free_page_aligned(h_staging);
                 }
             }
             d_arena = input = output = scratch = nullptr;
@@ -269,36 +269,30 @@ class Decoder : public StreamAccelerator {
         cudaError_t ensure_staging(bool want_pinned) {
             if (!h_staging) {
                 const size_t total = 2u * size_t(batch);
-#ifndef _WIN32
-                void *pages = nullptr;
-                if (posix_memalign(&pages, 4096, total) != 0) return cudaErrorMemoryAllocation;
-                h_staging = static_cast<byte *>(pages);
-#else
-                h_staging = static_cast<byte *>(std::malloc(total));
+                h_staging = static_cast<byte *>(fg::alloc_page_aligned(total));
                 if (!h_staging) return cudaErrorMemoryAllocation;
-#endif
                 h_staging_bytes = total;
                 host = h_staging;
                 restored = h_staging + batch;
             }
             if (want_pinned && !h_staging_pinned && !h_staging_registered) {
-#ifndef _WIN32
-                if (cudaHostRegister(h_staging, h_staging_bytes, cudaHostRegisterDefault) == cudaSuccess)
+                if (cudaHostRegister(h_staging, h_staging_bytes, cudaHostRegisterDefault) == cudaSuccess) {
                     h_staging_registered = true;
-                else
-                    cudaGetLastError();
-#else
-                byte *pinned = nullptr;
-                if (cudaMallocHost(&pinned, h_staging_bytes) == cudaSuccess) {
-                    std::free(h_staging);
-                    h_staging = pinned;
-                    h_staging_pinned = true;
-                    host = h_staging;
-                    restored = h_staging + batch;
                 } else {
                     cudaGetLastError();
-                }
+#ifdef _WIN32
+                    byte *pinned = nullptr;
+                    if (cudaMallocHost(&pinned, h_staging_bytes) == cudaSuccess) {
+                        fg::free_page_aligned(h_staging);
+                        h_staging = pinned;
+                        h_staging_pinned = true;
+                        host = h_staging;
+                        restored = h_staging + batch;
+                    } else {
+                        cudaGetLastError();
+                    }
 #endif
+                }
             }
             return cudaSuccess;
         }

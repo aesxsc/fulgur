@@ -43,7 +43,7 @@ struct ForwardSymbols {
     }
 };
 
-template<unsigned width>
+template<unsigned width, bool Packed = false>
 inline bool inverse_group_full(std::uint8_t *original, unsigned stride, const unsigned *indexes,
                                const unsigned *link, const ForwardSymbols &symbols,
                                unsigned count, unsigned chunk) {
@@ -58,8 +58,14 @@ inline bool inverse_group_full(std::uint8_t *original, unsigned stride, const un
         for (unsigned lane = 0; lane < width; ++lane) {
             const unsigned at = row[lane];
             if (!at) return false;
-            target[lane][i] = symbols.at(at);
-            row[lane] = link[at];
+            if constexpr (Packed) {
+                const unsigned entry = link[at];
+                target[lane][i] = std::uint8_t(entry >> 24);
+                row[lane] = entry & 0x00ffffffu;
+            } else {
+                target[lane][i] = symbols.at(at);
+                row[lane] = link[at];
+            }
 #if defined(__GNUC__) || defined(__clang__)
             __builtin_prefetch(link + row[lane], 0, 1);
 #elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
@@ -74,7 +80,7 @@ inline bool inverse_group_full(std::uint8_t *original, unsigned stride, const un
     return true;
 }
 
-template<unsigned width>
+template<unsigned width, bool Packed = false>
 inline bool inverse_groups(std::uint8_t *original, unsigned size, const unsigned *indexes,
                            unsigned stride, const unsigned *link, const ForwardSymbols &symbols,
                            unsigned count, unsigned first, unsigned last) {
@@ -83,23 +89,23 @@ inline bool inverse_groups(std::uint8_t *original, unsigned size, const unsigned
         const bool all_full = (size_t(chunk + lanes) * stride <= size);
         if (all_full) {
             if (lanes == 8) {
-                if (!inverse_group_full<8>(original, stride, indexes, link, symbols, count, chunk)) return false;
+                if (!inverse_group_full<8, Packed>(original, stride, indexes, link, symbols, count, chunk)) return false;
                 continue;
             }
             if (lanes == 7) {
-                if (!inverse_group_full<7>(original, stride, indexes, link, symbols, count, chunk)) return false;
+                if (!inverse_group_full<7, Packed>(original, stride, indexes, link, symbols, count, chunk)) return false;
                 continue;
             }
             if (lanes == 6) {
-                if (!inverse_group_full<6>(original, stride, indexes, link, symbols, count, chunk)) return false;
+                if (!inverse_group_full<6, Packed>(original, stride, indexes, link, symbols, count, chunk)) return false;
                 continue;
             }
             if (lanes == 5) {
-                if (!inverse_group_full<5>(original, stride, indexes, link, symbols, count, chunk)) return false;
+                if (!inverse_group_full<5, Packed>(original, stride, indexes, link, symbols, count, chunk)) return false;
                 continue;
             }
             if (lanes == 4) {
-                if (!inverse_group_full<4>(original, stride, indexes, link, symbols, count, chunk)) return false;
+                if (!inverse_group_full<4, Packed>(original, stride, indexes, link, symbols, count, chunk)) return false;
                 continue;
             }
         }
@@ -115,8 +121,14 @@ inline bool inverse_groups(std::uint8_t *original, unsigned size, const unsigned
                 if (out[lane] == end[lane]) continue;
                 const unsigned at = row[lane];
                 if (!at) return false;
-                original[out[lane]++] = symbols.at(at);
-                row[lane] = link[at];
+                if constexpr (Packed) {
+                    const unsigned entry = link[at];
+                    original[out[lane]++] = std::uint8_t(entry >> 24);
+                    row[lane] = entry & 0x00ffffffu;
+                } else {
+                    original[out[lane]++] = symbols.at(at);
+                    row[lane] = link[at];
+                }
 #if defined(__GNUC__) || defined(__clang__)
                 __builtin_prefetch(link + row[lane], 0, 1);
 #elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
@@ -157,7 +169,7 @@ bool parallel_ranges(unsigned groups, unsigned requested, Function work) {
 }
 
 inline void bwt_forward_links(const std::uint8_t *transformed, unsigned size, unsigned primary,
-                              unsigned *link, ForwardSymbols &symbols) {
+                              unsigned *link, ForwardSymbols &symbols, bool packed = false) {
     constexpr unsigned max_chunks = 32;
     const unsigned chunks = size < (8u << 20) ? 1u :
                             std::clamp(fg::available_threads(), 1u, max_chunks);
@@ -185,7 +197,7 @@ inline void bwt_forward_links(const std::uint8_t *transformed, unsigned size, un
         }
         symbols.end[symbol] = offset;
     }
-    symbols.prepare(size);
+    if (!packed) symbols.prepare(size);
     link[0] = primary;
     parallel_ranges<max_chunks>(chunks, chunks, [&](unsigned first, unsigned last) {
         constexpr unsigned buf_cap = 16;
@@ -196,13 +208,16 @@ inline void bwt_forward_links(const std::uint8_t *transformed, unsigned size, un
             const unsigned end = chunk + 1 == chunks ? size : (chunk + 1) * chunk_size;
             auto &next = rows[chunk].next;
             if (!buf) {
-                for (unsigned i = start; i < end; ++i)
-                    link[next[transformed[i]]++] = i + (i >= primary);
+                for (unsigned i = start; i < end; ++i) {
+                    const unsigned sym = transformed[i];
+                    const unsigned val = (i + (i >= primary)) | (packed ? (sym << 24) : 0u);
+                    link[next[sym]++] = val;
+                }
                 continue;
             }
             for (unsigned i = start; i < end; ++i) {
                 const unsigned sym = transformed[i];
-                const unsigned val = i + (i >= primary);
+                const unsigned val = (i + (i >= primary)) | (packed ? (sym << 24) : 0u);
                 unsigned n = fill[sym];
                 buf[sym][n++] = val;
                 if (n == buf_cap) {
@@ -234,8 +249,9 @@ inline bool inverse_bwt_sampled(const std::uint8_t *transformed, std::uint8_t *o
     const unsigned count = 1 + (size - 1) / stride;
     for (unsigned i = 0; i < count; ++i)
         if (indexes[i] == 0 || indexes[i] > size) return false;
+    const bool packed = size < (1u << 24);
     ForwardSymbols symbols;
-    bwt_forward_links(transformed, size, indexes[0], link, symbols);
+    bwt_forward_links(transformed, size, indexes[0], link, symbols, packed);
     // Distribute checkpoints evenly across all active workers so intermediate
     // counts (e.g. 128..255 checkpoints on 32 threads) saturate every core
     // instead of idling cores behind coarse 8-lane groups.
@@ -244,7 +260,9 @@ inline bool inverse_bwt_sampled(const std::uint8_t *transformed, std::uint8_t *o
         ? std::min(workers, 1 + (size - 1) / (4 << 20))
         : std::min(workers, count);
     return parallel_ranges<32>(count, requested, [&](unsigned first, unsigned end) {
-        return inverse_groups<8>(original, size, indexes, stride, link, symbols, count, first, end);
+        return packed
+            ? inverse_groups<8, true>(original, size, indexes, stride, link, symbols, count, first, end)
+            : inverse_groups<8, false>(original, size, indexes, stride, link, symbols, count, first, end);
     });
 }
 }

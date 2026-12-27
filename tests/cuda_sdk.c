@@ -906,6 +906,61 @@ int main(void) {
     free(packed);
     free(restored);
     free(source);
+    /* Exercise GPU-accelerated FBW inverse BWT (>= 8 MiB): host buffer, stream,
+       corrupted auxiliary checkpoint rejection, and low-VRAM CPU fallback. */
+    {
+        const size_t fbw_raw = (9u << 20) + 123u;
+        const size_t fbw_cap = fg_compress_bound(fbw_raw);
+        unsigned char *fbw_src = malloc(fbw_raw);
+        unsigned char *fbw_arc = malloc(fbw_cap);
+        unsigned char *fbw_out = malloc(fbw_raw);
+        require(fbw_src && fbw_arc && fbw_out, "Unable to allocate FBW GPU unbwt test buffers");
+        /* Low-entropy textured bytes that always encode via BWT (not verbatim/periodic/LZ). */
+        uint32_t s = 0x12345678u;
+        for (size_t i = 0; i < fbw_raw; ++i) {
+            s = s * 1664525u + 1013904223u;
+            const unsigned r = (s >> 24) & 31u;
+            fbw_src[i] = (unsigned char)("the quick brown fox jumps over  "[r]);
+        }
+        fg_encoder *ext_enc = NULL;
+        check_fulgur(fg_encoder_create_with_backend(&ext_enc, FG_EXTREME, FG_BACKEND_CPU, -1));
+        size_t fbw_len = 0;
+        check_fulgur(fg_compress(ext_enc, fbw_src, fbw_raw, fbw_arc, fbw_cap, &fbw_len));
+        fg_encoder_destroy(ext_enc);
+        require(fbw_len > 64 && memcmp(fbw_arc, "FBW", 3) == 0, "Expected FBW archive");
+        /* Host buffer GPU restore. */
+        memset(fbw_out, 0x5a, fbw_raw);
+        check_fulgur(fg_cuda_decompress_host(decoder, fbw_arc, fbw_len, fbw_out, fbw_raw,
+                                             &count, &backend));
+        require(backend == FG_BACKEND_CUDA && count == fbw_raw && !memcmp(fbw_src, fbw_out, fbw_raw),
+                "GPU FBW host restore failed");
+        /* Streaming GPU restore. */
+        memset(fbw_out, 0xa5, fbw_raw);
+        struct transfer t = {fbw_arc, fbw_out, fbw_len, fbw_raw, 0};
+        backend = FG_BACKEND_NONE;
+        check_fulgur(fg_cuda_decompress_stream(decoder, read_chunk, write_chunk, &t, &backend));
+        require(backend == FG_BACKEND_CUDA && t.written == fbw_raw && !memcmp(fbw_src, fbw_out, fbw_raw),
+                "GPU FBW stream restore failed");
+        /* Corrupt auxiliary checkpoint indexes[1] at offset 26 (header 6 + raw 4 + integrity 4 +
+           filter 4 + size 4 + primary 4 = 26) and verify strict FG_BAD_DATA parity with CPU. */
+        fbw_arc[26] ^= 1u;
+        require(fg_cuda_decompress_host(decoder, fbw_arc, fbw_len, fbw_out, fbw_raw,
+                                        &count, &backend) == FG_BAD_DATA,
+                "GPU FBW decoder failed to reject corrupted auxiliary checkpoint");
+        fbw_arc[26] ^= 1u;
+        /* Tight VRAM cap forces clean CPU fallback with exact output. */
+        check_fulgur(fg_cuda_decoder_trim(decoder));
+        fg_set_vram_limit(16u << 20);
+        memset(fbw_out, 0x33, fbw_raw);
+        check_fulgur(fg_cuda_decompress_host(decoder, fbw_arc, fbw_len, fbw_out, fbw_raw,
+                                             &count, &backend));
+        fg_set_vram_limit(0);
+        require(backend == FG_BACKEND_CPU && count == fbw_raw && !memcmp(fbw_src, fbw_out, fbw_raw),
+                "GPU FBW VRAM-limit fallback failed");
+        free(fbw_out);
+        free(fbw_arc);
+        free(fbw_src);
+    }
     fg_encoder_destroy(high_enc);
     fg_encoder_destroy(fast_enc);
     fg_cuda_decoder_destroy(decoder);

@@ -7,10 +7,14 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <new>
 #include <vector>
+#if defined(__linux__)
+#include <sys/mman.h>
+#endif
 
 namespace fg {
 namespace {
@@ -91,10 +95,76 @@ struct Scratch {
     }
 };
 
+inline uint64_t link_alloc_bytes(unsigned count) noexcept {
+    const uint64_t bytes = uint64_t(count) * sizeof(unsigned);
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
+    if (bytes >= (32ULL << 20))
+        return (bytes + (2ULL << 20) - 1ULL) & ~uint64_t((2ULL << 20) - 1ULL);
+#endif
+    return bytes;
+}
+
+struct LinkBuffer {
+    unsigned *ptr = nullptr;
+    unsigned capacity = 0;
+    bool aligned = false;
+
+    void reset() noexcept {
+        if (!ptr) return;
+        if (aligned) std::free(ptr);
+        else delete[] ptr;
+        ptr = nullptr;
+        capacity = 0;
+        aligned = false;
+    }
+    unsigned *prepare(unsigned count) {
+        if (count <= capacity) return ptr;
+        reset();
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
+        const size_t bytes = size_t(count) * sizeof(unsigned);
+        if (bytes >= (32u << 20)) {
+            void *mem = nullptr;
+            const size_t rounded = size_t(link_alloc_bytes(count));
+            if (posix_memalign(&mem, 2u << 20, rounded) == 0 && mem) {
+                (void)madvise(mem, rounded, MADV_HUGEPAGE);
+                ptr = static_cast<unsigned *>(mem);
+                capacity = count;
+                aligned = true;
+                return ptr;
+            }
+        }
+#endif
+        ptr = new unsigned[count];
+        capacity = count;
+        aligned = false;
+        return ptr;
+    }
+    ~LinkBuffer() { reset(); }
+    LinkBuffer() = default;
+    LinkBuffer(const LinkBuffer &) = delete;
+    LinkBuffer &operator=(const LinkBuffer &) = delete;
+    LinkBuffer(LinkBuffer &&o) noexcept : ptr(o.ptr), capacity(o.capacity), aligned(o.aligned) {
+        o.ptr = nullptr;
+        o.capacity = 0;
+        o.aligned = false;
+    }
+    LinkBuffer &operator=(LinkBuffer &&o) noexcept {
+        if (this != &o) {
+            reset();
+            ptr = o.ptr;
+            capacity = o.capacity;
+            aligned = o.aligned;
+            o.ptr = nullptr;
+            o.capacity = 0;
+            o.aligned = false;
+        }
+        return *this;
+    }
+};
+
 struct Workspace {
     Scratch transformed, filtered;
-    std::unique_ptr<unsigned[]> links;
-    unsigned link_capacity = 0;
+    LinkBuffer links;
     std::array<Tile, tile_count> parts;
 };
 
@@ -116,7 +186,8 @@ inline unsigned adler32_parallel(const byte *data, size_t size) {
 }
 
 fg_status decode_record(const byte *&input, const byte *end, unsigned raw, unsigned primary,
-                        byte *output, Workspace &work, unsigned version, bool serial) {
+                        byte *output, Workspace &work, unsigned version, bool serial,
+                        StreamAccelerator *gpu = nullptr) {
     // A filtered member can advertise hundreds of MiB. Check framing
     // first, then materialize the inverse-filter input only on demand.
     const auto target = [&] {
@@ -238,14 +309,14 @@ fg_status decode_record(const byte *&input, const byte *end, unsigned raw, unsig
     if (!decoded) return exhausted ? FG_NO_MEMORY : FG_BAD_DATA;
     output = target();
     if (primary) {
-        // The forward-link builder writes every entry before traversal.
-        if (raw + 1 > work.link_capacity) {
-            work.links.reset();
-            work.links.reset(new unsigned[raw + 1]);
-            work.link_capacity = raw + 1;
+        if (gpu && !serial && raw >= (8u << 20)) {
+            const auto gst = gpu->fbw_inverse_bwt(transformed, output, raw, indexes.data(), stride);
+            if (gst == FG_OK || gst == FG_BAD_DATA) return gst;
         }
+        // The forward-link builder writes every entry before traversal.
+        unsigned *link_data = work.links.prepare(raw + 1);
         if (!bwt::inverse_bwt_sampled(transformed, output, raw, indexes.data(), stride,
-                                      work.links.get())) return FG_BAD_DATA;
+                                      link_data)) return FG_BAD_DATA;
     } else {
         std::memcpy(output, transformed, raw);
     }
@@ -272,7 +343,7 @@ struct Member {
 
     uint64_t estimated_ram() const noexcept {
         return uint64_t(size) + (filter ? uint64_t(size) : 0ULL) +
-               (primary && primary < verbatim_member ? uint64_t(size + 1u) * sizeof(unsigned) : 0ULL) +
+               (primary && primary < verbatim_member ? link_alloc_bytes(size + 1u) : 0ULL) +
                uint64_t(raw);
     }
 
@@ -292,16 +363,15 @@ struct Member {
     }
 
     fg_status decode(const byte *&input, const byte *end, byte *output, Workspace &work,
-                     bool serial = false) const {
+                     bool serial = false, StreamAccelerator *gpu = nullptr) const {
         if (const auto lim = check_memlimit(); lim != FG_OK) return lim;
         auto status = decode_record(input, end, size, primary, filter ? nullptr : output,
-                                    work, version, serial);
+                                    work, version, serial, gpu);
         if (status != FG_OK) return status;
         if (filter == extreme::word_table && size > extreme::plain_limit) {
             // The link table can exceed 2 GiB on giant dictionary members. Release it
             // before touching the larger expansion buffer, including on repeated members.
             work.links.reset();
-            work.link_capacity = 0;
         }
         if (filter && !extreme::restore(work.filtered.bytes.get(), size, output, raw, filter))
             return FG_BAD_DATA;
@@ -441,7 +511,7 @@ struct StreamMember : Member {
 
     void run() { status = restore(true); }
 
-    fg_status restore(bool serial) {
+    fg_status restore(bool serial, StreamAccelerator *gpu = nullptr) {
         // A nested FULG stream can also start range workers. Keep
         // parallelism at one level, including on the calling thread.
         struct WorkerScope {
@@ -451,7 +521,7 @@ struct StreamMember : Member {
         if (serial) batch_worker = true;
         try {
             const byte *cursor = record.data(), *end = cursor + record.size();
-            const auto result = decode(cursor, end, restored.prepare(raw), work, serial);
+            const auto result = decode(cursor, end, restored.prepare(raw), work, serial, gpu);
             return result == FG_OK && cursor != end ? FG_BAD_DATA : result;
         } catch (const std::bad_alloc &) {
             return FG_NO_MEMORY;
@@ -475,7 +545,7 @@ fg_status fbw_inspect(const byte *header, fg_read_fn reader, void *user) {
 }
 
 fg_status fbw_decompress(const void *src, size_t size, void *dst, size_t capacity,
-                         size_t *written) {
+                         size_t *written, StreamAccelerator *gpu) {
     if (!written) return FG_INVALID_ARGUMENT;
     *written = 0;
     if ((!src && size) || (!dst && capacity)) return FG_INVALID_ARGUMENT;
@@ -500,7 +570,7 @@ fg_status fbw_decompress(const void *src, size_t size, void *dst, size_t capacit
                     return read_word(input, end, v) ? FG_OK : FG_BAD_DATA;
                 }) != FG_OK) return FG_BAD_DATA;
             if (raw > capacity - offset) return FG_NO_SPACE;
-            const auto status = member.decode(input, end, output + offset, work);
+            const auto status = member.decode(input, end, output + offset, work, false, gpu);
             if (status != FG_OK) return status;
             offset += raw;
         }
@@ -510,7 +580,7 @@ fg_status fbw_decompress(const void *src, size_t size, void *dst, size_t capacit
 }
 
 fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_fn writer,
-                                void *user, bool pipeline) {
+                                void *user, bool pipeline, StreamAccelerator *gpu) {
     if (!read_fbw_header(header)) return FG_UNSUPPORTED;
     try {
         StreamInput input{reader, user};
@@ -555,11 +625,15 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
                 return FG_OK;
             }
             if (!count) return FG_OK;
-            bwt::parallel_ranges(count, count, [&](unsigned first, unsigned end) {
-                for (unsigned i = first; i < end; ++i)
-                    batch[i].status = batch[i].restore(count > 1);
-                return true;
-            });
+            if (count == 1) {
+                batch[0].status = batch[0].restore(false, gpu);
+            } else {
+                bwt::parallel_ranges(count, count, [&](unsigned first, unsigned end) {
+                    for (unsigned i = first; i < end; ++i)
+                        batch[i].status = batch[i].restore(true, nullptr);
+                    return true;
+                });
+            }
             // Report failures in archive order, including errors before a
             // malformed or unreadable following member.
             for (unsigned i = 0; i < count; ++i) {

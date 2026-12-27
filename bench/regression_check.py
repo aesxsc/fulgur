@@ -280,7 +280,11 @@ def check_scaling_and_bottleneck_invariants(exe: Path) -> tuple[dict, list[str]]
                 f"CPU high checked restore retention collapsed: {info['cpu_high_checked_retention']:.2f} (< 0.45)"
             )
 
-    for preset, min_enc_ret in (("lz", 0.65), ("fast", 0.65), ("high", 0.78)):
+    # With 2-batch concurrent fg_compress(), CPU lz buffer exceeds 5 GB/s
+    # (~2.8 ms per 16 MiB), so single-thread stream I/O copy + XXH3-128
+    # (~1.8-2.0 ms) sets an Amdahl ceiling around 0.59-0.75 for lz checked
+    # even though lz checked itself runs >3,000 MB/s.
+    for preset, min_enc_ret in (("lz", 0.52), ("fast", 0.65), ("high", 0.78)):
         pb = find_row(da, "CPU", preset, "buffer")
         pc = find_row(da, "CPU", preset, "checked")
         if not (pb and pc and pb["encode_mb_s"] > 0):
@@ -298,7 +302,12 @@ def check_scaling_and_bottleneck_invariants(exe: Path) -> tuple[dict, list[str]]
     if not lz_chk:
         failures.append("missing CPU lz checked row in scaling invariant check")
     elif avail >= 16:
+        info["cpu_lz_checked_enc_mb_s"] = round(lz_chk["encode_mb_s"], 1)
         info["cpu_lz_checked_dec_mb_s"] = round(lz_chk["decode_mb_s"], 1)
+        if lz_chk["encode_mb_s"] < 2500.0:
+            failures.append(
+                f"CPU lz checked encode regressed on >=16T host: {lz_chk['encode_mb_s']:.0f} MB/s (< 2500 MB/s)"
+            )
         if lz_chk["decode_mb_s"] < 4000.0:
             failures.append(
                 f"CPU lz checked restore regressed on >=16T host: {lz_chk['decode_mb_s']:.0f} MB/s (< 4000 MB/s)"

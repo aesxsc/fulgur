@@ -35,6 +35,60 @@ struct Odds {
 };
 inline const Odds odds;
 
+// Bijective GF(2) linear permutations M_k (k in {14, 15, 16}) over (F_2^k, XOR).
+// Because M_k(a ^ b) == M_k(a) ^ M_k(b) and M_k is invertible, indexing
+// table[M_k(node_key) ^ M_k(ctx)] preserves every adaptive collision bit-for-bit
+// while mapping hot nodes 0..3 (both rank and run) into the SAME 64-byte cache line
+// (low 5 bits, 32 x uint16_t). Columns 0..7 are identity << 5, so M_k(v) is
+// simply ((v & 255) << 5) ^ hi[v >> 8] with zero final mask.
+template <unsigned Bits>
+struct JointPerm {
+    static constexpr unsigned hi_count = 1u << (Bits - 8u);
+    std::array<std::uint16_t, hi_count> hi{};
+    std::array<std::uint16_t, 512> node{};
+
+    constexpr JointPerm(const std::uint16_t (&hi_cols)[Bits - 8u]) {
+        for (unsigned h = 0; h < hi_count; ++h) {
+            unsigned acc = 0;
+            for (unsigned b = 0; b < Bits - 8u; ++b)
+                if ((h >> b) & 1u) acc ^= hi_cols[b];
+            hi[h] = std::uint16_t(acc);
+        }
+        constexpr unsigned mask = (1u << Bits) - 1u;
+        for (unsigned i = 0; i < 512u; ++i) {
+            const unsigned x = i * 0x9e3779b1u;
+            const unsigned k = (x ^ (x >> 16)) & mask;
+            node[i] = std::uint16_t(((k & 255u) << 5) ^ hi[k >> 8]);
+        }
+    }
+    inline unsigned map(unsigned v) const noexcept {
+        constexpr unsigned hi_mask = hi_count - 1u;
+        return ((v & 255u) << 5) ^ hi[(v >> 8) & hi_mask];
+    }
+};
+inline constexpr std::uint16_t joint_hi_cols14[6] = {
+    0x180eu, 0x2000u, 0x10dau, 0x2950u, 0x0669u, 0x3815u
+};
+inline constexpr std::uint16_t joint_hi_cols15[7] = {
+    0x180eu, 0x2000u, 0x4000u, 0x2950u, 0x56b3u, 0x3815u, 0x50dau
+};
+inline constexpr std::uint16_t joint_hi_cols16[8] = {
+    0x180eu, 0x2000u, 0x4000u, 0x8000u, 0x56b3u, 0x9145u, 0x50dau, 0xa950u
+};
+inline constexpr JointPerm<14> joint_perm14{joint_hi_cols14};
+inline constexpr JointPerm<15> joint_perm15{joint_hi_cols15};
+inline constexpr JointPerm<16> joint_perm16{joint_hi_cols16};
+static_assert((joint_perm14.node[0] >> 5) == (joint_perm14.node[1] >> 5) &&
+              (joint_perm14.node[0] >> 5) == (joint_perm14.node[2] >> 5) &&
+              (joint_perm14.node[0] >> 5) == (joint_perm14.node[3] >> 5));
+static_assert((joint_perm14.node[256] >> 5) == (joint_perm14.node[257] >> 5) &&
+              (joint_perm14.node[256] >> 5) == (joint_perm14.node[258] >> 5) &&
+              (joint_perm14.node[256] >> 5) == (joint_perm14.node[259] >> 5));
+static_assert((joint_perm15.node[0] >> 5) == (joint_perm15.node[3] >> 5) &&
+              (joint_perm15.node[256] >> 5) == (joint_perm15.node[259] >> 5));
+static_assert((joint_perm16.node[0] >> 5) == (joint_perm16.node[3] >> 5) &&
+              (joint_perm16.node[256] >> 5) == (joint_perm16.node[259] >> 5));
+
 // One model per active worker. All contexts are formed before modifying
 // the front of the list, so the decoder sees the same neighbor and age.
 struct Joint {
@@ -102,8 +156,14 @@ struct Joint {
     };
     Mixer mixers[64];
     using Prob = std::uint16_t;
-    Prob base[512], local[8192], recurrence[16384], pattern[16384], neighbor[32768], joint[65536];
-    Prob first[256][33], second[512][33];
+    alignas(64) Prob base[512];
+    alignas(64) Prob local[8192];
+    alignas(64) Prob recurrence[16384];
+    alignas(64) Prob pattern[16384];
+    alignas(64) Prob neighbor[32768];
+    alignas(64) Prob joint[65536];
+    alignas(64) Prob first[256][33];
+    alignas(64) Prob second[512][33];
     struct History {
         unsigned rank, run, time;
     };
@@ -145,76 +205,110 @@ struct Joint {
         const int target = digit ? (1 << shift) - 1 : 4096;
         p = Prob(p + ((target - int(p)) >> shift));
     }
-    static unsigned mix(unsigned a, unsigned b, unsigned c) {
+    static constexpr unsigned mix(unsigned a, unsigned b, unsigned c) {
         unsigned x = a * 0x9e3779b1u ^ b * 0x85ebca6bu ^ c * 0xc2b2ae35u;
         return x ^ (x >> 16);
     }
-    template <class Coder>
-    unsigned integer(Coder &coder, unsigned value, unsigned limit, unsigned symbol, unsigned next, bool run,
+
+    template <bool Run, class Coder>
+#if !defined(__CUDACC__) && (defined(__GNUC__) || defined(__clang__))
+    __attribute__((always_inline)) inline
+#elif defined(_MSC_VER) && !defined(__CUDACC__)
+    __forceinline
+#else
+    inline
+#endif
+    unsigned code_bit_impl(Coder &coder, unsigned node, unsigned digit,
+                           Prob *local_row, unsigned rec_p, unsigned pat_p,
+                           unsigned nbr_p, unsigned pair_p, Mixer *weights,
+                           unsigned first_ctx_base, unsigned second_ctx_base) {
+        constexpr unsigned field = Run ? 256u : 0u;
+        const unsigned id = field + node;
+        auto &a = base[id];
+        auto &b = local_row[node < 15u ? node : 15u];
+        auto &c = recurrence[joint_perm14.node[id] ^ rec_p];
+        auto &d = pattern[joint_perm14.node[id] ^ pat_p];
+        auto &e = neighbor[joint_perm15.node[id] ^ nbr_p];
+        auto &f = joint[joint_perm16.node[id] ^ pair_p];
+#if defined(__x86_64__) || defined(_M_X64)
+        const auto input = _mm_setr_epi16(odds.stretch[a], odds.stretch[b], odds.stretch[c],
+                                          odds.stretch[d], odds.stretch[e], odds.stretch[f], 0, 0);
+#elif defined(__aarch64__) || defined(_M_ARM64)
+        const short tmp[8] = {odds.stretch[a], odds.stretch[b], odds.stretch[c],
+                              odds.stretch[d], odds.stretch[e], odds.stretch[f], 0, 0};
+        const int16x8_t input = vld1q_s16(tmp);
+#else
+        const short input[] = {odds.stretch[a], odds.stretch[b], odds.stretch[c],
+                               odds.stretch[d], odds.stretch[e], odds.stretch[f]};
+#endif
+        auto &mixer = weights[4u * (node < 7u ? node : 7u)];
+        const unsigned p = mixer.predict(input);
+        auto *m = first[first_ctx_base + 8u * (node < 15u ? node : 15u)];
+        const unsigned p1 = (3u * p + map(m, p) + 2u) >> 2;
+        auto *n = second[second_ctx_base + 64u * (node < 3u ? node : 3u)];
+        const unsigned p2 = (3u * p1 + map(n, p1) + 2u) >> 2;
+        const unsigned v = transfer(coder, digit, p2);
+        mixer.learn(input, (v ? 0 : 4096) - int(p));
+        update(a, v, 6);
+        update(b, v, 4);
+        update(c, v, 5);
+        update(d, v, 5);
+        update(e, v, 5);
+        update(f, v, 5);
+        update(m[(p + 64u) >> 7], v, 6);
+        update(n[(p1 + 64u) >> 7], v, 7);
+        return v;
+    }
+
+    template <bool Run, class Coder>
+#if defined(__GNUC__) || defined(__clang__)
+    __attribute__((noinline))
+#elif defined(_MSC_VER)
+    __declspec(noinline)
+#endif
+    unsigned code_bit_slow(Coder &coder, unsigned node, unsigned digit,
+                           Prob *local_row, unsigned rec_p, unsigned pat_p,
+                           unsigned nbr_p, unsigned pair_p, Mixer *weights,
+                           unsigned first_ctx_base, unsigned second_ctx_base) {
+        return code_bit_impl<Run>(coder, node, digit, local_row, rec_p, pat_p, nbr_p, pair_p,
+                                  weights, first_ctx_base, second_ctx_base);
+    }
+
+    template <bool Run, class Coder>
+    unsigned integer(Coder &coder, unsigned value, unsigned limit, unsigned symbol, unsigned next,
                      unsigned rank) {
         auto &h = history[symbol];
-        const unsigned age = cls(event - h.time), field = run ? 256 : 0;
-        const unsigned cross = run ? cls(rank) + unsigned(rank != 0) : h.run & 7;
-        auto *local_row = local + symbol * 32 + 16 * run;
-        const unsigned previous = (run ? h.run : h.rank) & 511;
-        auto *weights = mixers + 32 * run + std::min(cross, 3u);
-        // Folding x ^ (x >> 16) distributes over XOR. Cache the four
-        // node-independent parts for the entire integer.
-        const unsigned rec = mix(0, previous, cross);
-        const unsigned pat = mix(0, recent & 63, cross);
-        const unsigned nbr = mix(0, next, symbol);
-        const unsigned pair = mix(0, symbol, cross * 8 + age);
-        const unsigned context = (recent >> 3) & 7;
-        const unsigned prior_run = h.run & 7;
-        const auto bit = [this, &coder, field, local_row, rec, pat, nbr, pair, weights,
-                          run, context, age, prior_run](unsigned node, unsigned digit) {
-            const unsigned id = field + node;
-            auto &a = base[id], &b = local_row[std::min(node, 15u)];
-            const unsigned key = mix(id, 0, 0);
-            auto &c = recurrence[(key ^ rec) & 16383];
-            auto &d = pattern[(key ^ pat) & 16383];
-            auto &e = neighbor[(key ^ nbr) & 32767];
-            auto &f = joint[(key ^ pair) & 65535];
-#if defined(__x86_64__) || defined(_M_X64)
-            const auto input = _mm_setr_epi16(odds.stretch[a], odds.stretch[b], odds.stretch[c],
-                                              odds.stretch[d], odds.stretch[e], odds.stretch[f], 0, 0);
-#elif defined(__aarch64__) || defined(_M_ARM64)
-            const short tmp[8] = {odds.stretch[a], odds.stretch[b], odds.stretch[c],
-                                  odds.stretch[d], odds.stretch[e], odds.stretch[f], 0, 0};
-            const int16x8_t input = vld1q_s16(tmp);
-#else
-            const short input[] = {odds.stretch[a], odds.stretch[b], odds.stretch[c],
-                                   odds.stretch[d], odds.stretch[e], odds.stretch[f]};
-#endif
-            auto &mixer = weights[4 * std::min(node, 7u)];
-            unsigned p = mixer.predict(input);
-            auto *m = first[128 * run + 8 * std::min(node, 15u) + context];
-            unsigned p1 = (3 * p + map(m, p) + 2) >> 2;
-            auto *n = second[256 * run + 64 * std::min(node, 3u) + 8 * age + prior_run];
-            unsigned p2 = (3 * p1 + map(n, p1) + 2) >> 2;
-            unsigned v = transfer(coder, digit, p2);
-            mixer.learn(input, (v ? 0 : 4096) - int(p));
-            update(a, v, 6);
-            update(b, v, 4);
-            update(c, v, 5);
-            update(d, v, 5);
-            update(e, v, 5);
-            update(f, v, 5);
-            update(m[(p + 64) >> 7], v, 6);
-            update(n[(p1 + 64) >> 7], v, 7);
-            return v;
+        const unsigned age = cls(event - h.time);
+        const unsigned cross = Run ? cls(rank) + unsigned(rank != 0) : h.run & 7u;
+        auto *local_row = local + symbol * 32u + (Run ? 16u : 0u);
+        const unsigned previous = (Run ? h.run : h.rank) & 511u;
+        auto *weights = mixers + (Run ? 32u : 0u) + std::min(cross, 3u);
+        // Apply bijective GF(2) cache-line permutation once per integer.
+        const unsigned rec_p = joint_perm14.map(mix(0, previous, cross));
+        const unsigned pat_p = joint_perm14.map(mix(0, recent & 63u, cross));
+        const unsigned nbr_p = joint_perm15.map(mix(0, next, symbol));
+        const unsigned pair_p = joint_perm16.map(mix(0, symbol, cross * 8u + age));
+        const unsigned first_ctx_base = (Run ? 128u : 0u) + ((recent >> 3) & 7u);
+        const unsigned second_ctx_base = (Run ? 256u : 0u) + 8u * age + (h.run & 7u);
+        const auto bit_hot = [&](unsigned node, unsigned digit) {
+            return code_bit_impl<Run>(coder, node, digit, local_row, rec_p, pat_p, nbr_p, pair_p,
+                                      weights, first_ctx_base, second_ctx_base);
         };
-        if (limit == 1 || !bit(0, value > 1)) return 1;
-        if (limit == 2 || !bit(1, value > 2)) return 2;
-        if (limit <= 4 || !bit(2, value > 4)) return 3 + (limit > 3 && bit(3, value == 4));
+        const auto bit_slow = [&](unsigned node, unsigned digit) {
+            return code_bit_slow<Run>(coder, node, digit, local_row, rec_p, pat_p, nbr_p, pair_p,
+                                      weights, first_ctx_base, second_ctx_base);
+        };
+        if (limit == 1 || !bit_hot(0u, value > 1)) return 1;
+        if (limit == 2 || !bit_hot(1u, value > 2)) return 2;
+        if (limit <= 4 || !bit_hot(2u, value > 4)) return 3 + (limit > 3 && bit_hot(3u, value == 4));
         // Encode floor(log2(value-3)) then a bounded suffix.
         unsigned x = value - 3, cap = limit - 3, k = 1;
-        while ((2u << k) <= cap && bit(3 + k, x >= (2u << k))) ++k;
+        while ((2u << k) <= cap && bit_slow(3 + k, x >= (2u << k))) ++k;
         unsigned result = 1u << k;
         while (k) {
             --k;
             unsigned mask = 1u << k;
-            if ((result | mask) <= cap && bit(32 + k * 8 + ((result >> (k + 1)) & 7), !!(x & mask)))
+            if ((result | mask) <= cap && bit_slow(32 + k * 8 + ((result >> (k + 1)) & 7), !!(x & mask)))
                 result |= mask;
         }
         return result + 3;
@@ -229,8 +323,11 @@ struct Joint {
             if constexpr (std::is_same_v<Coder, RangeWriter>) {
                 if (coder.used >= coder.capacity) return false;
                 r = ranks[at];
-                do ++length;
-                while (at + length < raw && input[at + length] == s);
+                length = 1;
+                if (at + 1 < raw && input[at + 1] == s) {
+                    ++length;
+                    while (at + length < raw && input[at + length] == s) ++length;
+                }
             } else if (!coder.valid)
                 return false;
             unsigned gone = transfer(coder, !r, retire);
@@ -238,10 +335,10 @@ struct Joint {
                 retire -= retire >> 8;
             else
                 retire += (4095 - retire + 255) >> 8;
-            if (!gone) r = integer(coder, r, live - 1, s, list[1], false, 0);
+            if (!gone) r = integer<false>(coder, r, live - 1, s, list[1], 0);
             live -= gone;
             if (raw - at <= live) return false;
-            length = integer(coder, length, raw - at - live, s, list[1], true, r);
+            length = integer<true>(coder, length, raw - at - live, s, list[1], r);
             if (output) {
                 if (length == 1) output[at] = Byte(s);
                 else std::memset(output + at, s, length);
@@ -253,22 +350,31 @@ struct Joint {
             h.time = ++event;
             recent = recent * 64 + (h.rank & 7) * 8 + (h.run & 7);
             unsigned pos = gone ? live : r;
+            if (pos == 1u) {
+                list[0] = list[1];
+                list[1] = Byte(s);
+            } else if (pos == 2u) {
+                list[0] = list[1];
+                list[1] = list[2];
+                list[2] = Byte(s);
+            } else {
 #if defined(__x86_64__) || defined(_M_X64)
-            unsigned i = 0;
-            for (; i + 16 <= pos; i += 16) {
-                const auto bytes = _mm_loadu_si128(reinterpret_cast<const __m128i *>(list + i + 1));
-                _mm_storeu_si128(reinterpret_cast<__m128i *>(list + i), bytes);
-            }
-            for (; i < pos; ++i) list[i] = list[i + 1];
+                unsigned i = 0;
+                for (; i + 16 <= pos; i += 16) {
+                    const auto bytes = _mm_loadu_si128(reinterpret_cast<const __m128i *>(list + i + 1));
+                    _mm_storeu_si128(reinterpret_cast<__m128i *>(list + i), bytes);
+                }
+                for (; i < pos; ++i) list[i] = list[i + 1];
 #elif defined(__aarch64__) || defined(_M_ARM64)
-            unsigned i = 0;
-            for (; i + 16 <= pos; i += 16)
-                vst1q_u8(list + i, vld1q_u8(list + i + 1));
-            for (; i < pos; ++i) list[i] = list[i + 1];
+                unsigned i = 0;
+                for (; i + 16 <= pos; i += 16)
+                    vst1q_u8(list + i, vld1q_u8(list + i + 1));
+                for (; i < pos; ++i) list[i] = list[i + 1];
 #else
-            std::memmove(list, list + 1, pos);
+                std::memmove(list, list + 1, pos);
 #endif
-            list[pos] = Byte(s);
+                list[pos] = Byte(s);
+            }
         }
         if (output) std::memset(output + at, list[0], raw - at);
         return true;

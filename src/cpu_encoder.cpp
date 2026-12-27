@@ -389,11 +389,12 @@ struct Workspace {
         ranks.resize(size);
         for (unsigned i = 0; i < tiles; ++i)
             parts[i].resize(8 + std::min(bwt::joint_tile, size - i * bwt::joint_tile));
+        bwt::TileQueue queue;
         if (!bwt::parallel_ranges<64>(tiles, available_threads(),
-            [&](unsigned first, unsigned last) {
+            [&](unsigned, unsigned) {
                 try {
                     auto model = std::make_unique<bwt::Joint>();
-                    for (unsigned i = first; i < last; ++i) {
+                    for (unsigned i = queue.take(); i < tiles; i = queue.take()) {
                         const unsigned start = i * bwt::joint_tile;
                         const auto *data = transformed.data() + start;
                         auto &part = parts[i];

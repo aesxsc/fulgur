@@ -1004,11 +1004,11 @@ void print_help() {
     };
     preset("fast", "High throughput with strong compression");
     preset("high", "Default. Best everyday size and speed");
-    preset("extreme", "Smallest archives. Slower encode, CPU restore");
-    preset("lz", "Ultra-fast raw LZ (low VRAM, fastest GPU decode; larger files)");
+    preset("extreme", "Smallest archival density (GPU-accelerated BWT; portable CPU restore)");
 #if defined(FG_CUDA) && !defined(FG_BWT)
     std::puts("              (CPU encode in this build)");
 #endif
+    preset("lz", "Ultra-fast raw LZ (low VRAM, fastest GPU decode; larger files)");
     std::printf("\n%sExamples%s\n", s.accent, s.reset);
     std::puts(("  fulgur report.bin                   report.bin" + arrow + "report.bin.fg").c_str());
     std::puts("  fulgur -l extreme --verify db.tar   Smallest archive, read back first");
@@ -1424,15 +1424,16 @@ struct DecodeContext {
     fg_status init_status = FG_OK;
     decltype(&fg_decompress_stream) cpu_fn = fg_decompress_stream;
 
-    void prepare() {
+    void prepare(bool is_fbw = false) {
         cpu_fn = stream_decoder(io);
 #ifdef FG_CUDA_DEVICE_API
         const bool want_cuda = (opt.backend == FG_BACKEND_CUDA || opt.device >= 0);
         // Cold restores pay CUDA startup and host transfers. The portable
-        // path was faster through 1.1 GiB of checked input on the development
-        // system, including streams with sustained coded ranges.
+        // path was faster through 1.1 GiB of checked FULG input, whereas large
+        // FBW archives (>= 32 MiB compressed) gain 0.5-1.0 s from GPU inverse BWT.
         const bool auto_cuda = (opt.backend == FG_BACKEND_AUTO &&
-                                io.total_input_bytes >= FG_CLI_AUTO_DECODE_MIN_BYTES);
+                                (io.total_input_bytes >= FG_CLI_AUTO_DECODE_MIN_BYTES ||
+                                 (is_fbw && io.total_input_bytes >= (32ULL << 20))));
         if (want_cuda || auto_cuda) {
             if (!cuda_decoder) {
 #ifdef FG_CUDA
@@ -1644,20 +1645,6 @@ void emit_json_record(const Options &opt, std::vector<std::string> &records, std
     }
 }
 
-#if (defined(__linux__) || defined(_WIN32)) && defined(FG_CUDA) && !defined(FG_CLI_RETRY_TEST)
-struct WorkerDecodePolicy {
-    bool want_cuda = false;
-    bool allow_spawn = false;
-};
-
-int stream_fd(FILE *stream) {
-#ifdef _WIN32
-    return stream ? _fileno(stream) : -1;
-#else
-    return stream ? fileno(stream) : -1;
-#endif
-}
-
 size_t pread_at(FILE *stream, void *dst, size_t len, uint64_t offset) {
     if (!stream || !len) return 0;
 #ifdef _WIN32
@@ -1678,6 +1665,30 @@ size_t pread_at(FILE *stream, void *dst, size_t len, uint64_t offset) {
 #endif
 }
 
+bool is_fbw_stream_header(FILE *file, int64_t pos) {
+    if (!file || pos < 0) return false;
+    unsigned char hdr[14]{};
+    const size_t got = pread_at(file, hdr, sizeof(hdr), static_cast<uint64_t>(pos));
+    if (got >= 3 && std::memcmp(hdr, "FBW", 3) == 0) return true;
+    if (got >= 11 && std::memcmp(hdr, "FGIC", 4) == 0 && std::memcmp(hdr + 8, "FBW", 3) == 0)
+        return true;
+    return false;
+}
+
+#if (defined(__linux__) || defined(_WIN32)) && defined(FG_CUDA) && !defined(FG_CLI_RETRY_TEST)
+struct WorkerDecodePolicy {
+    bool want_cuda = false;
+    bool allow_spawn = false;
+};
+
+int stream_fd(FILE *stream) {
+#ifdef _WIN32
+    return stream ? _fileno(stream) : -1;
+#else
+    return stream ? fileno(stream) : -1;
+#endif
+}
+
 void seek_fd_to(int fd, uint64_t pos) {
 #ifdef _WIN32
     (void)_lseeki64(fd, static_cast<__int64>(pos), SEEK_SET);
@@ -1686,10 +1697,13 @@ void seek_fd_to(int fd, uint64_t pos) {
 #endif
 }
 
-WorkerDecodePolicy worker_decode_policy(const Options &opt, uint64_t total_bytes, bool warm_session) {
+WorkerDecodePolicy worker_decode_policy(const Options &opt, uint64_t total_bytes, bool warm_session,
+                                        bool is_fbw = false) {
     const bool explicit_cuda = opt.backend == FG_BACKEND_CUDA || opt.device >= 0;
 #ifdef FG_CUDA_DEVICE_API
-    const bool large_auto = opt.backend == FG_BACKEND_AUTO && total_bytes >= FG_CLI_AUTO_DECODE_MIN_BYTES;
+    const bool large_auto = opt.backend == FG_BACKEND_AUTO &&
+                            (total_bytes >= FG_CLI_AUTO_DECODE_MIN_BYTES ||
+                             (is_fbw && total_bytes >= (32ULL << 20)));
 #else
     const bool large_auto = false;
 #endif
@@ -1773,12 +1787,14 @@ bool inspect_or_extract(const Options &opt, const std::string &name,
     };
     bool handled_by_worker = false;
     fg_status worker_test_status = FG_OK;
+    const bool input_is_fbw = !from_stdin && input_position >= 0 &&
+                              is_fbw_stream_header(io.input, input_position);
 #if (defined(__linux__) || defined(_WIN32)) && defined(FG_CUDA) && defined(FG_CUDA_DEVICE_API) && !defined(FG_CLI_RETRY_TEST)
     if (opt.test && !opt.list && !opt.extract && !opt.sfx && !from_stdin && input_position >= 0) {
         const auto policy = worker_policy(opt);
         const bool warm_session = policy != fg_worker::DaemonPolicy::Disabled &&
             fg_worker::is_running(executable_path(), opt.device);
-        const auto dp = worker_decode_policy(opt, io.total_input_bytes, warm_session);
+        const auto dp = worker_decode_policy(opt, io.total_input_bytes, warm_session, input_is_fbw);
         if (policy != fg_worker::DaemonPolicy::Disabled && dp.want_cuda) {
             unsigned char magic4[4]{};
             const size_t got4 = pread_at(io.input, magic4, 4, static_cast<uint64_t>(input_position));
@@ -1808,7 +1824,7 @@ bool inspect_or_extract(const Options &opt, const std::string &name,
         }
     }
 #endif
-    if (!handled_by_worker) decoder.prepare();
+    if (!handled_by_worker) decoder.prepare(input_is_fbw);
     const fg_write_fn discard = [](void *, const void *, size_t) {
         return interrupted ? FG_IO_ERROR : FG_OK;
     };
@@ -3071,7 +3087,8 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
             const bool want_encode = !opt.decode &&
                 ((!hybrid_owns_encode && compression_backend(opt) != FG_BACKEND_CPU) ||
                  warm_auto_direct);
-            const auto dp = worker_decode_policy(opt, io.total_input_bytes, warm_session);
+            const bool decode_is_fbw = opt.decode && is_fbw_stream_header(io.input, input_position);
+            const auto dp = worker_decode_policy(opt, io.total_input_bytes, warm_session, decode_is_fbw);
             const bool want_decode = opt.decode && dp.want_cuda;
             if (want_encode || want_decode) {
                 fg_worker::JobRequest jreq{};
@@ -3315,7 +3332,7 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
             io.input_bytes = prepared->initial.size();
             status = write_file(&io, prepared->data, prepared->written);
         } else if (opt.decode) {
-            decoder.prepare();
+            decoder.prepare(is_fbw_stream_header(io.input, input_position));
             status = decoder.run(read_file, write_file, &io);
         } else {
             status = compress();

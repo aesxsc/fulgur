@@ -4515,24 +4515,18 @@ public:
     };
 
     static byte *alloc_host_pages(size_t bytes) {
-#ifndef _WIN32
-        void *pages = nullptr;
-        if (posix_memalign(&pages, 4096, bytes) == 0) return static_cast<byte *>(pages);
-        return nullptr;
-#else
-        return static_cast<byte *>(std::malloc(bytes));
-#endif
+        return static_cast<byte *>(fg::alloc_page_aligned(bytes));
     }
 
     static void free_host_arena(byte *&ptr, size_t &cap, bool &pinned, bool &registered) {
         if (!ptr) return;
         if (registered) {
-            if (cudaHostUnregister(ptr) == cudaSuccess) std::free(ptr);
+            if (cudaHostUnregister(ptr) == cudaSuccess) fg::free_page_aligned(ptr);
             else cudaGetLastError();
         } else if (pinned) {
             cudaFreeHost(ptr);
         } else {
-            std::free(ptr);
+            fg::free_page_aligned(ptr);
         }
         ptr = nullptr;
         cap = 0;
@@ -4543,26 +4537,25 @@ public:
     static bool try_pin_host_arena(byte *&ptr, size_t cap, bool &pinned, bool &registered,
                                    bool allow_relocate) {
         if (!ptr || pinned || registered) return true;
-#ifndef _WIN32
-        (void)allow_relocate;
         if (cudaHostRegister(ptr, cap, cudaHostRegisterDefault) == cudaSuccess) {
             registered = true;
             return true;
         }
         cudaGetLastError();
-        return false;
-#else
+#ifdef _WIN32
         if (!allow_relocate) return false;
         byte *fresh = nullptr;
         if (cudaMallocHost(&fresh, cap) == cudaSuccess) {
-            std::free(ptr);
+            fg::free_page_aligned(ptr);
             ptr = fresh;
             pinned = true;
             return true;
         }
         cudaGetLastError();
-        return false;
+#else
+        (void)allow_relocate;
 #endif
+        return false;
     }
 
     struct Slot {

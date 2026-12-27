@@ -1,6 +1,7 @@
 #include "fulgur.h"
 #include "../src/adler32.h"
 #include "../src/filters55.h"
+#include "../src/extreme.h"
 #include "../src/extreme_sort.h"
 #ifdef FG_TEST_HYBRID_INTERNAL
 #include "../src/hybrid.h"
@@ -2438,6 +2439,43 @@ static void hybrid_routing_model() {
 }
 #endif
 
+static void fbw_byte_planes_and_limits() {
+    // Verify forward byte-plane gather + inverse restore for strides 2..32 on odd/non-multiple lengths.
+    for (unsigned stride : {2u, 3u, 4u, 7u, 12u, 28u, 32u}) {
+        const unsigned n = 1009u + stride * 13u;
+        Bytes src(n), gathered(n), restored(n);
+        for (unsigned i = 0; i < n; ++i)
+            src[i] = uint8_t(((i * 37u) ^ (i / stride * 17u) ^ (i % stride * 53u)) & 255u);
+        fg::extreme::gather_byte_planes(src.data(), gathered.data(), n, stride);
+        CHECK(fg::extreme::restore(gathered.data(), n, restored.data(), n, stride));
+        CHECK(restored == src);
+    }
+    // Verify oversized (> plain_limit = 512 MiB) incompressible members split cleanly
+    // rather than emitting an invalid > 512 MiB verbatim FBW member.
+    {
+        const unsigned n = fg::extreme::plain_limit + 4096u;
+        Bytes big;
+        try {
+            big.resize(n);
+        } catch (const std::bad_alloc &) {
+            return;
+        }
+        // Only populate the 64 sampled windows of likely_incompressible so this stays fast.
+        uint32_t rng = 0x9e3779b9u;
+        const unsigned span = n - 64u;
+        for (unsigned idx = 0; idx < 64u; ++idx) {
+            const unsigned off = unsigned((uint64_t(span) * (2u * idx + 1u)) / 128u);
+            for (unsigned i = 0; i < 64u; ++i) {
+                rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+                big[off + i] = uint8_t(rng >> 24);
+            }
+        }
+        CHECK(fg::extreme::likely_incompressible(big.data(), n));
+        Bytes scratch;
+        CHECK(fg::extreme::select_filter(big.data(), n, scratch) == fg::extreme::split_member);
+    }
+}
+
 int main(int argc, char **argv) {
     if (argc == 1) {
         decoder();
@@ -2455,6 +2493,7 @@ int main(int argc, char **argv) {
         fbw_sampled((1u << 18) + 3);
         fbw_sampled((8u << 18) - 3);
         fbw_sampled((8u << 18) + 3);
+        fbw_byte_planes_and_limits();
     }
     else if (std::string_view(argv[1]) == "--cpu") {
         cpu();

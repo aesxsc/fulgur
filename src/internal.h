@@ -25,6 +25,13 @@ struct StreamAccelerator {
     // On successful direct publication finish may replace *view, initially
     // pointing to dst. The writer consumes the view before slot reuse.
     virtual fg_status finish(unsigned index, byte *dst, const byte **view = nullptr) = 0;
+    // Optional GPU inverse BWT acceleration for large FBW members.
+    // Return FG_OK if handled, FG_BAD_DATA if checkpoint validation failed,
+    // or FG_UNSUPPORTED to fall back cleanly to portable CPU inverse BWT.
+    virtual fg_status fbw_inverse_bwt(const byte *, byte *, unsigned,
+                                      const unsigned *, unsigned) {
+        return FG_UNSUPPORTED;
+    }
 };
 fg_status accelerated_stream(fg_read_fn, fg_write_fn, void *, StreamAccelerator &);
 constexpr unsigned min_tile = 8192;
@@ -45,9 +52,9 @@ constexpr byte end[record] = {};
 // Consume through the FBW terminator. The enclosing frame owns the EOF check.
 fg_status fbw_inspect(const byte *header, fg_read_fn reader, void *user);
 fg_status fbw_decompress(const void *src, size_t size, void *dst, size_t capacity,
-                         size_t *written);
+                         size_t *written, StreamAccelerator *gpu = nullptr);
 fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_fn writer,
-                              void *user, bool pipeline);
+                              void *user, bool pipeline, StreamAccelerator *gpu = nullptr);
 constexpr unsigned entropy_flag = 1u << 31;
 constexpr unsigned linked_flag = 1u << 30;
 constexpr unsigned repeat_flag = 1u << 29;

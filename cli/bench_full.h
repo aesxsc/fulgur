@@ -393,8 +393,11 @@ inline void execute_full(FullReport &r, const std::string &self_exe, const std::
 #endif
         }
     };
-    if (o.backend != FG_BACKEND_CUDA) push_preset_jobs(FG_BACKEND_CPU);
+    // Run CUDA rows immediately after GPU discovery while the device is awake
+    // in its active performance state, then CPU rows. Canonical report order
+    // (CPU then CUDA) is restored right after execution.
     if (cuda) push_preset_jobs(FG_BACKEND_CUDA);
+    if (o.backend != FG_BACKEND_CUDA) push_preset_jobs(FG_BACKEND_CPU);
 #ifndef FG_CUDA_DEVICE_API
     if (cuda) r.skipped.emplace_back("CUDA device API: not built");
 #endif
@@ -475,6 +478,11 @@ inline void execute_full(FullReport &r, const std::string &self_exe, const std::
             throw std::runtime_error(describe(job) + ": " + e.what());
         }
     }
+    std::stable_sort(r.rows.begin(), r.rows.end(), [](const FullRow &a, const FullRow &b) {
+        const int ba = a.job.backend == FG_BACKEND_CPU ? 0 : 1;
+        const int bb = b.job.backend == FG_BACKEND_CPU ? 0 : 1;
+        return ba < bb;
+    });
 
 #ifdef FG_CUDA_DEVICE_API
     // Batched CUDA Device Memory (16 KiB, 64 KiB, 256 KiB on FG_LZ, 0 B temp VRAM).

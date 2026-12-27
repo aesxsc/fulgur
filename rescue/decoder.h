@@ -266,6 +266,13 @@ struct StreamAccelerator {
     // On successful direct publication finish may replace *view, initially
     // pointing to dst. The writer consumes the view before slot reuse.
     virtual fg_status finish(unsigned index, byte *dst, const byte **view = nullptr) = 0;
+    // Optional GPU inverse BWT acceleration for large FBW members.
+    // Return FG_OK if handled, FG_BAD_DATA if checkpoint validation failed,
+    // or FG_UNSUPPORTED to fall back cleanly to portable CPU inverse BWT.
+    virtual fg_status fbw_inverse_bwt(const byte *, byte *, unsigned,
+                                      const unsigned *, unsigned) {
+        return FG_UNSUPPORTED;
+    }
 };
 fg_status accelerated_stream(fg_read_fn, fg_write_fn, void *, StreamAccelerator &);
 constexpr unsigned min_tile = 8192;
@@ -286,9 +293,9 @@ constexpr byte end[record] = {};
 // Consume through the FBW terminator. The enclosing frame owns the EOF check.
 fg_status fbw_inspect(const byte *header, fg_read_fn reader, void *user);
 fg_status fbw_decompress(const void *src, size_t size, void *dst, size_t capacity,
-                         size_t *written);
+                         size_t *written, StreamAccelerator *gpu = nullptr);
 fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_fn writer,
-                              void *user, bool pipeline);
+                              void *user, bool pipeline, StreamAccelerator *gpu = nullptr);
 constexpr unsigned entropy_flag = 1u << 31;
 constexpr unsigned linked_flag = 1u << 30;
 constexpr unsigned repeat_flag = 1u << 29;
@@ -5389,15 +5396,34 @@ fg_status fg_decompress_stream(fg_read_fn reader, fg_write_fn writer, void *user
 #define BWT_TILE_LOG 18
 
 #include <cstdint>
+#include <cstring>
 #include <type_traits>
+#if !defined(__CUDACC__) && (defined(__x86_64__) || defined(_M_X64))
+#include <emmintrin.h>
+#endif
+#if defined(_MSC_VER) && !defined(__CUDACC__)
+#include <intrin.h>
+#endif
 
 namespace bwt {
 using Byte = std::uint8_t;
 
 #ifdef __CUDACC__
 #define BWT_BOTH __host__ __device__
+#define BWT_INLINE __forceinline__
+#define BWT_UNLIKELY(x) (x)
 #else
 #define BWT_BOTH
+#if defined(__GNUC__) || defined(__clang__)
+#define BWT_INLINE __attribute__((always_inline)) inline
+#define BWT_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#elif defined(_MSC_VER)
+#define BWT_INLINE __forceinline
+#define BWT_UNLIKELY(x) (x)
+#else
+#define BWT_INLINE inline
+#define BWT_UNLIKELY(x) (x)
+#endif
 #endif
 
 #ifndef BWT_TILE_LOG
@@ -5434,15 +5460,11 @@ struct RangeWriter {
         ++pending;
         low = word << 8;
     }
-    BWT_BOTH void bit(unsigned digit, unsigned probability) {
+    BWT_BOTH BWT_INLINE void bit(unsigned digit, unsigned probability) {
         const unsigned split = (range >> 12) * probability;
-        if (digit) {
-            low += split;
-            range -= split;
-        } else {
-            range = split;
-        }
-        if (range < (1u << 24)) {
+        low += digit ? split : 0u;
+        range = digit ? (range - split) : split;
+        if (BWT_UNLIKELY(range < (1u << 24))) {
             range <<= 8;
             shift();
         }
@@ -5454,37 +5476,35 @@ struct RangeWriter {
 };
 
 struct RangeReader {
-    const Byte *input;
-    unsigned size;
-    unsigned used = 0, range = 0xffffffffu, code = 0;
+    const Byte *ptr;
+    const Byte *end;
+    unsigned range = 0xffffffffu, code = 0;
     bool valid = true;
 
+    BWT_BOTH RangeReader(const Byte *input, unsigned size) : ptr(input), end(input + size) {}
+
     bool begin() {
-        if (size < 5 || input[0] != 0) return false;
-        for (; used < 5; ++used) code = (code << 8) | input[used];
+        if (end - ptr < 5 || ptr[0] != 0) return false;
+        for (unsigned i = 0; i < 5; ++i) code = (code << 8) | *ptr++;
         return code < range;
     }
-    BWT_BOTH unsigned bit(unsigned probability) {
-        if (!valid) return 0;
+    BWT_BOTH BWT_INLINE unsigned bit(unsigned probability) {
+        if (BWT_UNLIKELY(!valid)) return 0;
         const unsigned split = (range >> 12) * probability;
         const unsigned digit = code >= split;
-        if (digit) {
-            code -= split;
-            range -= split;
-        } else {
-            range = split;
-        }
-        if (range < (1u << 24)) {
-            if (used == size) {
+        code -= digit ? split : 0u;
+        range = digit ? (range - split) : split;
+        if (BWT_UNLIKELY(range < (1u << 24))) {
+            if (BWT_UNLIKELY(ptr == end)) {
                 valid = false;
                 return 0;
             }
-            code = (code << 8) | input[used++];
+            code = (code << 8) | *ptr++;
             range <<= 8;
         }
         return digit;
     }
-    bool finished() const { return valid && used == size && code == 0; }
+    bool finished() const { return valid && ptr == end && code == 0; }
 };
 
 struct TileModel {
@@ -5544,7 +5564,7 @@ struct TileModel {
 };
 
 template <typename Coder>
-BWT_BOTH unsigned transfer(Coder &coder, unsigned digit, unsigned probability) {
+BWT_BOTH BWT_INLINE unsigned transfer(Coder &coder, unsigned digit, unsigned probability) {
     if constexpr (std::is_same_v<Coder, RangeWriter>) {
         coder.bit(digit, probability);
         return digit;
@@ -5805,6 +5825,8 @@ inline bool decode_tile(const Byte *input, unsigned size, Byte *output, unsigned
 }
 
 #undef BWT_BOTH
+#undef BWT_INLINE
+#undef BWT_UNLIKELY
 }
 
 // ----- src/joint.h -----
@@ -5842,6 +5864,60 @@ struct Odds {
     }
 };
 inline const Odds odds;
+
+// Bijective GF(2) linear permutations M_k (k in {14, 15, 16}) over (F_2^k, XOR).
+// Because M_k(a ^ b) == M_k(a) ^ M_k(b) and M_k is invertible, indexing
+// table[M_k(node_key) ^ M_k(ctx)] preserves every adaptive collision bit-for-bit
+// while mapping hot nodes 0..3 (both rank and run) into the SAME 64-byte cache line
+// (low 5 bits, 32 x uint16_t). Columns 0..7 are identity << 5, so M_k(v) is
+// simply ((v & 255) << 5) ^ hi[v >> 8] with zero final mask.
+template <unsigned Bits>
+struct JointPerm {
+    static constexpr unsigned hi_count = 1u << (Bits - 8u);
+    std::array<std::uint16_t, hi_count> hi{};
+    std::array<std::uint16_t, 512> node{};
+
+    constexpr JointPerm(const std::uint16_t (&hi_cols)[Bits - 8u]) {
+        for (unsigned h = 0; h < hi_count; ++h) {
+            unsigned acc = 0;
+            for (unsigned b = 0; b < Bits - 8u; ++b)
+                if ((h >> b) & 1u) acc ^= hi_cols[b];
+            hi[h] = std::uint16_t(acc);
+        }
+        constexpr unsigned mask = (1u << Bits) - 1u;
+        for (unsigned i = 0; i < 512u; ++i) {
+            const unsigned x = i * 0x9e3779b1u;
+            const unsigned k = (x ^ (x >> 16)) & mask;
+            node[i] = std::uint16_t(((k & 255u) << 5) ^ hi[k >> 8]);
+        }
+    }
+    inline unsigned map(unsigned v) const noexcept {
+        constexpr unsigned hi_mask = hi_count - 1u;
+        return ((v & 255u) << 5) ^ hi[(v >> 8) & hi_mask];
+    }
+};
+inline constexpr std::uint16_t joint_hi_cols14[6] = {
+    0x180eu, 0x2000u, 0x10dau, 0x2950u, 0x0669u, 0x3815u
+};
+inline constexpr std::uint16_t joint_hi_cols15[7] = {
+    0x180eu, 0x2000u, 0x4000u, 0x2950u, 0x56b3u, 0x3815u, 0x50dau
+};
+inline constexpr std::uint16_t joint_hi_cols16[8] = {
+    0x180eu, 0x2000u, 0x4000u, 0x8000u, 0x56b3u, 0x9145u, 0x50dau, 0xa950u
+};
+inline constexpr JointPerm<14> joint_perm14{joint_hi_cols14};
+inline constexpr JointPerm<15> joint_perm15{joint_hi_cols15};
+inline constexpr JointPerm<16> joint_perm16{joint_hi_cols16};
+static_assert((joint_perm14.node[0] >> 5) == (joint_perm14.node[1] >> 5) &&
+              (joint_perm14.node[0] >> 5) == (joint_perm14.node[2] >> 5) &&
+              (joint_perm14.node[0] >> 5) == (joint_perm14.node[3] >> 5));
+static_assert((joint_perm14.node[256] >> 5) == (joint_perm14.node[257] >> 5) &&
+              (joint_perm14.node[256] >> 5) == (joint_perm14.node[258] >> 5) &&
+              (joint_perm14.node[256] >> 5) == (joint_perm14.node[259] >> 5));
+static_assert((joint_perm15.node[0] >> 5) == (joint_perm15.node[3] >> 5) &&
+              (joint_perm15.node[256] >> 5) == (joint_perm15.node[259] >> 5));
+static_assert((joint_perm16.node[0] >> 5) == (joint_perm16.node[3] >> 5) &&
+              (joint_perm16.node[256] >> 5) == (joint_perm16.node[259] >> 5));
 
 // One model per active worker. All contexts are formed before modifying
 // the front of the list, so the decoder sees the same neighbor and age.
@@ -5910,8 +5986,14 @@ struct Joint {
     };
     Mixer mixers[64];
     using Prob = std::uint16_t;
-    Prob base[512], local[8192], recurrence[16384], pattern[16384], neighbor[32768], joint[65536];
-    Prob first[256][33], second[512][33];
+    alignas(64) Prob base[512];
+    alignas(64) Prob local[8192];
+    alignas(64) Prob recurrence[16384];
+    alignas(64) Prob pattern[16384];
+    alignas(64) Prob neighbor[32768];
+    alignas(64) Prob joint[65536];
+    alignas(64) Prob first[256][33];
+    alignas(64) Prob second[512][33];
     struct History {
         unsigned rank, run, time;
     };
@@ -5953,76 +6035,110 @@ struct Joint {
         const int target = digit ? (1 << shift) - 1 : 4096;
         p = Prob(p + ((target - int(p)) >> shift));
     }
-    static unsigned mix(unsigned a, unsigned b, unsigned c) {
+    static constexpr unsigned mix(unsigned a, unsigned b, unsigned c) {
         unsigned x = a * 0x9e3779b1u ^ b * 0x85ebca6bu ^ c * 0xc2b2ae35u;
         return x ^ (x >> 16);
     }
-    template <class Coder>
-    unsigned integer(Coder &coder, unsigned value, unsigned limit, unsigned symbol, unsigned next, bool run,
+
+    template <bool Run, class Coder>
+#if !defined(__CUDACC__) && (defined(__GNUC__) || defined(__clang__))
+    __attribute__((always_inline)) inline
+#elif defined(_MSC_VER) && !defined(__CUDACC__)
+    __forceinline
+#else
+    inline
+#endif
+    unsigned code_bit_impl(Coder &coder, unsigned node, unsigned digit,
+                           Prob *local_row, unsigned rec_p, unsigned pat_p,
+                           unsigned nbr_p, unsigned pair_p, Mixer *weights,
+                           unsigned first_ctx_base, unsigned second_ctx_base) {
+        constexpr unsigned field = Run ? 256u : 0u;
+        const unsigned id = field + node;
+        auto &a = base[id];
+        auto &b = local_row[node < 15u ? node : 15u];
+        auto &c = recurrence[joint_perm14.node[id] ^ rec_p];
+        auto &d = pattern[joint_perm14.node[id] ^ pat_p];
+        auto &e = neighbor[joint_perm15.node[id] ^ nbr_p];
+        auto &f = joint[joint_perm16.node[id] ^ pair_p];
+#if defined(__x86_64__) || defined(_M_X64)
+        const auto input = _mm_setr_epi16(odds.stretch[a], odds.stretch[b], odds.stretch[c],
+                                          odds.stretch[d], odds.stretch[e], odds.stretch[f], 0, 0);
+#elif defined(__aarch64__) || defined(_M_ARM64)
+        const short tmp[8] = {odds.stretch[a], odds.stretch[b], odds.stretch[c],
+                              odds.stretch[d], odds.stretch[e], odds.stretch[f], 0, 0};
+        const int16x8_t input = vld1q_s16(tmp);
+#else
+        const short input[] = {odds.stretch[a], odds.stretch[b], odds.stretch[c],
+                               odds.stretch[d], odds.stretch[e], odds.stretch[f]};
+#endif
+        auto &mixer = weights[4u * (node < 7u ? node : 7u)];
+        const unsigned p = mixer.predict(input);
+        auto *m = first[first_ctx_base + 8u * (node < 15u ? node : 15u)];
+        const unsigned p1 = (3u * p + map(m, p) + 2u) >> 2;
+        auto *n = second[second_ctx_base + 64u * (node < 3u ? node : 3u)];
+        const unsigned p2 = (3u * p1 + map(n, p1) + 2u) >> 2;
+        const unsigned v = transfer(coder, digit, p2);
+        mixer.learn(input, (v ? 0 : 4096) - int(p));
+        update(a, v, 6);
+        update(b, v, 4);
+        update(c, v, 5);
+        update(d, v, 5);
+        update(e, v, 5);
+        update(f, v, 5);
+        update(m[(p + 64u) >> 7], v, 6);
+        update(n[(p1 + 64u) >> 7], v, 7);
+        return v;
+    }
+
+    template <bool Run, class Coder>
+#if defined(__GNUC__) || defined(__clang__)
+    __attribute__((noinline))
+#elif defined(_MSC_VER)
+    __declspec(noinline)
+#endif
+    unsigned code_bit_slow(Coder &coder, unsigned node, unsigned digit,
+                           Prob *local_row, unsigned rec_p, unsigned pat_p,
+                           unsigned nbr_p, unsigned pair_p, Mixer *weights,
+                           unsigned first_ctx_base, unsigned second_ctx_base) {
+        return code_bit_impl<Run>(coder, node, digit, local_row, rec_p, pat_p, nbr_p, pair_p,
+                                  weights, first_ctx_base, second_ctx_base);
+    }
+
+    template <bool Run, class Coder>
+    unsigned integer(Coder &coder, unsigned value, unsigned limit, unsigned symbol, unsigned next,
                      unsigned rank) {
         auto &h = history[symbol];
-        const unsigned age = cls(event - h.time), field = run ? 256 : 0;
-        const unsigned cross = run ? cls(rank) + unsigned(rank != 0) : h.run & 7;
-        auto *local_row = local + symbol * 32 + 16 * run;
-        const unsigned previous = (run ? h.run : h.rank) & 511;
-        auto *weights = mixers + 32 * run + std::min(cross, 3u);
-        // Folding x ^ (x >> 16) distributes over XOR. Cache the four
-        // node-independent parts for the entire integer.
-        const unsigned rec = mix(0, previous, cross);
-        const unsigned pat = mix(0, recent & 63, cross);
-        const unsigned nbr = mix(0, next, symbol);
-        const unsigned pair = mix(0, symbol, cross * 8 + age);
-        const unsigned context = (recent >> 3) & 7;
-        const unsigned prior_run = h.run & 7;
-        const auto bit = [this, &coder, field, local_row, rec, pat, nbr, pair, weights,
-                          run, context, age, prior_run](unsigned node, unsigned digit) {
-            const unsigned id = field + node;
-            auto &a = base[id], &b = local_row[std::min(node, 15u)];
-            const unsigned key = mix(id, 0, 0);
-            auto &c = recurrence[(key ^ rec) & 16383];
-            auto &d = pattern[(key ^ pat) & 16383];
-            auto &e = neighbor[(key ^ nbr) & 32767];
-            auto &f = joint[(key ^ pair) & 65535];
-#if defined(__x86_64__) || defined(_M_X64)
-            const auto input = _mm_setr_epi16(odds.stretch[a], odds.stretch[b], odds.stretch[c],
-                                              odds.stretch[d], odds.stretch[e], odds.stretch[f], 0, 0);
-#elif defined(__aarch64__) || defined(_M_ARM64)
-            const short tmp[8] = {odds.stretch[a], odds.stretch[b], odds.stretch[c],
-                                  odds.stretch[d], odds.stretch[e], odds.stretch[f], 0, 0};
-            const int16x8_t input = vld1q_s16(tmp);
-#else
-            const short input[] = {odds.stretch[a], odds.stretch[b], odds.stretch[c],
-                                   odds.stretch[d], odds.stretch[e], odds.stretch[f]};
-#endif
-            auto &mixer = weights[4 * std::min(node, 7u)];
-            unsigned p = mixer.predict(input);
-            auto *m = first[128 * run + 8 * std::min(node, 15u) + context];
-            unsigned p1 = (3 * p + map(m, p) + 2) >> 2;
-            auto *n = second[256 * run + 64 * std::min(node, 3u) + 8 * age + prior_run];
-            unsigned p2 = (3 * p1 + map(n, p1) + 2) >> 2;
-            unsigned v = transfer(coder, digit, p2);
-            mixer.learn(input, (v ? 0 : 4096) - int(p));
-            update(a, v, 6);
-            update(b, v, 4);
-            update(c, v, 5);
-            update(d, v, 5);
-            update(e, v, 5);
-            update(f, v, 5);
-            update(m[(p + 64) >> 7], v, 6);
-            update(n[(p1 + 64) >> 7], v, 7);
-            return v;
+        const unsigned age = cls(event - h.time);
+        const unsigned cross = Run ? cls(rank) + unsigned(rank != 0) : h.run & 7u;
+        auto *local_row = local + symbol * 32u + (Run ? 16u : 0u);
+        const unsigned previous = (Run ? h.run : h.rank) & 511u;
+        auto *weights = mixers + (Run ? 32u : 0u) + std::min(cross, 3u);
+        // Apply bijective GF(2) cache-line permutation once per integer.
+        const unsigned rec_p = joint_perm14.map(mix(0, previous, cross));
+        const unsigned pat_p = joint_perm14.map(mix(0, recent & 63u, cross));
+        const unsigned nbr_p = joint_perm15.map(mix(0, next, symbol));
+        const unsigned pair_p = joint_perm16.map(mix(0, symbol, cross * 8u + age));
+        const unsigned first_ctx_base = (Run ? 128u : 0u) + ((recent >> 3) & 7u);
+        const unsigned second_ctx_base = (Run ? 256u : 0u) + 8u * age + (h.run & 7u);
+        const auto bit_hot = [&](unsigned node, unsigned digit) {
+            return code_bit_impl<Run>(coder, node, digit, local_row, rec_p, pat_p, nbr_p, pair_p,
+                                      weights, first_ctx_base, second_ctx_base);
         };
-        if (limit == 1 || !bit(0, value > 1)) return 1;
-        if (limit == 2 || !bit(1, value > 2)) return 2;
-        if (limit <= 4 || !bit(2, value > 4)) return 3 + (limit > 3 && bit(3, value == 4));
+        const auto bit_slow = [&](unsigned node, unsigned digit) {
+            return code_bit_slow<Run>(coder, node, digit, local_row, rec_p, pat_p, nbr_p, pair_p,
+                                      weights, first_ctx_base, second_ctx_base);
+        };
+        if (limit == 1 || !bit_hot(0u, value > 1)) return 1;
+        if (limit == 2 || !bit_hot(1u, value > 2)) return 2;
+        if (limit <= 4 || !bit_hot(2u, value > 4)) return 3 + (limit > 3 && bit_hot(3u, value == 4));
         // Encode floor(log2(value-3)) then a bounded suffix.
         unsigned x = value - 3, cap = limit - 3, k = 1;
-        while ((2u << k) <= cap && bit(3 + k, x >= (2u << k))) ++k;
+        while ((2u << k) <= cap && bit_slow(3 + k, x >= (2u << k))) ++k;
         unsigned result = 1u << k;
         while (k) {
             --k;
             unsigned mask = 1u << k;
-            if ((result | mask) <= cap && bit(32 + k * 8 + ((result >> (k + 1)) & 7), !!(x & mask)))
+            if ((result | mask) <= cap && bit_slow(32 + k * 8 + ((result >> (k + 1)) & 7), !!(x & mask)))
                 result |= mask;
         }
         return result + 3;
@@ -6037,8 +6153,11 @@ struct Joint {
             if constexpr (std::is_same_v<Coder, RangeWriter>) {
                 if (coder.used >= coder.capacity) return false;
                 r = ranks[at];
-                do ++length;
-                while (at + length < raw && input[at + length] == s);
+                length = 1;
+                if (at + 1 < raw && input[at + 1] == s) {
+                    ++length;
+                    while (at + length < raw && input[at + length] == s) ++length;
+                }
             } else if (!coder.valid)
                 return false;
             unsigned gone = transfer(coder, !r, retire);
@@ -6046,10 +6165,10 @@ struct Joint {
                 retire -= retire >> 8;
             else
                 retire += (4095 - retire + 255) >> 8;
-            if (!gone) r = integer(coder, r, live - 1, s, list[1], false, 0);
+            if (!gone) r = integer<false>(coder, r, live - 1, s, list[1], 0);
             live -= gone;
             if (raw - at <= live) return false;
-            length = integer(coder, length, raw - at - live, s, list[1], true, r);
+            length = integer<true>(coder, length, raw - at - live, s, list[1], r);
             if (output) {
                 if (length == 1) output[at] = Byte(s);
                 else std::memset(output + at, s, length);
@@ -6061,22 +6180,31 @@ struct Joint {
             h.time = ++event;
             recent = recent * 64 + (h.rank & 7) * 8 + (h.run & 7);
             unsigned pos = gone ? live : r;
+            if (pos == 1u) {
+                list[0] = list[1];
+                list[1] = Byte(s);
+            } else if (pos == 2u) {
+                list[0] = list[1];
+                list[1] = list[2];
+                list[2] = Byte(s);
+            } else {
 #if defined(__x86_64__) || defined(_M_X64)
-            unsigned i = 0;
-            for (; i + 16 <= pos; i += 16) {
-                const auto bytes = _mm_loadu_si128(reinterpret_cast<const __m128i *>(list + i + 1));
-                _mm_storeu_si128(reinterpret_cast<__m128i *>(list + i), bytes);
-            }
-            for (; i < pos; ++i) list[i] = list[i + 1];
+                unsigned i = 0;
+                for (; i + 16 <= pos; i += 16) {
+                    const auto bytes = _mm_loadu_si128(reinterpret_cast<const __m128i *>(list + i + 1));
+                    _mm_storeu_si128(reinterpret_cast<__m128i *>(list + i), bytes);
+                }
+                for (; i < pos; ++i) list[i] = list[i + 1];
 #elif defined(__aarch64__) || defined(_M_ARM64)
-            unsigned i = 0;
-            for (; i + 16 <= pos; i += 16)
-                vst1q_u8(list + i, vld1q_u8(list + i + 1));
-            for (; i < pos; ++i) list[i] = list[i + 1];
+                unsigned i = 0;
+                for (; i + 16 <= pos; i += 16)
+                    vst1q_u8(list + i, vld1q_u8(list + i + 1));
+                for (; i < pos; ++i) list[i] = list[i + 1];
 #else
-            std::memmove(list, list + 1, pos);
+                std::memmove(list, list + 1, pos);
 #endif
-            list[pos] = Byte(s);
+                list[pos] = Byte(s);
+            }
         }
         if (output) std::memset(output + at, list[0], raw - at);
         return true;
@@ -6149,7 +6277,7 @@ struct ForwardSymbols {
     }
 };
 
-template<unsigned width>
+template<unsigned width, bool Packed = false>
 inline bool inverse_group_full(std::uint8_t *original, unsigned stride, const unsigned *indexes,
                                const unsigned *link, const ForwardSymbols &symbols,
                                unsigned count, unsigned chunk) {
@@ -6164,8 +6292,14 @@ inline bool inverse_group_full(std::uint8_t *original, unsigned stride, const un
         for (unsigned lane = 0; lane < width; ++lane) {
             const unsigned at = row[lane];
             if (!at) return false;
-            target[lane][i] = symbols.at(at);
-            row[lane] = link[at];
+            if constexpr (Packed) {
+                const unsigned entry = link[at];
+                target[lane][i] = std::uint8_t(entry >> 24);
+                row[lane] = entry & 0x00ffffffu;
+            } else {
+                target[lane][i] = symbols.at(at);
+                row[lane] = link[at];
+            }
 #if defined(__GNUC__) || defined(__clang__)
             __builtin_prefetch(link + row[lane], 0, 1);
 #elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
@@ -6180,7 +6314,7 @@ inline bool inverse_group_full(std::uint8_t *original, unsigned stride, const un
     return true;
 }
 
-template<unsigned width>
+template<unsigned width, bool Packed = false>
 inline bool inverse_groups(std::uint8_t *original, unsigned size, const unsigned *indexes,
                            unsigned stride, const unsigned *link, const ForwardSymbols &symbols,
                            unsigned count, unsigned first, unsigned last) {
@@ -6189,23 +6323,23 @@ inline bool inverse_groups(std::uint8_t *original, unsigned size, const unsigned
         const bool all_full = (size_t(chunk + lanes) * stride <= size);
         if (all_full) {
             if (lanes == 8) {
-                if (!inverse_group_full<8>(original, stride, indexes, link, symbols, count, chunk)) return false;
+                if (!inverse_group_full<8, Packed>(original, stride, indexes, link, symbols, count, chunk)) return false;
                 continue;
             }
             if (lanes == 7) {
-                if (!inverse_group_full<7>(original, stride, indexes, link, symbols, count, chunk)) return false;
+                if (!inverse_group_full<7, Packed>(original, stride, indexes, link, symbols, count, chunk)) return false;
                 continue;
             }
             if (lanes == 6) {
-                if (!inverse_group_full<6>(original, stride, indexes, link, symbols, count, chunk)) return false;
+                if (!inverse_group_full<6, Packed>(original, stride, indexes, link, symbols, count, chunk)) return false;
                 continue;
             }
             if (lanes == 5) {
-                if (!inverse_group_full<5>(original, stride, indexes, link, symbols, count, chunk)) return false;
+                if (!inverse_group_full<5, Packed>(original, stride, indexes, link, symbols, count, chunk)) return false;
                 continue;
             }
             if (lanes == 4) {
-                if (!inverse_group_full<4>(original, stride, indexes, link, symbols, count, chunk)) return false;
+                if (!inverse_group_full<4, Packed>(original, stride, indexes, link, symbols, count, chunk)) return false;
                 continue;
             }
         }
@@ -6221,8 +6355,14 @@ inline bool inverse_groups(std::uint8_t *original, unsigned size, const unsigned
                 if (out[lane] == end[lane]) continue;
                 const unsigned at = row[lane];
                 if (!at) return false;
-                original[out[lane]++] = symbols.at(at);
-                row[lane] = link[at];
+                if constexpr (Packed) {
+                    const unsigned entry = link[at];
+                    original[out[lane]++] = std::uint8_t(entry >> 24);
+                    row[lane] = entry & 0x00ffffffu;
+                } else {
+                    original[out[lane]++] = symbols.at(at);
+                    row[lane] = link[at];
+                }
 #if defined(__GNUC__) || defined(__clang__)
                 __builtin_prefetch(link + row[lane], 0, 1);
 #elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
@@ -6263,7 +6403,7 @@ bool parallel_ranges(unsigned groups, unsigned requested, Function work) {
 }
 
 inline void bwt_forward_links(const std::uint8_t *transformed, unsigned size, unsigned primary,
-                              unsigned *link, ForwardSymbols &symbols) {
+                              unsigned *link, ForwardSymbols &symbols, bool packed = false) {
     constexpr unsigned max_chunks = 32;
     const unsigned chunks = size < (8u << 20) ? 1u :
                             std::clamp(fg::available_threads(), 1u, max_chunks);
@@ -6291,7 +6431,7 @@ inline void bwt_forward_links(const std::uint8_t *transformed, unsigned size, un
         }
         symbols.end[symbol] = offset;
     }
-    symbols.prepare(size);
+    if (!packed) symbols.prepare(size);
     link[0] = primary;
     parallel_ranges<max_chunks>(chunks, chunks, [&](unsigned first, unsigned last) {
         constexpr unsigned buf_cap = 16;
@@ -6302,13 +6442,16 @@ inline void bwt_forward_links(const std::uint8_t *transformed, unsigned size, un
             const unsigned end = chunk + 1 == chunks ? size : (chunk + 1) * chunk_size;
             auto &next = rows[chunk].next;
             if (!buf) {
-                for (unsigned i = start; i < end; ++i)
-                    link[next[transformed[i]]++] = i + (i >= primary);
+                for (unsigned i = start; i < end; ++i) {
+                    const unsigned sym = transformed[i];
+                    const unsigned val = (i + (i >= primary)) | (packed ? (sym << 24) : 0u);
+                    link[next[sym]++] = val;
+                }
                 continue;
             }
             for (unsigned i = start; i < end; ++i) {
                 const unsigned sym = transformed[i];
-                const unsigned val = i + (i >= primary);
+                const unsigned val = (i + (i >= primary)) | (packed ? (sym << 24) : 0u);
                 unsigned n = fill[sym];
                 buf[sym][n++] = val;
                 if (n == buf_cap) {
@@ -6340,8 +6483,9 @@ inline bool inverse_bwt_sampled(const std::uint8_t *transformed, std::uint8_t *o
     const unsigned count = 1 + (size - 1) / stride;
     for (unsigned i = 0; i < count; ++i)
         if (indexes[i] == 0 || indexes[i] > size) return false;
+    const bool packed = size < (1u << 24);
     ForwardSymbols symbols;
-    bwt_forward_links(transformed, size, indexes[0], link, symbols);
+    bwt_forward_links(transformed, size, indexes[0], link, symbols, packed);
     // Distribute checkpoints evenly across all active workers so intermediate
     // counts (e.g. 128..255 checkpoints on 32 threads) saturate every core
     // instead of idling cores behind coarse 8-lane groups.
@@ -6350,7 +6494,9 @@ inline bool inverse_bwt_sampled(const std::uint8_t *transformed, std::uint8_t *o
         ? std::min(workers, 1 + (size - 1) / (4 << 20))
         : std::min(workers, count);
     return parallel_ranges<32>(count, requested, [&](unsigned first, unsigned end) {
-        return inverse_groups<8>(original, size, indexes, stride, link, symbols, count, first, end);
+        return packed
+            ? inverse_groups<8, true>(original, size, indexes, stride, link, symbols, count, first, end)
+            : inverse_groups<8, false>(original, size, indexes, stride, link, symbols, count, first, end);
     });
 }
 }
@@ -6748,10 +6894,14 @@ inline bool restore(const byte *src, unsigned size, byte *dst, unsigned n, unsig
 // ----- src/bwt.cpp -----
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <new>
 #include <vector>
+#if defined(__linux__)
+#include <sys/mman.h>
+#endif
 
 namespace fg {
 namespace {
@@ -6828,10 +6978,76 @@ struct Scratch {
     }
 };
 
+inline uint64_t link_alloc_bytes(unsigned count) noexcept {
+    const uint64_t bytes = uint64_t(count) * sizeof(unsigned);
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
+    if (bytes >= (32ULL << 20))
+        return (bytes + (2ULL << 20) - 1ULL) & ~uint64_t((2ULL << 20) - 1ULL);
+#endif
+    return bytes;
+}
+
+struct LinkBuffer {
+    unsigned *ptr = nullptr;
+    unsigned capacity = 0;
+    bool aligned = false;
+
+    void reset() noexcept {
+        if (!ptr) return;
+        if (aligned) std::free(ptr);
+        else delete[] ptr;
+        ptr = nullptr;
+        capacity = 0;
+        aligned = false;
+    }
+    unsigned *prepare(unsigned count) {
+        if (count <= capacity) return ptr;
+        reset();
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
+        const size_t bytes = size_t(count) * sizeof(unsigned);
+        if (bytes >= (32u << 20)) {
+            void *mem = nullptr;
+            const size_t rounded = size_t(link_alloc_bytes(count));
+            if (posix_memalign(&mem, 2u << 20, rounded) == 0 && mem) {
+                (void)madvise(mem, rounded, MADV_HUGEPAGE);
+                ptr = static_cast<unsigned *>(mem);
+                capacity = count;
+                aligned = true;
+                return ptr;
+            }
+        }
+#endif
+        ptr = new unsigned[count];
+        capacity = count;
+        aligned = false;
+        return ptr;
+    }
+    ~LinkBuffer() { reset(); }
+    LinkBuffer() = default;
+    LinkBuffer(const LinkBuffer &) = delete;
+    LinkBuffer &operator=(const LinkBuffer &) = delete;
+    LinkBuffer(LinkBuffer &&o) noexcept : ptr(o.ptr), capacity(o.capacity), aligned(o.aligned) {
+        o.ptr = nullptr;
+        o.capacity = 0;
+        o.aligned = false;
+    }
+    LinkBuffer &operator=(LinkBuffer &&o) noexcept {
+        if (this != &o) {
+            reset();
+            ptr = o.ptr;
+            capacity = o.capacity;
+            aligned = o.aligned;
+            o.ptr = nullptr;
+            o.capacity = 0;
+            o.aligned = false;
+        }
+        return *this;
+    }
+};
+
 struct Workspace {
     Scratch transformed, filtered;
-    std::unique_ptr<unsigned[]> links;
-    unsigned link_capacity = 0;
+    LinkBuffer links;
     std::array<Tile, tile_count> parts;
 };
 
@@ -6853,7 +7069,8 @@ inline unsigned adler32_parallel(const byte *data, size_t size) {
 }
 
 fg_status decode_record(const byte *&input, const byte *end, unsigned raw, unsigned primary,
-                        byte *output, Workspace &work, unsigned version, bool serial) {
+                        byte *output, Workspace &work, unsigned version, bool serial,
+                        StreamAccelerator *gpu = nullptr) {
     // A filtered member can advertise hundreds of MiB. Check framing
     // first, then materialize the inverse-filter input only on demand.
     const auto target = [&] {
@@ -6975,14 +7192,14 @@ fg_status decode_record(const byte *&input, const byte *end, unsigned raw, unsig
     if (!decoded) return exhausted ? FG_NO_MEMORY : FG_BAD_DATA;
     output = target();
     if (primary) {
-        // The forward-link builder writes every entry before traversal.
-        if (raw + 1 > work.link_capacity) {
-            work.links.reset();
-            work.links.reset(new unsigned[raw + 1]);
-            work.link_capacity = raw + 1;
+        if (gpu && !serial && raw >= (8u << 20)) {
+            const auto gst = gpu->fbw_inverse_bwt(transformed, output, raw, indexes.data(), stride);
+            if (gst == FG_OK || gst == FG_BAD_DATA) return gst;
         }
+        // The forward-link builder writes every entry before traversal.
+        unsigned *link_data = work.links.prepare(raw + 1);
         if (!bwt::inverse_bwt_sampled(transformed, output, raw, indexes.data(), stride,
-                                      work.links.get())) return FG_BAD_DATA;
+                                      link_data)) return FG_BAD_DATA;
     } else {
         std::memcpy(output, transformed, raw);
     }
@@ -7009,7 +7226,7 @@ struct Member {
 
     uint64_t estimated_ram() const noexcept {
         return uint64_t(size) + (filter ? uint64_t(size) : 0ULL) +
-               (primary && primary < verbatim_member ? uint64_t(size + 1u) * sizeof(unsigned) : 0ULL) +
+               (primary && primary < verbatim_member ? link_alloc_bytes(size + 1u) : 0ULL) +
                uint64_t(raw);
     }
 
@@ -7029,16 +7246,15 @@ struct Member {
     }
 
     fg_status decode(const byte *&input, const byte *end, byte *output, Workspace &work,
-                     bool serial = false) const {
+                     bool serial = false, StreamAccelerator *gpu = nullptr) const {
         if (const auto lim = check_memlimit(); lim != FG_OK) return lim;
         auto status = decode_record(input, end, size, primary, filter ? nullptr : output,
-                                    work, version, serial);
+                                    work, version, serial, gpu);
         if (status != FG_OK) return status;
         if (filter == extreme::word_table && size > extreme::plain_limit) {
             // The link table can exceed 2 GiB on giant dictionary members. Release it
             // before touching the larger expansion buffer, including on repeated members.
             work.links.reset();
-            work.link_capacity = 0;
         }
         if (filter && !extreme::restore(work.filtered.bytes.get(), size, output, raw, filter))
             return FG_BAD_DATA;
@@ -7178,7 +7394,7 @@ struct StreamMember : Member {
 
     void run() { status = restore(true); }
 
-    fg_status restore(bool serial) {
+    fg_status restore(bool serial, StreamAccelerator *gpu = nullptr) {
         // A nested FULG stream can also start range workers. Keep
         // parallelism at one level, including on the calling thread.
         struct WorkerScope {
@@ -7188,7 +7404,7 @@ struct StreamMember : Member {
         if (serial) batch_worker = true;
         try {
             const byte *cursor = record.data(), *end = cursor + record.size();
-            const auto result = decode(cursor, end, restored.prepare(raw), work, serial);
+            const auto result = decode(cursor, end, restored.prepare(raw), work, serial, gpu);
             return result == FG_OK && cursor != end ? FG_BAD_DATA : result;
         } catch (const std::bad_alloc &) {
             return FG_NO_MEMORY;
@@ -7212,7 +7428,7 @@ fg_status fbw_inspect(const byte *header, fg_read_fn reader, void *user) {
 }
 
 fg_status fbw_decompress(const void *src, size_t size, void *dst, size_t capacity,
-                         size_t *written) {
+                         size_t *written, StreamAccelerator *gpu) {
     if (!written) return FG_INVALID_ARGUMENT;
     *written = 0;
     if ((!src && size) || (!dst && capacity)) return FG_INVALID_ARGUMENT;
@@ -7237,7 +7453,7 @@ fg_status fbw_decompress(const void *src, size_t size, void *dst, size_t capacit
                     return read_word(input, end, v) ? FG_OK : FG_BAD_DATA;
                 }) != FG_OK) return FG_BAD_DATA;
             if (raw > capacity - offset) return FG_NO_SPACE;
-            const auto status = member.decode(input, end, output + offset, work);
+            const auto status = member.decode(input, end, output + offset, work, false, gpu);
             if (status != FG_OK) return status;
             offset += raw;
         }
@@ -7247,7 +7463,7 @@ fg_status fbw_decompress(const void *src, size_t size, void *dst, size_t capacit
 }
 
 fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_fn writer,
-                                void *user, bool pipeline) {
+                                void *user, bool pipeline, StreamAccelerator *gpu) {
     if (!read_fbw_header(header)) return FG_UNSUPPORTED;
     try {
         StreamInput input{reader, user};
@@ -7292,11 +7508,15 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
                 return FG_OK;
             }
             if (!count) return FG_OK;
-            bwt::parallel_ranges(count, count, [&](unsigned first, unsigned end) {
-                for (unsigned i = first; i < end; ++i)
-                    batch[i].status = batch[i].restore(count > 1);
-                return true;
-            });
+            if (count == 1) {
+                batch[0].status = batch[0].restore(false, gpu);
+            } else {
+                bwt::parallel_ranges(count, count, [&](unsigned first, unsigned end) {
+                    for (unsigned i = first; i < end; ++i)
+                        batch[i].status = batch[i].restore(true, nullptr);
+                    return true;
+                });
+            }
             // Report failures in archive order, including errors before a
             // malformed or unreadable following member.
             for (unsigned i = 0; i < count; ++i) {

@@ -1,11 +1,14 @@
 #include "fulgur_cuda.h"
 #include "warp_restore.cuh"
 #include "cuda_high_decoder.cuh"
+#include "fbw_unbwt.cuh"
+#include <cstring>
 #include <new>
 
 struct fg_cuda_decoder {
     fg::warp_decode::Decoder impl;
     fg::high_decode::HighDecoder high;
+    fg::fbw_decode::UnbwtDecoder unbwt;
 };
 
 namespace {
@@ -48,6 +51,13 @@ struct UnifiedStreamAccel : fg::StreamAccelerator {
         }
         return dec.impl.finish(index, dst, view);
     }
+
+    fg_status fbw_inverse_bwt(const fg::byte *transformed, fg::byte *output, unsigned size,
+                              const unsigned *indexes, unsigned stride) override {
+        const auto st = dec.unbwt.inverse_bwt(transformed, output, size, indexes, stride);
+        if (st == FG_OK) used_gpu = true;
+        return st;
+    }
 };
 } // namespace
 
@@ -67,7 +77,9 @@ fg_status fg_cuda_decoder_trim(fg_cuda_decoder *decoder) {
     if (!decoder->high.on_device()) return FG_GPU_ERROR;
     const auto high_st = decoder->high.trim();
     const auto warp_st = decoder->impl.trim();
-    return high_st != FG_OK ? high_st : warp_st;
+    const auto unbwt_st = decoder->unbwt.trim();
+    if (high_st != FG_OK) return high_st;
+    return warp_st != FG_OK ? warp_st : unbwt_st;
 }
 
 void fg_cuda_decoder_destroy(fg_cuda_decoder *decoder) {
@@ -104,7 +116,15 @@ fg_status fg_cuda_decompress_host(fg_cuda_decoder *decoder, const void *src, siz
     }
     if (high_status != FG_UNSUPPORTED) return high_status;
 
-    // Seamless portable CPU fallback for small/legacy/atypical archives (v10, v12 serial, FBW, etc.).
+    // GPU-accelerated inverse BWT for FBW archives (falls back cleanly to CPU on small blocks/OOM).
+    if (size >= 3 && std::memcmp(in, fg::fbw_magic, 3) == 0) {
+        UnifiedStreamAccel accel(*decoder);
+        const auto fbw_st = fg::fbw_decompress(src, size, dst, capacity, written, &accel);
+        if (fbw_st == FG_OK && backend) *backend = accel.used_gpu ? FG_BACKEND_CUDA : FG_BACKEND_CPU;
+        return fbw_st;
+    }
+
+    // Seamless portable CPU fallback for small/legacy/atypical archives (v10, v12 serial, etc.).
     const auto cpu_status = fg_decompress(src, size, dst, capacity, written);
     if (cpu_status == FG_OK && backend) *backend = FG_BACKEND_CPU;
     return cpu_status;

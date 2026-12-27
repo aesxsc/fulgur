@@ -2260,6 +2260,7 @@ fg_status fg_compress(fg_encoder *encoder, const void *src, size_t size,
                                           room0, &n0, reset0, half);
                         peer.join();
                         ran_peer = true;
+                    } catch (const std::bad_alloc &) {
                     } catch (const std::system_error &) {
                     }
                     if (!ran_peer) break;
@@ -3158,8 +3159,9 @@ fg_status fg_decompress(const void *src, size_t size, void *dst, size_t capacity
             }
         }
         if (version == contextual_group_version ||
-            version == v7_version || striped_version(version)) {
-            const auto workers = range_workers();
+            version == v7_version || striped_version(version) ||
+            adaptive_version(version)) {
+            const auto workers = batch_worker ? std::min(4u, range_workers()) : range_workers();
             if (workers > 1) {
                 auto *output = static_cast<byte *>(dst);
                 if (version == v7_version)
@@ -3176,6 +3178,14 @@ fg_status fg_decompress(const void *src, size_t size, void *dst, size_t capacity
                     return decompress_parallel<v16::version_v18>(input, size, output, capacity, written, workers);
                 if (version == v16::version_v19)
                     return decompress_parallel<v16::version_v19>(input, size, output, capacity, written, workers);
+                if (version == 35)
+                    return decompress_parallel<35>(input, size, output, capacity, written, workers);
+                if (version == 36)
+                    return decompress_parallel<36>(input, size, output, capacity, written, workers);
+                if (version == 49)
+                    return decompress_parallel<49>(input, size, output, capacity, written, workers);
+                if (version == 50)
+                    return decompress_parallel<50>(input, size, output, capacity, written, workers);
                 return decompress_parallel<striped_rans_version>(input, size, output, capacity, written, workers);
             }
         }
@@ -3377,19 +3387,20 @@ struct CpuStreamBatch {
     byte *input, *output;
     size_t capacity, size;
     bool reset_history;
+    unsigned max_threads = 0;
     unsigned packed = 0;
     fg_status status = FG_OK;
 
     void encode(CpuEncoder *encoder) {
         status = cpu_compress(encoder, input, unsigned(size), output, capacity,
-                              &packed, reset_history);
+                              &packed, reset_history, max_threads);
     }
 };
 
-// A full High batch uses up to 16 independent partitions. Overlap two
-// batches only when there is room for both sets of compression workers.
-static bool can_overlap_high() {
-    return available_threads() >= 32u;
+// A single 8 MiB batch uses at most 8 chunks for LZ or 16 for Fast/High.
+// Overlap two batches whenever the host has more threads than one batch can use.
+static unsigned cpu_batch_thread_cap(fg_preset preset) {
+    return preset == FG_LZ ? 8u : 16u;
 }
 
 static fg_status compress_cpu_pipelined(StreamWorkerFor<CpuEncoder, CpuStreamBatch> &worker,
@@ -3402,6 +3413,10 @@ static fg_status compress_cpu_pipelined(StreamWorkerFor<CpuEncoder, CpuStreamBat
     // are destroyed, including on early returns from either callback.
     std::optional<Worker> peer;
     Worker *active = &worker, *next = &worker;
+    const unsigned avail = available_threads();
+    const bool allow_overlap = avail > cpu_batch_thread_cap(preset);
+    const unsigned half = allow_overlap ? avail / 2u : 0u;
+    const unsigned peer_threads = allow_overlap ? (avail - half) : 0u;
     active->submit(*current);
     for (;;) {
         ahead->size = 0;
@@ -3409,17 +3424,23 @@ static fg_status compress_cpu_pipelined(StreamWorkerFor<CpuEncoder, CpuStreamBat
             const auto status = fill(reader, user, ahead->input, batch, ahead->size);
             if (status != FG_OK) return status;
         }
-        if (!current->reset_history && preset == FG_HIGH && ahead->size == batch && can_overlap_high()) {
+        if (!current->reset_history && allow_overlap && ahead->size >= batch / 2u) {
             if (!peer_cpu) {
                 CpuEncoder *cpu = nullptr;
-                if (cpu_create(&cpu, FG_HIGH) == FG_OK) peer_cpu = cpu;
+                if (cpu_create(&cpu, preset) == FG_OK) peer_cpu = cpu;
             }
             if (peer_cpu && start_stream_worker(peer, peer_cpu)) next = &*peer;
         }
-        if (ahead->size && next != active) next->submit(*ahead);
+        if (ahead->size && next != active) {
+            ahead->max_threads = (next == &*peer) ? peer_threads : half;
+            next->submit(*ahead);
+        }
         active->wait();
         if (current->status != FG_OK) return current->status;
-        if (ahead->size && next == active) next->submit(*ahead);
+        if (ahead->size && next == active) {
+            ahead->max_threads = 0;
+            next->submit(*ahead);
+        }
         const auto status = writer(user, current->output, current->packed);
         if (status != FG_OK) return status;
         if (!ahead->size) return writer(user, end, record);
@@ -4188,7 +4209,7 @@ static fg_status decode_stream(byte (&header)[record], fg_read_fn reader,
                                fg_write_fn writer, void *user, bool pipeline,
                                StreamAccelerator *gpu = nullptr, fg_decoder *ctx = nullptr) {
     if (std::memcmp(header, fbw_magic, 3) == 0)
-        return fbw_decompress_stream(header, reader, writer, user, pipeline);
+        return fbw_decompress_stream(header, reader, writer, user, pipeline, gpu);
     size_t got;
     auto status = fill(reader, user, header + sizeof(fbw_magic),
                        sizeof(magic) - sizeof(fbw_magic), got);
