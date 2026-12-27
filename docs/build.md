@@ -103,9 +103,12 @@ The Linux shared library exports the functions declared in `fulgur.h`.
 CUDA builds with `FULGUR_CUDA_DEVICE_API=ON` also install
 `fulgur_cuda.h` and export its CUDA functions.
 
-Native Windows validation is pending for 0.1.0. To try a local build,
-use x64 Visual Studio Developer PowerShell and install the SDK with
-`cmake --install build --prefix out/install`. Use `out/install` as the prefix.
+On Windows, verify and extract `Fulgur-0.1.0-windows-x64-cpu-sdk.zip` (shared
+`fulgur.dll` + `fulgur.lib`, compatible with both `/MD` and `/MT` consumers) or
+`Fulgur-0.1.0-windows-x64-cuda-sdk.zip` (static `/MT` `fulgur.lib` +
+`fulgur_cuda.h`), or install a local build with
+`cmake --install build --prefix out/install` from x64 Visual Studio Developer
+PowerShell.
 
 Create a separate directory for your application and save these two files there.
 
@@ -349,9 +352,9 @@ cmake -S . -B build/cuda -G Ninja -DCMAKE_BUILD_TYPE=Release -DFULGUR_CUDA=ON &&
 
 The CUDA build supports compute capability 7.5 or higher. It includes native
 targets for 7.5, 8.0, 8.9, 9.0, 10.0 and 12.0, and compute-7.5 PTX for driver JIT
-compilation on newer targets. Linux hardware validation used an RTX 4070 Ti SUPER
-(8.9) with CUDA Toolkit 13.5 on Arch Linux. The other targets have compile
-coverage. Native Windows validation is pending for 0.1.0. Consult NVIDIA's driver compatibility tables for driver
+compilation on newer targets. Both Linux (Arch Linux, CUDA 13.5) and Windows 11
+(Visual Studio 2022, CUDA 13.3) hardware validation used an RTX 4070 Ti SUPER
+(8.9). The other targets have compile coverage. Consult NVIDIA's driver compatibility tables for driver
 requirements. GPU workloads and available VRAM vary by preset. With
 `--backend auto`, the CLI can select software if CUDA initialization fails
 and retry eligible staged operations on the CPU after an encoding failure.
@@ -509,26 +512,33 @@ ctest --test-dir build/cpu --output-on-failure
 
 For the CUDA package, use the same `$common` flags and set `CUDA_PATH` to
 the selected x64 CUDA Toolkit. Check out the pinned libbsc revision from
-[CUDA build](#cuda-build) at `tools/libbsc`. This example links the CUDA
-runtime statically. For a shared-runtime package, use
-`-DCMAKE_CUDA_RUNTIME_LIBRARY=Shared` and set `FULGUR_CUDA_RUNTIME_DLL`
-to the toolkit's matching redistributable.
+[CUDA build](#cuda-build) at `tools/libbsc`. On CUDA 13.3+ toolkits for Windows
+(where `cudart.lib` provides the static hybrid loader and `cudart_static.lib` is
+absent), use `-DCMAKE_CUDA_RUNTIME_LIBRARY=Shared` and pass
+`FULGUR_CUDA_RUNTIME_DLL` pointing at `$env:CUDA_PATH/bin/x64/cudart64_13.dll`.
+On toolkits with `cudart_static.lib`, you can use
+`-DCMAKE_CUDA_RUNTIME_LIBRARY=Static` directly.
 
 ```powershell
 $cubwt = (Resolve-Path tools/libbsc/libbsc/bwt/libcubwt).Path
 cmake -S . -B build/cuda -G Ninja @common -DFULGUR_CUDA=ON -DFULGUR_BWT=ON `
-    -DCMAKE_CUDA_RUNTIME_LIBRARY=Static `
+    -DCMAKE_CUDA_RUNTIME_LIBRARY=Shared `
     "-DFULGUR_LIBCUBWT_SOURCE_DIR=$cubwt" "-DCMAKE_CUDA_COMPILER=$env:CUDA_PATH/bin/nvcc.exe" `
-    "-DFULGUR_CUDA_NOTICE=$env:CUDA_PATH/LICENSE"
+    "-DFULGUR_CUDA_NOTICE=$env:CUDA_PATH/LICENSE" `
+    "-DFULGUR_CUDA_RUNTIME_DLL=$env:CUDA_PATH/bin/x64/cudart64_13.dll"
 cmake --build build/cuda
 ctest --test-dir build/cuda --output-on-failure
-./release/windows.ps1 -Build build/cuda -Output out/packages -Installer
+./release/windows.ps1 -Build build/cuda -Output out/packages
+./release/windows.ps1 -Build build/cuda -Output out/packages -Sdk
 ```
 
-The script emits a runtime-only ZIP and verifies its SHA-256 checksum.
-`-Installer` also emits an x64 NSIS installer and verifies its checksum.
-It requires `makensis` (NSIS 3.13 was used for the beta build). The packages
-include the relevant third-party notices.
+The script emits a runtime-only ZIP (`-windows-x64-cuda.zip`) or a static CUDA
+SDK ZIP (`-windows-x64-cuda-sdk.zip` with `-Sdk`) and verifies each SHA-256
+checksum. Passing `-Installer` on runtime builds also emits an x64 NSIS
+installer and verifies its checksum (requires `makensis`). MSVC 19.38+ builds
+automatically enable `/experimental:deterministic` and `/pathmap:` so static
+`.lib` packages contain no local host build paths. The packages include the
+relevant third-party notices.
 
 For a relocatable Windows software SDK, reuse the `$common` options from the
 software build and select a shared library. The packaging script writes the

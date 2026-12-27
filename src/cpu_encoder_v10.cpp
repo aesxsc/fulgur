@@ -1084,7 +1084,6 @@ fg_status encode_parallel(const byte *input, unsigned size, byte *output, unsign
     const unsigned budget = max_threads ? std::min(max_threads, avail) : avail;
     const unsigned workers = std::min(partitions, budget);
     std::array<Chunk, max_partitions> chunks{};
-    std::array<std::thread, max_partitions - 1u> threads;
     for (unsigned i = 0; i < partitions; ++i) {
         const unsigned first = tiles * i / partitions;
         const unsigned last = tiles * (i + 1u) / partitions;
@@ -1129,17 +1128,7 @@ fg_status encode_parallel(const byte *input, unsigned size, byte *output, unsign
             if (chunk.status != FG_OK) return;
         }
     };
-    unsigned started = 0;
-    try {
-        for (; started + 1 < workers; ++started)
-            threads[started] = std::thread(encode, started);
-    } catch (const std::bad_alloc &) {
-        // A worker launch can fail after other workers have started.
-    } catch (const std::system_error &) {
-        // Keep already running workers and finish the rest on the calling thread.
-    }
-    for (unsigned i = started; i < workers; ++i) encode(i);
-    for (unsigned i = 0; i < started; ++i) threads[i].join();
+    parallel_for_workers<max_partitions>(workers, encode);
 
     size_t offset = 0;
     for (unsigned i = 0; i < partitions; ++i) {

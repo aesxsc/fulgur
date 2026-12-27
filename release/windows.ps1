@@ -7,8 +7,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-if ($Sdk -and $Installer) { throw 'The software SDK is distributed as a ZIP.' }
-$shared = if ($Sdk) { 'ON' } else { 'OFF' }
+if ($Sdk -and $Installer) { throw 'SDK packages are distributed as ZIP archives.' }
 $buildDir = (Resolve-Path -LiteralPath $Build).Path
 $cache = Get-Content -LiteralPath (Join-Path $buildDir 'CMakeCache.txt')
 function Get-CacheBool([string]$Key) {
@@ -32,15 +31,22 @@ if ($cache -notcontains 'CMAKE_BUILD_TYPE:STRING=Release' -or
     $cache -notcontains 'CMAKE_MSVC_RUNTIME_LIBRARY:STRING=MultiThreaded') {
     throw 'Use a single-config Release build with static MSVC runtime.'
 }
-Assert-CacheBool BUILD_SHARED_LIBS $shared
+$isCuda = (Get-CacheBool FULGUR_CUDA) -eq 'ON'
+if ($Sdk -and $isCuda) {
+    if ((Get-CacheBool BUILD_SHARED_LIBS) -eq 'ON') {
+        throw 'Build the Windows software SDK with FULGUR_CUDA=OFF, or build the CUDA SDK with BUILD_SHARED_LIBS=OFF.'
+    }
+} else {
+    $shared = if ($Sdk) { 'ON' } else { 'OFF' }
+    Assert-CacheBool BUILD_SHARED_LIBS $shared
+}
 Assert-CacheBool FULGUR_BUILD_CLI ON
 Assert-CacheBool FULGUR_ARCHIVE ON
 if (-not ($cache | Where-Object { $_ -match '^FULGUR_LIBARCHIVE_LIBRARY:FILEPATH=.+\.lib$' })) {
     throw 'Use a matching static libarchive for release packages.'
 }
 $flavor = 'cpu'
-if ((Get-CacheBool FULGUR_CUDA) -eq 'ON') {
-    if ($Sdk) { throw 'Build the Windows software SDK with FULGUR_CUDA=OFF.' }
+if ($isCuda) {
     Assert-CacheBool FULGUR_CUDA_DEVICE_API ON
     Assert-CacheBool FULGUR_BWT ON
     if (-not ($cache -cmatch '^FULGUR_LIBCUBWT_SOURCE_DIR:PATH=.+')) {

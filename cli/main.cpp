@@ -713,7 +713,7 @@ bool parse_byte_limit(std::string_view text, uint64_t &out) {
 }
 
 fg_worker::DaemonPolicy worker_policy(const Options &opt) {
-#if defined(FG_CLI_RETRY_TEST) || !defined(__linux__) || !defined(FG_CUDA)
+#if defined(FG_CLI_RETRY_TEST) || (!defined(__linux__) && !defined(_WIN32)) || !defined(FG_CUDA)
     (void)opt;
     return fg_worker::DaemonPolicy::Disabled;
 #else
@@ -993,7 +993,7 @@ void print_help() {
 #endif
     std::puts("  cmd | fulgur | cmd                Stream stdin to stdout (-d to restore)");
     std::puts("  fulgur bench [PATH...]            Verified benchmark (fulgur bench --help)");
-#if defined(__linux__) && defined(FG_CUDA)
+#if (defined(__linux__) || defined(_WIN32)) && defined(FG_CUDA)
     std::puts("  fulgur gpu status|stop|warm       Inspect, stop or warm the GPU session");
 #endif
     std::printf("\n%sPresets (-l, --level)%s\n", s.accent, s.reset);
@@ -1053,7 +1053,7 @@ void print_help() {
     std::puts("      --backend NAME         auto (default), cpu or cuda");
     std::puts("      --device N             Require CUDA device N");
     std::puts("      --vram-limit SIZE      Cap CUDA workspace budget (e.g. 2G, 512M)");
-#ifdef __linux__
+#if defined(__linux__) || defined(_WIN32)
     std::puts("      --no-gpu-session       Run CUDA in-process without the GPU session");
 #endif
 #else
@@ -1100,7 +1100,7 @@ void print_version(const Options &opt) {
 #else
                     "\"archives\":false,"
 #endif
-#if defined(__linux__) && defined(FG_CUDA)
+#if (defined(__linux__) || defined(_WIN32)) && defined(FG_CUDA)
                     "\"gpu_session\":true"
 #else
                     "\"gpu_session\":false"
@@ -1140,7 +1140,7 @@ void print_version(const Options &opt) {
 #else
         std::puts("  archives         no");
 #endif
-#if defined(__linux__) && defined(FG_CUDA)
+#if (defined(__linux__) || defined(_WIN32)) && defined(FG_CUDA)
         std::puts("  gpu session      yes");
 #else
         std::puts("  gpu session      no");
@@ -1644,11 +1644,47 @@ void emit_json_record(const Options &opt, std::vector<std::string> &records, std
     }
 }
 
-#if defined(__linux__) && defined(FG_CUDA) && !defined(FG_CLI_RETRY_TEST)
+#if (defined(__linux__) || defined(_WIN32)) && defined(FG_CUDA) && !defined(FG_CLI_RETRY_TEST)
 struct WorkerDecodePolicy {
     bool want_cuda = false;
     bool allow_spawn = false;
 };
+
+int stream_fd(FILE *stream) {
+#ifdef _WIN32
+    return stream ? _fileno(stream) : -1;
+#else
+    return stream ? fileno(stream) : -1;
+#endif
+}
+
+size_t pread_at(FILE *stream, void *dst, size_t len, uint64_t offset) {
+    if (!stream || !len) return 0;
+#ifdef _WIN32
+    const auto h = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(stream)));
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    LARGE_INTEGER saved{}, zero{}, target{};
+    if (!SetFilePointerEx(h, zero, &saved, FILE_CURRENT)) return 0;
+    target.QuadPart = static_cast<LONGLONG>(offset);
+    DWORD got = 0;
+    if (SetFilePointerEx(h, target, nullptr, FILE_BEGIN)) {
+        (void)ReadFile(h, dst, static_cast<DWORD>(len), &got, nullptr);
+    }
+    SetFilePointerEx(h, saved, nullptr, FILE_BEGIN);
+    return got;
+#else
+    const ssize_t n = ::pread(fileno(stream), dst, len, static_cast<off_t>(offset));
+    return n > 0 ? static_cast<size_t>(n) : 0;
+#endif
+}
+
+void seek_fd_to(int fd, uint64_t pos) {
+#ifdef _WIN32
+    (void)_lseeki64(fd, static_cast<__int64>(pos), SEEK_SET);
+#else
+    (void)::lseek(fd, static_cast<off_t>(pos), SEEK_SET);
+#endif
+}
 
 WorkerDecodePolicy worker_decode_policy(const Options &opt, uint64_t total_bytes, bool warm_session) {
     const bool explicit_cuda = opt.backend == FG_BACKEND_CUDA || opt.device >= 0;
@@ -1737,7 +1773,7 @@ bool inspect_or_extract(const Options &opt, const std::string &name,
     };
     bool handled_by_worker = false;
     fg_status worker_test_status = FG_OK;
-#if defined(__linux__) && defined(FG_CUDA) && defined(FG_CUDA_DEVICE_API) && !defined(FG_CLI_RETRY_TEST)
+#if (defined(__linux__) || defined(_WIN32)) && defined(FG_CUDA) && defined(FG_CUDA_DEVICE_API) && !defined(FG_CLI_RETRY_TEST)
     if (opt.test && !opt.list && !opt.extract && !opt.sfx && !from_stdin && input_position >= 0) {
         const auto policy = worker_policy(opt);
         const bool warm_session = policy != fg_worker::DaemonPolicy::Disabled &&
@@ -1745,14 +1781,14 @@ bool inspect_or_extract(const Options &opt, const std::string &name,
         const auto dp = worker_decode_policy(opt, io.total_input_bytes, warm_session);
         if (policy != fg_worker::DaemonPolicy::Disabled && dp.want_cuda) {
             unsigned char magic4[4]{};
-            const ssize_t got4 = ::pread(fileno(io.input), magic4, 4, static_cast<off_t>(input_position));
+            const size_t got4 = pread_at(io.input, magic4, 4, static_cast<uint64_t>(input_position));
             const bool is_fgar = got4 == 4 && !std::memcmp(magic4, "FGAR", 4);
             if (!is_fgar) {
                 fg_worker::JobRequest jreq{};
                 jreq.decode = true;
                 jreq.test_only = true;
                 jreq.device = opt.device;
-                jreq.in_fd = fileno(io.input);
+                jreq.in_fd = stream_fd(io.input);
                 jreq.out_fd = -1;
                 jreq.input_offset = static_cast<uint64_t>(input_position);
                 jreq.input_size = io.total_input_bytes;
@@ -3012,7 +3048,7 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
         , cuda_decoder
 #endif
     };
-#if defined(__linux__) && defined(FG_CUDA) && !defined(FG_CLI_RETRY_TEST)
+#if (defined(__linux__) || defined(_WIN32)) && defined(FG_CUDA) && !defined(FG_CLI_RETRY_TEST)
     if (status == FG_OK && !interrupted && !is_archive && !opt.sfx && !prepared &&
         regular_input && (!from_stdin || (input_position >= 0 && io.prefix_size == 0 && io.total_input_bytes > 0)) &&
         !encoder && io.input && !(to_stdout && stdout_pipe)) {
@@ -3048,18 +3084,18 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
                     jreq.pipelined = false;
                 jreq.preset = opt.preset;
                 jreq.device = opt.device;
-                jreq.in_fd = fileno(io.input);
+                jreq.in_fd = stream_fd(io.input);
                 if (io.output && std::fflush(io.output) != 0) {
                     io.write_error = stdio_error();
                     status = FG_IO_ERROR;
                 }
-                jreq.out_fd = io.output ? fileno(io.output) : -1;
+                jreq.out_fd = io.output ? stream_fd(io.output) : -1;
                 jreq.input_offset = static_cast<uint64_t>(input_position);
                 jreq.input_size = io.total_input_bytes;
                 if (!opt.decode) {
-                    const ssize_t sn = ::pread(jreq.in_fd, io.sniff.data(), io.sniff.size(),
-                                               static_cast<off_t>(jreq.input_offset));
-                    if (sn > 0) io.sniff_size = static_cast<size_t>(sn);
+                    const size_t sn = pread_at(io.input, io.sniff.data(), io.sniff.size(),
+                                               jreq.input_offset);
+                    if (sn > 0) io.sniff_size = sn;
                 }
                 const bool allow_spawn = warm_auto_direct ? false : (!opt.decode || dp.allow_spawn);
                 const auto jres = status == FG_OK
@@ -3070,7 +3106,7 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
                     status = jres.status;
                     worker_backend = jres.backend;
                     if (from_stdin && status == FG_OK)
-                        (void)::lseek(jreq.in_fd, static_cast<off_t>(jreq.input_offset + jres.input_bytes), SEEK_SET);
+                        seek_fd_to(jreq.in_fd, jreq.input_offset + jres.input_bytes);
                     io.prefix_offset = io.prefix_size = 0;
                     io.input_bytes = static_cast<size_t>(jres.input_bytes);
                     io.output_bytes = static_cast<size_t>(jres.output_bytes);
@@ -3260,7 +3296,7 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
 #endif
 #ifdef FG_ARCHIVE
         if (is_archive) {
-            using CompressStream = decltype(compress_stream);
+            using CompressStream = std::remove_reference_t<decltype(compress_stream)>;
             ArchiveSelection selection{opt, encoder, backend_failed};
             const fg_archive::Compression compression{select_archive_encoder, &selection,
                 archive_software_limit,
@@ -4441,7 +4477,33 @@ int run(const std::vector<std::string> &args) {
 }
 
 #ifdef _WIN32
+namespace {
+struct ConsoleUtf8Guard {
+    UINT previous_cp = 0;
+    bool changed = false;
+
+    ConsoleUtf8Guard() {
+        const char *ascii = std::getenv("FULGUR_ASCII");
+        if (ascii && *ascii) return;
+        DWORD mode = 0;
+        const HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+        const HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
+        const bool interactive = (out != INVALID_HANDLE_VALUE && GetConsoleMode(out, &mode)) ||
+                                 (err != INVALID_HANDLE_VALUE && GetConsoleMode(err, &mode));
+        if (!interactive) return;
+        previous_cp = GetConsoleOutputCP();
+        if (previous_cp != 0 && previous_cp != CP_UTF8 && SetConsoleOutputCP(CP_UTF8)) {
+            changed = true;
+        }
+    }
+    ~ConsoleUtf8Guard() {
+        if (changed) SetConsoleOutputCP(previous_cp);
+    }
+};
+} // namespace
+
 int wmain(int argc, wchar_t **argv) try {
+    const ConsoleUtf8Guard utf8_console;
     std::vector<std::string> args;
     for (int i = 0; i < argc; ++i) {
         const int needed = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, argv[i], -1,

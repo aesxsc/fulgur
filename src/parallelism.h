@@ -2,6 +2,7 @@
 
 #include "fulgur.h"
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -11,6 +12,7 @@
 #include <optional>
 #include <system_error>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 namespace fg {
@@ -25,6 +27,42 @@ inline uint64_t vram_limit() noexcept { return fg_get_vram_limit(); }
 inline unsigned available_threads() noexcept {
     if (batch_worker) return 1;
     return fg_get_thread_limit();
+}
+
+#if defined(_WIN32) && (!defined(_WIN32_WINNT) || _WIN32_WINNT >= 0x0600) && (!defined(FG_SHARED) || defined(FG_BUILDING))
+void parallel_dispatch_win(unsigned workers, void (*fn)(unsigned, void *) noexcept,
+                           void *user) noexcept;
+#endif
+
+// Execute fn(worker_id) for worker_id in [0, workers), running worker 0 on the
+// calling thread. On Windows, reuses the OS KERNEL32 thread pool to avoid
+// per-batch CreateThread/DllMain overhead and DLL unload deadlocks.
+template<unsigned MaxWorkers = 32, class Fn>
+inline void parallel_for_workers(unsigned workers, Fn &&fn) {
+    if (workers <= 1u) {
+        if (workers == 1u) fn(0u);
+        return;
+    }
+    if (workers > MaxWorkers) workers = MaxWorkers;
+#if defined(_WIN32) && (!defined(_WIN32_WINNT) || _WIN32_WINNT >= 0x0600) && (!defined(FG_SHARED) || defined(FG_BUILDING))
+    using RawFn = std::remove_reference_t<Fn>;
+    const auto thunk = [](unsigned id, void *p) noexcept {
+        (*static_cast<RawFn *>(p))(id);
+    };
+    parallel_dispatch_win(workers, thunk, const_cast<std::remove_const_t<RawFn> *>(&fn));
+#else
+    std::array<std::thread, MaxWorkers - 1u> threads;
+    unsigned started = 1u;
+    try {
+        for (; started < workers; ++started)
+            threads[started - 1u] = std::thread([&fn, started] { fn(started); });
+    } catch (const std::bad_alloc &) {
+    } catch (const std::system_error &) {
+    }
+    fn(0u);
+    for (unsigned i = started; i < workers; ++i) fn(i);
+    for (unsigned i = 1u; i < started; ++i) threads[i - 1u].join();
+#endif
 }
 
 // Single outstanding job per worker. Wait before reusing the job's

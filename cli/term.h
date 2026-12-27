@@ -165,8 +165,12 @@ inline Caps detect(FILE *stream, std::string_view color_flag, bool quiet, bool j
             if (caps.tty) enable_vt(stream);
         }
         const char *colorterm = std::getenv("COLORTERM");
-        if (colorterm && (!std::strcmp(colorterm, "truecolor") ||
-                          !std::strcmp(colorterm, "24bit")))
+        if ((colorterm && (!std::strcmp(colorterm, "truecolor") ||
+                           !std::strcmp(colorterm, "24bit")))
+#ifdef _WIN32
+            || nonempty_env("WT_SESSION")
+#endif
+        )
             caps.color = Tier::truecolor;
         else
             caps.color = Tier::ansi16;

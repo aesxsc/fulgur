@@ -1,13 +1,15 @@
 # Windows distribution
 
-Windows packages await native validation. The commands below prepare local
-manifests with Python 3.11 or later. Neither generator uploads files.
+Windows x64 packages are validated natively on Windows 11 with Visual Studio
+2022 and CUDA 13.3. The commands below prepare local manifests with Python 3.11
+or later. Neither generator uploads files.
 
 Build the [x64 packages](../docs/build.md#windows-packages) on Windows.
 Use the CPU runtime for both package managers. The CUDA ZIP and installer
-are separate downloads for NVIDIA systems. Both installers own the same
-directory and command, so test them on separate clean systems. The CPU
-SDK is a separate ZIP.
+are separate downloads for NVIDIA systems (and also fall back cleanly to CPU
+when no NVIDIA GPU is present). Both installers own the same directory and
+command, so test them on separate clean systems. The shared CPU SDK and static
+CUDA SDK are separate ZIP archives.
 
 ## Prepare the manifests
 
@@ -17,7 +19,7 @@ its SHA-256 file. Sign the final NSIS installer and regenerate its
 checksum after signing. Confirm the expected signer before proceeding.
 
 ```powershell
-$version = '0.1.0-beta.9'
+$version = '0.1.0'
 $name = "Fulgur-$version-windows-x64-cpu"
 $base = "https://github.com/$repo/releases/download/v$version"
 $zip = "out/packages/$name.zip"

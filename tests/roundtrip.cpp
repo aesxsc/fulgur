@@ -2235,7 +2235,7 @@ static void linked_lz_runs() {
     // Follow it with overlapping copies, including a two-byte length.
     Bytes payload{0, 127, 128, 128, 1, 0, 128, 1, 16};
     for (unsigned i = 0; i < 50; ++i) payload.insert(payload.end(), {0, 127, 16});
-    constexpr unsigned history = 16384, raw = 51 * 131 + 132;
+    static constexpr unsigned history = 16384, raw = 51 * 131 + 132;
     const auto check = [](const Bytes &body, fg_status status) {
         Bytes archive{'F', 'U', 'L', 'G', 7, 0, 0, 0};
         const auto header = [&](unsigned count, unsigned packed) {

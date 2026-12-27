@@ -18,6 +18,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <fcntl.h>
 #include <io.h>
 #else
 #include <fcntl.h>
@@ -53,7 +54,31 @@ FILE *open_input(const fs::path &path) {
 
 FILE *open_new_output(const fs::path &path) {
 #ifdef _WIN32
-    return _wfopen(path.c_str(), L"wbx");
+    const HANDLE handle = CreateFileW(path.c_str(), GENERIC_WRITE,
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                      nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        const DWORD err = GetLastError();
+        errno = (err == ERROR_FILE_EXISTS || err == ERROR_ALREADY_EXISTS) ? EEXIST
+              : (err == ERROR_ACCESS_DENIED) ? EACCES
+              : (err == ERROR_PATH_NOT_FOUND || err == ERROR_FILE_NOT_FOUND) ? ENOENT
+              : EIO;
+        return nullptr;
+    }
+    const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(handle), _O_WRONLY | _O_BINARY);
+    if (fd < 0) {
+        CloseHandle(handle);
+        DeleteFileW(path.c_str());
+        return nullptr;
+    }
+    FILE *stream = _fdopen(fd, "wb");
+    if (!stream) {
+        const int err = errno;
+        _close(fd);
+        DeleteFileW(path.c_str());
+        errno = err;
+    }
+    return stream;
 #else
     const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, S_IRUSR | S_IWUSR);
     if (fd < 0) return nullptr;
@@ -128,10 +153,20 @@ std::optional<FileIdentity> file_identity_fd(FILE *stream) {
 }
 
 std::optional<FileIdentity> file_identity_nofollow(const fs::path &path) {
-    const DWORD attrs = GetFileAttributesW(path.c_str());
-    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT))
-        return std::nullopt;
-    return file_identity(path);
+    const HANDLE handle = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                      nullptr, OPEN_EXISTING,
+                                      FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                                      nullptr);
+    if (handle == INVALID_HANDLE_VALUE) return std::nullopt;
+    FILE_BASIC_INFO basic{};
+    FileIdentity result;
+    const bool ok = GetFileInformationByHandleEx(handle, FileBasicInfo, &basic, sizeof(basic)) &&
+                    !(basic.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+                    (extended_identity(handle, result) || legacy_identity(handle, result));
+    CloseHandle(handle);
+    if (ok) return result;
+    return std::nullopt;
 }
 #else
 std::optional<FileIdentity> file_identity(const fs::path &path) {
@@ -178,17 +213,22 @@ bool input_matches_file(FILE *stream, const fs::path &path) {
 
 OpenFile open_decode_input(const fs::path &path) {
     OpenFile input(open_input(path));
-#ifndef _WIN32
     // Coalesce short record reads before any prefix probing. Keep default
     // buffering for pipes, small files and allocation failures.
     SourceFileInfo info;
+#ifdef _WIN32
+    const auto handle = input ? reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(input.get())))
+                              : INVALID_HANDLE_VALUE;
+    if (handle != INVALID_HANDLE_VALUE && GetFileType(handle) == FILE_TYPE_DISK &&
+        !info.query(handle) && info.regular() && info.size() >= (2u << 20)) {
+#else
     if (input && !info.query(fileno(input.get())) && info.regular() && info.size() >= (2u << 20)) {
+#endif
         constexpr size_t size = 128u << 10;
         auto &buffer = input.get_deleter().buffer;
         buffer.reset(new (std::nothrow) char[size]);
         if (buffer) std::setvbuf(input.get(), buffer.get(), _IOFBF, size);
     }
-#endif
     return input;
 }
 
@@ -269,17 +309,35 @@ std::error_code apply_staged_path_metadata(const fs::path &staged, const SourceF
                                            bool sync_after,
                                            const std::optional<FileIdentity> &expected_id) {
 #ifdef _WIN32
-    (void)sync_after;
-    (void)expected_id;
-    const HANDLE handle = CreateFileW(staged.c_str(), FILE_WRITE_ATTRIBUTES,
+    const DWORD access = FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES |
+                         (sync_after ? FILE_WRITE_DATA : 0u);
+    const HANDLE handle = CreateFileW(staged.c_str(), access,
                                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                      nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                                      nullptr, OPEN_EXISTING,
+                                      FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+                                      nullptr);
     if (handle == INVALID_HANDLE_VALUE) return {int(GetLastError()), std::system_category()};
+    FILE_BASIC_INFO basic{};
+    if (!GetFileInformationByHandleEx(handle, FileBasicInfo, &basic, sizeof(basic)) ||
+        (basic.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        CloseHandle(handle);
+        return std::make_error_code(std::errc::io_error);
+    }
+    if (expected_id) {
+        FileIdentity actual;
+        if (!(extended_identity(handle, actual) || legacy_identity(handle, actual)) ||
+            !(actual == *expected_id)) {
+            CloseHandle(handle);
+            return std::make_error_code(std::errc::io_error);
+        }
+    }
     const FILETIME ctime = to_filetime(source.basic.CreationTime);
     const FILETIME atime = to_filetime(source.basic.LastAccessTime);
     const FILETIME mtime = to_filetime(source.basic.LastWriteTime);
     std::error_code ec;
     if (!SetFileTime(handle, &ctime, &atime, &mtime))
+        ec = {int(GetLastError()), std::system_category()};
+    if (!ec && sync_after && !FlushFileBuffers(handle))
         ec = {int(GetLastError()), std::system_category()};
     if (!CloseHandle(handle) && !ec) ec = {int(GetLastError()), std::system_category()};
     return ec;
@@ -343,7 +401,21 @@ std::error_code rename_output(const fs::path &from, const fs::path &to, bool for
     DWORD flags = force ? MOVEFILE_REPLACE_EXISTING : 0;
     if (write_through) flags |= MOVEFILE_WRITE_THROUGH;
     if (MoveFileExW(from.c_str(), to.c_str(), flags)) return {};
-    return {int(GetLastError()), std::system_category()};
+    const DWORD first_err = GetLastError();
+    if (force && first_err == ERROR_ACCESS_DENIED) {
+        const DWORD attrs = GetFileAttributesW(to.c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES &&
+            (attrs & FILE_ATTRIBUTE_READONLY) &&
+            !(attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
+            if (SetFileAttributesW(to.c_str(), attrs & ~FILE_ATTRIBUTE_READONLY)) {
+                if (MoveFileExW(from.c_str(), to.c_str(), flags)) return {};
+                const DWORD retry_err = GetLastError();
+                SetFileAttributesW(to.c_str(), attrs);
+                return {int(retry_err), std::system_category()};
+            }
+        }
+    }
+    return {int(first_err), std::system_category()};
 #else
     if (force) {
         std::error_code error;

@@ -253,6 +253,8 @@ void clear_last_error() noexcept;
 void set_last_error(const char *message) noexcept;
 void set_last_error_detail(fg_status status, int os_error, int gpu_error,
                            const char *fmt, ...) noexcept;
+void *alloc_page_aligned(size_t bytes) noexcept;
+void free_page_aligned(void *ptr) noexcept;
 // Optional two-slot accelerator, owned by the thread driving stream I/O.
 struct StreamAccelerator {
     virtual void set_version(unsigned) {}
@@ -472,6 +474,12 @@ fg_status decompress_observed(const void *src, size_t size, void *dst, size_t ca
 #include <thread>
 #if defined(__linux__)
 #include <sched.h>
+#elif defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #endif
 
 namespace {
@@ -698,6 +706,14 @@ unsigned fg_get_thread_limit(void) {
     cpu_set_t mask;
     if (sched_getaffinity(0, sizeof(mask), &mask) == 0)
         n = static_cast<unsigned>(CPU_COUNT(&mask));
+#elif defined(_WIN32)
+    DWORD_PTR proc_mask = 0, sys_mask = 0;
+    if (GetActiveProcessorGroupCount() == 1 &&
+        GetProcessAffinityMask(GetCurrentProcess(), &proc_mask, &sys_mask)) {
+        for (; proc_mask; proc_mask &= proc_mask - 1) ++n;
+    } else {
+        n = static_cast<unsigned>(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
+    }
 #endif
     if (n == 0u) n = std::thread::hardware_concurrency();
     if (n == 0u) n = 1u;
@@ -730,8 +746,101 @@ uint64_t fg_get_vram_limit(void) {
 
 } // extern "C"
 
+namespace fg {
+void *alloc_page_aligned(size_t bytes) noexcept {
+    if (!bytes) return nullptr;
+#if defined(_WIN32)
+    return VirtualAlloc(nullptr, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+#else
+    void *pages = nullptr;
+    return posix_memalign(&pages, 4096, bytes) == 0 ? pages : nullptr;
+#endif
+}
+
+void free_page_aligned(void *ptr) noexcept {
+    if (!ptr) return;
+#if defined(_WIN32)
+    VirtualFree(ptr, 0, MEM_RELEASE);
+#else
+    std::free(ptr);
+#endif
+}
+} // namespace fg
+
+#if defined(_WIN32) && (!defined(_WIN32_WINNT) || _WIN32_WINNT >= 0x0600)
+namespace fg {
+namespace {
+struct WinPool {
+    PTP_POOL pool = nullptr;
+    std::atomic<unsigned> min_workers{0u};
+
+    WinPool() noexcept {
+        pool = CreateThreadpool(nullptr);
+        if (pool) SetThreadpoolThreadMaximum(pool, 64u);
+    }
+
+    void ensure_min(unsigned needed) noexcept {
+        if (!pool) return;
+        const unsigned capped = std::min(needed, 64u);
+        unsigned cur = min_workers.load(std::memory_order_relaxed);
+        while (cur < capped) {
+            if (min_workers.compare_exchange_weak(cur, capped, std::memory_order_relaxed)) {
+                (void)SetThreadpoolThreadMinimum(pool, capped);
+                break;
+            }
+        }
+    }
+};
+
+WinPool &win_pool() noexcept {
+    // Intentionally immortal: NTDLL threadpool workers never execute user code
+    // while idle, avoiding static-destructor / DLL Loader Lock teardown hazards.
+    static WinPool *const instance = new WinPool();
+    return *instance;
+}
+} // namespace
+
+void parallel_dispatch_win(unsigned workers, void (*fn)(unsigned, void *) noexcept,
+                           void *user) noexcept {
+    if (workers <= 1u) {
+        if (workers == 1u) fn(0u, user);
+        return;
+    }
+    struct PoolCtx {
+        void (*fn)(unsigned, void *) noexcept;
+        void *user;
+        std::atomic<unsigned> next{1u};
+        unsigned limit;
+    } ctx{fn, user, {1u}, workers};
+    const auto cb = [](PTP_CALLBACK_INSTANCE, PVOID p, PTP_WORK) noexcept {
+        auto &c = *static_cast<PoolCtx *>(p);
+        const unsigned id = c.next.fetch_add(1u, std::memory_order_relaxed);
+        if (id < c.limit) c.fn(id, c.user);
+    };
+    auto &wp = win_pool();
+    const unsigned min_need = workers >= 8u ? std::min(fg_get_thread_limit(), 32u) : (workers - 1u);
+    wp.ensure_min(min_need);
+    TP_CALLBACK_ENVIRON cbe;
+    InitializeThreadpoolEnvironment(&cbe);
+    if (wp.pool) SetThreadpoolCallbackPool(&cbe, wp.pool);
+    PTP_WORK work = CreateThreadpoolWork(cb, &ctx, &cbe);
+    if (work) {
+        for (unsigned i = 1u; i < workers; ++i) SubmitThreadpoolWork(work);
+        fn(0u, user);
+        WaitForThreadpoolWorkCallbacks(work, FALSE);
+        CloseThreadpoolWork(work);
+        DestroyThreadpoolEnvironment(&cbe);
+        return;
+    }
+    DestroyThreadpoolEnvironment(&cbe);
+    for (unsigned i = 0u; i < workers; ++i) fn(i, user);
+}
+} // namespace fg
+#endif
+
 // ----- src/parallelism.h -----
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -741,6 +850,7 @@ uint64_t fg_get_vram_limit(void) {
 #include <optional>
 #include <system_error>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 namespace fg {
@@ -755,6 +865,42 @@ inline uint64_t vram_limit() noexcept { return fg_get_vram_limit(); }
 inline unsigned available_threads() noexcept {
     if (batch_worker) return 1;
     return fg_get_thread_limit();
+}
+
+#if defined(_WIN32) && (!defined(_WIN32_WINNT) || _WIN32_WINNT >= 0x0600) && (!defined(FG_SHARED) || defined(FG_BUILDING))
+void parallel_dispatch_win(unsigned workers, void (*fn)(unsigned, void *) noexcept,
+                           void *user) noexcept;
+#endif
+
+// Execute fn(worker_id) for worker_id in [0, workers), running worker 0 on the
+// calling thread. On Windows, reuses the OS KERNEL32 thread pool to avoid
+// per-batch CreateThread/DllMain overhead and DLL unload deadlocks.
+template<unsigned MaxWorkers = 32, class Fn>
+inline void parallel_for_workers(unsigned workers, Fn &&fn) {
+    if (workers <= 1u) {
+        if (workers == 1u) fn(0u);
+        return;
+    }
+    if (workers > MaxWorkers) workers = MaxWorkers;
+#if defined(_WIN32) && (!defined(_WIN32_WINNT) || _WIN32_WINNT >= 0x0600) && (!defined(FG_SHARED) || defined(FG_BUILDING))
+    using RawFn = std::remove_reference_t<Fn>;
+    const auto thunk = [](unsigned id, void *p) noexcept {
+        (*static_cast<RawFn *>(p))(id);
+    };
+    parallel_dispatch_win(workers, thunk, const_cast<std::remove_const_t<RawFn> *>(&fn));
+#else
+    std::array<std::thread, MaxWorkers - 1u> threads;
+    unsigned started = 1u;
+    try {
+        for (; started < workers; ++started)
+            threads[started - 1u] = std::thread([&fn, started] { fn(started); });
+    } catch (const std::bad_alloc &) {
+    } catch (const std::system_error &) {
+    }
+    fn(0u);
+    for (unsigned i = started; i < workers; ++i) fn(i);
+    for (unsigned i = 1u; i < started; ++i) threads[i - 1u].join();
+#endif
 }
 
 // Single outstanding job per worker. Wait before reusing the job's
@@ -1642,6 +1788,10 @@ private:
 } // namespace fg_checksum
 
 // ----- src/v16_format.h -----
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
+
 namespace fg::v16 {
 
 #ifdef __CUDACC__
@@ -2934,8 +3084,6 @@ public:
         std::atomic<unsigned> next_group{0u};
         const unsigned helpers = std::min(sub_workers > 1u ? sub_workers - 1u : 0u,
                                           ng > 1u ? ng - 1u : 0u);
-        std::array<std::thread, 15> threads;
-        unsigned started = 0u;
         const auto worker_fn = [&]() {
             CpuGroup local;
             for (;;) {
@@ -2944,68 +3092,59 @@ public:
                 decode_group(g, local);
             }
         };
-        struct JoinGuard {
-            std::thread *t;
-            unsigned &n;
-            ~JoinGuard() {
-                for (unsigned i = 0u; i < n; ++i)
-                    if (t[i].joinable()) t[i].join();
-            }
-        } guard{threads.data(), started};
-        try {
-            for (; started < helpers; ++started) threads[started] = std::thread(worker_fn);
-        } catch (...) {
-            // Remaining work is completed by already-started helpers and caller.
-        }
-
-        // Overlap sequential LZ replay on the caller thread with parallel
-        // entropy decoding on workers. Help decode when waiting on the next SB.
-        CpuGroup caller_local;
-        bool has_bcj_batch = false;
-        fg_status final_status = FG_OK;
-        for (unsigned i = 0u; i < count; ++i) {
-            while (!sb_ready[i].load(std::memory_order_acquire)) {
-                const unsigned g = next_group.fetch_add(1u, std::memory_order_relaxed);
-                if (g < ng) decode_group(g, caller_local);
-                else std::this_thread::yield();
-            }
-            auto &slot = decoded[i];
-            if (slot.status != FG_OK) {
-                final_status = slot.status;
-                break;
-            }
-            if (is_v17) {
-                const int flag = slot.sb.has_bcj ? 1 : 0;
-                if (batch_bcj == -1) batch_bcj = flag;
-                else if (batch_bcj != flag) {
-                    final_status = FG_BAD_DATA;
+        auto run_replay = [&](bool &has_bcj_out) -> fg_status {
+            CpuGroup caller_local;
+            fg_status st = FG_OK;
+            for (unsigned i = 0u; i < count; ++i) {
+                while (!sb_ready[i].load(std::memory_order_acquire)) {
+                    const unsigned g = next_group.fetch_add(1u, std::memory_order_relaxed);
+                    if (g < ng) decode_group(g, caller_local);
+                    else std::this_thread::yield();
+                }
+                auto &slot = decoded[i];
+                if (slot.status != FG_OK) {
+                    st = slot.status;
                     break;
                 }
-                if (slot.sb.has_bcj) has_bcj_batch = true;
+                if (is_v17) {
+                    const int flag = slot.sb.has_bcj ? 1 : 0;
+                    if (batch_bcj == -1) batch_bcj = flag;
+                    else if (batch_bcj != flag) {
+                        st = FG_BAD_DATA;
+                        break;
+                    }
+                    if (slot.sb.has_bcj) has_bcj_out = true;
+                }
+                st = replay_sb(slot.sb, slot.lits_ptr, slot.seq_buf.get(),
+                               slot.extra_base, out_base + recs[i].out_off,
+                               recs[i].raw, recs[i].history, recs[i].checksum);
+                slot.lit_buf.reset();
+                slot.seq_buf.reset();
+                if (st != FG_OK) break;
+                const size_t end_off = recs[i].out_off + recs[i].raw;
+                if (written_out) *written_out = end_off;
+                if (ready && batch_bcj != 1 && (end_off >> 20) != (recs[i].out_off >> 20))
+                    ready->store(end_off, std::memory_order_release);
             }
-            final_status = replay_sb(slot.sb, slot.lits_ptr, slot.seq_buf.get(),
-                                     slot.extra_base, out_base + recs[i].out_off,
-                                     recs[i].raw, recs[i].history, recs[i].checksum);
-            slot.lit_buf.reset();
-            slot.seq_buf.reset();
-            if (final_status != FG_OK) break;
-            const size_t end_off = recs[i].out_off + recs[i].raw;
-            if (written_out) *written_out = end_off;
-            if (ready && batch_bcj != 1 && (end_off >> 20) != (recs[i].out_off >> 20))
-                ready->store(end_off, std::memory_order_release);
+            return st;
+        };
+        bool has_bcj_batch = false;
+        fg_status final_status = FG_OK;
+        if (helpers > 0u) {
+            fg::parallel_for_workers<16>(helpers + 1u, [&](unsigned wid) {
+                if (wid == 0u) final_status = run_replay(has_bcj_batch);
+                else worker_fn();
+            });
+        } else {
+            final_status = run_replay(has_bcj_batch);
         }
-
-        // Wait for any in-flight workers before freeing decoded[] or returning.
-        for (unsigned i = 0u; i < started; ++i)
-            if (threads[i].joinable()) threads[i].join();
-        started = 0u;
         if (final_status != FG_OK) return final_status;
 
         if (has_bcj_batch) {
             // Inverse x86 BCJ + Adler-32 are completely independent per SB.
             std::atomic<unsigned> next_bcj{0u};
             std::atomic<uint8_t> bcj_bad{0u};
-            const auto run_bcj = [&]() {
+            const auto run_bcj = [&](unsigned) {
                 for (;;) {
                     const unsigned i = next_bcj.fetch_add(1u, std::memory_order_relaxed);
                     if (i >= count) return;
@@ -3015,15 +3154,8 @@ public:
                         bcj_bad.store(1u, std::memory_order_relaxed);
                 }
             };
-            const unsigned bcj_helpers = std::min(sub_workers > 1u ? sub_workers - 1u : 0u,
-                                                  count > 1u ? count - 1u : 0u);
-            try {
-                for (; started < bcj_helpers; ++started) threads[started] = std::thread(run_bcj);
-            } catch (...) {}
-            run_bcj();
-            for (unsigned i = 0u; i < started; ++i)
-                if (threads[i].joinable()) threads[i].join();
-            started = 0u;
+            const unsigned bcj_workers = std::min(std::max(1u, sub_workers), std::max(1u, count));
+            fg::parallel_for_workers<16>(bcj_workers, run_bcj);
             if (bcj_bad.load(std::memory_order_relaxed)) return FG_BAD_DATA;
             if (ready) ready->store(recs[count - 1u].out_off + recs[count - 1u].raw,
                                     std::memory_order_release);
@@ -5984,6 +6116,9 @@ inline bool decode_joint(const Byte *src, unsigned size, Byte *out, unsigned raw
 #include <new>
 #include <system_error>
 #include <thread>
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+#include <xmmintrin.h>
+#endif
 
 namespace bwt {
 struct ForwardSymbols {
@@ -6033,6 +6168,8 @@ inline bool inverse_group_full(std::uint8_t *original, unsigned stride, const un
             row[lane] = link[at];
 #if defined(__GNUC__) || defined(__clang__)
             __builtin_prefetch(link + row[lane], 0, 1);
+#elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+            _mm_prefetch(reinterpret_cast<const char *>(link + row[lane]), _MM_HINT_T2);
 #endif
         }
     }
@@ -6088,6 +6225,8 @@ inline bool inverse_groups(std::uint8_t *original, unsigned size, const unsigned
                 row[lane] = link[at];
 #if defined(__GNUC__) || defined(__clang__)
                 __builtin_prefetch(link + row[lane], 0, 1);
+#elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+                _mm_prefetch(reinterpret_cast<const char *>(link + row[lane]), _MM_HINT_T2);
 #endif
             }
         }
@@ -6116,22 +6255,10 @@ bool parallel_ranges(unsigned groups, unsigned requested, Function work) {
     };
     if (workers <= 1) return work(0, groups);
 
-    std::array<std::thread, max_workers - 1> threads;
     std::array<bool, max_workers> valid{};
-    unsigned launched = 1;
-    try {
-        for (; launched < workers; ++launched) {
-            const unsigned worker = launched;
-            threads[worker - 1] = std::thread([&, worker] { valid[worker] = walk(worker); });
-        }
-    } catch (const std::bad_alloc &) {
-        // A worker launch can fail after other workers have started.
-    } catch (const std::system_error &) {
-        // Unstarted ranges run on the calling thread below.
-    }
-    valid[0] = walk(0);
-    for (unsigned i = launched; i < workers; ++i) valid[i] = walk(i);
-    for (unsigned i = 1; i < launched; ++i) threads[i - 1].join();
+    fg::parallel_for_workers<max_workers>(workers, [&](unsigned worker) {
+        valid[worker] = walk(worker);
+    });
     return std::all_of(valid.begin(), valid.begin() + workers, [](bool good) { return good; });
 }
 

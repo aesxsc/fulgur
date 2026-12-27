@@ -10,6 +10,9 @@
 #include <new>
 #include <system_error>
 #include <thread>
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+#include <xmmintrin.h>
+#endif
 
 namespace bwt {
 struct ForwardSymbols {
@@ -59,6 +62,8 @@ inline bool inverse_group_full(std::uint8_t *original, unsigned stride, const un
             row[lane] = link[at];
 #if defined(__GNUC__) || defined(__clang__)
             __builtin_prefetch(link + row[lane], 0, 1);
+#elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+            _mm_prefetch(reinterpret_cast<const char *>(link + row[lane]), _MM_HINT_T2);
 #endif
         }
     }
@@ -114,6 +119,8 @@ inline bool inverse_groups(std::uint8_t *original, unsigned size, const unsigned
                 row[lane] = link[at];
 #if defined(__GNUC__) || defined(__clang__)
                 __builtin_prefetch(link + row[lane], 0, 1);
+#elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+                _mm_prefetch(reinterpret_cast<const char *>(link + row[lane]), _MM_HINT_T2);
 #endif
             }
         }
@@ -142,22 +149,10 @@ bool parallel_ranges(unsigned groups, unsigned requested, Function work) {
     };
     if (workers <= 1) return work(0, groups);
 
-    std::array<std::thread, max_workers - 1> threads;
     std::array<bool, max_workers> valid{};
-    unsigned launched = 1;
-    try {
-        for (; launched < workers; ++launched) {
-            const unsigned worker = launched;
-            threads[worker - 1] = std::thread([&, worker] { valid[worker] = walk(worker); });
-        }
-    } catch (const std::bad_alloc &) {
-        // A worker launch can fail after other workers have started.
-    } catch (const std::system_error &) {
-        // Unstarted ranges run on the calling thread below.
-    }
-    valid[0] = walk(0);
-    for (unsigned i = launched; i < workers; ++i) valid[i] = walk(i);
-    for (unsigned i = 1; i < launched; ++i) threads[i - 1].join();
+    fg::parallel_for_workers<max_workers>(workers, [&](unsigned worker) {
+        valid[worker] = walk(worker);
+    });
     return std::all_of(valid.begin(), valid.begin() + workers, [](bool good) { return good; });
 }
 

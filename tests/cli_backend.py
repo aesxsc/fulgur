@@ -182,11 +182,11 @@ with tempfile.TemporaryDirectory() as directory:
                 test_res = call("-v", "-t", "--backend", "cuda", gpu_fg)
                 assert b" [cuda]:" in test_res.stderr, test_res.stderr
 
-    if sys.platform == "linux":
+    if sys.platform in ("linux", "win32"):
         # Automatic mode must keep working when a CUDA build runs without an
         # available device. Match its software stream against an explicit CPU run.
         no_device_env = auto_env.copy()
-        no_device_env["CUDA_VISIBLE_DEVICES"] = ""
+        no_device_env["CUDA_VISIBLE_DEVICES"] = "-1" if sys.platform == "win32" else ""
         no_device_source = root / "no-device-input"
         for preset in ("lz", "fast", "high", "extreme"):
             size = (64 << 10) + 1 if preset == "extreme" else (1 << 20) + 1

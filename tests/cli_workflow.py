@@ -316,8 +316,8 @@ def check_sfx(root, archives):
     magic, offset, size, flags, length = struct.unpack_from("<8s4Q", raw, len(raw) - 64)
     assert magic == b"FGSFX01\0" and offset == EXE.stat().st_size and flags == 0
     assert offset + size + length + 64 == len(raw)
-    bad = root / ("corrupt" + suffix)
-    for pos in (offset + 18, -64, -56, -40, -24, -1, None):
+    for idx, pos in enumerate((offset + 18, -64, -56, -40, -24, -1, None)):
+        bad = root / (f"corrupt-{idx}" + suffix)
         changed = bytearray(raw)
         if pos is None:
             changed.pop()
@@ -435,7 +435,8 @@ with tempfile.TemporaryDirectory() as temporary:
     big = root / "verify-big"
     big.write_bytes(hashlib.shake_128(b"verify").digest(5 << 20))
     verified = run("--verify", "--no-stream-checksum", "--backend", "cpu", "-v", big)
-    assert b"verified" in verified.stderr and b"\r" not in verified.stderr and b"\x1b" not in verified.stderr
+    norm_stderr = verified.stderr.replace(b"\r\n", b"\n")
+    assert b"verified" in norm_stderr and b"\r" not in norm_stderr and b"\x1b" not in norm_stderr
     big_fg = root / "verify-big.fg"
     assert run("--color=always", "-dc", big_fg).stdout == big.read_bytes()
     assert b"\x1b[" in run("--color=always", "--info", big_fg).stdout

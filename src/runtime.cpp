@@ -10,6 +10,12 @@
 #include <thread>
 #if defined(__linux__)
 #include <sched.h>
+#elif defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #endif
 
 namespace {
@@ -236,6 +242,14 @@ unsigned fg_get_thread_limit(void) {
     cpu_set_t mask;
     if (sched_getaffinity(0, sizeof(mask), &mask) == 0)
         n = static_cast<unsigned>(CPU_COUNT(&mask));
+#elif defined(_WIN32)
+    DWORD_PTR proc_mask = 0, sys_mask = 0;
+    if (GetActiveProcessorGroupCount() == 1 &&
+        GetProcessAffinityMask(GetCurrentProcess(), &proc_mask, &sys_mask)) {
+        for (; proc_mask; proc_mask &= proc_mask - 1) ++n;
+    } else {
+        n = static_cast<unsigned>(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
+    }
 #endif
     if (n == 0u) n = std::thread::hardware_concurrency();
     if (n == 0u) n = 1u;
@@ -267,3 +281,95 @@ uint64_t fg_get_vram_limit(void) {
 }
 
 } // extern "C"
+
+namespace fg {
+void *alloc_page_aligned(size_t bytes) noexcept {
+    if (!bytes) return nullptr;
+#if defined(_WIN32)
+    return VirtualAlloc(nullptr, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+#else
+    void *pages = nullptr;
+    return posix_memalign(&pages, 4096, bytes) == 0 ? pages : nullptr;
+#endif
+}
+
+void free_page_aligned(void *ptr) noexcept {
+    if (!ptr) return;
+#if defined(_WIN32)
+    VirtualFree(ptr, 0, MEM_RELEASE);
+#else
+    std::free(ptr);
+#endif
+}
+} // namespace fg
+
+#if defined(_WIN32) && (!defined(_WIN32_WINNT) || _WIN32_WINNT >= 0x0600)
+namespace fg {
+namespace {
+struct WinPool {
+    PTP_POOL pool = nullptr;
+    std::atomic<unsigned> min_workers{0u};
+
+    WinPool() noexcept {
+        pool = CreateThreadpool(nullptr);
+        if (pool) SetThreadpoolThreadMaximum(pool, 64u);
+    }
+
+    void ensure_min(unsigned needed) noexcept {
+        if (!pool) return;
+        const unsigned capped = std::min(needed, 64u);
+        unsigned cur = min_workers.load(std::memory_order_relaxed);
+        while (cur < capped) {
+            if (min_workers.compare_exchange_weak(cur, capped, std::memory_order_relaxed)) {
+                (void)SetThreadpoolThreadMinimum(pool, capped);
+                break;
+            }
+        }
+    }
+};
+
+WinPool &win_pool() noexcept {
+    // Intentionally immortal: NTDLL threadpool workers never execute user code
+    // while idle, avoiding static-destructor / DLL Loader Lock teardown hazards.
+    static WinPool *const instance = new WinPool();
+    return *instance;
+}
+} // namespace
+
+void parallel_dispatch_win(unsigned workers, void (*fn)(unsigned, void *) noexcept,
+                           void *user) noexcept {
+    if (workers <= 1u) {
+        if (workers == 1u) fn(0u, user);
+        return;
+    }
+    struct PoolCtx {
+        void (*fn)(unsigned, void *) noexcept;
+        void *user;
+        std::atomic<unsigned> next{1u};
+        unsigned limit;
+    } ctx{fn, user, {1u}, workers};
+    const auto cb = [](PTP_CALLBACK_INSTANCE, PVOID p, PTP_WORK) noexcept {
+        auto &c = *static_cast<PoolCtx *>(p);
+        const unsigned id = c.next.fetch_add(1u, std::memory_order_relaxed);
+        if (id < c.limit) c.fn(id, c.user);
+    };
+    auto &wp = win_pool();
+    const unsigned min_need = workers >= 8u ? std::min(fg_get_thread_limit(), 32u) : (workers - 1u);
+    wp.ensure_min(min_need);
+    TP_CALLBACK_ENVIRON cbe;
+    InitializeThreadpoolEnvironment(&cbe);
+    if (wp.pool) SetThreadpoolCallbackPool(&cbe, wp.pool);
+    PTP_WORK work = CreateThreadpoolWork(cb, &ctx, &cbe);
+    if (work) {
+        for (unsigned i = 1u; i < workers; ++i) SubmitThreadpoolWork(work);
+        fn(0u, user);
+        WaitForThreadpoolWorkCallbacks(work, FALSE);
+        CloseThreadpoolWork(work);
+        DestroyThreadpoolEnvironment(&cbe);
+        return;
+    }
+    DestroyThreadpoolEnvironment(&cbe);
+    for (unsigned i = 0u; i < workers; ++i) fn(i, user);
+}
+} // namespace fg
+#endif

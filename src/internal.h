@@ -12,6 +12,8 @@ void clear_last_error() noexcept;
 void set_last_error(const char *message) noexcept;
 void set_last_error_detail(fg_status status, int os_error, int gpu_error,
                            const char *fmt, ...) noexcept;
+void *alloc_page_aligned(size_t bytes) noexcept;
+void free_page_aligned(void *ptr) noexcept;
 // Optional two-slot accelerator, owned by the thread driving stream I/O.
 struct StreamAccelerator {
     virtual void set_version(unsigned) {}

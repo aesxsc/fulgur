@@ -979,8 +979,6 @@ public:
         std::atomic<unsigned> next_group{0u};
         const unsigned helpers = std::min(sub_workers > 1u ? sub_workers - 1u : 0u,
                                           ng > 1u ? ng - 1u : 0u);
-        std::array<std::thread, 15> threads;
-        unsigned started = 0u;
         const auto worker_fn = [&]() {
             CpuGroup local;
             for (;;) {
@@ -989,68 +987,59 @@ public:
                 decode_group(g, local);
             }
         };
-        struct JoinGuard {
-            std::thread *t;
-            unsigned &n;
-            ~JoinGuard() {
-                for (unsigned i = 0u; i < n; ++i)
-                    if (t[i].joinable()) t[i].join();
-            }
-        } guard{threads.data(), started};
-        try {
-            for (; started < helpers; ++started) threads[started] = std::thread(worker_fn);
-        } catch (...) {
-            // Remaining work is completed by already-started helpers and caller.
-        }
-
-        // Overlap sequential LZ replay on the caller thread with parallel
-        // entropy decoding on workers. Help decode when waiting on the next SB.
-        CpuGroup caller_local;
-        bool has_bcj_batch = false;
-        fg_status final_status = FG_OK;
-        for (unsigned i = 0u; i < count; ++i) {
-            while (!sb_ready[i].load(std::memory_order_acquire)) {
-                const unsigned g = next_group.fetch_add(1u, std::memory_order_relaxed);
-                if (g < ng) decode_group(g, caller_local);
-                else std::this_thread::yield();
-            }
-            auto &slot = decoded[i];
-            if (slot.status != FG_OK) {
-                final_status = slot.status;
-                break;
-            }
-            if (is_v17) {
-                const int flag = slot.sb.has_bcj ? 1 : 0;
-                if (batch_bcj == -1) batch_bcj = flag;
-                else if (batch_bcj != flag) {
-                    final_status = FG_BAD_DATA;
+        auto run_replay = [&](bool &has_bcj_out) -> fg_status {
+            CpuGroup caller_local;
+            fg_status st = FG_OK;
+            for (unsigned i = 0u; i < count; ++i) {
+                while (!sb_ready[i].load(std::memory_order_acquire)) {
+                    const unsigned g = next_group.fetch_add(1u, std::memory_order_relaxed);
+                    if (g < ng) decode_group(g, caller_local);
+                    else std::this_thread::yield();
+                }
+                auto &slot = decoded[i];
+                if (slot.status != FG_OK) {
+                    st = slot.status;
                     break;
                 }
-                if (slot.sb.has_bcj) has_bcj_batch = true;
+                if (is_v17) {
+                    const int flag = slot.sb.has_bcj ? 1 : 0;
+                    if (batch_bcj == -1) batch_bcj = flag;
+                    else if (batch_bcj != flag) {
+                        st = FG_BAD_DATA;
+                        break;
+                    }
+                    if (slot.sb.has_bcj) has_bcj_out = true;
+                }
+                st = replay_sb(slot.sb, slot.lits_ptr, slot.seq_buf.get(),
+                               slot.extra_base, out_base + recs[i].out_off,
+                               recs[i].raw, recs[i].history, recs[i].checksum);
+                slot.lit_buf.reset();
+                slot.seq_buf.reset();
+                if (st != FG_OK) break;
+                const size_t end_off = recs[i].out_off + recs[i].raw;
+                if (written_out) *written_out = end_off;
+                if (ready && batch_bcj != 1 && (end_off >> 20) != (recs[i].out_off >> 20))
+                    ready->store(end_off, std::memory_order_release);
             }
-            final_status = replay_sb(slot.sb, slot.lits_ptr, slot.seq_buf.get(),
-                                     slot.extra_base, out_base + recs[i].out_off,
-                                     recs[i].raw, recs[i].history, recs[i].checksum);
-            slot.lit_buf.reset();
-            slot.seq_buf.reset();
-            if (final_status != FG_OK) break;
-            const size_t end_off = recs[i].out_off + recs[i].raw;
-            if (written_out) *written_out = end_off;
-            if (ready && batch_bcj != 1 && (end_off >> 20) != (recs[i].out_off >> 20))
-                ready->store(end_off, std::memory_order_release);
+            return st;
+        };
+        bool has_bcj_batch = false;
+        fg_status final_status = FG_OK;
+        if (helpers > 0u) {
+            fg::parallel_for_workers<16>(helpers + 1u, [&](unsigned wid) {
+                if (wid == 0u) final_status = run_replay(has_bcj_batch);
+                else worker_fn();
+            });
+        } else {
+            final_status = run_replay(has_bcj_batch);
         }
-
-        // Wait for any in-flight workers before freeing decoded[] or returning.
-        for (unsigned i = 0u; i < started; ++i)
-            if (threads[i].joinable()) threads[i].join();
-        started = 0u;
         if (final_status != FG_OK) return final_status;
 
         if (has_bcj_batch) {
             // Inverse x86 BCJ + Adler-32 are completely independent per SB.
             std::atomic<unsigned> next_bcj{0u};
             std::atomic<uint8_t> bcj_bad{0u};
-            const auto run_bcj = [&]() {
+            const auto run_bcj = [&](unsigned) {
                 for (;;) {
                     const unsigned i = next_bcj.fetch_add(1u, std::memory_order_relaxed);
                     if (i >= count) return;
@@ -1060,15 +1049,8 @@ public:
                         bcj_bad.store(1u, std::memory_order_relaxed);
                 }
             };
-            const unsigned bcj_helpers = std::min(sub_workers > 1u ? sub_workers - 1u : 0u,
-                                                  count > 1u ? count - 1u : 0u);
-            try {
-                for (; started < bcj_helpers; ++started) threads[started] = std::thread(run_bcj);
-            } catch (...) {}
-            run_bcj();
-            for (unsigned i = 0u; i < started; ++i)
-                if (threads[i].joinable()) threads[i].join();
-            started = 0u;
+            const unsigned bcj_workers = std::min(std::max(1u, sub_workers), std::max(1u, count));
+            fg::parallel_for_workers<16>(bcj_workers, run_bcj);
             if (bcj_bad.load(std::memory_order_relaxed)) return FG_BAD_DATA;
             if (ready) ready->store(recs[count - 1u].out_off + recs[count - 1u].raw,
                                     std::memory_order_release);

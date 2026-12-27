@@ -36,7 +36,16 @@ set(path_command [=[
     Delete "$PLUGINSDIR\FulgurPath.exe"
     ClearErrors
 ]=])
+set(stop_gpu_session [=[
+    IfFileExists "$INSTDIR\bin\fulgur.exe" 0 fulgurGpuStopDone
+    ClearErrors
+    ExecWait '"$INSTDIR\bin\fulgur.exe" gpu stop' $0
+    ClearErrors
+    fulgurGpuStopDone:
+]=])
+set(CPACK_NSIS_EXTRA_PREINSTALL_COMMANDS "${stop_gpu_session}")
 set(action add)
 string(CONFIGURE "${path_command}" CPACK_NSIS_EXTRA_INSTALL_COMMANDS @ONLY)
 set(action remove)
-string(CONFIGURE "${path_command}" CPACK_NSIS_EXTRA_UNINSTALL_COMMANDS @ONLY)
+string(CONFIGURE "${path_command}" _fulgur_uninstall_path @ONLY)
+set(CPACK_NSIS_EXTRA_UNINSTALL_COMMANDS "${stop_gpu_session}${_fulgur_uninstall_path}")

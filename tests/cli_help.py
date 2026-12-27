@@ -49,7 +49,7 @@ assert (b"--device" in main) == cuda
 assert (b"(CPU encode in this build)" in main) == (cuda and not bwt)
 assert b"-V, --version" in main and b"-o, --output PATH" in main
 assert b"--jsonl" in main and b"--progress WHEN" in main
-if sys.platform.startswith("linux") and cuda:
+if (sys.platform.startswith("linux") or sys.platform == "win32") and cuda:
     assert b"fulgur gpu status|stop|warm" in main
     assert b"--no-gpu-session" in main
 

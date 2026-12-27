@@ -575,29 +575,16 @@ inline void execute_full(FullReport &r, const std::string &self_exe, const std::
         }
     }
 
-#ifndef _WIN32
-    std::string exe_path = self_exe;
-#ifdef __linux__
-    if (!access("/proc/self/exe", X_OK)) exe_path = "/proc/self/exe";
-#endif
+    const std::string exe_path = resolve_self_exe(self_exe);
     // True cold-process CLI startup probe + optional installed-tool CLI comparison
-    // inside a single private 0700 mkdtemp directory.
+    // inside a single private temporary directory.
     if (!exe_path.empty()) {
         poll(stop);
         if (progress) std::fprintf(stderr, "\r[diag] Cold-process CLI startup         ");
         try {
-            std::string tmpl = (std::filesystem::temp_directory_path() / "fulgur-cold-XXXXXX").string();
-            std::vector<char> dir_buf(tmpl.begin(), tmpl.end());
-            dir_buf.push_back('\0');
-            if (char *made = mkdtemp(dir_buf.data())) {
-                const std::filesystem::path tdir(made);
-                struct CleanDir {
-                    std::filesystem::path d;
-                    ~CleanDir() {
-                        std::error_code ec;
-                        std::filesystem::remove_all(d, ec);
-                    }
-                } cleaner{tdir};
+            Scratch cold_scratch("fulgur-cold-");
+            const std::filesystem::path tdir = cold_scratch.dir;
+            {
                 const auto tmp = tdir / "probe.bin";
                 const auto out_fg = tdir / "probe.fg";
                 const auto log_path = tdir / "probe.log";
@@ -665,7 +652,7 @@ inline void execute_full(FullReport &r, const std::string &self_exe, const std::
                         }
                         std::string pver;
                         try {
-                            pver = launch({pcmd, "--version"}, "/dev/null", {}, log_path, stop, &clean_env).message;
+                            pver = launch({pcmd, "--version"}, null_device_path(), {}, log_path, stop, &clean_env).message;
                         } catch (...) {}
                         Args enc, dec{pcmd, "-d", "-c"};
                         if (pname == "zstd") enc = {pcmd, "-3", "-T0", "-c"};
@@ -697,7 +684,7 @@ inline void execute_full(FullReport &r, const std::string &self_exe, const std::
                             const Input mix_input{mix_path, mix_bytes};
                             std::vector<std::pair<std::string, std::string>> iso_env = clean_env;
                             bool warm_gpu_ok = false;
-#if defined(__linux__) && defined(FG_CUDA)
+#if (defined(__linux__) || defined(_WIN32)) && defined(FG_CUDA)
                             const auto rt_dir = std::filesystem::absolute(tdir / "rt");
                             struct StopIsoGpu {
                                 std::string exe;
@@ -711,20 +698,23 @@ inline void execute_full(FullReport &r, const std::string &self_exe, const std::
                                         std::atomic<int> no_stop{0};
                                         Args scmd{exe, "gpu", "stop"};
                                         if (device >= 0) scmd.insert(scmd.end(), {"--device", std::to_string(device)});
-                                        (void)launch(scmd, "/dev/null", {}, log, no_stop, &env);
+                                        (void)launch(scmd, null_device_path(), {}, log, no_stop, &env);
                                     } catch (...) {}
                                 }
                             } stop_iso_gpu{exe_path, r.gpu.device, log_path, {}, false};
                             if (cuda) {
                                 std::error_code ec;
+                                bool rt_ok = rt_dir.is_absolute() && std::filesystem::create_directory(rt_dir, ec);
+#ifdef __linux__
                                 struct stat st{};
-                                if (rt_dir.is_absolute() &&
-                                    std::filesystem::create_directory(rt_dir, ec) &&
+                                rt_ok = rt_ok &&
                                     ::chmod(rt_dir.c_str(), 0700) == 0 &&
                                     ::stat(rt_dir.c_str(), &st) == 0 &&
                                     S_ISDIR(st.st_mode) && st.st_uid == ::geteuid() &&
-                                    (st.st_mode & 0777) == 0700) {
-                                    iso_env.push_back({"XDG_RUNTIME_DIR", rt_dir.string()});
+                                    (st.st_mode & 0777) == 0700;
+#endif
+                                if (rt_ok) {
+                                    iso_env.push_back({"XDG_RUNTIME_DIR", path_utf8(rt_dir)});
                                     iso_env.push_back({"FULGUR_MEMLIMIT", ""});
                                     iso_env.push_back({"FULGUR_VRAM_LIMIT", ""});
                                     iso_env.push_back({"FULGUR_GPU_SESSION", ""});
@@ -734,7 +724,7 @@ inline void execute_full(FullReport &r, const std::string &self_exe, const std::
                                     stop_iso_gpu.active = true;
                                     Args wcmd{exe_path, "gpu", "warm", "--device", std::to_string(r.gpu.device)};
                                     try {
-                                        (void)launch(wcmd, "/dev/null", {}, log_path, stop, &iso_env);
+                                        (void)launch(wcmd, null_device_path(), {}, log_path, stop, &iso_env);
                                         warm_gpu_ok = true;
                                     } catch (...) {}
                                 }
@@ -847,7 +837,6 @@ inline void execute_full(FullReport &r, const std::string &self_exe, const std::
                 throw;
         }
     }
-#endif
 
     poll(stop);
     if (progress) std::fprintf(stderr, "\r%52s\r", "");

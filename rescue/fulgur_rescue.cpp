@@ -5,6 +5,7 @@
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
+#include <sys/stat.h>
 #endif
 
 namespace {
@@ -86,7 +87,22 @@ int main(int argc, char **argv) {
     }
 #endif
     if (output) {
-        io.out = !std::strcmp(output, "-") ? stdout : std::fopen(output, "wbx");
+        if (!std::strcmp(output, "-")) {
+            io.out = stdout;
+        } else {
+#ifdef _WIN32
+            int fd = _open(output, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+            if (fd >= 0) {
+                io.out = _fdopen(fd, "wb");
+                if (!io.out) {
+                    _close(fd);
+                    std::remove(output);
+                }
+            }
+#else
+            io.out = std::fopen(output, "wbx");
+#endif
+        }
         if (!io.out) {
             std::perror(output);
             if (io.in != stdin) std::fclose(io.in);

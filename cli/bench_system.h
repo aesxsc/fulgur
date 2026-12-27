@@ -218,6 +218,37 @@ inline System system_info() {
             ++sys.cores;
         }
     }
+    // Detect L3 cache domains and total L3 size (handles multi-CCD / X3D topologies).
+    {
+        DWORD cbytes = 0;
+        GetLogicalProcessorInformationEx(RelationCache, nullptr, &cbytes);
+        if (cbytes) {
+            std::vector<unsigned char> cdata(cbytes);
+            auto *cinfo = reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(cdata.data());
+            if (GetLogicalProcessorInformationEx(RelationCache, cinfo, &cbytes)) {
+                uint64_t total_l3 = 0, first_l3 = 0;
+                unsigned domains = 0;
+                bool uniform = true;
+                for (DWORD offset = 0; offset < cbytes; ) {
+                    cinfo = reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(cdata.data() + offset);
+                    offset += cinfo->Size;
+                    if (cinfo->Relationship == RelationCache && cinfo->Cache.Level == 3 &&
+                        cinfo->Cache.CacheSize > 0) {
+                        const uint64_t sz = cinfo->Cache.CacheSize;
+                        if (domains == 0) first_l3 = sz;
+                        else if (sz != first_l3) uniform = false;
+                        total_l3 += sz;
+                        ++domains;
+                    }
+                }
+                if (domains > 0) {
+                    sys.l3_bytes = total_l3;
+                    sys.l3_domains = domains;
+                    sys.l3_uniform = uniform;
+                }
+            }
+        }
+    }
 #if defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386__)
     auto cpuid = [](unsigned leaf, int (&regs)[4]) {
 #ifdef _MSC_VER

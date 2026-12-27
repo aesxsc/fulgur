@@ -35,6 +35,9 @@ def artifact_deps(name: str, cuda_ref: str | None, libc_ref: str | None) -> list
         name.endswith("-linux-x86_64")
         or name.endswith("-linux-x86_64.tar.gz")
         or name.endswith("-cuda-sdk.tar.gz")
+        or name.endswith("-windows-x64-cuda.zip")
+        or name.endswith("-windows-x64-cuda.exe")
+        or name.endswith("-windows-x64-cuda-sdk.zip")
         or (name.startswith("fulgur_") and name.endswith(".deb"))
         or (name.startswith("fulgur-") and name.endswith(".rpm") and not name.startswith("fulgur-devel-"))
     ):
@@ -42,7 +45,12 @@ def artifact_deps(name: str, cuda_ref: str | None, libc_ref: str | None) -> list
         if cuda_ref:
             deps.extend([LIBCUBWT_REF, cuda_ref])
         return deps
-    if name.endswith("-cpu-sdk.tar.gz"):
+    if (
+        name.endswith("-cpu-sdk.tar.gz")
+        or name.endswith("-windows-x64-cpu.zip")
+        or name.endswith("-windows-x64-cpu.exe")
+        or name.endswith("-windows-x64-cpu-sdk.zip")
+    ):
         return [XXHASH_REF, LIBARCHIVE_REF]
     if name.startswith("libfulgur-dev_") or name.startswith("fulgur-devel-"):
         return [XXHASH_REF]

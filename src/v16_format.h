@@ -1,5 +1,8 @@
 #pragma once
 #include "internal.h"
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
 
 namespace fg::v16 {
 

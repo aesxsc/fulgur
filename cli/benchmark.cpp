@@ -12,6 +12,7 @@
 #endif
 #ifdef _WIN32
 #include <io.h>
+#include <filesystem>
 #include <fstream>
 #else
 #include <sys/ioctl.h>
@@ -218,10 +219,6 @@ Options parse(const std::vector<std::string> &args) {
     if (opt.full) {
         if (opt.runs || !opt.inputs.empty() || opt.cold || opt.warm)
             throw std::invalid_argument("--full cannot be combined with file, --runs, --cold, or --warm CLI runs");
-#ifdef _WIN32
-        if (!opt.peers.empty())
-            throw std::invalid_argument("--compare requires POSIX");
-#endif
         if (!opt.duration) opt.duration = 90;
         return opt;
     }
@@ -780,20 +777,82 @@ double speedup(const Report &r, const Result &row, const Totals &t) {
                 return t.encode() / totals(r, cpu).encode();
     return 0;
 }
-#ifndef _WIN32
 namespace fs = std::filesystem;
 using Args = std::vector<std::string>;
 std::string quote(const std::string &);
 
+fs::path bench_path(const std::string &s) {
+#ifdef _WIN32
+    return fs::u8path(s);
+#else
+    return fs::path(s);
+#endif
+}
+
+std::string path_utf8(const fs::path &p) {
+#ifdef _WIN32
+    const auto u8 = p.u8string();
+    return std::string(reinterpret_cast<const char *>(u8.data()), u8.size());
+#else
+    return p.string();
+#endif
+}
+
+fs::path null_device_path() {
+#ifdef _WIN32
+    return fs::path(L"NUL");
+#else
+    return fs::path("/dev/null");
+#endif
+}
+
+std::string resolve_self_exe(const std::string &fallback) {
+#ifdef _WIN32
+    std::wstring buf(32768, L'\0');
+    const DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+    if (n > 0 && n < buf.size()) {
+        buf.resize(n);
+        return path_utf8(fs::path(buf));
+    }
+    return fallback;
+#elif defined(__linux__)
+    if (!access("/proc/self/exe", X_OK)) return "/proc/self/exe";
+    return fallback;
+#else
+    return fallback;
+#endif
+}
+
 struct Scratch {
-    std::string dir = (fs::temp_directory_path() / "fulgur-bench-XXXXXX").string();
-    Scratch() {
-        if (!mkdtemp(dir.data())) throw std::runtime_error("cannot create temporary directory: " + dir);
+    fs::path dir;
+    explicit Scratch(const char *prefix = "fulgur-bench-") {
+#ifdef _WIN32
+        static std::atomic<unsigned long long> seq{0};
+        const auto pid = GetCurrentProcessId();
+        const auto tick = std::chrono::steady_clock::now().time_since_epoch().count();
+        const fs::path base = fs::temp_directory_path();
+        for (unsigned attempt = 0; attempt < 64; ++attempt) {
+            const auto id = seq.fetch_add(1, std::memory_order_relaxed);
+            const fs::path candidate = base / (std::string(prefix) + std::to_string(pid) + "-" +
+                                               std::to_string(tick) + "-" + std::to_string(id));
+            std::error_code ec;
+            if (fs::create_directory(candidate, ec) && !ec) {
+                dir = candidate;
+                return;
+            }
+        }
+        throw std::runtime_error("cannot create temporary directory");
+#else
+        std::string tmpl = (fs::temp_directory_path() / (std::string(prefix) + "XXXXXX")).string();
+        if (!mkdtemp(tmpl.data())) throw std::runtime_error("cannot create temporary directory: " + tmpl);
+        dir = fs::path(tmpl);
+#endif
     }
     ~Scratch() {
+        if (dir.empty()) return;
         std::error_code ec;
         fs::remove_all(dir, ec);
-        if (ec) std::cerr << "Cannot remove " << dir << '\n';
+        if (ec) std::cerr << "Cannot remove " << path_utf8(dir) << '\n';
     }
 };
 
@@ -806,9 +865,10 @@ std::vector<Input> collect(const Args &roots, bool quiet, const std::atomic<int>
     std::vector<Input> files;
     std::vector<fs::path> pending;
     for (auto &root : roots) {
-        auto path = fs::path(root);
+        auto path = bench_path(root);
         while (!path.has_filename() && path != path.root_path()) path = path.parent_path();
-        if (path.empty() || !fs::exists(fs::symlink_status(path)))
+        std::error_code ec;
+        if (path.empty() || !fs::exists(fs::symlink_status(path, ec)) || ec)
             throw std::invalid_argument("dataset path not found: " + root);
         pending.push_back(path);
     }
@@ -818,28 +878,69 @@ std::vector<Input> collect(const Args &roots, bool quiet, const std::atomic<int>
         pending.pop_back();
         std::error_code ec;
         auto status = fs::symlink_status(path, ec);
-        if (fs::is_directory(status)) {
+        if (!ec && fs::is_directory(status)
+#ifdef _WIN32
+            && !(GetFileAttributesW(path.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT)
+#endif
+        ) {
             for (fs::directory_iterator i(path, ec), end; !ec && i != end; i.increment(ec)) {
                 poll(stop);
                 pending.push_back(i->path());
             }
             if (!ec) continue;
-        } else if (fs::is_regular_file(status)) {
+        } else if (!ec && fs::is_regular_file(status)) {
             auto size = fs::file_size(path, ec);
+#ifdef _WIN32
+            const HANDLE h = CreateFileW(path.c_str(), FILE_READ_DATA,
+                                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                         nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+            bool readable = false;
+            if (h != INVALID_HANDLE_VALUE) {
+                FILE_BASIC_INFO binfo{};
+                readable = GetFileType(h) == FILE_TYPE_DISK &&
+                           GetFileInformationByHandleEx(h, FileBasicInfo, &binfo, sizeof(binfo)) &&
+                           !(binfo.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT);
+                CloseHandle(h);
+            }
+            if (!ec && readable) {
+                files.push_back({path, size});
+                continue;
+            }
+#else
             int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
             if (fd >= 0) close(fd);
             if (!ec && fd >= 0) {
                 files.push_back({path, size});
                 continue;
             }
+#endif
         }
-        if (!quiet) std::cerr << "Skipping unreadable or special entry " << path << '\n';
+        if (!quiet) std::cerr << "Skipping unreadable or special entry " << path_utf8(path) << '\n';
     }
     std::sort(files.begin(), files.end(), [](auto &a, auto &b) { return a.path < b.path; });
     return files;
 }
 
 std::string command_path(const std::string &name) {
+#ifdef _WIN32
+    auto to_wide = [](const std::string &s) -> std::wstring {
+        if (s.empty()) return {};
+        const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0);
+        std::wstring out(n, L'\0');
+        if (n > 0) MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), out.data(), n);
+        return out;
+    };
+    const std::wstring wname = to_wide(name);
+    for (const wchar_t *ext : {L".exe", L".cmd", L".bat"}) {
+        std::wstring buf(32768, L'\0');
+        const DWORD n = SearchPathW(nullptr, wname.c_str(), ext, static_cast<DWORD>(buf.size()), buf.data(), nullptr);
+        if (n > 0 && n < buf.size()) {
+            buf.resize(n);
+            return path_utf8(fs::path(buf));
+        }
+    }
+    return {};
+#else
     const char *path = std::getenv("PATH");
     if (!path) return {};
     std::istringstream dirs(std::string(path) + ":");
@@ -850,6 +951,7 @@ std::string command_path(const std::string &name) {
         if (fs::is_regular_file(file, ec) && !access(file.c_str(), X_OK)) return file.string();
     }
     return {};
+#endif
 }
 
 std::string flags(const Args &args) {
@@ -866,6 +968,211 @@ struct Process {
     std::string message;
 };
 
+#ifdef _WIN32
+std::wstring utf8_to_wide(const std::string &s) {
+    if (s.empty()) return {};
+    const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), int(s.size()), nullptr, 0);
+    if (n <= 0) throw std::runtime_error("invalid UTF-8 argument");
+    std::wstring out(n, L'\0');
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), int(s.size()), out.data(), n) != n)
+        throw std::runtime_error("invalid UTF-8 argument");
+    return out;
+}
+
+void append_win32_arg(std::wstring &cmd, const std::wstring &arg) {
+    if (!cmd.empty()) cmd.push_back(L' ');
+    const bool need_quotes = arg.empty() || arg.find_first_of(L" \t\n\v\"") != std::wstring::npos;
+    if (!need_quotes) {
+        cmd += arg;
+        return;
+    }
+    cmd.push_back(L'"');
+    size_t backslashes = 0;
+    for (wchar_t ch : arg) {
+        if (ch == L'\\') {
+            ++backslashes;
+        } else if (ch == L'"') {
+            cmd.append(backslashes * 2 + 1, L'\\');
+            cmd.push_back(L'"');
+            backslashes = 0;
+        } else {
+            if (backslashes) cmd.append(backslashes, L'\\');
+            backslashes = 0;
+            cmd.push_back(ch);
+        }
+    }
+    if (backslashes) cmd.append(backslashes * 2, L'\\');
+    cmd.push_back(L'"');
+}
+
+Process launch(const Args &cmd, const fs::path &input, const fs::path &output,
+               const fs::path &log, const std::atomic<int> &stop,
+               const std::vector<std::pair<std::string, std::string>> *extra_env = nullptr) {
+    poll(stop);
+    if (cmd.empty()) throw std::runtime_error("empty command");
+    std::wstring app = utf8_to_wide(cmd.front());
+    std::wstring cmdline;
+    const bool is_batch = app.size() >= 4 &&
+        (CompareStringOrdinal(app.c_str() + app.size() - 4, 4, L".cmd", 4, TRUE) == CSTR_EQUAL ||
+         CompareStringOrdinal(app.c_str() + app.size() - 4, 4, L".bat", 4, TRUE) == CSTR_EQUAL);
+    if (is_batch) {
+        wchar_t comspec[MAX_PATH]{};
+        const DWORD n = GetEnvironmentVariableW(L"ComSpec", comspec, MAX_PATH);
+        app = (n > 0 && n < MAX_PATH) ? std::wstring(comspec, n) : std::wstring(L"C:\\Windows\\System32\\cmd.exe");
+        std::wstring inner;
+        for (const auto &a : cmd) append_win32_arg(inner, utf8_to_wide(a));
+        append_win32_arg(cmdline, app);
+        cmdline += L" /d /c \"";
+        cmdline += inner;
+        cmdline += L"\"";
+    } else {
+        for (const auto &a : cmd) append_win32_arg(cmdline, utf8_to_wide(a));
+    }
+
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+
+    struct HandleGuard {
+        HANDLE h = INVALID_HANDLE_VALUE;
+        ~HandleGuard() { if (h != INVALID_HANDLE_VALUE && h != nullptr) CloseHandle(h); }
+    };
+    auto win_err = [](DWORD code) { return std::error_code(int(code), std::system_category()).message(); };
+
+    HandleGuard h_in{CreateFileW(input.c_str(), GENERIC_READ,
+                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                 &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)};
+    if (h_in.h == INVALID_HANDLE_VALUE)
+        throw std::runtime_error("cannot open input " + path_utf8(input) + ": " + win_err(GetLastError()));
+
+    HandleGuard h_log{CreateFileW(log.c_str(), GENERIC_WRITE,
+                                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                  &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr)};
+    if (h_log.h == INVALID_HANDLE_VALUE)
+        throw std::runtime_error("cannot open log " + path_utf8(log) + ": " + win_err(GetLastError()));
+
+    HandleGuard h_out;
+    HANDLE out_handle = h_log.h;
+    if (!output.empty()) {
+        h_out.h = CreateFileW(output.c_str(), GENERIC_WRITE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                              &sa, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h_out.h == INVALID_HANDLE_VALUE)
+            throw std::runtime_error("cannot open output " + path_utf8(output) + ": " + win_err(GetLastError()));
+        out_handle = h_out.h;
+    }
+
+    std::wstring env_block;
+    void *env_ptr = nullptr;
+    if (extra_env && !extra_env->empty()) {
+        std::vector<std::pair<std::wstring, std::wstring>> overrides;
+        overrides.reserve(extra_env->size());
+        for (const auto &kv : *extra_env)
+            overrides.emplace_back(utf8_to_wide(kv.first), utf8_to_wide(kv.second));
+        auto matches_override = [&](const wchar_t *entry) {
+            const wchar_t *eq = std::wcschr(entry, L'=');
+            if (!eq || eq == entry) return false;
+            const int klen = int(eq - entry);
+            for (const auto &ov : overrides) {
+                if (int(ov.first.size()) == klen &&
+                    CompareStringOrdinal(entry, klen, ov.first.c_str(), klen, TRUE) == CSTR_EQUAL)
+                    return true;
+            }
+            return false;
+        };
+        if (LPWCH raw_env = GetEnvironmentStringsW()) {
+            for (const wchar_t *p = raw_env; *p; p += std::wcslen(p) + 1) {
+                if (!matches_override(p)) {
+                    env_block.append(p);
+                    env_block.push_back(L'\0');
+                }
+            }
+            FreeEnvironmentStringsW(raw_env);
+        }
+        for (const auto &ov : overrides) {
+            if (!ov.second.empty()) {
+                env_block.append(ov.first);
+                env_block.push_back(L'=');
+                env_block.append(ov.second);
+                env_block.push_back(L'\0');
+            }
+        }
+        env_block.push_back(L'\0');
+        env_ptr = env_block.data();
+    }
+
+    HANDLE inherit_list[3];
+    DWORD inherit_count = 0;
+    inherit_list[inherit_count++] = h_in.h;
+    inherit_list[inherit_count++] = h_log.h;
+    if (out_handle != h_log.h) inherit_list[inherit_count++] = out_handle;
+
+    SIZE_T attr_size = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &attr_size);
+    std::vector<unsigned char> attr_buf(attr_size);
+    auto *attr_list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attr_buf.data());
+    if (!InitializeProcThreadAttributeList(attr_list, 1, 0, &attr_size))
+        throw std::runtime_error("cannot initialize process attributes: " + win_err(GetLastError()));
+    struct AttrGuard {
+        LPPROC_THREAD_ATTRIBUTE_LIST list;
+        ~AttrGuard() { DeleteProcThreadAttributeList(list); }
+    } attr_guard{attr_list};
+    if (!UpdateProcThreadAttribute(attr_list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                   inherit_list, inherit_count * sizeof(HANDLE), nullptr, nullptr))
+        throw std::runtime_error("cannot set handle list: " + win_err(GetLastError()));
+
+    STARTUPINFOEXW si{};
+    si.StartupInfo.cb = sizeof(si);
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdInput = h_in.h;
+    si.StartupInfo.hStdOutput = out_handle;
+    si.StartupInfo.hStdError = h_log.h;
+    si.lpAttributeList = attr_list;
+
+    PROCESS_INFORMATION pi{};
+    const DWORD flags_create = EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW |
+                               (env_ptr ? CREATE_UNICODE_ENVIRONMENT : 0u);
+    auto start = Clock::now();
+    if (!CreateProcessW(app.c_str(), cmdline.data(), nullptr, nullptr, TRUE,
+                        flags_create, env_ptr, nullptr, &si.StartupInfo, &pi)) {
+        const DWORD err = GetLastError();
+        throw std::runtime_error(cmd.front() + " " + flags(cmd) + " (spawn failed) " + win_err(err));
+    }
+    CloseHandle(pi.hThread);
+    HandleGuard h_proc{pi.hProcess};
+    // Close parent copies of stdio handles before reading log after exit.
+    h_in.~HandleGuard(); h_in.h = INVALID_HANDLE_VALUE;
+    h_out.~HandleGuard(); h_out.h = INVALID_HANDLE_VALUE;
+    h_log.~HandleGuard(); h_log.h = INVALID_HANDLE_VALUE;
+
+    for (;;) {
+        if (stop) TerminateProcess(h_proc.h, 130);
+        const DWORD wr = WaitForSingleObject(h_proc.h, 25);
+        if (wr == WAIT_OBJECT_0) break;
+        if (wr != WAIT_TIMEOUT)
+            throw std::runtime_error("wait failed: " + win_err(GetLastError()));
+    }
+    const double elapsed = since(start);
+    DWORD exit_code = 0;
+    GetExitCodeProcess(h_proc.h, &exit_code);
+    PROCESS_MEMORY_COUNTERS pmc{};
+    double rss = 0.0;
+    if (GetProcessMemoryInfo(h_proc.h, &pmc, sizeof(pmc)))
+        rss = double(pmc.PeakWorkingSetSize) / double(MiB);
+    poll(stop);
+
+    std::ifstream stream(log, std::ios::binary);
+    char buf[1024];
+    stream.read(buf, sizeof buf);
+    std::string message(buf, size_t(stream.gcount()));
+    if (exit_code != 0) {
+        throw std::runtime_error(cmd.front() + " " + flags(cmd) + " (exit " +
+                                 std::to_string(exit_code) + ") " + message);
+    }
+    message.resize(std::min(message.size(), message.find_first_of("\r\n")));
+    return {elapsed, rss, message};
+}
+#else
 // Regular-file descriptors on both sides. Uses posix_spawn so large parent
 // RSS or an active CUDA context never incur fork() page-table copy overhead.
 Process launch(const Args &cmd, const fs::path &input, const fs::path &output,
@@ -960,6 +1267,7 @@ Process launch(const Args &cmd, const fs::path &input, const fs::path &output,
     return {elapsed, usage.ru_maxrss / 1024., message};
 #endif
 }
+#endif
 
 void verify(const Input &file, const fs::path &restored, const std::atomic<int> &stop) {
     std::ifstream a(file.path, std::ios::binary), b(restored, std::ios::binary);
@@ -1052,7 +1360,7 @@ void measure(std::vector<Entry> &rows, const std::vector<Input> &files, const Op
                     row.passes.back().add(t);
                     if (opt.inputs.empty()) row.details[i].push_back(t);
                 } catch (const std::exception &e) {
-                    throw std::runtime_error("FAIL " + row.label() + " on " + file.path.string() + ": " + e.what());
+                    throw std::runtime_error("FAIL " + row.label() + " on " + path_utf8(file.path) + ": " + e.what());
                 }
             }
         }
@@ -1207,8 +1515,13 @@ void compare(Report &r, std::string self, const std::atomic<int> &stop) {
     const auto &o = r.opt;
     auto files = collect(o.inputs, o.quiet, stop);
     // Keep environment-supplied peer defaults out of the displayed commands.
-    for (auto key : {"XZ_OPT", "XZ_DEFAULTS", "ZSTD_CLEVEL", "ZSTD_NBTHREADS", "LZ4_CLEVEL", "GZIP"})
+    for (auto key : {"XZ_OPT", "XZ_DEFAULTS", "ZSTD_CLEVEL", "ZSTD_NBTHREADS", "LZ4_CLEVEL", "GZIP"}) {
+#ifdef _WIN32
+        _putenv_s(key, "");
+#else
         unsetenv(key);
+#endif
+    }
     Scratch scratch;
     fs::path dir(scratch.dir);
     if (o.inputs.empty()) {
@@ -1220,7 +1533,7 @@ void compare(Report &r, std::string self, const std::atomic<int> &stop) {
             std::ofstream f(files.back().path, std::ios::binary);
             f.write(reinterpret_cast<const char *>(w.data.data()), size);
             f.close();
-            if (!f) throw std::runtime_error("cannot write corpus in " + scratch.dir);
+            if (!f) throw std::runtime_error("cannot write corpus in " + path_utf8(scratch.dir));
             Bytes{}.swap(w.data);
         }
     }
@@ -1230,9 +1543,7 @@ void compare(Report &r, std::string self, const std::atomic<int> &stop) {
         raw += file.size;
     }
     if (!raw) throw std::invalid_argument("empty dataset: supply readable files with data");
-#ifdef __linux__
-    if (!access("/proc/self/exe", X_OK)) self = "/proc/self/exe";
-#endif
+    self = resolve_self_exe(self);
     std::vector<Tool> tools{{"fulgur", self, fg_version_string()}};
     std::vector<Entry> rows;
     for (int level = 1; level <= FG_EXTREME; ++level) {
@@ -1253,7 +1564,7 @@ void compare(Report &r, std::string self, const std::atomic<int> &stop) {
             r.skipped.push_back(name);
             continue;
         }
-        tools.back().version = launch({cmd, "--version"}, "/dev/null", {}, dir / "log", stop).message;
+        tools.back().version = launch({cmd, "--version"}, null_device_path(), {}, dir / "log", stop).message;
         Args dec{cmd, "-d", "-c"};
         if (name == "lz4") rows.push_back({name, {cmd, "-1", "-c"}, dec, {}, {}});
         else if (name == "gzip") rows.push_back({name, {cmd, "-6", "-c"}, dec, {}, {}});
@@ -1266,12 +1577,12 @@ void compare(Report &r, std::string self, const std::atomic<int> &stop) {
     if (!o.peers.empty() && r.skipped.size() == o.peers.size())
         throw std::runtime_error("install a requested comparison tool in PATH");
     bool warmed = false;
-#if defined(__linux__) && defined(FG_CUDA)
+#if (defined(__linux__) || defined(_WIN32)) && defined(FG_CUDA)
     if (o.warm && o.backend != FG_BACKEND_CPU) {
         Args warm_cmd{self, "gpu", "warm"};
         if (o.device >= 0) warm_cmd.insert(warm_cmd.end(), {"--device", std::to_string(o.device)});
         try {
-            launch(warm_cmd, "/dev/null", {}, dir / "log", stop);
+            launch(warm_cmd, null_device_path(), {}, dir / "log", stop);
             warmed = true;
         } catch (const std::exception &) {
             if (o.backend == FG_BACKEND_CUDA || o.device >= 0) throw;
@@ -1281,7 +1592,7 @@ void compare(Report &r, std::string self, const std::atomic<int> &stop) {
     measure(rows, files, o, dir, stop);
     poll(stop);
     if (!o.save_path.empty()) {
-        std::ofstream sf(o.save_path, std::ios::binary | std::ios::trunc);
+        std::ofstream sf(bench_path(o.save_path), std::ios::binary | std::ios::trunc);
         if (!sf) throw std::runtime_error("cannot write " + o.save_path);
         show_cli(r, tools, rows, files.size(), raw, warmed, sf, true);
         sf.flush();
@@ -1289,7 +1600,6 @@ void compare(Report &r, std::string self, const std::atomic<int> &stop) {
     }
     show_cli(r, tools, rows, files.size(), raw, warmed, std::cout, o.json);
 }
-#endif
 std::string quote(const std::string &text);
 std::string metric(uint64_t n);
 void write_build_features_json(std::ostream &out);
@@ -1333,7 +1643,7 @@ int run(const std::vector<std::string> &args, const std::atomic<int> &stop) {
             fr.rss = peak_rss();
             fr.elapsed = since(start);
             if (!fr.opt.save_path.empty()) {
-                std::ofstream sf(fr.opt.save_path, std::ios::binary | std::ios::trunc);
+                std::ofstream sf(bench_path(fr.opt.save_path), std::ios::binary | std::ios::trunc);
                 if (!sf) throw std::runtime_error("cannot write " + fr.opt.save_path);
                 write_json_full(fr, sf);
                 sf.flush();
@@ -1342,13 +1652,9 @@ int run(const std::vector<std::string> &args, const std::atomic<int> &stop) {
             if (fr.opt.json) write_json_full(fr, std::cout);
             else present_full(fr);
         } else if (!opt.duration) {
-#ifdef _WIN32
-            throw std::invalid_argument("file and comparison benchmarks require POSIX");
-#else
             Report r;
             r.opt = std::move(opt);
             compare(r, args.front(), stop);
-#endif
         } else {
             Report r;
             r.opt = std::move(opt);
@@ -1356,7 +1662,7 @@ int run(const std::vector<std::string> &args, const std::atomic<int> &stop) {
             r.rss = peak_rss();
             r.elapsed = since(start);
             if (!r.opt.save_path.empty()) {
-                std::ofstream sf(r.opt.save_path, std::ios::binary | std::ios::trunc);
+                std::ofstream sf(bench_path(r.opt.save_path), std::ios::binary | std::ios::trunc);
                 if (!sf) throw std::runtime_error("cannot write " + r.opt.save_path);
                 write_json(r, sf);
                 sf.flush();

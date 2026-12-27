@@ -8,7 +8,22 @@ from dataclasses import dataclass as _dataclass
 import io as _io
 import os as _os
 import queue as _queue
+import sys as _sys
 import threading as _threading
+
+_DLL_HANDLES: list[object] = []
+if _sys.platform == "win32" and hasattr(_os, "add_dll_directory"):
+    _dll_dirs: list[str] = [_os.path.dirname(__file__)]
+    _cuda_path = _os.environ.get("CUDA_PATH")
+    if _cuda_path:
+        _dll_dirs.extend([_os.path.join(_cuda_path, "bin", "x64"), _os.path.join(_cuda_path, "bin")])
+    for _d in _dll_dirs:
+        if _d and _os.path.isdir(_d):
+            try:
+                _DLL_HANDLES.append(_os.add_dll_directory(_d))
+            except OSError:
+                pass
+
 from . import _fulgur
 from ._fulgur import (
     __version__,

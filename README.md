@@ -30,6 +30,7 @@ curl -fsSL https://github.com/aesxsc/fulgur/releases/latest/download/install.sh 
 [Linux x86-64 binary](https://github.com/aesxsc/fulgur/releases/download/v0.1.0/fulgur-linux-x86_64) ·
 [Static CPU binary](https://github.com/aesxsc/fulgur/releases/download/v0.1.0/fulgur-linux-x86_64-static) ·
 [`.deb` / `.rpm` & checksums](https://github.com/aesxsc/fulgur/releases/tag/v0.1.0) ·
+[Windows x64](docs/install.md#windows-x64) ·
 [Install guide](docs/install.md) ·
 [Build from source](docs/build.md)
 
@@ -98,9 +99,9 @@ included, with SDK CPU fallback on one incompressible PBF file), High
   byte-for-byte on plain x86-64 or ARM64 CPUs, including zero-dependency static
   Linux binaries.
 - **Zero-flag speed across file sizes.** Small inputs stay on CPU, cold large
-  files race CPU while warming the GPU, and Linux CUDA hosts automatically reuse
-  a lightweight per-user GPU session that trims VRAM after 5 s and exits after
-  60 s idle (auto-suppressed in CI, Kubernetes, and SLURM).
+  files race CPU while warming the GPU, and Linux and Windows CUDA hosts
+  automatically reuse a lightweight per-user GPU session that trims VRAM after
+  5 s and exits after 60 s idle (auto-suppressed in CI, Kubernetes, and SLURM).
 - **Drop-in Unix workflow.** Stream over stdin/stdout or `tar -I fulgur`, pack
   checksummed directory trees (`-a`), compress recursive batches (`-r`), create
   self-extracting archives (`--sfx`), copy single-file permissions and
@@ -153,9 +154,10 @@ checkpoints let plain CPUs invert 1 GiB blocks in parallel across all cores
 long enough to make small-file CLIs feel sluggish. On cold runs, Fulgur begins
 compressing on the CPU immediately while warming the GPU in the background,
 handing off mid-stream only when the input is large enough to win
-([`hybrid.h`](src/hybrid.h)). On Linux CUDA hosts, a lightweight per-user
-session stays warm between commands with zero flags, trims VRAM after 5 s, and
-exits cleanly after 60 s idle (`fulgur gpu status|stop` or `--no-gpu-session`).
+([`hybrid.h`](src/hybrid.h)). On Linux and Windows CUDA hosts, a lightweight
+per-user session stays warm between commands with zero flags, trims VRAM after
+5 s, and exits cleanly after 60 s idle (`fulgur gpu status|stop` or
+`--no-gpu-session`).
 
 **Zero-workspace batched VRAM.** In the batched CUDA API, Fulgur compresses and
 decompresses caller-owned device pointer arrays in a single kernel launch per

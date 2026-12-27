@@ -150,13 +150,16 @@ with tempfile.TemporaryDirectory() as tmp:
     short_dec.unlink()
 
     if has_gpu:
-        # Restrict CPU affinity to 1 thread on Linux so 48-64 MiB reliably triggers
-        # mid-stream CPU->GPU handoff quickly (< 1 s) even on 32-thread workstations.
+        # Restrict CPU threads to 1 so 48-64 MiB reliably triggers mid-stream
+        # CPU->GPU handoff quickly (< 1 s) even on 32-thread workstations.
         saved_affinity = None
+        saved_fg_threads = os.environ.get("FULGUR_THREADS")
         if sys.platform == "linux" and hasattr(os, "sched_getaffinity") and hasattr(os, "sched_setaffinity"):
             saved_affinity = os.sched_getaffinity(0)
             if len(saved_affinity) > 1:
                 os.sched_setaffinity(0, sorted(saved_affinity)[:1])
+        else:
+            os.environ["FULGUR_THREADS"] = "1"
         try:
             payload = make_compressible_payload(64 << 20)
             payload_sha = sha256_bytes(payload)
@@ -253,9 +256,9 @@ with tempfile.TemporaryDirectory() as tmp:
                 dec_m.unlink()
 
             # 8. Graceful CPU fallback when CUDA is unavailable under hybrid mode.
-            if sys.platform == "linux":
+            if sys.platform in ("linux", "win32"):
                 no_gpu_env = os.environ.copy()
-                no_gpu_env["CUDA_VISIBLE_DEVICES"] = ""
+                no_gpu_env["CUDA_VISIBLE_DEVICES"] = "-1" if sys.platform == "win32" else ""
                 fb_fg = root / "fallback.fg"
                 r = call("--no-daemon", "--json", "-f", "-l", "high", "-o", fb_fg, big, env=no_gpu_env)
                 j = json.loads(r.stdout)
@@ -297,3 +300,7 @@ with tempfile.TemporaryDirectory() as tmp:
         finally:
             if saved_affinity is not None:
                 os.sched_setaffinity(0, saved_affinity)
+            if saved_fg_threads is None:
+                os.environ.pop("FULGUR_THREADS", None)
+            else:
+                os.environ["FULGUR_THREADS"] = saved_fg_threads

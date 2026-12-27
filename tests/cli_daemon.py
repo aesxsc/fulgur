@@ -1,4 +1,4 @@
-"""Verify the per-user Linux resident CUDA worker lifecycle, correctness, concurrency, and safety."""
+"""Verify the per-user resident CUDA worker lifecycle, correctness, concurrency, and safety."""
 import hashlib
 import json
 import os
@@ -12,6 +12,17 @@ from pathlib import Path
 
 exe = sys.argv[1]
 probe = sys.argv[2]
+IS_WIN = (os.name == "nt")
+
+
+def kill_pid(pid: int) -> None:
+    if IS_WIN:
+        subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
+    else:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
 
 
 def run(args, env=None, check=True, timeout=30):
@@ -44,12 +55,17 @@ def main() -> int:
         return 77
     assert avail.returncode == 0, f"Unexpected CUDA availability failure ({avail.returncode}): {avail.stderr}"
 
-    # Keep socket paths short so UNIX sun_path never overflows.
-    with tempfile.TemporaryDirectory(prefix="fgd-", dir="/tmp") as td:
+    # Keep socket paths short on POSIX so UNIX sun_path never overflows.
+    td_kwargs = {"prefix": "fgd-"}
+    if not IS_WIN:
+        td_kwargs["dir"] = "/tmp"
+    with tempfile.TemporaryDirectory(**td_kwargs) as td:
         tmp = Path(td)
         xdg = tmp / "runtime"
         xdg.mkdir(mode=0o700)
         env = dict(os.environ, XDG_RUNTIME_DIR=str(xdg))
+        env.pop("FULGUR_GPU_SESSION_DIR", None)
+        env.pop("FULGUR_GPU_SESSION", None)
         env.pop("FULGUR_DAEMON", None)
         env.pop("FULGUR_AUTO_LIMIT_MIB", None)
 
@@ -126,15 +142,22 @@ def main() -> int:
                 for fut in [pool.submit(compress_one, i) for i in range(8)]:
                     fut.result()
 
-            # 6. Pipeline FD-leak regression: auto-spawning inside a shell pipe must NOT hang!
+            # 6. Pipeline FD-leak regression: auto-spawning inside a pipe must NOT hang!
             run(["daemon", "stop"], env=env)
             pipe_out = tmp / "pipe.fg"
             pipe_rec = tmp / "pipe.bin"
-            p = subprocess.run(
-                f'"{exe}" --daemon --backend cuda -l high -q -c "{f2}" | cat > "{pipe_out}"',
-                shell=True, env=env, timeout=15, check=True,
-            )
-            assert p.returncode == 0
+            if IS_WIN:
+                p = subprocess.run(
+                    [exe, "--daemon", "--backend", "cuda", "-l", "high", "-q", "-c", str(f2)],
+                    env=env, capture_output=True, timeout=15, check=True,
+                )
+                pipe_out.write_bytes(p.stdout)
+            else:
+                p = subprocess.run(
+                    f'"{exe}" --daemon --backend cuda -l high -q -c "{f2}" | cat > "{pipe_out}"',
+                    shell=True, env=env, timeout=15, check=True,
+                )
+                assert p.returncode == 0
             run(["-d", "--backend", "cpu", "-q", "-o", str(pipe_rec), str(pipe_out)], env=env)
             assert sha256(pipe_rec) == h2
 
@@ -159,17 +182,28 @@ def main() -> int:
                 return r.returncode == 1
             assert wait_until(is_stopped, timeout=10.0, interval=0.15), "Worker did not auto-exit after idle timeout"
             assert not list((xdg / "fulgur").glob("*.sock")), "Stale socket remained after idle exit"
+            assert not list((xdg / "fulgur").glob("*.caps")), "Stale caps remained after idle exit"
 
-            # 8. SIGINT cancellation leaves no staged temp file and keeps worker healthy
+            # 8. Interruption leaves no staged temp file and keeps worker healthy
             run(["daemon", "start", "--trim", "5", "--idle", "30"], env=env)
             big = tmp / "big.bin"
             big.write_bytes(os.urandom(32 << 20))
             big_out = tmp / "big.fg"
-            proc = subprocess.Popen([exe, "--backend", "cuda", "-l", "high", "-q", "-o", str(big_out), str(big)], env=env)
-            time.sleep(0.01)
-            proc.send_signal(signal.SIGINT)
-            proc.wait(timeout=15)
-            assert not list(tmp.glob(".fulgur-*.tmp")), "Leaked staged temp file after SIGINT"
+            if not IS_WIN:
+                proc = subprocess.Popen([exe, "--backend", "cuda", "-l", "high", "-q", "-o", str(big_out), str(big)], env=env)
+                time.sleep(0.01)
+                proc.send_signal(signal.SIGINT)
+                proc.wait(timeout=15)
+                assert not list(tmp.glob(".fulgur-*.tmp")), "Leaked staged temp file after SIGINT"
+            else:
+                proc = subprocess.Popen(
+                    [exe, "--backend", "cuda", "-l", "high", "-q", "-o", str(big_out), str(big)],
+                    env=env, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
+                )
+                time.sleep(0.01)
+                proc.send_signal(signal.CTRL_BREAK_EVENT)
+                proc.wait(timeout=15)
+                assert not list(tmp.glob(".fulgur-*.tmp")), "Leaked staged temp file after CTRL_BREAK"
             # Worker stays responsive after client cancel
             check_out = tmp / "after_cancel.fg"
             run(["--backend", "cuda", "-l", "high", "-q", "-o", str(check_out), str(f2)], env=env)
@@ -202,26 +236,21 @@ def main() -> int:
                 env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             )
             time.sleep(0.015)
-            try:
-                os.kill(wpid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            kill_pid(wpid)
             _, kerr = kproc.communicate(timeout=30)
             assert kproc.returncode == 0, kerr.decode("utf-8", errors="replace")
-            assert not list(tmp.glob(".fulgur-*.tmp")), "Leaked temp file after worker SIGKILL"
+            assert not list(tmp.glob(".fulgur-*.tmp")), "Leaked temp file after worker kill"
             kill_dec = tmp / "after_sigkill.dec"
             run(["--no-daemon", "-d", "--backend", "cpu", "-q", "-o", str(kill_dec), str(kill_out)], env=env)
-            assert sha256(kill_dec) == h64, "Transactional retry output mismatch after worker SIGKILL!"
+            assert sha256(kill_dec) == h64, "Transactional retry output mismatch after worker kill!"
 
-            # 11. Stale UNIX socket recovery
+            # 11. Stale endpoint recovery after hard worker termination
             sock_dir = xdg / "fulgur"
             sock_dir.mkdir(parents=True, exist_ok=True)
-            stale_socks = list(sock_dir.glob("*.sock"))
-            if not stale_socks:
-                run(["gpu", "warm", "--idle", "30"], env=env)
-                st2 = json.loads(run(["gpu", "status", "--json"], env=env).stdout)
-                os.kill(int(st2["pid"]), signal.SIGKILL)
-                time.sleep(0.1)
+            run(["gpu", "warm", "--idle", "30"], env=env)
+            st2 = json.loads(run(["gpu", "status", "--json"], env=env).stdout)
+            kill_pid(int(st2["pid"]))
+            time.sleep(0.15)
             run(["gpu", "warm", "--idle", "30"], env=env)
             st3 = json.loads(run(["gpu", "status", "--json"], env=env).stdout)
             assert st3["running"] is True, st3
@@ -277,16 +306,19 @@ def main() -> int:
             h_rm = sha256(rm_src)
             old_mtime = 1718454896
             os.utime(rm_src, (old_mtime, old_mtime))
-            rm_src.chmod(0o751)
+            if not IS_WIN:
+                rm_src.chmod(0o751)
             run(["-q", "-l", "high", "--rm", str(rm_src)], env=env)
             rm_fg = tmp / "warm_meta.sh.fg"
             assert not rm_src.exists() and rm_fg.exists()
-            assert (rm_fg.stat().st_mode & 0o7777) == 0o751
+            if not IS_WIN:
+                assert (rm_fg.stat().st_mode & 0o7777) == 0o751
             assert abs(rm_fg.stat().st_mtime - old_mtime) < 2.0
             run(["-q", "-d", "--backend", "cpu", "--rm", str(rm_fg)], env=env)
             assert rm_src.exists() and not rm_fg.exists()
             assert sha256(rm_src) == h_rm
-            assert (rm_src.stat().st_mode & 0o7777) == 0o751
+            if not IS_WIN:
+                assert (rm_src.stat().st_mode & 0o7777) == 0o751
             assert abs(rm_src.stat().st_mtime - old_mtime) < 2.0
 
             #        CI=true disables automatic GPU session spawning unless opted in.
@@ -324,10 +356,7 @@ def main() -> int:
                 env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             )
             time.sleep(0.015)
-            try:
-                os.kill(int(st_kill["pid"]), signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            kill_pid(int(st_kill["pid"]))
             _, kerr2 = kproc2.communicate(timeout=30)
             assert kproc2.returncode == 0, kerr2.decode("utf-8", errors="replace")
             shm_dec = tmp / "shm_sigkill.dec"

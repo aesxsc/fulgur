@@ -84,7 +84,7 @@ Fulgur detects terminal capabilities once per stream and renders the CLI and
 | Color off | `--color=never`, `-q`, `--json`, or binary output (`-c`, `-o -`, `-O`) for that stdout stream |
 | Color forced | `--color=always`, or nonempty `CLICOLOR_FORCE` or `FORCE_COLOR` (additive) |
 | Color auto | Stream is a TTY, `NO_COLOR` is unset or empty, and `TERM` is not `dumb` |
-| Truecolor | Color is on and `COLORTERM` is `truecolor` or `24bit`; otherwise ANSI-16 |
+| Truecolor | Color is on and `COLORTERM` is `truecolor` or `24bit` (or `WT_SESSION` is set on Windows Terminal); otherwise ANSI-16 |
 | UTF-8 glyphs | POSIX: UTF-8 `LC_CTYPE` with `TERM` not `linux`; Windows: console code page 65001. `FULGUR_ASCII=1` forces ASCII |
 | Progress | `--progress=auto` (default): stderr is a TTY, `TERM` is not `dumb`, and neither `-q` nor `--json`/`--jsonl` is set. `--progress=always` forces progress unless `-q` is set; `--progress=never` disables it |
 | Width | Terminal size from `ioctl` or the console API, then `COLUMNS`, then 80; clamped to 60–160 columns |
@@ -418,9 +418,9 @@ record. The decoder calls the writer in archive order. Applications that need
 to minimize buffering can use `fg_decompress_stream` to process one member at a
 time.
 
-### Transparent GPU session (Linux)
+### Transparent GPU session (Linux and Windows)
 
-Linux CUDA builds reuse a per-user GPU session across invocations.
+Linux and Windows CUDA builds reuse a per-user GPU session across invocations.
 By default, an automatic session trims idle workspaces after 5 seconds
 and exits after 60 seconds of inactivity. A session started by
 `fulgur gpu warm` defaults to a 300-second idle timeout. Use
@@ -439,11 +439,14 @@ fulgur --no-gpu-session file.bin    # opt out and run CUDA in-process
 
 Set `FULGUR_GPU_SESSION=0` to disable transparent GPU sessions globally (or `1`
 to enable). The legacy `fulgur daemon start|status|stop`, `--daemon`,
-`--no-daemon`, and `FULGUR_DAEMON` spellings remain accepted aliases. The
-session socket uses mode `0600` inside a `0700` `$XDG_RUNTIME_DIR/fulgur/`
+`--no-daemon`, and `FULGUR_DAEMON` spellings remain accepted aliases. On Linux,
+the session socket uses mode `0600` inside a `0700` `$XDG_RUNTIME_DIR/fulgur/`
 directory (falling back to `/run/user/<uid>/fulgur` or `0700`
 `/tmp/fulgur-<uid>/fulgur`) and verifies `SO_PEERCRED`, binary identity, and
-CUDA environment compatibility.
+CUDA environment compatibility. On Windows, the session listens on a per-user
+SDDL-protected Named Pipe (`PIPE_REJECT_REMOTE_CLIENTS` with client `EqualSid`
+verification), transfers regular-file handles via `DuplicateHandle`, and
+streams pipes through unnamed shared-memory sections.
 
 See the [benchmark guide](benchmark.md) for cold and warm comparisons.
 

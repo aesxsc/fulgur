@@ -50,6 +50,8 @@ struct fg_encoder {
 #endif
     fg::byte *stream_upload = nullptr;
     bool stream_registered = false;
+    std::unique_ptr<GpuEncoder, GpuPeerDeleter> stream_peer{};
+    size_t stream_batches = 0;
     std::array<std::unique_ptr<GpuEncoder, GpuPeerDeleter>, 7> buffer_peers{};
     std::unique_ptr<fg::GpuBufferPool> buffer_pool{};
 #endif
@@ -1878,6 +1880,7 @@ struct GpuBufferPool {
 
 static std::optional<fg_status> compress_buffer_queued(fg_encoder &encoder, const byte *input, size_t remaining,
                                                        byte *output, size_t capacity, size_t *written) {
+    encoder.stream_peer.reset();
     // Keep the first large call on two queues. Reuse additional arenas on later calls.
     const unsigned requested = encoder.buffer_peers.front()
         ? unsigned(std::min<size_t>(remaining / batch, max_buffer_queues))
@@ -2065,6 +2068,8 @@ fg_status fg::encoder_trim(fg_encoder *encoder) {
     if (!encoder) return FG_INVALID_ARGUMENT;
     trim_encoder_host(encoder);
     encoder->buffer_pool.reset();
+    encoder->stream_peer.reset();
+    encoder->stream_batches = 0;
     for (auto &peer : encoder->buffer_peers) peer.reset();
     if (encoder->stream_upload && encoder->gpu) {
         gpu_free_upload_slab(*encoder->gpu, encoder->stream_upload, encoder->stream_registered);
@@ -2154,6 +2159,8 @@ void fg_encoder_destroy(fg_encoder *encoder) {
     if (!encoder) return;
 #ifdef FG_CUDA
     encoder->buffer_pool.reset();
+    encoder->stream_peer.reset();
+    for (auto &peer : encoder->buffer_peers) peer.reset();
     if (encoder->stream_upload)
         gpu_free_upload_slab(*encoder->gpu, encoder->stream_upload, encoder->stream_registered);
     gpu_destroy(encoder->gpu);
@@ -2171,6 +2178,8 @@ fg_status fg::gpu_measure(fg_encoder *encoder, gpu_metrics *metrics) {
     auto result = gpu_measure_context(encoder->gpu, metrics);
     for (auto &peer : encoder->buffer_peers)
         if (peer && result == FG_OK) result = gpu_measure_context(peer.get(), metrics);
+    if (encoder->stream_peer && result == FG_OK)
+        result = gpu_measure_context(encoder->stream_peer.get(), metrics);
     return result;
 }
 #endif
@@ -2216,6 +2225,54 @@ fg_status fg_compress(fg_encoder *encoder, const void *src, size_t size,
 #endif
     std::memcpy(output, header, header_size);
     size_t offset = header_size;
+    // Saturate CPUs with more hardware threads than a single 8 MiB batch can
+    // use (8 chunks for LZ, 16 for Fast/High) by encoding two batches
+    // concurrently, matching checked-stream parallelism with bit-exact output.
+    if (!batch_worker && encoder->cpu && !fbw && size >= size_t(chunk_size) + size_t(chunk_size) / 2u) {
+        const unsigned avail = fg::available_threads();
+        const unsigned batch_cap = (encoder->preset == FG_LZ) ? 8u : 16u;
+        if (avail > batch_cap) {
+            const unsigned half = avail / 2u;
+            const unsigned peer_threads = avail - half;
+            if (!encoder->stream_peer_cpu)
+                (void)cpu_create(&encoder->stream_peer_cpu, encoder->preset);
+            if (encoder->stream_peer_cpu) {
+                while (size >= size_t(chunk_size) + size_t(chunk_size) / 2u) {
+                    const unsigned c0 = chunk_size;
+                    const unsigned c1 = unsigned(std::min<size_t>(size - c0, chunk_size));
+                    const size_t room0 = size_t(c0) + ((c0 + min_tile - 1u) / min_tile) * record;
+                    const size_t room1 = size_t(c1) + ((c1 + min_tile - 1u) / min_tile) * record;
+                    const size_t available = capacity - end_size - offset;
+                    if (available < room0 + room1) break;
+                    unsigned n0 = 0, n1 = 0;
+                    fg_status s0 = FG_OK, s1 = FG_OK;
+                    const bool reset0 = (offset != header_size);
+                    // Spawn one OS thread for the peer batch rather than nesting
+                    // inside the Win32 threadpool (nested WaitForThreadpoolWorkCallbacks
+                    // causes the default pool hill-climber to throttle concurrency).
+                    bool ran_peer = false;
+                    try {
+                        std::thread peer([&]() {
+                            s1 = cpu_compress(encoder->stream_peer_cpu, input + c0, c1,
+                                              output + offset + room0, room1, &n1, true, peer_threads);
+                        });
+                        s0 = cpu_compress(encoder->cpu, input, c0, output + offset,
+                                          room0, &n0, reset0, half);
+                        peer.join();
+                        ran_peer = true;
+                    } catch (const std::system_error &) {
+                    }
+                    if (!ran_peer) break;
+                    if (s0 != FG_OK) return s0;
+                    if (s1 != FG_OK) return s1;
+                    std::memmove(output + offset + n0, output + offset + room0, n1);
+                    offset += size_t(n0) + size_t(n1);
+                    input += size_t(c0) + size_t(c1);
+                    size -= size_t(c0) + size_t(c1);
+                }
+            }
+        }
+    }
     while (size) {
         const auto chunk = unsigned(std::min<size_t>(size, chunk_size));
         unsigned count = 0;
@@ -2405,6 +2462,7 @@ struct FileBatch {
         size_t remaining = count;
 #ifdef FG_CUDA
         if (encoder && encoder->gpu) {
+            encoder->stream_peer.reset();
             if (encoder->preset == FG_LZ) remaining = fast(*encoder->gpu);
             const unsigned peer_limit = std::min(workers, 8u);
             workers = 1;
@@ -2744,7 +2802,6 @@ static fg_status decompress_parallel(const byte *input, size_t size, byte *outpu
                 ignore_literals{}, nullptr, range_sub);
         };
         if (count != 0) {
-            std::array<std::thread, max_range_workers - 1> threads;
             std::atomic<unsigned> cursor{active};
             const auto run = [&](unsigned index) {
                 decode_range(index);
@@ -2753,16 +2810,7 @@ static fg_status decompress_parallel(const byte *input, size_t size, byte *outpu
                         decode_range(index);
                 }
             };
-            unsigned first_inline = 1;
-            try {
-                for (; first_inline < active; ++first_inline)
-                    threads[first_inline - 1] = std::thread(run, first_inline);
-            } catch (const std::exception &) {
-                // Reserved ranges without a worker stay with the caller.
-            }
-            for (unsigned i = first_inline; i < active; ++i) decode_range(i);
-            run(0);
-            for (unsigned i = 1; i < first_inline; ++i) threads[i - 1].join();
+            parallel_for_workers<max_range_workers>(active, run);
             // Preserve archive order when multiple ranges fail.
             for (unsigned i = 0; i < count; ++i)
                 if (statuses[i] != FG_OK) return statuses[i];
@@ -3212,27 +3260,33 @@ static fg_status compress_gpu_stream(fg_encoder &context, fg_read_fn reader,
     }
     auto *current = &first, *ahead = &*second;
     try {
-        std::unique_ptr<GpuEncoder, decltype(&gpu_destroy)> peer(nullptr, gpu_destroy);
         std::optional<StreamWorker> peer_worker;
         auto *current_worker = &*worker, *ahead_worker = &*worker;
         worker->submit(*current);
         bool checked_peer = false;
         unsigned full_batches = 1u;
+        ++context.stream_batches;
         for (;;) {
             ahead->size = 0;
             if (current->size == chunk_size) {
                 status = fill(reader, user, ahead->input, chunk_size, ahead->size);
                 if (status != FG_OK) return status;
-                if (ahead->size == chunk_size) ++full_batches;
+                if (ahead->size == chunk_size) {
+                    ++full_batches;
+                    ++context.stream_batches;
+                }
             }
             if (!fbw && !checked_peer && ahead->size == chunk_size) {
                 checked_peer = true;
-                GpuEncoder *context = nullptr;
                 const bool share_staging = reusable && pinned;
-                if (gpu_create_peer(&context, *encoder, share_staging) == FG_OK) {
-                    peer.reset(context);
-                    if (start_stream_worker(peer_worker, context)) ahead_worker = &*peer_worker;
-                    else peer.reset();
+                if (!context.stream_peer) {
+                    GpuEncoder *peer_ctx = nullptr;
+                    if (gpu_create_peer(&peer_ctx, *encoder, share_staging) == FG_OK)
+                        context.stream_peer.reset(peer_ctx);
+                }
+                if (context.stream_peer) {
+                    if (start_stream_worker(peer_worker, context.stream_peer.get()))
+                        ahead_worker = &*peer_worker;
                     if (peer_worker && share_staging && gpu_ranked) {
                         third.emplace(chunk_size, borrow, pinned + 2 * shared_stride, true);
                         return compress_three_pinned_slots(*current, *ahead, *third, *current_worker,
@@ -3240,7 +3294,8 @@ static fg_status compress_gpu_stream(fg_encoder &context, fg_read_fn reader,
                     }
                 }
             }
-            if (!fbw && !pinned && peer_worker && full_batches >= 3u && ahead->size == chunk_size) {
+            if (!fbw && !pinned && peer_worker && (full_batches >= 3u || context.stream_batches >= 3u) &&
+                ahead->size == chunk_size) {
                 if (reusable) {
                     const unsigned slots = gpu_ranked ? 3 : 2;
                     pinned = context.stream_upload = gpu_allocate_upload_slab(
@@ -3841,17 +3896,19 @@ struct StreamDecodeScan {
     fg_status read_status = FG_OK;
     bool eof = false;
 
-    DecodeRangeEnd stage(StreamDecodeSlot &slot, size_t limit) {
+    DecodeRangeEnd stage(StreamDecodeSlot &slot, size_t limit, bool gpu_accel = false) {
         unsigned history = 0;
         const size_t max_input = limit + (limit >> 4);
-        const size_t init_hint = version == contextual_group_version ? (256u << 10)
+        const size_t init_hint = gpu_accel ? max_input
+                               : version == contextual_group_version ? (256u << 10)
                                : version == v7_version ? (512u << 10)
                                : max_input;
         slot.version = version;
         slot.packed = slot.raw = slot.written = 0;
         slot.coded = false;
         slot.heavy = false;
-        size_t target = version == contextual_group_version ? (2u << 20)
+        size_t target = gpu_accel ? limit
+                      : version == contextual_group_version ? (2u << 20)
                       : version == v7_version ? (2u << 20)
                       : min_decode_range;
         for (;;) {
@@ -3875,12 +3932,14 @@ struct StreamDecodeScan {
             const bool over_limit = info.raw > limit - slot.raw ||
                                     bytes > max_input - slot.packed;
             const bool carries_history = info.linked || info.context_group;
-            if (version == contextual_group_version) {
-                if (info.context_group) target = std::min(target, min_group_range);
-                else if (info.packed != info.raw) target = std::min(target, size_t(1u << 20));
-            } else if (version == v7_version) {
-                if (info.entropy || info.split) target = std::min(target, min_group_range);
-                else if (info.packed != info.raw) target = std::min(target, min_group_range);
+            if (!gpu_accel) {
+                if (version == contextual_group_version) {
+                    if (info.context_group) target = std::min(target, min_group_range);
+                    else if (info.packed != info.raw) target = std::min(target, size_t(1u << 20));
+                } else if (version == v7_version) {
+                    if (info.entropy || info.split) target = std::min(target, min_group_range);
+                    else if (info.packed != info.raw) target = std::min(target, min_group_range);
+                }
             }
             if (!carries_history && (slot.raw >= target || over_limit))
                 return DecodeRangeEnd::next;
@@ -3958,6 +4017,12 @@ static fg_status decompress_stream_parallel(fg_read_fn reader, fg_write_fn write
         bool to_cache;
         ~CacheRelease() {
             if (to_cache && owned && *owned) {
+                for (auto &s : (*owned)->slots) {
+                    if (!s.owned_input) {
+                        s.input = nullptr;
+                        s.input_cap = 0;
+                    }
+                }
                 stream_slot_cache().release(std::move(*owned));
             } else if (ctx_bank) {
                 const uint64_t memlim = fg::decode_memlimit();
@@ -3982,7 +4047,7 @@ static fg_status decompress_stream_parallel(fg_read_fn reader, fg_write_fn write
             }
             release_guard.ctx_bank = bank;
         }
-    } else if (!gpu) {
+    } else {
         owned_bank = stream_slot_cache().acquire();
         bank = owned_bank.get();
         release_guard.to_cache = true;
@@ -4073,7 +4138,7 @@ static fg_status decompress_stream_parallel(fg_read_fn reader, fg_write_fn write
         auto &slot = slots[index];
         const auto limit = window > 4 && index && version == contextual_group_version
             ? 3 * short_range : stream_decode_raw;
-        end = scan.stage(slot, limit);
+        end = scan.stage(slot, limit, gpu != nullptr);
         if (end == DecodeRangeEnd::serial || slot.raw == 0) break;
         if (!slot.ensure_output(slot.raw, limit)) {
             end = DecodeRangeEnd::serial;

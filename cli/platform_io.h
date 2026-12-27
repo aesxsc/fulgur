@@ -47,11 +47,9 @@ std::optional<FileIdentity> file_identity_nofollow(const std::filesystem::path &
 bool input_matches_file(FILE *stream, const std::filesystem::path &path);
 
 struct CloseFile {
-#ifndef _WIN32
     // A caller-supplied stdio buffer must live through fclose, even when
     // archive detection transfers ownership to the extraction path.
     std::unique_ptr<char[]> buffer;
-#endif
     void operator()(FILE *file) const noexcept { std::fclose(file); }
 };
 using OpenFile = std::unique_ptr<FILE, CloseFile>;

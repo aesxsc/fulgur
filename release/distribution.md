@@ -25,6 +25,20 @@ requirements.
 | `Fulgur-0.1.0-linux-relink.tar.gz` | Static glibc LGPL-2.1 relinking kit and upstream glibc source | Satisfies LGPL-2.1 §4(d) for `fulgur-linux-x86_64-static` |
 | `SHA256SUMS` | Aggregate SHA-256 manifest covering all 14 files | Verify with `grep -Fx -- "$(sha256sum -- "$file")" SHA256SUMS` |
 
+## Windows x64 release assets
+
+Native Windows x64 builds are validated on Windows 11 with Visual Studio 2022
+(static `/MT` runtime, zero VC++ redistributable dependencies) and CUDA 13.3
+(SM 75/80/89/90/100/120 + SM 75 PTX), with `/experimental:deterministic` and
+`/pathmap:` stripping local host paths from static libraries.
+
+| Asset | Purpose | Runtime requirements |
+| --- | --- | --- |
+| `Fulgur-0.1.0-windows-x64-cuda.zip` | Portable Windows x64 CLI (GPU + automatic CPU fallback, Extreme BWT), docs, notices | Windows 10/11 x64; NVIDIA driver (SM 75+, branch 580+) optional |
+| `Fulgur-0.1.0-windows-x64-cpu.zip` | Strictly CUDA-free portable Windows x64 CLI, docs, notices | Windows 10/11 x64 |
+| `Fulgur-0.1.0-windows-x64-cpu-sdk.zip` | Relocatable shared C SDK (`fulgur.dll`, `fulgur.lib`, headers, CMake config, stream example) + CLI | Windows 10/11 x64 (CUDA-free; works with `/MD` and `/MT` consumers) |
+| `Fulgur-0.1.0-windows-x64-cuda-sdk.zip` | Static C/CUDA SDK (`fulgur.lib`, `fulgur_cuda.h`, CMake config, CUDA device example) + CLI | Windows 10/11 x64, matching CUDA Toolkit at link time |
+
 ## Package channels
 
 | Channel | Status | Location |
@@ -33,7 +47,7 @@ requirements.
 | APT / DNF metadata | Local `.deb`/`.rpm` assets verified on Ubuntu 22.04 and Fedora 43 | [`release/repositories.sh`](repositories.sh) |
 | Homebrew | Source formula ready for Apple Silicon, Intel macOS, and Linux | [`release/homebrew/fulgur.rb`](homebrew/fulgur.rb) |
 | Python (`fulgur`) | Source install (`pip install ./bindings/python`) + portable wheel builder (`release/python-wheels.sh`) | [`bindings/python/`](../bindings/python/README.md) |
-| Windows x64 | Source build ready; prebuilt binaries, WinGet, and Scoop held pending native Windows validation | [`release/windows-channels.md`](windows-channels.md) |
+| Windows x64 | Validated on Windows 11 x64 (CPU, CUDA, SDKs, Python wheels, Scoop/WinGet generators) | [`release/windows-channels.md`](windows-channels.md) |
 
 ## Redistribution obligations
 

@@ -26,7 +26,7 @@ if args.require_sdk_decode and not args.require_gpu:
     parser.error("--require-sdk-decode needs --require-gpu")
 exe = str(args.exe.resolve())
 require_gpu = args.require_gpu
-env = dict(os.environ, CUDA_VISIBLE_DEVICES="", NO_COLOR="1")
+env = dict(os.environ, CUDA_VISIBLE_DEVICES="-1" if os.name == "nt" else "", NO_COLOR="1")
 
 
 def run(*args, status=0, **kwargs):
@@ -139,9 +139,8 @@ if require_gpu:
                    for b in fdoc["cuda_batch"])
         assert fdoc["cpu_scaling"] is not None and fdoc["cpu_scaling"]["threads_1_encode_mb_s"] > 0
         assert len(fdoc["cold_probes"]) >= 2
-        if os.name == "posix":
-            assert len(fdoc["cold_cli_probes"]) >= 1
-            assert b"Cold CLI" in fp.stdout
+        assert len(fdoc["cold_cli_probes"]) >= 1
+        assert b"Cold CLI" in fp.stdout
         cmp_out = run("bench", "--compare-reports", str(saved), str(saved))
         assert b"fulgur bench --compare-reports" in cmp_out.stdout
         cmp_json = json.loads(run("bench", "--diff", str(saved), str(saved), "--json").stdout)
@@ -165,15 +164,14 @@ with tempfile.TemporaryDirectory() as tmp:
     assert fdoc["cpu_scaling"] is not None and fdoc["cpu_scaling"]["threads_1_encode_mb_s"] > 0
     assert len(fdoc["cold_probes"]) == 2
     assert fdoc["system"]["isa"] and fdoc["timestamp_utc"].endswith("Z")
-    if os.name == "posix":
-        assert len(fdoc["cold_cli_probes"]) == 1 and fdoc["cold_cli_probes"][0]["wall_ms"] > 0
-        if shutil.which("zstd"):
-            p_cmp = run("bench", "--full", "--compare", "zstd", "--duration", "6", "-l", "fast", "--json")
-            p_doc = json.loads(p_cmp.stdout)
-            assert p_doc["peer_comparisons"] is not None
-            assert p_doc["peer_comparisons"]["input_bytes"] > 0
-            codecs = {row["codec"] for row in p_doc["peer_comparisons"]["rows"]}
-            assert "fulgur" in codecs and "zstd" in codecs
+    assert len(fdoc["cold_cli_probes"]) == 1 and fdoc["cold_cli_probes"][0]["wall_ms"] > 0
+    if shutil.which("zstd"):
+        p_cmp = run("bench", "--full", "--compare", "zstd", "--duration", "6", "-l", "fast", "--json")
+        p_doc = json.loads(p_cmp.stdout)
+        assert p_doc["peer_comparisons"] is not None
+        assert p_doc["peer_comparisons"]["input_bytes"] > 0
+        codecs = {row["codec"] for row in p_doc["peer_comparisons"]["rows"]}
+        assert "fulgur" in codecs and "zstd" in codecs
     cmp_out = run("bench", "--compare-reports", str(saved), str(saved))
     assert b"CPU Host & Streaming" in cmp_out.stdout
     cmp_json = json.loads(run("bench", "--diff", str(saved), str(saved), "--json").stdout)
@@ -194,15 +192,15 @@ if sys.platform.startswith("linux"):
 for name in ("bogus", "zstd,nonexistent", "xz,", ",lz4"):
     assert b"zstd,lz4,xz" in run("bench", "--compare", name, status=2).stderr
 
-if os.name != "posix":
-    assert b"POSIX" in run("bench", "--compare", "all", status=2).stderr
-    sys.exit(0)
-
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     scratch = root / "scratch"
     scratch.mkdir()
-    env["TMPDIR"] = str(scratch)
+    if os.name == "nt":
+        env["TMP"] = str(scratch)
+        env["TEMP"] = str(scratch)
+    else:
+        env["TMPDIR"] = str(scratch)
     dataset = root / "my café"
     dataset.mkdir()
     base = ("bench", "--quick", "--backend=cpu", "-lhigh")
@@ -217,10 +215,12 @@ with tempfile.TemporaryDirectory() as tmp:
     nested.mkdir()
     second = nested / "-file"
     second.write_bytes(b"abc" * 123)
-    (nested / "loop").symlink_to(dataset)
-    os.mkfifo(nested / "fifo")
+    if os.name == "posix":
+        (nested / "loop").symlink_to(dataset)
+        os.mkfifo(nested / "fifo")
     result = run(*base, "--json", dataset)
-    assert result.stderr.count(b"Skipping") == 2
+    if os.name == "posix":
+        assert result.stderr.count(b"Skipping") == 2
     assert json.loads(result.stdout)["dataset"]["files"] == 2
     quiet_res = run(*base, "-q", "--cold", "--json", dataset)
     assert quiet_res.stderr == b""
@@ -258,25 +258,37 @@ with tempfile.TemporaryDirectory() as tmp:
                                                   for w in report["workloads"])
     assert not (root / "pwn").exists() and not list(scratch.iterdir())
 
-    env["PATH"] = str(root)
-    assert b"not found (skipped)" in run(*base, "--compare=xz", first, status=1).stderr
-    fake = root / "xz"
-    fake.write_text("#!/bin/sh\necho wrong\n")
-    fake.chmod(0o700)
-    failed = run(*base, "--compare=xz", "--json", first, status=1)
-    assert not failed.stdout and b"FAIL xz" in failed.stderr and not list(scratch.iterdir())
-    fake.write_text("#!/bin/sh\nif [ \"$1\" = --version ]; then echo mock; exit; fi\necho broken >&2\nexit 7\n")
-    failed = run(*base, "--compare=xz", first, status=1)
-    assert b"broken" in failed.stderr and b"exit 7" in failed.stderr
-    assert not list(scratch.iterdir())
-    fake.write_text("#!/bin/sh\necho ready > ready\nexec /bin/sleep 30\n")
-    p = subprocess.Popen([exe, *base, "--compare=xz", first], env=env, cwd=root,
-                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    for _ in range(200):
-        if (root / "ready").exists():
-            break
-        time.sleep(.02)
-    p.send_signal(signal.SIGINT)
-    out, err = p.communicate(timeout=10)
-    assert (root / "ready").exists() and p.returncode == 130 and not out
-    assert b"interrupted" in err and not list(scratch.iterdir())
+    if os.name == "posix":
+        env["PATH"] = str(root)
+        assert b"not found (skipped)" in run(*base, "--compare=xz", first, status=1).stderr
+        fake = root / "xz"
+        fake.write_text("#!/bin/sh\necho wrong\n")
+        fake.chmod(0o700)
+        failed = run(*base, "--compare=xz", "--json", first, status=1)
+        assert not failed.stdout and b"FAIL xz" in failed.stderr and not list(scratch.iterdir())
+        fake.write_text("#!/bin/sh\nif [ \"$1\" = --version ]; then echo mock; exit; fi\necho broken >&2\nexit 7\n")
+        failed = run(*base, "--compare=xz", first, status=1)
+        assert b"broken" in failed.stderr and b"exit 7" in failed.stderr
+        assert not list(scratch.iterdir())
+        fake.write_text("#!/bin/sh\necho ready > ready\nexec /bin/sleep 30\n")
+        p = subprocess.Popen([exe, *base, "--compare=xz", first], env=env, cwd=root,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        for _ in range(200):
+            if (root / "ready").exists():
+                break
+            time.sleep(.02)
+        p.send_signal(signal.SIGINT)
+        out, err = p.communicate(timeout=10)
+        assert (root / "ready").exists() and p.returncode == 130 and not out
+        assert b"interrupted" in err and not list(scratch.iterdir())
+    else:
+        env["PATH"] = str(root)
+        assert b"not found (skipped)" in run(*base, "--compare=xz", first, status=1).stderr
+        fake = root / "xz.cmd"
+        fake.write_text("@echo off\r\necho wrong\r\n")
+        failed = run(*base, "--compare=xz", "--json", first, status=1)
+        assert not failed.stdout and b"FAIL xz" in failed.stderr and not list(scratch.iterdir())
+        fake.write_text("@echo off\r\nif \"%1\"==\"--version\" (echo mock & exit /b 0)\r\necho broken 1>&2\r\nexit /b 7\r\n")
+        failed = run(*base, "--compare=xz", first, status=1)
+        assert b"broken" in failed.stderr and b"exit 7" in failed.stderr
+        assert not list(scratch.iterdir())

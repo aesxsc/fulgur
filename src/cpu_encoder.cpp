@@ -75,8 +75,25 @@ struct MatchIndex {
 
 unsigned match_length(const byte *a, const byte *b, unsigned limit) {
     unsigned length = 4;
+#if defined(_M_X64) || defined(__x86_64__) || \
+    ((defined(__aarch64__) || defined(_M_ARM64)) && (!defined(__BYTE_ORDER__) || __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__))
+    while (limit - length >= 8) {
+        const uint64_t diff = load<uint64_t>(a + length) ^ load<uint64_t>(b + length);
+        if (diff) {
+#ifdef _MSC_VER
+            unsigned long bit;
+            _BitScanForward64(&bit, diff);
+            return length + unsigned(bit / 8u);
+#else
+            return length + unsigned(__builtin_ctzll(diff)) / 8u;
+#endif
+        }
+        length += 8;
+    }
+#else
     while (limit - length >= 8 && load<uint64_t>(a + length) == load<uint64_t>(b + length))
         length += 8;
+#endif
     while (length < limit && a[length] == b[length]) ++length;
     return length;
 }
@@ -469,15 +486,8 @@ struct Workspace {
                         st_arr[wid] = FG_NO_MEMORY;
                     }
                 };
-                std::array<std::thread, max_workers - 1> threads;
-                unsigned started = 1u;
-                try {
-                    for (; started < lz_workers; ++started)
-                        threads[started - 1u] = std::thread(worker, started);
-                } catch (...) {}
-                worker(0u);
-                for (unsigned i = 1u; i < started; ++i) threads[i - 1u].join();
-                for (unsigned i = 0u; i < started; ++i)
+                parallel_for_workers<max_workers>(lz_workers, worker);
+                for (unsigned i = 0u; i < lz_workers; ++i)
                     if (st_arr[i] != FG_OK) return st_arr[i];
                 unsigned payload = 0;
                 for (unsigned i = 0u; i < n_members; ++i) {
@@ -642,18 +652,7 @@ fg_status cpu_compress(CpuEncoder *encoder, const byte *src, unsigned size, byte
         }
     };
 
-    std::array<std::thread, max_workers - 1> threads;
-    unsigned next = 1;
-    try {
-        for (; next < workers; ++next) threads[next - 1] = std::thread(work, next);
-    } catch (const std::bad_alloc &) {
-        // A worker's launch allocation can fail after other workers have started.
-    } catch (const std::system_error &) {
-        // Unstarted workers are processed by the caller.
-    }
-    work(0);
-    for (unsigned i = next; i < workers; ++i) work(i);
-    for (unsigned i = 1; i < next; ++i) threads[i - 1].join();
+    parallel_for_workers<max_workers>(workers, work);
     for (unsigned i = 0; i < workers; ++i)
         if (results[i] != FG_OK) return results[i];
 

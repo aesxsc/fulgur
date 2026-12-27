@@ -120,6 +120,21 @@ Definitive first public release of Fulgur.
   strict env parsing), `--memlimit`, `--vram-limit`, `--sync`, CI/Kubernetes/SLURM
   auto-session suppression, and hardened `--rm` error retention across metadata,
   `fsync`, and `close` failures (verified with 12 `LD_PRELOAD` fault cases).
+- **Native Windows x64 parity (CLI, CUDA GPU sessions, SDK, Python, packaging):**
+  Added native Windows per-user transparent GPU sessions (SDDL-protected Named
+  Pipes with `PIPE_REJECT_REMOTE_CLIENTS` + `EqualSid`, `DuplicateHandle` file
+  transfer, unnamed SHM streaming, clean cancel/idle lifecycle), native Win32
+  `fulgur bench` file/peer/cold-probe/`--full` comparisons (`CreateProcessW` +
+  `GetProcessMemoryInfo`), Windows L3 topology & `GetProcessAffinityMask`
+  detection, `WT_SESSION` truecolor + `CP_UTF8` console output guard,
+  `longPathAware` manifest, 128 KiB stdio decode buffering, read-only `-f`
+  replacement, `FlushFileBuffers` + `expected_id` reparse-safe metadata
+  hardening, MSVC + MinGW `fulgur-rescue` exclusive-create portability,
+  persistent CUDA streaming pinned upload slab + 8 MiB GPU decode staging
+  (+2.0×–3.8× CUDA checked streaming), deterministic `/pathmap:` MSVC SDK
+  builds, static CUDA SDK ZIP packaging (`release/windows.ps1 -Sdk`), NSIS
+  pre-install/uninstall GPU session stop hooks, and validated Windows CPU +
+  CUDA+BWT Python wheels.
 - Added native Blackwell `sm_100` + `sm_120` SASS coverage, native **ARM64
   NEON SIMD** (`adler32`, `FBW` joint mixer, `v16` rANS refill & delta
   literals; 12/12 AArch64 CTest pass), **macOS** portability (`ArchiveLocale`

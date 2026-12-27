@@ -1930,7 +1930,7 @@ int run_worker_main(const std::vector<std::string> &args) {
 
 } // namespace fg_worker
 
-#else
+#elif !defined(_WIN32) || !defined(FG_CUDA)
 
 #include <cstdio>
 
@@ -1950,7 +1950,7 @@ bool RemoteHybridClient::warm_at_start() const noexcept { return false; }
 fg::HybridRemoteProvider RemoteHybridClient::provider() noexcept { return {}; }
 #endif
 int run_daemon_command(const std::filesystem::path &, const std::vector<std::string> &, bool gpu_noun) {
-    std::fprintf(stderr, "%s: persistent GPU sessions are only supported on Linux CUDA builds\n",
+    std::fprintf(stderr, "%s: persistent GPU sessions are only supported on Linux and Windows CUDA builds\n",
                  gpu_noun ? "fulgur gpu" : "fulgur daemon");
     return 1;
 }

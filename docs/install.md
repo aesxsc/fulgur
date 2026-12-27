@@ -94,6 +94,36 @@ else
 fi
 ```
 
+## Windows x64
+
+Native Windows x64 builds link the MSVC runtime statically (`/MT`), require no
+Visual C++ redistributable or CUDA Toolkit installation, include a Windows
+long-path manifest, and support full Unicode paths, >4 GiB streams, and
+transparent per-user GPU sessions via Windows Named Pipes.
+
+| Package | Contents |
+| --- | --- |
+| `Fulgur-0.1.0-windows-x64-cuda.zip` | GPU + automatic CPU fallback CLI (SM 75–120 + PTX 75, Extreme BWT), docs, and notices |
+| `Fulgur-0.1.0-windows-x64-cpu.zip` | Strictly CUDA-free CPU CLI, docs, and notices |
+| `Fulgur-0.1.0-windows-x64-cpu-sdk.zip` | Shared C SDK (`fulgur.dll`, `fulgur.lib`, `fulgur.h`, CMake config, stream example) + CLI |
+| `Fulgur-0.1.0-windows-x64-cuda-sdk.zip` | Static C/CUDA SDK (`fulgur.lib`, `fulgur_cuda.h`, CMake config, CUDA example) + CLI |
+
+Verify a downloaded ZIP against its checksum in PowerShell, extract it, and add
+its `bin` directory to `PATH`:
+
+```powershell
+$zip = 'Fulgur-0.1.0-windows-x64-cuda.zip'
+$expected = (Get-Content "$zip.sha256" -Raw).Split(' ', 2)[0]
+if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $expected) { throw 'SHA-256 mismatch' }
+Expand-Archive -LiteralPath $zip -DestinationPath "$env:LOCALAPPDATA\Fulgur"
+```
+
+When removing or replacing a portable Windows CUDA folder shortly after running
+a GPU command, run `fulgur gpu stop` first so the idle background GPU session
+releases its executable lock (sessions also exit automatically after 60 s idle).
+For Scoop and WinGet packaging workflows, see
+[`release/windows-channels.md`](../release/windows-channels.md).
+
 ## Package recipes and language bindings
 
 - **Arch Linux AUR** — Prebuilt universal (`fulgur-bin`), CPU source
@@ -119,9 +149,9 @@ fi
 | Linux x86-64 C / CUDA SDK | Validated | CMake 3.22+ or `pkg-config`; linking the static CUDA SDK requires a matching CUDA Toolkit |
 | Linux ARM64 (CPU + NEON) | Validated (NEON SIMD) | Native ARM64 NEON SIMD (`adler32`, `FBW` joint mixer, `v16` rANS refill & delta literals); build from source until native ARM64 release assets are published |
 | Alpine / musl Linux | Validated | Both static binary and native source builds pass 100%; worker stack frames stay under 32 KiB for musl's 128 KiB default `pthread` stacks |
-| Python bindings | Validated on Linux | Python 3.9+, `scikit-build-core` + CMake (or `manylinux_2_28_x86_64` wheels) |
+| Python bindings | Validated on Linux and Windows | Python 3.9+, `scikit-build-core` + CMake (or `manylinux_2_28_x86_64` wheels) |
 | macOS (Apple Silicon & Intel) | Source ready (formula template staged) | Portable CPU + NEON source, `ArchiveLocale` UTF-8 fallback, `@loader_path` RPATH, `release/macos.sh`, Homebrew formula template |
-| Windows x64 | Pending native validation | Build from source with Visual Studio 2022 (`docs/build.md`); prebuilt Windows binaries await native Windows validation |
+| Windows x64 | Validated | Windows 10/11 x64 (`KERNEL32.dll`, `bcrypt.dll`, `ADVAPI32.dll` only; no VC++ redistributable or CUDA Toolkit required). CUDA package accelerates automatically on NVIDIA GPUs (SM 75–120 + SM 75 PTX, CUDA 13.x-compatible driver branch 580+) with transparent per-user GPU sessions and falls back cleanly to CPU |
 
 Observed tracked device allocations on host-buffer workloads (excluding CUDA
 context overhead): **96 MiB** (`lz`), **437 MiB** (`fast`), and **496 MiB**

@@ -5,9 +5,9 @@
 | Extensive shareable benchmark across 6 representative workloads (~1–2 min, all platforms) | `fulgur bench --full --save fulgur-bench.json` |
 | Compare two saved reports side-by-side (cross-machine or historical) | `fulgur bench --compare-reports base.json target.json` |
 | Quick in-memory codec check on generated inputs | `fulgur bench --duration 2` |
-| Fresh CLI processes on your files, including startup and I/O (POSIX) | `fulgur bench --quick --compare zstd,lz4 -l high ./data/` |
+| Fresh CLI processes on your files, including startup and I/O | `fulgur bench --quick --compare zstd,lz4 -l high ./data/` |
 
-All modes compare every restored byte with the input. For the [file comparison](#compare-local-tools-and-datasets-on-posix),
+All modes compare every restored byte with the input. For the [file comparison](#compare-local-tools-and-datasets),
 install the `zstd` and `lz4` commands on a trusted PATH. Both `--full` and the
 standard in-memory benchmark work on Linux, macOS, and Windows with no external
 tool dependencies.
@@ -36,11 +36,11 @@ Every `--full` report captures:
   data-driven bottom-line takeaway for your hardware, and quantified preset
   tradeoffs (exact speedup and archive-size delta on your machine), followed by
   detailed technical tables.
-- **Optional installed-tool comparison (POSIX)** — By default on POSIX,
+- **Optional installed-tool comparison** — By default,
   `--full` auto-detects installed `zstd`, `lz4`, and `gzip` and runs a
   byte-verified CLI round trip on the same 24 MiB mixed slice (`6 × 4 MiB`)
   against Fulgur's CLI (using an isolated temporary warm GPU session on Linux
-  CUDA, stopped automatically on exit). Pass `--compare zstd,lz4,xz,gzip` to
+  and Windows CUDA, stopped automatically on exit). Pass `--compare zstd,lz4,xz,gzip` to
   pick specific tools or `--no-compare` to skip peer comparisons.
 - **Privacy-safe hardware & build telemetry** — Fulgur version, UTC timestamp,
   compiler, OS & kernel version, CPU model/cores/threads/affinity/L3 cache
@@ -67,7 +67,7 @@ Every `--full` report captures:
   min/max pass times, relative MAD% (from 3 passes onward), per-workload
   breakdown across all 6 archetypes, **1-thread vs. auto-thread CPU scaling**
   (`high` on 16 MiB `prose`), **in-process encoder startup probes** (`1 MiB`
-  and `8 MiB` `logs`), and (on POSIX) **true cold-process CLI startup probes**
+  and `8 MiB` `logs`), and **true cold-process CLI startup probes**
   spawning a fresh `fulgur` process.
 - **`--save FILE` & `--compare-reports BASE TARGET` (alias `--diff`)** —
   `--save` writes the versioned UTF-8 JSON report (schema 2 for `--full`) while
@@ -183,7 +183,7 @@ calls is `count` multiplied by the number of workloads.
 generation, discovery, setup, measurement, verification and encoder teardown
 up to report formatting. Exit status 2 means invalid options, 1 a runtime error.
 
-## Compare local tools and datasets on POSIX
+## Compare local tools and datasets
 
 ```sh
 fulgur bench --quick --compare zstd,lz4 -l high ./data/
@@ -200,7 +200,7 @@ each workload as well as the total. With paths it sorts regular files, recurses
 into directories and warns about skipped symlinks, special files and unreadable
 entries. Each occurrence counts, including overlapping roots. Keep the inputs
 unchanged and save reports outside the dataset. The dataset must contain at
-least one byte. Windows builds support the in-memory benchmark only.
+least one byte. Subprocess benchmarks work on both POSIX and Windows.
 
 Fulgur runs LZ, Fast and High with automatic backend selection and
 normal stream checksums. Use `--level` to select one preset or `--extended`
@@ -217,7 +217,7 @@ with a warning. If all requested peers are missing the command exits 1.
 | `--quick` | One pass for a first check. |
 | `--runs N` | Fix the number of passes from 1 to 100. |
 | `--cold` | Pass `--no-gpu-session` to each Fulgur encoder. Any CUDA setup happens in that process. Filesystem caches are unchanged. |
-| `--warm` | Request session reuse and run `fulgur gpu warm` before timing on Linux CUDA builds. Requires `auto` or `cuda`. |
+| `--warm` | Request session reuse and run `fulgur gpu warm` before timing on Linux and Windows CUDA builds. Requires `auto` or `cuda`. |
 
 Choose at most one of `--cold` and `--warm`. With neither, normal session
 policy applies. If warming fails, `auto` can continue without prewarming.

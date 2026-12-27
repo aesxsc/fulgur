@@ -79,6 +79,12 @@ python -m pip install ./bindings/python -Ccmake.define.FULGUR_CUDA=ON
 
 This accelerates LZ, Fast and High. Extreme runs on the CPU.
 
+On Windows with Visual Studio 2022 and CUDA 13.x, build from an x64 Developer
+PowerShell using Ninja (`$env:CMAKE_GENERATOR = "Ninja"`) and pass
+`-Ccmake.define.CMAKE_CUDA_RUNTIME_LIBRARY=Shared` (and
+`-Ccmake.define.CMAKE_C_COMPILER=cl`, `-Ccmake.define.CMAKE_CXX_COMPILER=cl` if
+MinGW is also on `PATH`).
+
 ### CUDA Extreme (FBW v56)
 
 Prepare [the pinned libcubwt source](../../docs/build.md#cuda-build) first.

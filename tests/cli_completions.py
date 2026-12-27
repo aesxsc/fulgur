@@ -62,6 +62,11 @@ def main() -> int:
 
         exe = shutil.which(shell)
         if exe:
+            # Skip Windows System32 WSL stubs (e.g., bash.exe when no WSL distro is installed).
+            if sys.platform == "win32" and shell == "bash":
+                probe = subprocess.run([exe, "-c", "true"], capture_output=True)
+                if probe.returncode != 0:
+                    continue
             check = subprocess.run([exe, "-n", str(path)], capture_output=True, text=True)
             assert check.returncode == 0, (
                 f"{shell} -n {path.name} failed ({check.returncode}): {check.stderr}"

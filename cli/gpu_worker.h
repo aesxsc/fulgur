@@ -62,7 +62,7 @@ struct StatusInfo {
     std::string socket_path;
 };
 
-#if defined(__linux__) && defined(FG_CUDA)
+#if (defined(__linux__) || defined(_WIN32)) && defined(FG_CUDA)
 constexpr bool supported = true;
 #else
 constexpr bool supported = false;
