@@ -11,7 +11,7 @@ depends=('glibc' 'libarchive>=3.8' 'libgcc' 'libstdc++')
 makedepends=('cmake>=3.26' 'ninja')
 checkdepends=('python')
 provides=("fulgur-cli=$pkgver" 'libfulgur.so')
-conflicts=('fulgur-bin' 'fulgur-cuda' 'fulgur-cuda-bin')
+conflicts=('fulgur-bin' 'fulgur-cuda')
 _source_dir="${pkgname}-${_ver}"
 source=("${_source_dir}.tar.gz::${url}/releases/download/v${_ver}/${_source_dir}.tar.gz")
 sha256sums=('SKIP')

@@ -17,15 +17,17 @@ For archival storage, Fulgur Extreme packs 1 GB of Wikipedia (`enwik9`) into
 
 ### Install on Linux
 
-Automatically selects the GPU or static CPU build on x86-64, verifies its
-checksum, and installs cleanly (`--uninstall` removes it):
+Downloads the universal Linux x86-64 build (uses your NVIDIA GPU when present,
+runs on plain CPU otherwise; falls back to the static CPU build on Alpine/musl
+or older glibc), verifies its checksum, and installs cleanly (`--uninstall`
+removes it):
 
 ```sh
 curl -fsSL https://github.com/aesxsc/fulgur/releases/latest/download/install.sh | sh
 ```
 
 **Direct downloads:**
-[GPU + CPU binary](https://github.com/aesxsc/fulgur/releases/download/v0.1.0/fulgur-linux-x86_64-cuda) ·
+[Linux x86-64 binary](https://github.com/aesxsc/fulgur/releases/download/v0.1.0/fulgur-linux-x86_64) ·
 [Static CPU binary](https://github.com/aesxsc/fulgur/releases/download/v0.1.0/fulgur-linux-x86_64-static) ·
 [`.deb` / `.rpm` & checksums](https://github.com/aesxsc/fulgur/releases/tag/v0.1.0) ·
 [Install guide](docs/install.md) ·

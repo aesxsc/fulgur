@@ -246,11 +246,12 @@ def check_scaling_and_bottleneck_invariants(exe: Path) -> tuple[dict, list[str]]
     failures: list[str] = []
     info: dict = {}
     env_4t = dict(os.environ, FULGUR_THREADS="4", CUDA_VISIBLE_DEVICES="", NO_COLOR="1")
-    _, p4 = run_cmd([str(exe), "bench", "--full", "--backend", "cpu", "-l", "high",
+    _, p4 = run_cmd([str(exe), "bench", "--full", "--no-compare", "--backend", "cpu", "-l", "high",
                      "--duration", "8", "--json"], env=env_4t)
     d4 = json.loads(p4.stdout)
     env_auto = dict(os.environ, NO_COLOR="1")
-    _, pa = run_cmd([str(exe), "bench", "--full", "--duration", "45", "--json"], env=env_auto)
+    env_auto.pop("FULGUR_THREADS", None)
+    _, pa = run_cmd([str(exe), "bench", "--full", "--no-compare", "--duration", "45", "--json"], env=env_auto)
     da = json.loads(pa.stdout)
 
     def find_row(doc, be, pr, pa_name):
@@ -262,12 +263,14 @@ def check_scaling_and_bottleneck_invariants(exe: Path) -> tuple[dict, list[str]]
     r4_chk = find_row(d4, "CPU", "high", "checked")
     ra_buf = find_row(da, "CPU", "high", "buffer")
     ra_chk = find_row(da, "CPU", "high", "checked")
-    logical = da.get("system", {}).get("logical", 0) or 0
-    if r4_chk and ra_chk and ra_buf:
+    avail = da.get("system", {}).get("affinity") or da.get("system", {}).get("logical") or 0
+    if not (r4_chk and ra_chk and ra_buf):
+        failures.append("missing CPU high buffer/checked rows in scaling invariant check")
+    else:
         info["cpu_high_checked_4t_dec_mb_s"] = round(r4_chk["decode_mb_s"], 1)
         info["cpu_high_checked_auto_dec_mb_s"] = round(ra_chk["decode_mb_s"], 1)
         info["cpu_high_checked_retention"] = round(ra_chk["decode_mb_s"] / max(1.0, ra_buf["decode_mb_s"]), 3)
-        if logical >= 8 and ra_chk["decode_mb_s"] < r4_chk["decode_mb_s"] * 1.15:
+        if avail >= 8 and ra_chk["decode_mb_s"] < r4_chk["decode_mb_s"] * 1.15:
             failures.append(
                 f"negative/flat CPU checked restore scaling: auto={ra_chk['decode_mb_s']:.0f} MB/s "
                 f"vs 4T={r4_chk['decode_mb_s']:.0f} MB/s"
@@ -277,8 +280,42 @@ def check_scaling_and_bottleneck_invariants(exe: Path) -> tuple[dict, list[str]]
                 f"CPU high checked restore retention collapsed: {info['cpu_high_checked_retention']:.2f} (< 0.45)"
             )
 
+    for preset, min_enc_ret in (("lz", 0.65), ("fast", 0.65), ("high", 0.78)):
+        pb = find_row(da, "CPU", preset, "buffer")
+        pc = find_row(da, "CPU", preset, "checked")
+        if not (pb and pc and pb["encode_mb_s"] > 0):
+            failures.append(f"missing CPU {preset} buffer/checked rows in scaling invariant check")
+            continue
+        ret = pc["encode_mb_s"] / pb["encode_mb_s"]
+        info[f"cpu_{preset}_checked_enc_retention"] = round(ret, 3)
+        if ret < min_enc_ret:
+            failures.append(
+                f"CPU {preset} checked encode regressed vs buffer: {pc['encode_mb_s']:.0f} vs "
+                f"{pb['encode_mb_s']:.0f} MB/s (retention {ret:.2f} < {min_enc_ret:.2f})"
+            )
+
+    lz_chk = find_row(da, "CPU", "lz", "checked")
+    if not lz_chk:
+        failures.append("missing CPU lz checked row in scaling invariant check")
+    elif avail >= 16:
+        info["cpu_lz_checked_dec_mb_s"] = round(lz_chk["decode_mb_s"], 1)
+        if lz_chk["decode_mb_s"] < 4000.0:
+            failures.append(
+                f"CPU lz checked restore regressed on >=16T host: {lz_chk['decode_mb_s']:.0f} MB/s (< 4000 MB/s)"
+            )
+
+    cpu_cold = [cp for cp in da.get("cold_cli_probes", []) if cp.get("backend") == "CPU"]
+    if os.name == "posix" and not cpu_cold:
+        failures.append("missing CPU cold CLI startup probe in scaling invariant check")
+    elif cpu_cold and avail >= 8:
+        info["cold_cli_cpu_ms"] = round(cpu_cold[0]["wall_ms"], 1)
+        if cpu_cold[0]["wall_ms"] > 25.0:
+            failures.append(
+                f"Cold CLI CPU startup probe too slow: {cpu_cold[0]['wall_ms']:.1f} ms (> 25 ms; check posix_spawn)"
+            )
+
     cuda_hi_buf = find_row(da, "CUDA", "high", "buffer")
-    if cuda_hi_buf and logical >= 8:
+    if cuda_hi_buf and avail >= 8:
         info["cuda_high_cpu_dec_mb_s"] = round(cuda_hi_buf["decode_mb_s"], 1)
         if cuda_hi_buf["decode_mb_s"] < 2000.0:
             failures.append(

@@ -15,11 +15,18 @@
 #include <fstream>
 #else
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <cerrno>
+#include <spawn.h>
+#ifdef __APPLE__
+#include <crt_externs.h>
+#else
+extern char **environ;
+#endif
 #endif
 #include <algorithm>
 #include <array>
@@ -31,6 +38,7 @@
 #include <cstdlib>
 #include <iomanip>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <numeric>
 #include <optional>
@@ -46,28 +54,8 @@ constexpr const char *levels[] = {"", "lz", "fast", "high", "", "extreme"};
 fg_term::Caps bench_out_caps, bench_err_caps;
 fg_term::Style bench_out_style, bench_err_style;
 fg_term::Glyphs bench_out_glyphs, bench_err_glyphs;
-bool bench_unicode_glyphs(const fg_term::Glyphs &g) {
-    return static_cast<unsigned char>(g.arrow[0]) >= 0x80;
-}
-std::string bench_commas(uint64_t value) {
-    std::string digits = std::to_string(value), out;
-    out.reserve(digits.size() + digits.size() / 3);
-    const size_t first = digits.size() % 3 ? digits.size() % 3 : 3;
-    for (size_t i = 0; i < digits.size(); ++i) {
-        if (i >= first && (i - first) % 3 == 0) out.push_back(',');
-        out.push_back(digits[i]);
-    }
-    return out;
-}
-const char *bench_preset_name(fg_preset p) {
-    switch (p) {
-        case FG_LZ: return "lz";
-        case FG_FAST: return "fast";
-        case FG_HIGH: return "high";
-        case FG_EXTREME: return "extreme";
-        default: return "unknown";
-    }
-}
+using fg_term::comma_uint;
+using fg_term::unicode_glyphs;
 enum Path { Buffer, Checked, Device };
 constexpr const char *paths[] = {"buffer", "checked", "device"};
 struct Options {
@@ -76,9 +64,10 @@ struct Options {
     int runs = 0;
     int level = 0, device = -1, duration = 0;
     bool help = false, extended = false, full = false, json = false, verbose = false, quiet = false;
-    bool cold = false, warm = false;
+    bool cold = false, warm = false, no_compare = false;
     std::string color = "auto";
     std::string save_path;
+    std::string compare_base, compare_cand;
 };
 
 const char usage[] =
@@ -95,15 +84,17 @@ const char usage[] =
     "                            extreme requires the CPU in this build\n"
 #endif
     "  --full                    Extensive shareable suite across 6 workloads (~1-2 min)\n"
+    "  --no-compare              Skip auto-detected peer tool checks in --full\n"
     "  --duration SECONDS        Total target, 1..600 (22 s, full 90 s, extreme 90 s)\n"
     "  --extended                Larger workload including Extreme (180 s)\n"
     "  --save FILE               Save machine-readable JSON report to FILE\n"
+    "  --compare-reports A B     Compare two saved JSON reports side-by-side (alias --diff)\n"
     "  -v, --verbose             Per-workload sizes and rates for every row\n"
     "  -q, --quiet               Suppress progress and non-error notes\n"
     "  --color MODE              auto (default), always or never\n"
     "  --json                    Write only versioned JSON to stdout\n"
     "  PATH...                   Benchmark files and directories recursively (POSIX)\n"
-    "  --compare LIST            Fresh CLI runs with zstd,lz4,xz or all (POSIX)\n"
+    "  --compare LIST            CLI comparison with zstd,lz4,xz,gzip or all (POSIX)\n"
     "  --cold                    Force fresh CUDA init per CLI run (POSIX)\n"
     "  --warm                    Pre-warm the GPU session before CLI runs (POSIX)\n"
     "  --quick                   Run one CLI pass (POSIX)\n"
@@ -147,16 +138,16 @@ Options parse(const std::vector<std::string> &args) {
             for (;;) {
                 auto comma = list.find(',');
                 auto name = list.substr(0, comma);
-                if (name != "zstd" && name != "xz" && name != "lz4" && name != "all")
-                    throw std::invalid_argument("unknown comparison tool '" + name + "'. Use zstd,lz4,xz or all");
-                for (auto peer : {"zstd", "lz4", "xz"})
+                if (name != "zstd" && name != "xz" && name != "lz4" && name != "gzip" && name != "all")
+                    throw std::invalid_argument("unknown comparison tool '" + name + "'. Use zstd,lz4,xz,gzip or all");
+                for (auto peer : {"zstd", "lz4", "xz", "gzip"})
                     if ((name == peer || name == "all") &&
                         std::find(opt.peers.begin(), opt.peers.end(), peer) == opt.peers.end())
                         opt.peers.emplace_back(peer);
                 if (comma == std::string::npos) break;
                 list.erase(0, comma + 1);
             }
-        } else if (arg == "--quick" || option == "--runs") {
+        } else if (arg == "--no-compare") opt.no_compare = true; else if (arg == "--quick" || option == "--runs") {
             if (opt.runs) throw std::invalid_argument("use --quick or --runs once");
             opt.runs = arg == "--quick" ? 1 : number();
             if (!opt.runs || opt.runs > 100) throw std::invalid_argument("--runs requires 1..100");
@@ -192,6 +183,12 @@ Options parse(const std::vector<std::string> &args) {
         } else if (arg == "--extended") opt.extended = true;
         else if (arg == "--full") opt.full = true;
         else if (option == "--save") opt.save_path = value();
+        else if (arg == "--compare-reports" || arg == "--diff") {
+            if (i + 2 >= args.size() || args[i + 1].empty() || args[i + 2].empty())
+                throw std::invalid_argument(arg + " requires two report file paths: BASE TARGET");
+            opt.compare_base = args[++i];
+            opt.compare_cand = args[++i];
+        }
         else if (arg == "--json") opt.json = true;
         else if (arg == "--verbose" || arg == "-v") opt.verbose = true;
         else if (arg == "--quiet" || arg == "-q") opt.quiet = true;
@@ -200,6 +197,16 @@ Options parse(const std::vector<std::string> &args) {
         else if (!arg.empty() && arg.front() != '-') opt.inputs.push_back(arg);
         else throw std::invalid_argument("unexpected argument: " + arg);
     }
+    if (!opt.compare_base.empty()) {
+        if (opt.full || opt.extended || opt.duration || opt.runs || opt.level ||
+            !opt.inputs.empty() || !opt.peers.empty() || opt.cold || opt.warm || opt.no_compare)
+            throw std::invalid_argument("--compare-reports cannot be combined with benchmark run options");
+        return opt;
+    }
+    if (opt.no_compare && !opt.peers.empty())
+        throw std::invalid_argument("--no-compare cannot be combined with --compare");
+    if (opt.no_compare && !opt.full)
+        throw std::invalid_argument("--no-compare can only be used with --full");
     if (opt.full && opt.extended)
         throw std::invalid_argument("--full conflicts with --extended");
     if (opt.cold && opt.warm)
@@ -208,8 +215,17 @@ Options parse(const std::vector<std::string> &args) {
         throw std::invalid_argument("--warm requires auto or cuda backend");
     if (opt.device >= 0 && opt.backend == FG_BACKEND_CPU)
         throw std::invalid_argument("--device cannot be used with --backend cpu");
+    if (opt.full) {
+        if (opt.runs || !opt.inputs.empty() || opt.cold || opt.warm)
+            throw std::invalid_argument("--full cannot be combined with file, --runs, --cold, or --warm CLI runs");
+#ifdef _WIN32
+        if (!opt.peers.empty())
+            throw std::invalid_argument("--compare requires POSIX");
+#endif
+        if (!opt.duration) opt.duration = 90;
+        return opt;
+    }
     if (opt.runs || !opt.inputs.empty() || !opt.peers.empty() || opt.cold || opt.warm) {
-        if (opt.full) throw std::invalid_argument("--full cannot be combined with file or --compare CLI runs");
         if (opt.duration) throw std::invalid_argument("use --runs instead of --duration for CLI benchmarks");
         return opt;
     }
@@ -220,7 +236,14 @@ Options parse(const std::vector<std::string> &args) {
 }
 
 void check(fg_status status) {
-    if (status != FG_OK) throw std::runtime_error(fg_status_string(status));
+    if (status == FG_OK) return;
+    fg_error_info info{};
+    info.struct_size = sizeof(info);
+    if (fg_get_last_error(&info) == FG_OK && info.message[0] &&
+        (info.status == status || info.gpu_error != 0)) {
+        throw std::runtime_error(std::string(fg_status_string(status)) + ": " + info.message);
+    }
+    throw std::runtime_error(fg_status_string(status));
 }
 void poll(const std::atomic<int> &stop) {
     if (stop) throw std::runtime_error("interrupted");
@@ -307,7 +330,12 @@ struct Job {
 
 #ifdef FG_CUDA_DEVICE_API
 void cuda_check(cudaError_t status) {
-    if (status != cudaSuccess) throw std::runtime_error(cudaGetErrorString(status));
+    if (status != cudaSuccess) {
+        char buf[256];
+        std::snprintf(buf, sizeof buf, "CUDA error %d (%s): %s",
+                      int(status), cudaGetErrorName(status), cudaGetErrorString(status));
+        throw std::runtime_error(buf);
+    }
 }
 struct Resident {
     fg_cuda_encoder *encoder = nullptr;
@@ -517,15 +545,52 @@ struct Runner {
     }
 };
 
-bool terminal(int fd) {
-#ifdef _WIN32
-    return _isatty(fd) != 0;
-#else
-    return isatty(fd) != 0;
-#endif
-}
 std::string describe(Job j) {
     return std::string(j.name()) + " " + levels[j.level] + " " + paths[j.path];
+}
+
+#ifndef FG_CUDA_ARCHS_STR
+#define FG_CUDA_ARCHS_STR "unknown"
+#endif
+
+void log_bench_gpu_verbose(const Options &o, const GPU &gpu, bool cuda, const std::string &error) {
+    if (!o.verbose || o.quiet || o.json) return;
+#ifdef FG_CUDA
+    if (cuda) {
+        std::fprintf(stderr,
+                     "fulgur bench: GPU %d: %s (sm_%d%d, %d SMs, %.0f / %.0f MiB VRAM free, "
+                     "L2 %.1f MiB, %d-bit bus, CUDA driver %s, runtime %s, init %.1f ms, built archs: %s)\n",
+                     gpu.device, gpu.model.c_str(), gpu.major, gpu.minor, gpu.sm_count,
+                     double(gpu.initial_free) / MiB, double(gpu.total) / MiB,
+                     double(gpu.l2_bytes) / MiB, gpu.bus_width,
+                     format_cuda_version(gpu.driver).c_str(),
+                     format_cuda_version(gpu.runtime).c_str(),
+                     gpu.init * 1000.0, FG_CUDA_ARCHS_STR);
+    } else if (!error.empty()) {
+        std::fprintf(stderr, "fulgur bench: CUDA skipped: %s (built archs: %s)\n",
+                     error.c_str(), FG_CUDA_ARCHS_STR);
+    }
+#else
+    (void)gpu;
+    (void)cuda;
+    if (!error.empty()) std::fprintf(stderr, "fulgur bench: CUDA skipped: %s\n", error.c_str());
+#endif
+}
+
+void log_bench_cuda_stage_verbose(const Options &o, const char *stage) {
+    if (!o.verbose || o.quiet || o.json) return;
+#ifdef FG_CUDA
+    size_t free_b = 0, total_b = 0;
+    if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess) {
+        std::fprintf(stderr, "fulgur bench: [gpu] %s (VRAM free: %.0f / %.0f MiB)\n",
+                     stage, double(free_b) / MiB, double(total_b) / MiB);
+    } else {
+        cudaGetLastError();
+        std::fprintf(stderr, "fulgur bench: [gpu] %s\n", stage);
+    }
+#else
+    (void)stage;
+#endif
 }
 
 void execute(Report &r, const std::atomic<int> &stop, Time start) {
@@ -541,10 +606,14 @@ void execute(Report &r, const std::atomic<int> &stop, Time start) {
         std::string error = "this build has no CUDA encoder";
 #endif
         if (!error.empty()) {
+            log_bench_gpu_verbose(o, r.gpu, false, error);
             if (o.backend == FG_BACKEND_CUDA || o.device >= 0)
                 throw std::runtime_error("CUDA unavailable: " + error);
             r.skipped.push_back("CUDA: " + error);
-        } else cuda = true;
+        } else {
+            cuda = true;
+            log_bench_gpu_verbose(o, r.gpu, true, {});
+        }
     }
     std::vector<Job> jobs;
     for (int l = 1; l <= FG_EXTREME; ++l) {
@@ -599,6 +668,7 @@ void execute(Report &r, const std::atomic<int> &stop, Time start) {
             continue;
         }
         if (progress) std::fprintf(stderr, "\r%2zu/%zu  %-32s", i + 1, jobs.size(), describe(job).c_str());
+        if (job.backend == FG_BACKEND_CUDA) log_bench_cuda_stage_verbose(o, describe(job).c_str());
         try {
             Runner runner{stop, std::move(archive), std::move(restored)};
             Result result{job};
@@ -659,14 +729,15 @@ struct Totals {
     double decode() const { return raw / dec / 1e6; }
 };
 
+double median_value(std::vector<double> &values) {
+    std::sort(values.begin(), values.end());
+    return (values[(values.size() - 1) / 2] + values[values.size() / 2]) * 0.5;
+}
+
 double relative_mad(std::vector<double> &values) {
-    auto median = [&] {
-        std::sort(values.begin(), values.end());
-        return (values[(values.size() - 1) / 2] + values[values.size() / 2]) * 0.5;
-    };
-    const double center = median();
+    const double center = median_value(values);
     for (double &v : values) v = std::abs(v - center);
-    return median() / center * 100;
+    return median_value(values) / center * 100;
 }
 
 Totals totals(const Report &r, const Result &row, int workload = -1) {
@@ -795,29 +866,70 @@ struct Process {
     std::string message;
 };
 
-// Regular-file descriptors on both sides. Only fixed options reach the parser.
+// Regular-file descriptors on both sides. Uses posix_spawn so large parent
+// RSS or an active CUDA context never incur fork() page-table copy overhead.
 Process launch(const Args &cmd, const fs::path &input, const fs::path &output,
-               const fs::path &log, const std::atomic<int> &stop) {
+               const fs::path &log, const std::atomic<int> &stop,
+               const std::vector<std::pair<std::string, std::string>> *extra_env = nullptr) {
     std::vector<char *> argv;
     for (auto &arg : cmd) argv.push_back(const_cast<char *>(arg.c_str()));
     argv.push_back(nullptr);
     poll(stop);
-    auto start = Clock::now();
-    pid_t child = fork();
-    if (child < 0) throw std::runtime_error(std::strerror(errno));
-    if (!child) {
-        auto redirect = [](const char *path, int mode, int dst) {
-            int fd = open(path, mode, 0600);
-            if (fd < 0 || dup2(fd, dst) < 0) _exit(126);
-            if (fd != dst) close(fd);
+    posix_spawn_file_actions_t actions;
+    if (int rc = posix_spawn_file_actions_init(&actions))
+        throw std::runtime_error(std::strerror(rc));
+    struct ActionsGuard {
+        posix_spawn_file_actions_t *a;
+        ~ActionsGuard() { posix_spawn_file_actions_destroy(a); }
+    } actions_guard{&actions};
+    auto add_check = [&](int rc) {
+        if (rc) throw std::runtime_error(std::strerror(rc));
+    };
+    add_check(posix_spawn_file_actions_addopen(&actions, 2, log.c_str(),
+                                               O_WRONLY | O_CREAT | O_TRUNC, 0600));
+    add_check(posix_spawn_file_actions_addopen(&actions, 0, input.c_str(),
+                                               O_RDONLY | O_NOFOLLOW | O_NONBLOCK, 0));
+    if (output.empty()) {
+        add_check(posix_spawn_file_actions_adddup2(&actions, 2, 1));
+    } else {
+        add_check(posix_spawn_file_actions_addopen(&actions, 1, output.c_str(),
+                                                   O_WRONLY | O_CREAT | O_EXCL, 0600));
+    }
+#ifdef __APPLE__
+    char **base_envp = *_NSGetEnviron();
+#else
+    char **base_envp = environ;
+#endif
+    std::vector<std::string> owned_env;
+    std::vector<char *> custom_envp;
+    char **envp = base_envp;
+    if (extra_env && !extra_env->empty()) {
+        auto matches_override = [&](const char *entry) {
+            const char *eq = std::strchr(entry, '=');
+            const size_t klen = eq ? size_t(eq - entry) : std::strlen(entry);
+            for (const auto &kv : *extra_env)
+                if (kv.first.size() == klen && std::memcmp(entry, kv.first.data(), klen) == 0)
+                    return true;
+            return false;
         };
-        redirect(log.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 2);
-        redirect(input.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK, 0);
-        if (output.empty()) {
-            if (dup2(2, 1) < 0) _exit(126);
-        } else redirect(output.c_str(), O_WRONLY | O_CREAT | O_EXCL, 1);
-        execvp(argv[0], argv.data());
-        _exit(127);
+        if (base_envp) {
+            for (char **p = base_envp; *p; ++p)
+                if (!matches_override(*p)) owned_env.emplace_back(*p);
+        }
+        for (const auto &kv : *extra_env)
+            if (!kv.second.empty()) owned_env.push_back(kv.first + "=" + kv.second);
+        custom_envp.reserve(owned_env.size() + 1);
+        for (auto &s : owned_env) custom_envp.push_back(s.data());
+        custom_envp.push_back(nullptr);
+        envp = custom_envp.data();
+    }
+    auto start = Clock::now();
+    pid_t child = 0;
+    if (int rc = posix_spawnp(&child, argv[0], &actions, nullptr, argv.data(), envp)) {
+        std::string msg = (rc == ENOENT || rc == EACCES)
+            ? std::string("cannot execute tool (") + std::strerror(rc) + ")"
+            : std::string(std::strerror(rc));
+        throw std::runtime_error(cmd.front() + " " + flags(cmd) + " (spawn failed) " + msg);
     }
     int status;
     rusage usage{};
@@ -893,9 +1005,9 @@ Trial summary(const std::vector<Trial> &passes) {
     Trial result;
     auto median = [&](auto field) {
         std::vector<double> v;
+        v.reserve(passes.size());
         for (auto &p : passes) v.push_back(p.*field);
-        std::sort(v.begin(), v.end());
-        return (v[(v.size()-1)/2] + v[v.size()/2]) / 2;
+        return median_value(v);
     };
     for (auto &p : passes) {
         result.enc_peak = std::max(result.enc_peak, p.enc_peak);
@@ -905,6 +1017,24 @@ Trial summary(const std::vector<Trial> &passes) {
     result.enc = median(&Trial::enc);
     result.dec = median(&Trial::dec);
     return result;
+}
+
+Trial run_cli_roundtrip(const Args &enc_cmd, const Args &dec_cmd, const Input &file,
+                        const fs::path &archive, const fs::path &restored, const fs::path &log,
+                        const std::atomic<int> &stop,
+                        const std::vector<std::pair<std::string, std::string>> *env_override = nullptr) {
+    std::error_code ec;
+    fs::remove(archive, ec);
+    fs::remove(restored, ec);
+    const auto enc = launch(enc_cmd, file.path, archive, log, stop, env_override);
+    const uint64_t bytes = fs::file_size(archive);
+    const auto dec = launch(dec_cmd, archive, restored, log, stop, env_override);
+    verify(file, restored, stop);
+    fs::remove(archive, ec);
+    fs::remove(restored, ec);
+    if (!bytes || enc.seconds <= 0 || dec.seconds <= 0)
+        throw std::runtime_error("invalid timing or empty output");
+    return Trial{bytes, enc.seconds, dec.seconds, enc.rss, dec.rss};
 }
 
 void measure(std::vector<Entry> &rows, const std::vector<Input> &files, const Options &opt,
@@ -917,13 +1047,8 @@ void measure(std::vector<Entry> &rows, const std::vector<Input> &files, const Op
             const auto &file = files[i];
             for (auto &row : rows) {
                 try {
-                    auto enc = launch(row.encode, file.path, archive, log, stop);
-                    auto dec = launch(row.decode, archive, restored, log, stop);
-                    verify(file, restored, stop);
-                    Trial t{fs::file_size(archive), enc.seconds, dec.seconds, enc.rss, dec.rss};
-                    fs::remove(archive);
-                    fs::remove(restored);
-                    if (!t.bytes || t.enc <= 0 || t.dec <= 0) throw std::runtime_error("invalid sample");
+                    const Trial t = run_cli_roundtrip(row.encode, row.decode, file,
+                                                      archive, restored, log, stop);
                     row.passes.back().add(t);
                     if (opt.inputs.empty()) row.details[i].push_back(t);
                 } catch (const std::exception &e) {
@@ -1038,7 +1163,7 @@ void show_cli(const Report &r, const std::vector<Tool> &tools, const std::vector
                 if (speed_mb(i, true) > speed_mb(best_encode, true)) best_encode = i;
                 if (speed_mb(i, false) > speed_mb(best_restore, false)) best_restore = i;
             }
-            const std::string times = bench_unicode_glyphs(bench_out_glyphs) ? "\xc3\x97" : "x";
+            const std::string times = unicode_glyphs(bench_out_glyphs) ? "\xc3\x97" : "x";
             out << "\n" << std::left << std::setw(16) << "smallest" << " "
                 << std::setw(15) << rows[best_store].label()
                 << std::right << std::fixed << std::setprecision(1) << stored_pct(best_store) << '%';
@@ -1049,11 +1174,11 @@ void show_cli(const Report &r, const std::vector<Tool> &tools, const std::vector
             }
             out << "\n" << std::left << std::setw(16) << "fastest encode" << " "
                 << std::setw(15) << rows[best_encode].label()
-                << "  " << bench_commas(static_cast<uint64_t>(
+                << "  " << comma_uint(static_cast<uint64_t>(
                        std::llround(speed_mb(best_encode, true)))) << " MB/s"
                 << "\n" << std::setw(16) << "fastest restore" << " "
                 << std::setw(15) << rows[best_restore].label()
-                << "  " << bench_commas(static_cast<uint64_t>(
+                << "  " << comma_uint(static_cast<uint64_t>(
                        std::llround(speed_mb(best_restore, false)))) << " MB/s";
             if (const auto other = best_other(best_restore, [&](size_t a, size_t b) {
                     return speed_mb(a, false) > speed_mb(b, false); })) {
@@ -1082,7 +1207,7 @@ void compare(Report &r, std::string self, const std::atomic<int> &stop) {
     const auto &o = r.opt;
     auto files = collect(o.inputs, o.quiet, stop);
     // Keep environment-supplied peer defaults out of the displayed commands.
-    for (auto key : {"XZ_OPT", "XZ_DEFAULTS", "ZSTD_CLEVEL", "ZSTD_NBTHREADS", "LZ4_CLEVEL"})
+    for (auto key : {"XZ_OPT", "XZ_DEFAULTS", "ZSTD_CLEVEL", "ZSTD_NBTHREADS", "LZ4_CLEVEL", "GZIP"})
         unsetenv(key);
     Scratch scratch;
     fs::path dir(scratch.dir);
@@ -1131,6 +1256,7 @@ void compare(Report &r, std::string self, const std::atomic<int> &stop) {
         tools.back().version = launch({cmd, "--version"}, "/dev/null", {}, dir / "log", stop).message;
         Args dec{cmd, "-d", "-c"};
         if (name == "lz4") rows.push_back({name, {cmd, "-1", "-c"}, dec, {}, {}});
+        else if (name == "gzip") rows.push_back({name, {cmd, "-6", "-c"}, dec, {}, {}});
         else {
             rows.push_back({name, {cmd, name == "xz" ? "-6" : "-3", "-T0", "-c"}, dec, {}, {}});
             if (name == "zstd" && (o.level == FG_EXTREME || (!o.level && o.extended)))
@@ -1166,9 +1292,11 @@ void compare(Report &r, std::string self, const std::atomic<int> &stop) {
 #endif
 std::string quote(const std::string &text);
 std::string metric(uint64_t n);
+void write_build_features_json(std::ostream &out);
 void present(const Report &r);
 void write_json(const Report &r, std::ostream &out);
 #include "bench_full.h"
+#include "bench_compare.h"
 } // namespace
 
 int run(const std::vector<std::string> &args, const std::atomic<int> &stop) {
@@ -1192,10 +1320,16 @@ int run(const std::vector<std::string> &args, const std::atomic<int> &stop) {
             }
             return 0;
         }
+        if (!opt.compare_base.empty()) {
+            const int rc = run_compare_reports(opt.compare_base, opt.compare_cand, opt.json);
+            std::cout.flush();
+            if (!std::cout || std::fflush(stdout)) throw std::runtime_error("cannot write results");
+            return rc;
+        }
         if (opt.full) {
             FullReport fr;
             fr.opt = std::move(opt);
-            execute_full(fr, stop, start);
+            execute_full(fr, args.empty() ? std::string() : args.front(), stop, start);
             fr.rss = peak_rss();
             fr.elapsed = since(start);
             if (!fr.opt.save_path.empty()) {
@@ -1253,11 +1387,8 @@ std::string quote(const std::string &text) {
     return "\"" + fg_cli::json_escape(text) + "\"";
 }
 std::string metric(uint64_t n) { return n ? std::to_string(n) : "null"; }
-void write_json(const Report &r, std::ostream &out) {
-    const auto &s = r.sys;
-    const auto &g = r.gpu;
-    out << std::setprecision(12) << std::boolalpha
-        << R"({"schema":1,"version":)" << quote(fg_version_string()) << R"(,"build":{"cpu":true)"
+void write_build_features_json(std::ostream &out) {
+    out << R"({"cpu":true)"
 #ifdef FG_CUDA
         << ",\"cuda\":true"
 #else
@@ -1275,11 +1406,19 @@ void write_json(const Report &r, std::ostream &out) {
 #endif
         << ",\"cpu_v10\":true"
 #ifdef FG_CUDA
-        << ",\"cuda_v12\":true,\"cuda_v19\":true"
+        << ",\"cuda_v12\":true,\"cuda_v19\":true}"
 #else
-        << ",\"cuda_v12\":false,\"cuda_v19\":false"
+        << ",\"cuda_v12\":false,\"cuda_v19\":false}"
 #endif
-        << "},\"corpus_version\":1,\"profile\":" << quote(r.opt.extended ? "extended" : "standard")
+        ;
+}
+void write_json(const Report &r, std::ostream &out) {
+    const auto &s = r.sys;
+    const auto &g = r.gpu;
+    out << std::setprecision(12) << std::boolalpha
+        << R"({"schema":1,"version":)" << quote(fg_version_string()) << R"(,"build":)";
+    write_build_features_json(out);
+    out << R"(,"corpus_version":1,"profile":)" << quote(r.opt.extended ? "extended" : "standard")
         << ",\"target_s\":" << r.opt.duration << ",\"generation_s\":" << r.generation
         << ",\"system\":{\"os\":" << quote(s.os) << ",\"arch\":" << quote(s.arch)
         << ",\"cpu\":" << quote(s.cpu) << ",\"cores\":" << metric(s.cores)
@@ -1364,7 +1503,7 @@ void present(const Report &r) {
     const auto &s = bench_out_style;
     const auto &g = bench_out_glyphs;
     const std::string dot = std::string(" ") + g.dot + " ";
-    const std::string times = bench_unicode_glyphs(g) ? "\xc3\x97" : "x";
+    const std::string times = unicode_glyphs(g) ? "\xc3\x97" : "x";
     const size_t size = r.corpus.front().data.size();
     char size_buf[32];
     std::snprintf(size_buf, sizeof size_buf, "%.1f MiB", double(size) / MiB);
@@ -1391,9 +1530,10 @@ void present(const Report &r) {
     std::printf("%s\n", cpu_line.c_str());
     if (!gpu.model.empty()) {
         char buf[160];
-        std::snprintf(buf, sizeof buf, "gpu  %s%s%.1f GiB%ssm_%d%d%sdriver %d%sinit %.1f ms",
+        std::snprintf(buf, sizeof buf, "gpu  %s%s%.1f GiB%ssm_%d%d%sCUDA %s%sinit %.1f ms",
                       gpu.model.c_str(), dot.c_str(), double(gpu.total) / 1024.0 / MiB,
-                      dot.c_str(), gpu.major, gpu.minor, dot.c_str(), gpu.driver,
+                      dot.c_str(), gpu.major, gpu.minor, dot.c_str(),
+                      format_cuda_version(gpu.driver).c_str(),
                       dot.c_str(), gpu.init * 1000.0);
         std::printf("%s\n", buf);
     }
@@ -1401,7 +1541,7 @@ void present(const Report &r) {
     auto host_rate = [&](double mbps) {
         char buf[48];
         std::snprintf(buf, sizeof buf, "%s MB/s",
-                      bench_commas(static_cast<uint64_t>(std::llround(mbps))).c_str());
+                      comma_uint(static_cast<uint64_t>(std::llround(mbps))).c_str());
         return std::string(buf);
     };
     auto device_rate = [&](double mbps) {
@@ -1410,7 +1550,7 @@ void present(const Report &r) {
             std::snprintf(buf, sizeof buf, "%.1f GB/s", mbps / 1000.0);
         else
             std::snprintf(buf, sizeof buf, "%s MB/s",
-                          bench_commas(static_cast<uint64_t>(std::llround(mbps))).c_str());
+                          comma_uint(static_cast<uint64_t>(std::llround(mbps))).c_str());
         return std::string(buf);
     };
     const bool has_cpu = std::any_of(r.results.begin(), r.results.end(),
@@ -1488,11 +1628,11 @@ void present(const Report &r) {
             for (int k = 0; k < 3; ++k) {
                 const auto a = totals(r, row, k);
                 std::printf("    %-8s %s / %s MB/s   %.1f%% stored", r.corpus[k].name,
-                            bench_commas(static_cast<uint64_t>(std::llround(a.encode()))).c_str(),
-                            bench_commas(static_cast<uint64_t>(std::llround(a.decode()))).c_str(),
+                            comma_uint(static_cast<uint64_t>(std::llround(a.encode()))).c_str(),
+                            comma_uint(static_cast<uint64_t>(std::llround(a.decode()))).c_str(),
                             100.0 * a.stored / a.raw);
                 if (j.path == Device) std::printf("   GPU decode %s MB/s",
-                            bench_commas(static_cast<uint64_t>(std::llround(a.gpu_decode()))).c_str());
+                            comma_uint(static_cast<uint64_t>(std::llround(a.gpu_decode()))).c_str());
                 if (a.sdk_calls) std::printf("   SDK %zu/%zu GPU",
                             a.sdk_gpu_calls, a.sdk_calls);
                 std::putchar('\n');
@@ -1507,7 +1647,7 @@ void present(const Report &r) {
     footer += g.ok;
     footer += s.reset;
     footer += ' ';
-    footer += bench_commas(roundtrips) +
+    footer += comma_uint(roundtrips) +
         (roundtrips == 1 ? " round trip verified" : " round trips verified");
     char sec_buf[32];
     std::snprintf(sec_buf, sizeof sec_buf, "%.1f s", r.elapsed);

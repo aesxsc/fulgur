@@ -3,7 +3,7 @@
 #
 # Usage:
 #   curl -fsSL https://github.com/aesxsc/fulgur/releases/latest/download/install.sh | sh
-#   sh install.sh [--cuda | --cpu] [--prefix DIR | --dir DIR] [--version VER]
+#   sh install.sh [--static] [--prefix DIR | --dir DIR] [--version VER]
 #   sh install.sh --uninstall [--prefix DIR | --dir DIR]
 #
 # Inspect this script before running, or pass --dry-run to preview actions.
@@ -12,7 +12,7 @@ set -eu
 VERSION="${FULGUR_VERSION:-0.1.0}"
 BASE_URL="${FULGUR_BASE_URL:-}"
 LOCAL_DIR="${FULGUR_LOCAL_DIR:-}"
-EDITION="auto"
+MODE="auto"
 ACTION="install"
 INSTALL_DIR="${FULGUR_INSTALL_DIR:-}"
 DRY_RUN=0
@@ -23,8 +23,7 @@ usage() {
 Usage: install.sh [options]
 
 Options:
-  --cuda            Install the Linux x86-64 NVIDIA GPU + CPU fallback binary
-  --cpu             Install the zero-dependency static Linux x86-64 CPU binary
+  --static          Install the zero-dependency static CPU binary (Alpine/musl, old glibc, minimal)
   --prefix DIR      Install into DIR/bin
   --dir DIR         Install directly into DIR (default: ~/.local/bin, or /usr/local/bin as root)
   --version VER     Release version to install (default: 0.1.0)
@@ -74,8 +73,7 @@ is_system_bin_dir() {
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --cuda) EDITION="cuda"; shift ;;
-        --cpu) EDITION="cpu"; shift ;;
+        --static) MODE="static"; shift ;;
         --prefix)
             [ "$#" -ge 2 ] || die "--prefix requires a directory"
             [ -n "$2" ] || die "--prefix must not be empty"
@@ -183,17 +181,23 @@ fi
 has_glibc_234() {
     ver=""
     if command -v getconf >/dev/null 2>&1; then
-        ver="$(getconf GNU_LIBC_VERSION 2>/dev/null || true)"
+        raw="$(getconf GNU_LIBC_VERSION 2>/dev/null || true)"
+        case "$raw" in
+            glibc\ *) ver="${raw#glibc }" ;;
+        esac
     fi
     if [ -z "$ver" ] && command -v ldd >/dev/null 2>&1; then
         first="$(ldd --version 2>&1 | sed -n '1p' || true)"
         case "$first" in
-            *GNU\ libc*|*GLIBC*|*glibc*) ver="$first" ;;
+            *GNU\ libc*|*GLIBC*|*glibc*)
+                # Extract the trailing glibc version token (avoids distro versions in parentheses)
+                ver="$(printf '%s\n' "$first" | awk '{ print $NF }')"
+                ;;
         esac
     fi
     [ -n "$ver" ] || return 1
     printf '%s\n' "$ver" | awk '
-        match($0, /[0-9]+\.[0-9]+/) {
+        match($0, /^[0-9]+\.[0-9]+/) {
             split(substr($0, RSTART, RLENGTH), a, ".")
             if (a[1] + 0 > 2 || (a[1] + 0 == 2 && a[2] + 0 >= 34)) exit 0
         }
@@ -201,40 +205,18 @@ has_glibc_234() {
     '
 }
 
-has_nvidia_gpu() {
-    if [ -e /dev/nvidiactl ] || [ -e /dev/nvidia0 ]; then
-        return 0
-    fi
-    if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
-        return 0
-    fi
-    return 1
-}
-
-if [ "$EDITION" = "auto" ]; then
-    if has_glibc_234 && has_nvidia_gpu; then
-        EDITION="cuda"
-        REASON="Linux x86-64, glibc >= 2.34, NVIDIA GPU detected"
-    elif has_glibc_234; then
-        EDITION="cpu"
-        REASON="Linux x86-64, no NVIDIA GPU detected"
-    else
-        EDITION="cpu"
-        REASON="Linux x86-64, musl or glibc < 2.34 detected"
-    fi
-else
-    if [ "$EDITION" = "cuda" ] && ! has_glibc_234; then
-        die "--cuda requires glibc 2.34+; use --cpu for the static binary or build from source"
-    fi
-    REASON="selected via --${EDITION}"
-fi
-
-if [ "$EDITION" = "cuda" ]; then
-    ASSET="fulgur-linux-x86_64-cuda"
-    LABEL="NVIDIA GPU + CPU fallback"
+if [ "$MODE" = "static" ]; then
+    ASSET="fulgur-linux-x86_64-static"
+    LABEL="static CPU"
+    REASON="selected via --static"
+elif has_glibc_234; then
+    ASSET="fulgur-linux-x86_64"
+    LABEL="universal Linux x86-64 (GPU + CPU)"
+    REASON="Linux x86-64, glibc >= 2.34"
 else
     ASSET="fulgur-linux-x86_64-static"
     LABEL="static CPU"
+    REASON="Linux x86-64, musl or glibc < 2.34"
 fi
 
 if [ -n "$LOCAL_DIR" ]; then

@@ -71,6 +71,11 @@ constexpr bool supported = false;
 // Fast (~5 us) check for whether a compatible GPU session is currently listening.
 bool is_running(const std::filesystem::path &exe_path, int device);
 
+#if defined(FG_CUDA)
+// Fast (~10 us) read of the warm worker's cached GPU hardware profile (no CUDA init).
+fg::GpuProfile warm_gpu_profile(const std::filesystem::path &exe_path, int device);
+#endif
+
 // Execute a single regular-file encode/decode/test job via the per-user GPU session.
 // If allow_spawn is false, only connects to an already-warm session.
 JobResult run_job(const std::filesystem::path &exe_path, DaemonPolicy policy,

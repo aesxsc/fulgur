@@ -66,7 +66,6 @@ constexpr unsigned shared_rans_flag = 1u << 21;
 constexpr unsigned shared_rans_install_flag = 1u << 20;
 constexpr unsigned shared_rans_models = 7;
 constexpr unsigned shared_rans_stripes = 4;
-constexpr unsigned shared_rans_stripe_header = 2u * (shared_rans_stripes - 1u);
 constexpr unsigned shared_rans_group_records = 32;
 constexpr unsigned shared_rans_group_header = 3;
 constexpr unsigned shared_rans_max_tables = shared_rans_group_header +
@@ -139,6 +138,8 @@ fg_status gpu_create_lazy_peer(GpuEncoder **peer, const GpuEncoder &encoder);
 fg_status gpu_create_peer(GpuEncoder **peer, const GpuEncoder &encoder, bool shared_staging = false);
 GpuEncoder *gpu_create_buffer_peer(GpuEncoder &encoder);
 unsigned gpu_extreme_limit(const GpuEncoder &encoder);
+void gpu_device_profile(const GpuEncoder &encoder, unsigned &sm_count,
+                        unsigned &bus_bits, unsigned &mem_clock_khz) noexcept;
 byte *gpu_allocate_upload_slab(const GpuEncoder &encoder, size_t bytes, bool &registered);
 void gpu_free_upload_slab(const GpuEncoder &encoder, byte *buffer, bool registered);
 fg_status gpu_trim(GpuEncoder *encoder);
@@ -154,14 +155,13 @@ fg_status gpu_compress(GpuEncoder *encoder, const byte *src, unsigned size,
                        byte *dst, size_t capacity, unsigned *written, const byte **borrowed = nullptr,
                        byte *shared_staging = nullptr, bool compact_raw = false);
 #ifdef FG_BWT
-// Optional FBW v53 and v56 driver, defined in fbw.cu. Builds without it
-// reject both FBW presets in gpu_create.
+// Optional FBW v56 Extreme GPU driver, defined in fbw.cu.
 namespace fbw {
 struct Encoder;
 fg_status create_encoder(Encoder **encoder, int device);
 fg_status trim_encoder(Encoder *encoder);
 void destroy_encoder(Encoder *encoder);
-fg_status encode_member(Encoder *encoder, bool extreme, const byte *src, unsigned size, byte *dst,
+fg_status encode_member(Encoder *encoder, const byte *src, unsigned size, byte *dst,
                         size_t capacity, unsigned *written);
 }
 #endif

@@ -1354,7 +1354,11 @@ cudaError_t reserve(LzEncoder &enc, unsigned count) {
 }
 
 fg_status status(cudaError_t err) {
-    return err == cudaSuccess ? FG_OK : err == cudaErrorMemoryAllocation ? FG_NO_MEMORY : FG_GPU_ERROR;
+    if (err == cudaSuccess) return FG_OK;
+    const fg_status res = err == cudaErrorMemoryAllocation ? FG_NO_MEMORY : FG_GPU_ERROR;
+    fg::set_last_error_detail(res, 0, int(err), "CUDA error %d (%s): %s", int(err),
+                              cudaGetErrorName(err), cudaGetErrorString(err));
+    return res;
 }
 }
 

@@ -1144,10 +1144,6 @@ __global__ void v16_expand_tiles_kernel(const V16SBInfo *sb_infos, const BatchCo
 // ============================================================================
 // 3. Verbatim records (direct to output with optional fused Adler-32, or edges)
 // ============================================================================
-__device__ __forceinline__ unsigned load_u32_unaligned(const byte *p) {
-    return unsigned(p[0]) | (unsigned(p[1]) << 8) | (unsigned(p[2]) << 16) | (unsigned(p[3]) << 24);
-}
-
 template<bool DirectOutput, bool Affine = false, bool FusedVerify = false>
 __global__ void verbatim_kernel(const Stripe *raw_recs, const BatchCounts *counts,
                                 const byte *data, unsigned *edges, byte *output,
@@ -3831,20 +3827,45 @@ __global__ void write_decode_result_kernel(fg_cuda_decode_result *out,
 }
 
 // ============================================================================
-// 10. Pipelined High decoder
+// 10. CUDA status helper and batched v7 decompressor
 // ============================================================================
 inline fg_status from_cuda(cudaError_t e) {
     if (e == cudaSuccess) return FG_OK;
     const fg_status res = e == cudaErrorMemoryAllocation ? FG_NO_MEMORY : FG_GPU_ERROR;
     if (e == cudaErrorMemoryAllocation && std::strstr(fg_last_error(), "VRAM limit") != nullptr)
         return FG_NO_MEMORY;
+    if (e == cudaErrorNoKernelImageForDevice) {
+        int dev = -1, major = 0, minor = 0;
+        if (cudaGetDevice(&dev) == cudaSuccess &&
+            cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
+            cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev) == cudaSuccess) {
+            fg::set_last_error_detail(
+                res, 0, int(e),
+                "CUDA error %d (%s): no kernel image for sm_%d%d — "
+                "use the portable CUDA release or rebuild with -DCMAKE_CUDA_ARCHITECTURES=%d%d",
+                int(e), cudaGetErrorName(e), major, minor, major, minor);
+            return res;
+        }
+        cudaGetLastError();
+    } else if (e == cudaErrorMemoryAllocation) {
+        size_t free_b = 0, total_b = 0;
+        if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess) {
+            fg::set_last_error_detail(
+                res, 0, int(e),
+                "CUDA error %d (%s): out of GPU memory (%.0f MiB free / %.0f MiB total)",
+                int(e), cudaGetErrorName(e),
+                double(free_b) / (1024.0 * 1024.0), double(total_b) / (1024.0 * 1024.0));
+            return res;
+        }
+        cudaGetLastError();
+    }
     fg::set_last_error_detail(res, 0, int(e), "CUDA error %d (%s): %s", int(e),
                               cudaGetErrorName(e), cudaGetErrorString(e));
     return res;
 }
 
 // ============================================================================
-// 9C. GPU-Native Batched Device-Pointer-Array FULG v7 Decompressor
+// 10B. GPU-Native Batched Device-Pointer-Array FULG v7 Decompressor
 // ============================================================================
 __device__ __forceinline__ unsigned warp_adler32_verify(const byte *p, unsigned n) {
     const unsigned lane = threadIdx.x & 31u;

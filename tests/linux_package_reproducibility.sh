@@ -51,7 +51,7 @@ for mask in 022 077; do
     )
 done
 
-archives=("$scratch/022"/Fulgur-*-linux-x86_64-*.tar.gz)
+archives=("$scratch/022"/Fulgur-*-linux-x86_64*.tar.gz)
 [[ ${#archives[@]} == 2 ]]
 runtime=
 for archive_path in "${archives[@]}"; do

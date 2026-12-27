@@ -40,7 +40,7 @@ struct MatchIndex {
     unsigned heads[hash_slots]{};
     unsigned links[history];
 
-    // Balanced inspects just two candidates. Keep both together in the
+    // Fast inspects just two candidates. Keep both together in the
     // otherwise idle chain storage, avoiding a dependent history lookup.
     static_assert(2 * hash_slots <= history);
     template<fg_preset preset>
@@ -274,7 +274,7 @@ struct Workspace {
     byte lz[max_tile], rans[max_tile], split_rans[max_tile];
     SplitLz split;
     std::vector<byte> nested, transformed, bw_frame, ranks;
-    std::vector<unsigned> order, shifted, classes, next_classes, counts;
+    std::vector<unsigned> classes;
 
     fg_status fulg(const byte *input, unsigned size, byte *output, size_t capacity,
                    unsigned &written, fg_preset preset) {
@@ -322,107 +322,41 @@ struct Workspace {
         return FG_OK;
     }
 
-    // Sort cyclic rotations of input plus a virtual low sentinel using
-    // stable integer sorts over doubling prefixes. The sentinel makes their
-    // order equivalent to conventional suffix order.
-    void transform(const byte *input, unsigned size) {
-        const unsigned count = size + 1;
-        order.resize(count);
-        shifted.resize(count);
-        classes.resize(count);
-        next_classes.resize(count);
-        counts.resize(std::max(count, 257u));
-        transformed.resize(size);
-
-        std::fill_n(counts.data(), 257, 0u);
-        counts[0] = 1;
-        for (unsigned i = 0; i < size; ++i) ++counts[1u + input[i]];
-        unsigned offset = 0;
-        for (unsigned i = 0; i < 257; ++i) {
-            const unsigned total = counts[i];
-            counts[i] = offset;
-            offset += total;
-        }
-        order[0] = size;
-        for (unsigned i = 0; i < size; ++i) order[counts[1u + input[i]]++] = i;
-        unsigned classes_used = 1;
-        classes[size] = 0;
-        for (unsigned row = 1; row < count; ++row) {
-            if (row == 1 || input[order[row - 1]] != input[order[row]]) ++classes_used;
-            classes[order[row]] = classes_used - 1;
-        }
-        for (unsigned length = 1; length < count && classes_used < count; length *= 2) {
-            std::fill_n(counts.data(), classes_used, 0u);
-            for (unsigned i = 0; i < count; ++i) {
-                const unsigned pos = order[i];
-                shifted[i] = pos >= length ? pos - length : count + pos - length;
-                ++counts[classes[shifted[i]]];
-            }
-            offset = 0;
-            for (unsigned i = 0; i < classes_used; ++i) {
-                const unsigned total = counts[i];
-                counts[i] = offset;
-                offset += total;
-            }
-            for (unsigned pos : shifted) order[counts[classes[pos]]++] = pos;
-            classes_used = 1;
-            next_classes[order[0]] = 0;
-            for (unsigned i = 1; i < count; ++i) {
-                const unsigned before = order[i - 1], pos = order[i];
-                unsigned a = before + length, b = pos + length;
-                if (a >= count) a -= count;
-                if (b >= count) b -= count;
-                if (classes[before] != classes[pos] || classes[a] != classes[b]) ++classes_used;
-                next_classes[pos] = classes_used - 1;
-            }
-            classes.swap(next_classes);
-        }
-
-        unsigned at = 0;
-        for (unsigned pos : order)
-            if (pos) transformed[at++] = input[pos - 1];
-    }
-
-    template<bool Extreme>
     void bwt_tiles(const byte *input, unsigned size) {
-        if constexpr (Extreme) {
-            // Keep entropy buffers out of the recursive sort's peak.
-            std::vector<byte>().swap(transformed);
-            std::vector<byte>().swap(ranks);
-            const auto rows = extreme::suffixes(input, size, 256);
-            transformed.resize(size);
-            classes.resize(1 + (size - 1) / fbw::member_stride(size));
-            const unsigned step = fbw::member_stride(size);
-            const unsigned mask = step - 1u;
-            unsigned zero_row = 0u;
-            for (unsigned row = 0; row <= size; ++row) {
-                if (rows[row] == 0u) { zero_row = row; break; }
-            }
-            classes[0] = zero_row;
-            const unsigned workers = std::min(available_threads(), 16u);
-            if (size >= (1u << 20) && workers > 1u) {
-                bwt::parallel_ranges<16>(workers, workers, [&](unsigned first, unsigned last) {
-                    const unsigned *rp = rows.data();
-                    byte *tp = transformed.data();
-                    const unsigned r0 = unsigned((uint64_t(first) * (size + 1u)) / workers);
-                    const unsigned r1 = unsigned((uint64_t(last) * (size + 1u)) / workers);
-                    for (unsigned row = r0; row < r1; ++row) {
-                        const unsigned pos = rp[row];
-                        if (pos && pos < size && !(pos & mask)) classes[pos / step] = row;
-                        if (pos) tp[row < zero_row ? row : row - 1u] = input[pos - 1u];
-                    }
-                    return true;
-                });
-            } else {
-                unsigned at = 0;
-                for (unsigned row = 0; row <= size; ++row) {
-                    const unsigned pos = rows[row];
-                    if (pos < size && !(pos & mask)) classes[pos / step] = row;
-                    if (pos) transformed[at++] = input[pos - 1u];
+        // Keep entropy buffers out of the recursive sort's peak.
+        std::vector<byte>().swap(transformed);
+        std::vector<byte>().swap(ranks);
+        const auto rows = extreme::suffixes(input, size, 256);
+        transformed.resize(size);
+        classes.resize(1 + (size - 1) / fbw::member_stride(size));
+        const unsigned step = fbw::member_stride(size);
+        const unsigned mask = step - 1u;
+        unsigned zero_row = 0u;
+        for (unsigned row = 0; row <= size; ++row) {
+            if (rows[row] == 0u) { zero_row = row; break; }
+        }
+        classes[0] = zero_row;
+        const unsigned workers = std::min(available_threads(), 16u);
+        if (size >= (1u << 20) && workers > 1u) {
+            bwt::parallel_ranges<16>(workers, workers, [&](unsigned first, unsigned last) {
+                const unsigned *rp = rows.data();
+                byte *tp = transformed.data();
+                const unsigned r0 = unsigned((uint64_t(first) * (size + 1u)) / workers);
+                const unsigned r1 = unsigned((uint64_t(last) * (size + 1u)) / workers);
+                for (unsigned row = r0; row < r1; ++row) {
+                    const unsigned pos = rp[row];
+                    if (pos && pos < size && !(pos & mask)) classes[pos / step] = row;
+                    if (pos) tp[row < zero_row ? row : row - 1u] = input[pos - 1u];
                 }
-            }
+                return true;
+            });
         } else {
-            transform(input, size);
+            unsigned at = 0;
+            for (unsigned row = 0; row <= size; ++row) {
+                const unsigned pos = rows[row];
+                if (pos < size && !(pos & mask)) classes[pos / step] = row;
+                if (pos) transformed[at++] = input[pos - 1u];
+            }
         }
         // Once ranks are unique, each suffix class is its row number. The
         // omitted sentinel occupies row classes[0] in the suffix order.
@@ -431,66 +365,33 @@ struct Workspace {
         fbw::append_word(bw_frame, size);
         fbw::append_word(bw_frame, primary);
         for (unsigned start = stride; start < size; start += stride)
-            fbw::append_word(bw_frame, classes[Extreme ? start / stride : start]);
+            fbw::append_word(bw_frame, classes[start / stride]);
 
-        if constexpr (Extreme) {
-            const unsigned tiles = 1 + (size - 1) / bwt::joint_tile;
-            std::vector<std::vector<byte>> parts(tiles);
-            ranks.resize(size);
-            for (unsigned i = 0; i < tiles; ++i)
-                parts[i].resize(8 + std::min(bwt::joint_tile, size - i * bwt::joint_tile));
-            if (!bwt::parallel_ranges<64>(tiles, available_threads(),
-                [&](unsigned first, unsigned last) {
-                    try {
-                        auto model = std::make_unique<bwt::Joint>();
-                        for (unsigned i = first; i < last; ++i) {
-                            const unsigned start = i * bwt::joint_tile;
-                            const auto *data = transformed.data() + start;
-                            auto &part = parts[i];
-                            const unsigned raw = unsigned(part.size()) - 8;
-                            const unsigned packed = bwt::encode_joint(data, raw, part.data() + 8,
-                                                                      ranks.data() + start, *model);
-                            if (packed == raw) std::memcpy(part.data() + 8, data, raw);
-                            put32(part.data(), packed);
-                            put32(part.data() + 4, fbw::checksum(data, raw) ^ primary);
-                            part.resize(8 + packed);
-                        }
-                        return true;
-                    } catch (const std::bad_alloc &) { return false; }
-                })) throw std::bad_alloc();
-            for (const auto &part : parts) bw_frame.insert(bw_frame.end(), part.begin(), part.end());
-            return;
-        }
-        for (unsigned start = 0; start < size; start += bwt::tile_size) {
-            const byte *const data = transformed.data() + start;
-            const unsigned raw = std::min(bwt::tile_size, size - start);
-            const size_t header = bw_frame.size();
-            bw_frame.resize(header + 8 + raw);
-            auto *payload = bw_frame.data() + header + 8;
-            unsigned packed = raw;
-            if (raw > 14) {
-                byte initial[256];
-                ranks.resize(raw);
-                const unsigned symbols = bwt::reverse_runs(data, raw, ranks.data(), initial);
-                bwt::Model<Extreme> model;
-                model.init();
-                const unsigned rank_size = bwt::encode_field<true, false, Extreme>(data, raw, payload + 4, raw - 4,
-                                                                          ranks.data(), model, initial, symbols);
-                const unsigned available = raw - 4 - rank_size;
-                if (available > 5) {
-                    const unsigned run_size = bwt::encode_field<false, false, Extreme>(
-                        data, raw, payload + 4 + rank_size, available, ranks.data(), model, initial, symbols);
-                    if (run_size < available) {
-                        packed = 4 + rank_size + run_size;
-                        put32(payload, rank_size);
+        const unsigned tiles = 1 + (size - 1) / bwt::joint_tile;
+        std::vector<std::vector<byte>> parts(tiles);
+        ranks.resize(size);
+        for (unsigned i = 0; i < tiles; ++i)
+            parts[i].resize(8 + std::min(bwt::joint_tile, size - i * bwt::joint_tile));
+        if (!bwt::parallel_ranges<64>(tiles, available_threads(),
+            [&](unsigned first, unsigned last) {
+                try {
+                    auto model = std::make_unique<bwt::Joint>();
+                    for (unsigned i = first; i < last; ++i) {
+                        const unsigned start = i * bwt::joint_tile;
+                        const auto *data = transformed.data() + start;
+                        auto &part = parts[i];
+                        const unsigned raw = unsigned(part.size()) - 8;
+                        const unsigned packed = bwt::encode_joint(data, raw, part.data() + 8,
+                                                                  ranks.data() + start, *model);
+                        if (packed == raw) std::memcpy(part.data() + 8, data, raw);
+                        put32(part.data(), packed);
+                        put32(part.data() + 4, fbw::checksum(data, raw) ^ primary);
+                        part.resize(8 + packed);
                     }
-                }
-            }
-            if (packed == raw) std::memcpy(payload, data, raw);
-            put32(bw_frame.data() + header, packed);
-            put32(bw_frame.data() + header + 4, fbw::checksum(data, raw) ^ primary);
-            bw_frame.resize(header + 8 + packed);
-        }
+                    return true;
+                } catch (const std::bad_alloc &) { return false; }
+            })) throw std::bad_alloc();
+        for (const auto &part : parts) bw_frame.insert(bw_frame.end(), part.begin(), part.end());
     }
 
     static unsigned period(const byte *input, unsigned size) {
@@ -506,7 +407,6 @@ struct Workspace {
         return 0;
     }
 
-    template<bool Extreme>
     fg_status fbw_member(const byte *input, unsigned size, byte *output, size_t capacity,
                          unsigned &written) {
         constexpr unsigned info_size = 12;
@@ -524,21 +424,19 @@ struct Workspace {
             return FG_OK;
         };
         const unsigned periodic = step ? period_info_size + step : ~0u;
-        if (step && periodic < info_size + size && (!Extreme || periodic <= 22))
+        if (step && periodic < info_size + size && periodic <= 22)
             return emit_period();
 
         // Fast bypass for provably high-entropy incompressible blocks so CPU
         // Extreme does not spend seconds sorting and range-coding pure noise.
-        if constexpr (Extreme) {
-            if (size >= 8192 && extreme::likely_incompressible(input, size)) {
-                if (info_size + size > capacity) return FG_NO_SPACE;
-                put32(output, size);
-                put32(output + 4, fbw::verbatim_member);
-                put32(output + 8, fbw::checksum(input, size));
-                std::memcpy(output + info_size, input, size);
-                written = info_size + size;
-                return FG_OK;
-            }
+        if (size >= 8192 && extreme::likely_incompressible(input, size)) {
+            if (info_size + size > capacity) return FG_NO_SPACE;
+            put32(output, size);
+            put32(output + 4, fbw::verbatim_member);
+            put32(output + 8, fbw::checksum(input, size));
+            std::memcpy(output + info_size, input, size);
+            written = info_size + size;
+            return FG_OK;
         }
 
         const auto run_nested_lz = [&](unsigned &nested_size_out) -> fg_status {
@@ -607,55 +505,39 @@ struct Workspace {
             return FG_OK;
         };
 
-        if constexpr (Extreme) {
+        auto emit_verbatim_or_lz = [&](unsigned nested_size) -> fg_status {
+            const unsigned smaller = std::min(size, nested_size);
+            if (info_size + smaller > capacity) return FG_NO_SPACE;
+            const bool stored = size <= nested_size;
+            put32(output, size);
+            put32(output + 4, stored ? fbw::verbatim_member : fbw::lz_member);
+            put32(output + 8, stored ? fbw::checksum(input, size) : nested_size);
+            std::memcpy(output + info_size, stored ? input : nested.data(), smaller);
+            written = info_size + smaller;
+            return FG_OK;
+        };
+
+        if (size >= 16) {
             // Run BWT first; skip the nested LZ trial when BWT clearly dominates
             // on sparse printable input (same criterion as CUDA Extreme).
-            if (size >= 16) {
-                bwt_tiles<true>(input, size);
-                bool skip_lz = false;
-                if (size >= 65536u && bw_frame.size() < size / 2u) {
-                    unsigned changes = 0u, printable = 0u;
-                    const unsigned step_s = std::max(1u, (size - 1u) / 4096u);
-                    for (unsigned k = 0u; k < 4096u; ++k) {
-                        const unsigned idx = 1u + (k * step_s) % (size - 1u);
-                        changes += transformed[idx] != transformed[idx - 1u];
-                        printable += transformed[idx] >= 32u && transformed[idx] < 127u;
-                    }
-                    skip_lz = (changes < 1024u && printable > 3584u);
+            bwt_tiles(input, size);
+            bool skip_lz = false;
+            if (size >= 65536u && bw_frame.size() < size / 2u) {
+                unsigned changes = 0u, printable = 0u;
+                const unsigned step_s = std::max(1u, (size - 1u) / 4096u);
+                for (unsigned k = 0u; k < 4096u; ++k) {
+                    const unsigned idx = 1u + (k * step_s) % (size - 1u);
+                    changes += transformed[idx] != transformed[idx - 1u];
+                    printable += transformed[idx] >= 32u && transformed[idx] < 127u;
                 }
-                unsigned nested_size = size + 1u;
-                if (!skip_lz) {
-                    const auto st = run_nested_lz(nested_size);
-                    if (st != FG_OK) return st;
-                }
-                const unsigned smaller = std::min(size, nested_size);
-                if (periodic <= std::min<size_t>(bw_frame.size(), info_size + smaller))
-                    return emit_period();
-                if (bw_frame.size() < info_size + smaller) {
-                    if (bw_frame.size() > capacity) return FG_NO_SPACE;
-                    std::memcpy(output, bw_frame.data(), bw_frame.size());
-                    written = unsigned(bw_frame.size());
-                    return FG_OK;
-                }
-                if (info_size + smaller > capacity) return FG_NO_SPACE;
-                const bool stored = size <= nested_size;
-                put32(output, size);
-                put32(output + 4, stored ? fbw::verbatim_member : fbw::lz_member);
-                put32(output + 8, stored ? fbw::checksum(input, size) : nested_size);
-                std::memcpy(output + info_size, stored ? input : nested.data(), smaller);
-                written = info_size + smaller;
-                return FG_OK;
+                skip_lz = (changes < 1024u && printable > 3584u);
             }
-        }
-
-        unsigned nested_size = 0;
-        const auto lz_status = run_nested_lz(nested_size);
-        if (lz_status != FG_OK) return lz_status;
-        const unsigned smaller = std::min(size, nested_size);
-        // Below 22 bytes a BWT member with even one entropy-coded tile
-        // cannot beat the alternatives.
-        if (size >= 16 && info_size + smaller > 22) {
-            bwt_tiles<Extreme>(input, size);
+            unsigned nested_size = size + 1u;
+            if (!skip_lz) {
+                const auto st = run_nested_lz(nested_size);
+                if (st != FG_OK) return st;
+            }
+            const unsigned smaller = std::min(size, nested_size);
             if (periodic <= std::min<size_t>(bw_frame.size(), info_size + smaller))
                 return emit_period();
             if (bw_frame.size() < info_size + smaller) {
@@ -664,15 +546,13 @@ struct Workspace {
                 written = unsigned(bw_frame.size());
                 return FG_OK;
             }
+            return emit_verbatim_or_lz(nested_size);
         }
-        if (info_size + smaller > capacity) return FG_NO_SPACE;
-        const bool stored = size <= nested_size;
-        put32(output, size);
-        put32(output + 4, stored ? fbw::verbatim_member : fbw::lz_member);
-        put32(output + 8, stored ? fbw::checksum(input, size) : nested_size);
-        std::memcpy(output + info_size, stored ? input : nested.data(), smaller);
-        written = info_size + smaller;
-        return FG_OK;
+
+        unsigned nested_size = 0;
+        const auto lz_status = run_nested_lz(nested_size);
+        if (lz_status != FG_OK) return lz_status;
+        return emit_verbatim_or_lz(nested_size);
     }
 };
 
@@ -749,7 +629,7 @@ fg_status cpu_compress(CpuEncoder *encoder, const byte *src, unsigned size, byte
                 const auto status = preset == FG_EXTREME
                     ? extreme::member(src + chunk.start, chunk.raw, out + chunk.offset, room, chunk.packed,
                         [&](const byte *p, unsigned n, byte *target, size_t space, unsigned &used) {
-                            return slot->fbw_member<true>(p, n, target, space, used);
+                            return slot->fbw_member(p, n, target, space, used);
                         })
                     : slot->fulg(src + chunk.start, chunk.raw, out + chunk.offset, room, chunk.packed, preset);
                 if (status != FG_OK) {

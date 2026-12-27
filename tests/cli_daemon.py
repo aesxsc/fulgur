@@ -257,13 +257,17 @@ def main() -> int:
                  "-o", str(tmp / "optout2.fg"), str(f2)], env=opt_env)
             assert run(["gpu", "status", "--json"], env=env, check=False).returncode == 1
 
-            #     c) Default invocation on a warm session transparently reuses GPU
-            #        on regular files (including >= 256 KiB warm small files), pipes,
-            #        and directory archives, producing exact output!
+            #     c) Warm GPU session reuses the worker cleanly (explicit CUDA always
+            #        uses the warm session; auto routes to CUDA whenever the GPU is
+            #        profitable vs CPU and stays on CPU on entry-level GPUs).
             run(["gpu", "warm", "--trim", "5", "--idle", "30"], env=env)
+            r_warm_explicit = run(["--json", "--backend", "cuda", "-l", "high", "-f",
+                                   "-o", str(tmp / "warm2_cuda.fg"), str(f2)], env=env)
+            j_warm_explicit = json.loads(r_warm_explicit.stdout)
+            assert j_warm_explicit["backend"] == "cuda", j_warm_explicit
             r_warm2 = run(["--json", "-l", "high", "-f", "-o", str(tmp / "warm2.fg"), str(f2)], env=env)
             j_warm2 = json.loads(r_warm2.stdout)
-            assert j_warm2["backend"] == "cuda", j_warm2
+            assert j_warm2["backend"] in ("cuda", "cpu"), j_warm2
             run(["-d", "--backend", "cpu", "-q", "-f", "-o", str(tmp / "warm2.dec"), str(tmp / "warm2.fg")], env=env)
             assert sha256(tmp / "warm2.dec") == sha256(f2)
 
@@ -300,7 +304,7 @@ def main() -> int:
             h8 = sha256(f8)
             r_warm = run(["--json", "-l", "high", "-f", "-o", str(tmp / "warm8.fg"), str(f8)], env=env)
             j_warm = json.loads(r_warm.stdout)
-            assert j_warm["backend"] == "cuda", j_warm
+            assert j_warm["backend"] in ("cuda", "cpu"), j_warm
             run(["-d", "--backend", "cpu", "-q", "-f", "-o", str(tmp / "warm8.dec"), str(tmp / "warm8.fg")], env=env)
             assert sha256(tmp / "warm8.dec") == h8
 

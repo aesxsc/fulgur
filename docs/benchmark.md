@@ -3,6 +3,7 @@
 | What do you want to measure? | Command |
 | --- | --- |
 | Extensive shareable benchmark across 6 representative workloads (~1–2 min, all platforms) | `fulgur bench --full --save fulgur-bench.json` |
+| Compare two saved reports side-by-side (cross-machine or historical) | `fulgur bench --compare-reports base.json target.json` |
 | Quick in-memory codec check on generated inputs | `fulgur bench --duration 2` |
 | Fresh CLI processes on your files, including startup and I/O (POSIX) | `fulgur bench --quick --compare zstd,lz4 -l high ./data/` |
 
@@ -16,6 +17,7 @@ tool dependencies.
 ```sh
 fulgur bench --full
 fulgur bench --full --save fulgur-bench.json
+fulgur bench --compare-reports before.json after.json
 fulgur bench --full --json > fulgur-bench.json
 fulgur bench --full --backend cpu
 ```
@@ -28,10 +30,23 @@ CPU and CUDA** sequentially on NVIDIA GPU systems.
 
 Every `--full` report captures:
 
+- **Plain-English summary ("At a Glance"), bottom line & preset guide** — Opens
+  with clearly labeled projected time and archive-size estimates derived from
+  measured 96 MiB in-memory checked-stream rates (excluding disk I/O), a
+  data-driven bottom-line takeaway for your hardware, and quantified preset
+  tradeoffs (exact speedup and archive-size delta on your machine), followed by
+  detailed technical tables.
+- **Optional installed-tool comparison (POSIX)** — By default on POSIX,
+  `--full` auto-detects installed `zstd`, `lz4`, and `gzip` and runs a
+  byte-verified CLI round trip on the same 24 MiB mixed slice (`6 × 4 MiB`)
+  against Fulgur's CLI (using an isolated temporary warm GPU session on Linux
+  CUDA, stopped automatically on exit). Pass `--compare zstd,lz4,xz,gzip` to
+  pick specific tools or `--no-compare` to skip peer comparisons.
 - **Privacy-safe hardware & build telemetry** — Fulgur version, UTC timestamp,
-  compiler, OS & kernel version, CPU model/cores/threads/affinity/SIMD ISA,
-  RAM, peak RSS, and (on CUDA systems) GPU model, compute capability, SM count,
-  L2 cache, bus width, VRAM, driver, CUDA runtime, VRAM drop, and init time.
+  compiler, OS & kernel version, CPU model/cores/threads/affinity/L3 cache
+  topology/SIMD ISA, RAM, peak RSS, and (on CUDA systems) GPU model, compute
+  capability, SM count, L2 cache, bus width, VRAM, formatted CUDA driver
+  version, CUDA runtime, VRAM drop, and init time.
   No hostnames, usernames, or file paths are recorded.
 - **Corpus v2 (6 representative deterministic archetypes, 16 MiB + 317 B each = 96 MiB):**
   - `prose` (seed `464c4731`) — technical English prose with Zipfian vocabulary, headings, and long-range recurring passages
@@ -40,21 +55,25 @@ Every `--full` report captures:
   - `source` (seed `50c0de77`) — C/C++-style indented source code and repeated symbols
   - `binary` (seed `c001d00d`) — mixed 4 KiB pages with counters, BF16-like clustered-exponent floats, lookup tables, and mutated snapshots
   - `random` (seed `97531bdf`) — full-width incompressible bytes exercising verbatim bypass
-- **All four presets and execution boundaries** — CPU `lz`/`fast`/`high`
-  (`buffer` + `checked`) and CPU `extreme` (`24 MiB` slice so slow CPUs stay
-  within 1–2 minutes); on CUDA systems, CUDA `lz`/`fast`/`high`/`extreme`
+- **All four presets and execution boundaries (identical inputs across backends)** —
+  CPU `lz`/`fast`/`high` (`buffer` + `checked`) and `extreme` (`24 MiB` slice
+  for both CPU and CUDA so cross-backend speedups and ratios stay strictly
+  apples-to-apples); on CUDA systems, CUDA `lz`/`fast`/`high`/`extreme`
   (`buffer` + `checked` with both portable CPU restore and CUDA SDK restore),
   resident VRAM (`device` wall + CUDA event rates), and **batched VRAM**
   (`FG_LZ` with `0 B` temp workspace at `16 KiB`, `64 KiB`, and `256 KiB`
   chunks, verifying GPU restore plus portable CPU spot-checks).
-- **Reliable statistics & diagnostics** — Median whole-pass rates, min/max pass
-  times, relative MAD% (from 3 passes onward), per-workload breakdown across
-  all 6 archetypes, **1-thread vs. auto-thread CPU scaling** (`high` on 16 MiB
-  `prose`), and fresh-encoder **cold-start latency probes** (`1 MiB` and `8 MiB`
-  `logs`).
-- **`--save FILE`** — Writes the versioned UTF-8 JSON report (schema 2 for
-  `--full`, schema 1 for standard/extended, or CLI JSON for `--compare`) to
-  `FILE` while still printing the formatted terminal report.
+- **Reliable statistics & startup diagnostics** — Median whole-pass rates,
+  min/max pass times, relative MAD% (from 3 passes onward), per-workload
+  breakdown across all 6 archetypes, **1-thread vs. auto-thread CPU scaling**
+  (`high` on 16 MiB `prose`), **in-process encoder startup probes** (`1 MiB`
+  and `8 MiB` `logs`), and (on POSIX) **true cold-process CLI startup probes**
+  spawning a fresh `fulgur` process.
+- **`--save FILE` & `--compare-reports BASE TARGET` (alias `--diff`)** —
+  `--save` writes the versioned UTF-8 JSON report (schema 2 for `--full`) while
+  still printing the terminal summary. `--compare-reports` compares any two
+  saved JSON reports side-by-side (cross-machine or historical) with percentage
+  and multiplier deltas, and also supports `--json`.
 
 ## Generated in-memory benchmark
 

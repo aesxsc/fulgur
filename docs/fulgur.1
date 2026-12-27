@@ -106,6 +106,16 @@ Specify an output path with
 .B \-o
 to let Fulgur stage the output before publishing it.
 .SH BENCHMARK
+.B fulgur bench \-\-full \-\-save report.json
+runs an extensive, shareable benchmark across six deterministic workloads
+(~1\-2 minutes) with a plain\-English summary, preset guide, CPU/CUDA
+throughput tables, resident and batched VRAM numbers, multi\-core scaling,
+and startup latency probes. Use
+.B fulgur bench \-\-compare\-reports base.json target.json
+(or
+.BR \-\-diff )
+to compare two saved JSON reports side\-by\-side.
+.PP
 .B fulgur bench \-\-duration 2
 runs verified in-memory codec calls on generated data. The duration target
 is 1 to 600 seconds, normally 22 seconds, 90 for Extreme alone or 180 with
@@ -119,9 +129,11 @@ runs one verified CLI pass on local files (POSIX).
 Paths, \-\-compare, \-\-quick, \-\-runs, \-\-cold or \-\-warm select this mode.
 Without paths it writes generated inputs to temporary files.
 Each file and direction gets a fresh process. Times include startup and I/O.
-Fulgur restores on the CPU. Install requested peers (zstd, lz4, xz or all)
+Fulgur restores on the CPU. Install requested peers (zstd, lz4, xz, gzip or all)
 on a trusted PATH. Missing peers are skipped. If all requested peers
-are missing, the command fails.
+are missing, the command fails. With \-\-full on POSIX, installed zstd, lz4, and
+gzip are auto-detected on the 24 MiB mixed slice unless \-\-no\-compare is passed
+(or \-\-compare selects specific tools).
 .PP
 Use \-\-runs N for 1 to 100 passes instead of the adaptive default.
 Do not supply \-\-duration in this mode. Choose \-\-cold to disable session
@@ -514,7 +526,8 @@ tar \-I fulgur \-cf backup.tar.fg src/
 tar \-I 'fulgur \-l extreme' \-cf archive.tar.fg src/
 tar \-I 'fulgur \-d' \-xf backup.tar.fg
 .fi
-.SS Run the extensive shareable benchmark (~1\-2 minutes)
+.SS Run and compare extensive shareable benchmarks (~1\-2 minutes)
 .nf
 fulgur bench \-\-full \-\-save fulgur\-bench.json
+fulgur bench \-\-compare\-reports before.json after.json
 .fi

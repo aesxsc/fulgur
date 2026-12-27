@@ -12,34 +12,6 @@
 #include <thread>
 
 namespace bwt {
-inline void bwt_links(const std::uint8_t *transformed, unsigned size, unsigned primary,
-                      unsigned *link) {
-    std::array<unsigned, 256> next{};
-    for (unsigned i = 0; i < size; ++i) ++next[transformed[i]];
-    unsigned offset = 1; // Row zero begins with the virtual sentinel.
-    for (auto &count : next) {
-        const unsigned start = offset;
-        offset += count;
-        count = start;
-    }
-    link[primary] = 0;
-    for (unsigned i = 0; i < size; ++i)
-        link[i + (i >= primary)] = next[transformed[i]]++;
-}
-
-inline bool inverse_bwt(const std::uint8_t *transformed, std::uint8_t *original, unsigned size,
-                        unsigned primary, unsigned *link) {
-    if (primary == 0 || primary > size) return false;
-    bwt_links(transformed, size, primary, link);
-    unsigned row = 0;
-    for (unsigned i = size; i > 0;) {
-        if (row == primary) return false;
-        original[--i] = transformed[row - (row > primary)];
-        row = link[row];
-    }
-    return row == primary;
-}
-
 struct ForwardSymbols {
     std::array<unsigned, 256> end;
     std::array<std::uint16_t, 8193> hints;

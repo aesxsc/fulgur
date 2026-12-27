@@ -958,10 +958,4 @@ fg_status cpu_v19_compress(CpuV19Encoder *encoder, const byte *src, unsigned siz
     return encoder->compress(src, size, dst, capacity, written, active_threads);
 }
 
-fg_status cpu_compress_v19(const byte *src, unsigned size, byte *dst, size_t capacity,
-                           unsigned *written, unsigned max_threads) {
-    CpuV19Encoder enc(max_threads);
-    return enc.compress(src, size, dst, capacity, written, max_threads);
-}
-
 } // namespace fg

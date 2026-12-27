@@ -10,7 +10,7 @@ key=${3:?provide the full signing fingerprint}
     cd "$packages"
     debs=(*.deb)
     rpms=(*.rpm)
-    [[ ${#debs[@]} == 3 && ${#rpms[@]} == 3 ]]
+    [[ ${#debs[@]} == 2 && ${#rpms[@]} == 2 ]]
     for package in "${debs[@]}" "${rpms[@]}"; do
         [[ -f $package && ! -L $package ]]
     done

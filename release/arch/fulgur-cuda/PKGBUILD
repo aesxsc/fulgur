@@ -12,7 +12,7 @@ makedepends=('cmake>=3.26' 'ninja' 'cuda')
 optdepends=('nvidia-utils: NVIDIA GPU compression and decoding (SM 7.5+)')
 checkdepends=('python')
 provides=("fulgur=$pkgver" "fulgur-cli=$pkgver")
-conflicts=('fulgur' 'fulgur-bin' 'fulgur-cuda-bin')
+conflicts=('fulgur' 'fulgur-bin')
 options=('!lto')
 _source_dir="fulgur-${_ver}"
 source=(

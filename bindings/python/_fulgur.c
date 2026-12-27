@@ -1145,6 +1145,28 @@ static PyObject *resolve_callable(PyObject *obj, const char *attr, int *from_att
     return fn;
 }
 
+static int stream_open(Context *c, PyObject *r_obj, PyObject *w_obj, PyStreamIO *io) {
+    int write_is_file = 0;
+    PyObject *r_fn = resolve_callable(r_obj, "read", NULL);
+    if (!r_fn) return 0;
+    PyObject *w_fn = resolve_callable(w_obj, "write", &write_is_file);
+    if (!w_fn) { Py_DECREF(r_fn); return 0; }
+    if (c && !begin(c)) { Py_DECREF(r_fn); Py_DECREF(w_fn); return 0; }
+    *io = (PyStreamIO){r_fn, w_fn, NULL, NULL, NULL, 0, write_is_file};
+    return 1;
+}
+
+static PyObject *stream_finish(Context *c, PyStreamIO *io, fg_status s, int use_context_error) {
+    if (c) c->busy = 0;
+    Py_DECREF(io->read_fn);
+    Py_DECREF(io->write_fn);
+    if (io->py_error)
+        return stream_restore_pyerr(io);
+    if (s != FG_OK)
+        return use_context_error ? fail_context(c, s) : fail(s, NULL);
+    Py_RETURN_NONE;
+}
+
 static PyObject *py_compress_stream(Context *c, PyObject *args, PyObject *kw) {
     static char *names[] = {"reader", "writer", "checked", "pipelined", NULL};
     PyObject *r_obj = NULL, *w_obj = NULL;
@@ -1152,14 +1174,9 @@ static PyObject *py_compress_stream(Context *c, PyObject *args, PyObject *kw) {
     if (!PyArg_ParseTupleAndKeywords(args, kw, "OO|$pp:compress_stream", names,
                                      &r_obj, &w_obj, &checked, &pipelined))
         return NULL;
-    int write_is_file = 0;
-    PyObject *r_fn = resolve_callable(r_obj, "read", NULL);
-    if (!r_fn) return NULL;
-    PyObject *w_fn = resolve_callable(w_obj, "write", &write_is_file);
-    if (!w_fn) { Py_DECREF(r_fn); return NULL; }
-    if (!begin(c)) { Py_DECREF(r_fn); Py_DECREF(w_fn); return NULL; }
+    PyStreamIO io;
+    if (!stream_open(c, r_obj, w_obj, &io)) return NULL;
 
-    PyStreamIO io = {r_fn, w_fn, NULL, NULL, NULL, 0, write_is_file};
     fg_status s;
     Py_BEGIN_ALLOW_THREADS
     s = c->host ? FG_OK : open_host(c);
@@ -1172,14 +1189,7 @@ static PyObject *py_compress_stream(Context *c, PyObject *args, PyObject *kw) {
             s = fg_compress_stream(c->host, py_read_cb, py_write_cb, &io);
     }
     Py_END_ALLOW_THREADS
-    c->busy = 0;
-    Py_DECREF(r_fn);
-    Py_DECREF(w_fn);
-    if (io.py_error)
-        return stream_restore_pyerr(&io);
-    if (s != FG_OK)
-        return fail_context(c, s);
-    Py_RETURN_NONE;
+    return stream_finish(c, &io, s, 1);
 }
 
 static PyObject *py_decompress_stream_impl(Context *c, PyObject *args, PyObject *kw) {
@@ -1189,14 +1199,9 @@ static PyObject *py_decompress_stream_impl(Context *c, PyObject *args, PyObject 
     if (!PyArg_ParseTupleAndKeywords(args, kw, "OO|$p:decompress_stream", names,
                                      &r_obj, &w_obj, &pipelined))
         return NULL;
-    int write_is_file = 0;
-    PyObject *r_fn = resolve_callable(r_obj, "read", NULL);
-    if (!r_fn) return NULL;
-    PyObject *w_fn = resolve_callable(w_obj, "write", &write_is_file);
-    if (!w_fn) { Py_DECREF(r_fn); return NULL; }
-    if (!begin(c)) { Py_DECREF(r_fn); Py_DECREF(w_fn); return NULL; }
+    PyStreamIO io;
+    if (!stream_open(c, r_obj, w_obj, &io)) return NULL;
 
-    PyStreamIO io = {r_fn, w_fn, NULL, NULL, NULL, 0, write_is_file};
     fg_status s;
     fg_backend backend = FG_BACKEND_NONE;
     Py_BEGIN_ALLOW_THREADS
@@ -1218,20 +1223,11 @@ static PyObject *py_decompress_stream_impl(Context *c, PyObject *args, PyObject 
         s = fg_decompress_stream(py_read_cb, py_write_cb, &io);
     }
     Py_END_ALLOW_THREADS
-    if (c) {
-        if (!c->host_dec) {
-            check_context(c, s);
-            if (s == FG_OK) c->backend = backend;
-        }
-        c->busy = 0;
+    if (c && !c->host_dec) {
+        check_context(c, s);
+        if (s == FG_OK) c->backend = backend;
     }
-    Py_DECREF(r_fn);
-    Py_DECREF(w_fn);
-    if (io.py_error)
-        return stream_restore_pyerr(&io);
-    if (s != FG_OK)
-        return fail(s, NULL);
-    Py_RETURN_NONE;
+    return stream_finish(c, &io, s, 0);
 }
 
 static PyObject *mod_decompress_stream(PyObject *m, PyObject *args, PyObject *kw) {

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stage all four AUR package directories (fulgur, fulgur-bin, fulgur-cuda, fulgur-cuda-bin)
+# Stage all three AUR package directories (fulgur, fulgur-bin, fulgur-cuda)
 # from a verified release upload directory containing SHA256SUMS.
 set -euo pipefail
 
@@ -16,8 +16,6 @@ root=$(dirname "$(realpath "$0")")
 output=$(realpath -m "$3")
 version=$4
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]] || usage
-archver=${version/-/}
-archver=${archver//./.}
 # Pacman sorts 0.1.0rc4 < 0.1.0 cleanly (strip hyphen and dot in prerelease suffix).
 archver=$(printf '%s' "$version" | sed -E 's/-(alpha|beta|rc)\.([0-9]+)$/\1\2/')
 
@@ -35,12 +33,10 @@ digest_for() {
 }
 
 src_file="fulgur-${version}.tar.gz"
-cpu_sdk_file="Fulgur-${version}-linux-x86_64-cpu-sdk.tar.gz"
-cuda_file="Fulgur-${version}-linux-x86_64-cuda.tar.gz"
+runtime_file="Fulgur-${version}-linux-x86_64.tar.gz"
 
 src_sha=$(digest_for "$src_file")
-cpu_sdk_sha=$(digest_for "$cpu_sdk_file")
-cuda_sha=$(digest_for "$cuda_file")
+runtime_sha=$(digest_for "$runtime_file")
 
 scratch=$(mktemp -d -- "$output.XXXXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
@@ -60,9 +56,8 @@ stage_one() (
 )
 
 stage_one fulgur "$root/PKGBUILD" "$src_sha"
-stage_one fulgur-bin "$root/fulgur-bin/PKGBUILD" "$cpu_sdk_sha"
+stage_one fulgur-bin "$root/fulgur-bin/PKGBUILD" "$runtime_sha"
 stage_one fulgur-cuda "$root/fulgur-cuda/PKGBUILD" "$src_sha"
-stage_one fulgur-cuda-bin "$root/fulgur-cuda-bin/PKGBUILD" "$cuda_sha"
 
 mv -T -- "$scratch" "$output"
-echo "Staged 4 AUR packages (fulgur, fulgur-bin, fulgur-cuda, fulgur-cuda-bin) into $output"
+echo "Staged 3 AUR packages (fulgur, fulgur-bin, fulgur-cuda) into $output"

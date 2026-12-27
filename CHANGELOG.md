@@ -29,9 +29,48 @@ Definitive first public release of Fulgur.
 - On the 18-file production suite (10.37 GB), warm CLI **Fast** hits
   **4.03 GB/s** at **37.58%** (**2.01× faster** and **1.57 GB smaller** than
   `lz4 -1`; **2.73× faster** and **324 MB smaller** than `zstd -3`).
-- Extended `bench/regression_check.py` to 23 gates covering all four presets
-  and execution modes (VRAM resident, batched CUDA, cold/warm/pipe/CPU CLI,
-  Extreme, mixed-6, and GPU session idle lifecycle).
+- Extended `bench/regression_check.py` across all four presets, batched
+  64/256 KiB VRAM kernels, cold/warm/pipe/CPU CLI, Extreme, mixed-6, GPU
+  session idle lifecycle, and multi-core checked-streaming scaling invariants.
+
+### CPU streaming scalability, CUDA-archive CPU decode, and built-in benchmark
+
+- **Eliminated checked-streaming negative scaling and per-call allocation churn:**
+  Replaced per-call large `mmap`/`munmap` allocations and 16-thread spawn storms
+  in `decompress_stream_parallel` with a buffered 120 KiB `XXH3-128` stream
+  reader (with zero-copy direct large-payload reads), right-sized growable
+  decode slots backed by a bounded decoder-owned / pure-memory 64 MiB slot cache
+  (`--memlimit` and `fg_decoder_trim` aware), a single shared backlog-gated
+  worker pool (`soft_cap = 8`, single-CCD capped for plain `v7` LZ), reusable
+  `fg_encoder` streaming buffers (`stream_next_in`/`out` and overlapped `High`
+  peer), and fixed-capacity `noexcept` `v10` worker scratch caches. On 16C/32T
+  Zen 3, checked CPU restore jumped **2.4×–3.1×** (`LZ` 1,830 → 4,982 MB/s,
+  `Fast` 1,226 → 3,775 MB/s, `High` 1,190 → 2,914 MB/s), checked CPU encode
+  exceeded the pre-optimization baseline (`LZ` 2,028–2,165, `Fast` 1,527–1,634,
+  `High` 978–1,054 MB/s), and regular-file `stdin` redirection (`fulgur -c < f`)
+  now uses the warm GPU session directly (**+31%** on `data/real-dev/`).
+- **2.5×–2.7× faster portable CPU restore of CUDA archives (`v16`–`v19`):**
+  Packed 12-stream rANS decode tables into single 32-bit entries, specialized
+  templated LZ/sub replay with 64-bit branchless bit reads and wild 16B
+  SSE2/NEON copies, and parallelized all 16 intra-batch rANS entropy groups
+  overlapped with sequential LZ replay (16 MiB CUDA High CPU restore 1,213 →
+  3,324 MB/s; CUDA Fast 1,465 → 3,659 MB/s; zero wire changes).
+- **256 KiB batched CUDA multi-warp scaling & Extreme incompressible fast-path:**
+  Added multi-warp batched `FG_LZ` kernels (`8` warps encode / `16` warps decode
+  above 64 KiB, lifting 256 KiB batched VRAM on the 64 MiB mixed corpus from
+  12.64 / 22.79 GB/s to **21.56 / 62.35 GB/s** with 0 B temp VRAM), plus a
+  conservative 4-quarter incompressible fast-path and multi-core `FG_HIGH`
+  member parallelization in Extreme (incompressible speed 4 → 1,919 MB/s CPU,
+  19 → 1,753 MB/s CUDA; 24 MiB CPU Extreme +78% at bit-identical density).
+- **Redesigned `fulgur bench --full` and `--compare-reports`:** Added a
+  plain-English **At a Glance** summary with clearly labeled projected time/size
+  equivalents, a data-driven **Bottom line**, quantified preset tradeoffs, and
+  optional auto-detected installed-tool CLI comparisons (`zstd`, `lz4`, `gzip`;
+  customizable via `--compare`, skippable via `--no-compare`) using an isolated
+  warm GPU session on Linux CUDA and `posix_spawn` for accurate cold-process CLI
+  startup probes (`7.7 ms` on 5900XT), plus L3 topology and CUDA version
+  diagnostics, JSON schema 2 (`--save`), and zero-dependency
+  cross-machine/historical report comparison (`--compare-reports` / `--diff`).
 
 ### Extreme (`FBW v56`) tabular density and CPU restore speed (zero wire changes)
 
@@ -64,8 +103,19 @@ Definitive first public release of Fulgur.
   `CudaDecoder.decompress_batch_into()`, `FulgurError.detail`, resource
   controls, full `.pyi` stubs, and `release/python-wheels.sh`.
 
-### Release engineering, resource controls, and cross-platform support
+### Release engineering, universal distribution, and cross-platform support
 
+- **Universal Linux x86-64 distribution & hardware-aware auto-routing:**
+  Consolidated standard Linux x86-64 distribution onto one universal CLI
+  (`fulgur-linux-x86_64`, `Fulgur-0.1.0-linux-x86_64.tar.gz`,
+  `fulgur_0.1.0-1_amd64.deb`, `fulgur-0.1.0-1.x86_64.rpm`, and AUR
+  `fulgur-bin`) with zero NVIDIA driver dependencies, while keeping
+  `fulgur-linux-x86_64-static` for Alpine/musl and CUDA-free environments
+  (15 total release files including `install.sh`, per-artifact CycloneDX 1.5
+  SBOM, and aggregate `SHA256SUMS`; 3 AUR packages). Replaced hardcoded GPU
+  throughput assumptions in `--backend auto` with SM-count and memory-bandwidth
+  estimation, separating GPU readiness from profitability so entry-level GPUs
+  never slow down faster CPUs.
 - Added CLI `-T`/`--threads` (with Linux cgroup v2/v1 + affinity detection and
   strict env parsing), `--memlimit`, `--vram-limit`, `--sync`, CI/Kubernetes/SLURM
   auto-session suppression, and hardened `--rm` error retention across metadata,

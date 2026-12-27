@@ -2,8 +2,6 @@
 
 #define BWT_TILE_LOG 18
 #define BWT_BLOCK_LOG 30
-#define BWT_HYBRID_SELECT 1
-#define BWT_OVERLAP_LZ 1
 #include "fbw_encoder.h"
 #include "extreme.h"
 
@@ -29,11 +27,8 @@ void destroy_encoder(Encoder *encoder) {
     delete encoder;
 }
 
-fg_status encode_member(Encoder *encoder, bool extreme, const byte *src, unsigned size, byte *dst,
+fg_status encode_member(Encoder *encoder, const byte *src, unsigned size, byte *dst,
                         size_t capacity, unsigned *written) {
-    encoder->extreme = extreme;
-    if (!extreme) return encoder->compress_member(src, size, dst, capacity, written);
-
     *written = 0;
     const auto encode = [encoder](const byte *p, unsigned n, byte *out, size_t room, unsigned &count) {
         return encoder->compress_member(p, n, out, room, &count);

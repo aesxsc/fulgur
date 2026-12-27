@@ -2,23 +2,24 @@ pkgname=fulgur-bin
 pkgver=0.1.0
 _ver=0.1.0
 pkgrel=1
-pkgdesc='Lossless compression CLI (prebuilt portable CPU binary, no CUDA required)'
+pkgdesc='Lossless compression CLI with optional NVIDIA GPU acceleration and portable CPU fallback (prebuilt)'
 arch=('x86_64')
 url='https://github.com/aesxsc/fulgur'
-license=('BSD-3-Clause' 'BSD-2-Clause')
+license=('BSD-3-Clause' 'BSD-2-Clause' 'Apache-2.0' 'LicenseRef-NVIDIA-CUDA')
 depends=('glibc>=2.34')
+optdepends=('nvidia-utils: NVIDIA GPU compression and decoding (SM 7.5+)')
 provides=("fulgur=$pkgver" "fulgur-cli=$pkgver")
-conflicts=('fulgur' 'fulgur-cuda' 'fulgur-cuda-bin')
+conflicts=('fulgur' 'fulgur-cuda')
 options=('!strip' '!debug')
-_source_dir="Fulgur-${_ver}-linux-x86_64-cpu-sdk"
+_source_dir="Fulgur-${_ver}-linux-x86_64"
 source=("${_source_dir}.tar.gz::${url}/releases/download/v${_ver}/${_source_dir}.tar.gz")
 sha256sums=('SKIP')
 
 check() {
     cd "$srcdir/$_source_dir"
     bin/fulgur --version
-    bin/fulgur -q --force -o "$srcdir/test.fg" share/doc/Fulgur/LICENSE
-    bin/fulgur -q --force -d -o "$srcdir/restored" "$srcdir/test.fg"
+    bin/fulgur -q --force --backend cpu -o "$srcdir/test.fg" share/doc/Fulgur/LICENSE
+    bin/fulgur -q --force --backend cpu -d -o "$srcdir/restored" "$srcdir/test.fg"
     cmp share/doc/Fulgur/LICENSE "$srcdir/restored"
 }
 
@@ -34,5 +35,6 @@ package() {
         "$pkgdir/usr/share/fish/vendor_completions.d/fulgur.fish"
     install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" share/doc/Fulgur/*.md
     cd share/doc/Fulgur
-    install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE xxhash-BSD-2-Clause.txt libarchive-COPYING
+    install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE NVIDIA-CUDA-LICENSE *.txt libarchive-COPYING
+    install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname/libcubwt" libcubwt/{LICENSE,AUTHORS}
 }

@@ -406,10 +406,11 @@ def write_chart(stem, width, height, title, desc, body, emit_variants=True):
             "</svg>",
         ]) + "\n"
 
-    (ASSETS / f"performance-{stem}.svg").write_text(render("auto"), encoding="utf-8")
     if emit_variants:
         (ASSETS / f"performance-{stem}-light.svg").write_text(render("light"), encoding="utf-8")
         (ASSETS / f"performance-{stem}-dark.svg").write_text(render("dark"), encoding="utf-8")
+    else:
+        (ASSETS / f"performance-{stem}.svg").write_text(render("auto"), encoding="utf-8")
 
 
 # ---------------------------------------------------------------------------

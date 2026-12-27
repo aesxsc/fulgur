@@ -31,11 +31,22 @@ while (( $# )); do
     esac
 done
 archive=${runtime##*/}
-[[ $archive =~ ^Fulgur-([0-9]+\.[0-9]+\.[0-9]+(-[a-z]+\.[0-9]+)?)-linux-x86_64-(cpu|cuda)\.tar\.gz$ ]] || usage
-version=${BASH_REMATCH[1]}
-name=${archive%.tar.gz}
-cuda=0
-[[ $name != *-cuda ]] || cuda=1
+if [[ $archive =~ ^Fulgur-([0-9]+\.[0-9]+\.[0-9]+(-[a-z]+\.[0-9]+)?)-linux-x86_64\.tar\.gz$ ]]; then
+    version=${BASH_REMATCH[1]}
+    name=${archive%.tar.gz}
+    flavor=cuda
+    sdk_name="${name}-cuda-sdk"
+    cuda=1
+elif [[ $archive =~ ^Fulgur-([0-9]+\.[0-9]+\.[0-9]+(-[a-z]+\.[0-9]+)?)-linux-x86_64-(cpu|cuda)\.tar\.gz$ ]]; then
+    version=${BASH_REMATCH[1]}
+    name=${archive%.tar.gz}
+    flavor=${BASH_REMATCH[3]}
+    sdk_name="${name}-sdk"
+    cuda=0
+    [[ $flavor != cuda ]] || cuda=1
+else
+    usage
+fi
 (( cuda || (!portable_cuda && !require_gpu) )) || usage
 package_dir=$(cd -- "$(dirname -- "$runtime")" && pwd)
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -48,13 +59,13 @@ mkdir -- "$download"
 awk '/^archive=Fulgur-.*[.]tar[.]gz$/ { example = 1 } example && /^```$/ { exit } example' \
     "$root/docs/install.md" | sed "s/^archive=.*/archive=$archive/" > "$download/install-example.sh"
 ln -s -- "$package_dir/$archive" "$download/$archive"
-ln -s -- "$package_dir/$name-sdk.tar.gz" "$download/$name-sdk.tar.gz"
+ln -s -- "$package_dir/$sdk_name.tar.gz" "$download/$sdk_name.tar.gz"
 home="$scratch/user home"
 mkdir -- "$home"
 (
     cd -- "$download"
     # Verify that SHA256SUMS rejects a mismatched digest for the archive.
-    awk -v f="$archive" -v sdk="$name-sdk.tar.gz" '$2 == sdk { print $1 "  " f }' \
+    awk -v f="$archive" -v sdk="$sdk_name.tar.gz" '$2 == sdk { print $1 "  " f }' \
         "$package_dir/SHA256SUMS" > SHA256SUMS
     if HOME="$home" sh ./install-example.sh; then
         fail 'The install guide accepted a checksum for a different download'
@@ -65,7 +76,7 @@ mkdir -- "$home"
     [[ -x "$home/.local/bin/fulgur" ]]
 )
 
-for package in "$archive" "$name-sdk.tar.gz"; do
+for package in "$archive" "$sdk_name.tar.gz"; do
     (
         cd -- "$package_dir"
         [[ -f $package && -f SHA256SUMS ]] || fail "Missing package or SHA256SUMS for $package"
@@ -75,11 +86,11 @@ for package in "$archive" "$name-sdk.tar.gz"; do
     )
 done
 mv -- "$download/$name" "$scratch/$name"
-tar -xzf "$package_dir/$name-sdk.tar.gz" -C "$scratch"
+tar -xzf "$package_dir/$sdk_name.tar.gz" -C "$scratch"
 
 installed="$scratch/$name"
 sdk="$scratch/relocated sdk"
-mv -- "$scratch/$name-sdk" "$sdk"
+mv -- "$scratch/$sdk_name" "$sdk"
 [[ ! -e "$installed/include/fulgur.h" && -s "$sdk/include/fulgur.h" ]]
 cmp -- "$root/LICENSE" "$sdk/share/doc/Fulgur/LICENSE"
 cmp -- "$root/LICENSE" "$installed/share/doc/Fulgur/LICENSE"
@@ -112,7 +123,7 @@ for prefix in "$installed" "$sdk"; do
 done
 
 cmp -- "$root/release/install-linux.sh" "$installed/install.sh"
-sed "s/^package_kind=runtime$/package_kind=${name##*-}-sdk/" "$installed/install.sh" |
+sed "s/^package_kind=runtime$/package_kind=$flavor-sdk/" "$installed/install.sh" |
     cmp -- - "$sdk/install.sh"
 custom="$scratch/custom prefix"
 "$installed/install.sh" "$custom"
@@ -264,7 +275,7 @@ if (( require_gpu )); then
     python3 "$root/tests/cli_backend.py" "$exe" --require-gpu
     python3 "$root/tests/cli_benchmark.py" "$exe" --expect-build cuda --require-gpu
 else
-    python3 "$root/tests/cli_benchmark.py" "$exe" --expect-build "${name##*-}"
+    python3 "$root/tests/cli_benchmark.py" "$exe" --expect-build "$flavor"
 fi
 [[ ! -e "$installed/lib/pkgconfig/fulgur.pc" && ! -e "$installed/lib/pkgconfig/fulgur-cuda.pc" ]]
 if (( cuda )); then

@@ -96,11 +96,17 @@ version=$(sed -n 's/^set(CPACK_PACKAGE_VERSION "\([^"]*\)")$/\1/p' "$config")
 
 mkdir -p -- "$2"
 output_dir=$(realpath -e -- "$2")
-name=Fulgur-$version-linux-$arch-$flavor
-components=(--component Runtime)
 if [[ ${3:-} == --sdk ]]; then
-    name+=-sdk
+    name=Fulgur-$version-linux-$arch-$flavor-sdk
     components=()
+elif [[ $flavor == cuda ]]; then
+    # The CUDA-enabled runtime includes CPU fallback with zero NVIDIA driver
+    # requirements and serves as the universal Linux x86-64 distribution.
+    name=Fulgur-$version-linux-$arch
+    components=(--component Runtime)
+else
+    name=Fulgur-$version-linux-$arch-cpu
+    components=(--component Runtime)
 fi
 staging=$(mktemp -d -- "$output_dir/.fulgur.XXXXXXXX")
 trap 'rm -rf -- "$staging"' EXIT

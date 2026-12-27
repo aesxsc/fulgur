@@ -17,10 +17,7 @@ namespace fg {
 
 inline thread_local bool batch_worker = false;
 
-inline void set_thread_limit(unsigned threads) noexcept { (void)fg_set_thread_limit(threads); }
-inline void set_decode_memlimit(uint64_t bytes) noexcept { (void)fg_set_decode_memory_limit(bytes); }
 inline uint64_t decode_memlimit() noexcept { return fg_get_decode_memory_limit(); }
-inline void set_vram_limit(uint64_t bytes) noexcept { (void)fg_set_vram_limit(bytes); }
 inline uint64_t vram_limit() noexcept { return fg_get_vram_limit(); }
 
 // Query the calling thread each time. Respects explicit -T / fg_set_thread_limit,

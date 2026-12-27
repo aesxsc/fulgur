@@ -5,7 +5,8 @@ _fulgur_bench() {
         '(-l --level --preset)'{-l+,--level=,--preset=}'[Compression preset]:preset:(fast high extreme lz)' \
         '--backend=[Select encoder backend]:backend:(auto cpu cuda)' \
         '--device=[Select CUDA device index]:device:(0 1 2 3)' \
-        '--compare=[Compare CLI codecs]:codecs:(zstd lz4 xz all)' \
+        '--compare=[Compare CLI codecs]:codecs:(zstd lz4 xz gzip all)' \
+        '--no-compare[Skip auto-detected peer tool checks in --full]' \
         '--cold[Force fresh CUDA init per CLI run]' \
         '--warm[Pre-warm the GPU session before CLI runs]' \
         '--quick[Run one CLI pass]' \
@@ -14,6 +15,8 @@ _fulgur_bench() {
         '--full[Run extensive shareable suite across 6 workloads (~1-2 min)]' \
         '--extended[Run larger workload including extreme]' \
         '--save=[Save machine-readable JSON report to file]:file:_files' \
+        '--compare-reports[Compare two saved JSON reports side-by-side]:baseline:_files:target:_files' \
+        '--diff[Alias for --compare-reports]:baseline:_files:target:_files' \
         '--color=[Select terminal colors]:mode:(auto always never)' \
         '(-q --quiet)'{-q,--quiet}'[Suppress progress and non-error notes]' \
         '(-v --verbose)'{-v,--verbose}'[Show per-workload sizes and rates]' \

@@ -3,7 +3,7 @@
 # libc6-dev, cmake >=3.26, ninja, bash and git. Inputs are local directories.
 set -euo pipefail
 usage() {
-    echo "Usage: $0 ASSETS INPUTS VERSION SOURCE_SHA256 CUDA_SHA256" >&2
+    echo "Usage: $0 ASSETS INPUTS VERSION SOURCE_SHA256 RUNTIME_SHA256" >&2
     exit 2
 }
 (( $# == 5 )) || usage
@@ -11,17 +11,17 @@ assets=$(realpath "${1:?release asset directory required}")
 inputs=$(realpath "${2:?libarchive cache directory required}")
 version=$3
 source_sha=$4
-cuda_sha=$5
+runtime_sha=$5
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(dev|alpha|beta|rc)\.[0-9]+)?$ ]] || usage
-[[ $source_sha =~ ^[0-9a-f]{64}$ && $cuda_sha =~ ^[0-9a-f]{64}$ ]] || usage
+[[ $source_sha =~ ^[0-9a-f]{64}$ && $runtime_sha =~ ^[0-9a-f]{64}$ ]] || usage
 export SOURCE_DATE_EPOCH=1797120000 CMAKE_BUILD_PARALLEL_LEVEL=12
 source_file=fulgur-$version.tar.gz
-cuda=Fulgur-$version-linux-x86_64-cuda
+runtime_pkg=Fulgur-$version-linux-x86_64
 (
     cd "$assets"
     sha256sum -c <<SUMS
 $source_sha  $source_file
-$cuda_sha  $cuda.tar.gz
+$runtime_sha  $runtime_pkg.tar.gz
 SUMS
 )
 [[ -z $(ls -A) ]] || { echo "Run in an empty build directory" >&2; exit 1; }
@@ -70,9 +70,9 @@ cp LICENSE include/örnek/東京
 build/fulgur -a -o test.fg include
 build/fulgur -x -o unpacked test.fg
 diff -r include unpacked/include
-tar -xzf "$assets/$cuda.tar.gz"
+tar -xzf "$assets/$runtime_pkg.tar.gz"
 cp build/fulgur standalone/fulgur-linux-x86_64-static
-cp "$cuda/bin/fulgur" standalone/fulgur-linux-x86_64-cuda
+cp "$runtime_pkg/bin/fulgur" standalone/fulgur-linux-x86_64
 cp build/CMakeFiles/fulgur.dir/cli/*.o build/libfulgur.a deps/build/libarchive/libarchive.a relink/
 cat >relink/README <<END
 Fulgur $version Linux x86-64 standalone CPU executable
@@ -84,13 +84,13 @@ your own compatible libc development package. Run in this directory:
 dpkg-deb -x libc6-dev_*.deb runtime
 lib=\$PWD/runtime/usr/lib/x86_64-linux-gnu
 sed -i 's|/usr/lib/x86_64-linux-gnu/||g' "\$lib/libm.a"
-g++ -B"\$lib/" -L"\$lib" -O3 -DNDEBUG -static -s main.cpp.o benchmark.cpp.o gpu_worker.cpp.o tar_archive.cpp.o libfulgur.a libarchive.a -lm -o fulgur
+g++ -B"\$lib/" -L"\$lib" -O3 -DNDEBUG -static -s main.cpp.o platform_io.cpp.o benchmark.cpp.o gpu_worker.cpp.o gpu_worker_transport.cpp.o tar_archive.cpp.o libfulgur.a libarchive.a -lm -o fulgur
 With the original Ubuntu 22.04 toolchain this reproduces the release ELF.
 See standalone.sh for the build from source and NOTICES for licenses.
 END
 (
     cd relink
-    g++ -B"$lib/" -L"$lib" -O3 -DNDEBUG -static -s main.cpp.o benchmark.cpp.o gpu_worker.cpp.o tar_archive.cpp.o libfulgur.a libarchive.a -lm -o check
+    g++ -B"$lib/" -L"$lib" -O3 -DNDEBUG -static -s main.cpp.o platform_io.cpp.o benchmark.cpp.o gpu_worker.cpp.o gpu_worker_transport.cpp.o tar_archive.cpp.o libfulgur.a libarchive.a -lm -o check
     cmp check ../build/fulgur
     rm check
 )
@@ -101,7 +101,7 @@ root=$PWD
 (
     echo 'The static CPU executable includes GNU libc 2.41 under LGPL-2.1 or later.'
     echo "See Fulgur-$version-linux-relink.tar.gz for glibc source and relinkable objects."
-    cd "$cuda/share/doc/Fulgur"
+    cd "$runtime_pkg/share/doc/Fulgur"
     for file in LICENSE xxhash-BSD-2-Clause.txt libarchive-COPYING Apache-2.0.txt \
         libsais-Apache-2.0-LLVM.txt libcubwt/LICENSE libcubwt/AUTHORS NVIDIA-CUDA-LICENSE "$root"/relink/{glibc-copyright,LGPL-2.1,gcc-copyright,GPL-3}; do
         printf '\n===== %s =====\n\n' "${file##*/}"

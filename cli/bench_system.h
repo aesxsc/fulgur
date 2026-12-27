@@ -26,7 +26,9 @@
 #include <sys/utsname.h>
 #include <unistd.h>
 #ifdef __linux__
+#include <filesystem>
 #include <fstream>
+#include <map>
 #include <sched.h>
 #include <set>
 #include <utility>
@@ -41,7 +43,45 @@ struct System {
     std::string os, os_version, arch, isa, cpu, compiler, timestamp_utc;
     unsigned cores = 0, logical = 0, available = 0;
     uint64_t ram = 0, free_ram = 0;
+    uint64_t l3_bytes = 0;
+    unsigned l3_domains = 0;
+    bool l3_uniform = true;
 };
+
+inline std::string clean_spaces(std::string s) {
+    std::string out;
+    out.reserve(s.size());
+    bool prev_space = true;
+    for (unsigned char c : s) {
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+            if (!prev_space) out.push_back(' ');
+            prev_space = true;
+        } else {
+            out.push_back(char(c));
+            prev_space = false;
+        }
+    }
+    if (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
+
+inline std::string format_cuda_version(int v) {
+    if (v <= 0) return "unknown";
+    char buf[24];
+    std::snprintf(buf, sizeof buf, "%d.%d", v / 1000, (v % 1000) / 10);
+    return buf;
+}
+
+inline std::string friendly_cuda_skip(const std::string &raw) {
+    if (raw.find("insufficient") != std::string::npos)
+        return "No compatible NVIDIA driver detected (running CPU-only)";
+    if (raw.find("no CUDA-capable device") != std::string::npos ||
+        raw.find("no device") != std::string::npos)
+        return "No NVIDIA GPU detected (running CPU-only)";
+    if (raw.find("no CUDA encoder") != std::string::npos)
+        return "CPU-only build (no CUDA encoder included)";
+    return "CUDA unavailable (" + raw + "; running CPU-only)";
+}
 
 inline std::string compiler_info() {
     char buf[64]{};
@@ -240,6 +280,64 @@ inline System system_info() {
     if (sys.cpu.empty() && (!arm_impl.empty() || !arm_part.empty()))
         sys.cpu = "ARM64 (" + arm_impl + ":" + arm_part + ")";
     sys.cores = static_cast<unsigned>(cores.size());
+    // Detect L3 cache domains and actual total L3 size (handles asymmetric X3D/hybrid topologies).
+    {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        std::map<std::string, uint64_t> l3_map;
+        uint64_t fallback_sz = 0;
+        const fs::path cpu_root("/sys/devices/system/cpu");
+        if (fs::exists(cpu_root, ec)) {
+            for (const auto &entry : fs::directory_iterator(cpu_root, ec)) {
+                const auto name = entry.path().filename().string();
+                if (name.size() < 4 || name.compare(0, 3, "cpu") != 0 ||
+                    name[3] < '0' || name[3] > '9') continue;
+                const fs::path cache_dir = entry.path() / "cache";
+                if (!fs::exists(cache_dir, ec)) continue;
+                for (const auto &idx : fs::directory_iterator(cache_dir, ec)) {
+                    std::ifstream lf(idx.path() / "level");
+                    int level = 0;
+                    if (!(lf >> level) || level != 3) continue;
+                    std::ifstream sf(idx.path() / "size");
+                    std::string sz_str;
+                    uint64_t bytes = 0;
+                    if (sf >> sz_str && !sz_str.empty()) {
+                        uint64_t mult = 1;
+                        char suffix = sz_str.back();
+                        if (suffix == 'K' || suffix == 'k') { mult = 1024; sz_str.pop_back(); }
+                        else if (suffix == 'M' || suffix == 'm') { mult = 1024ull * 1024; sz_str.pop_back(); }
+                        else if (suffix == 'G' || suffix == 'g') { mult = 1024ull * 1024 * 1024; sz_str.pop_back(); }
+                        try {
+                            bytes = std::stoull(sz_str) * mult;
+                        } catch (...) {}
+                    }
+                    if (!bytes) continue;
+                    if (bytes > fallback_sz) fallback_sz = bytes;
+                    std::ifstream mf(idx.path() / "shared_cpu_list");
+                    std::string slist;
+                    if (std::getline(mf, slist) && !slist.empty()) {
+                        auto &slot = l3_map[slist];
+                        if (bytes > slot) slot = bytes;
+                    }
+                }
+            }
+        }
+        if (!l3_map.empty()) {
+            uint64_t total = 0, first_sz = l3_map.begin()->second;
+            bool uniform = true;
+            for (const auto &kv : l3_map) {
+                total += kv.second;
+                if (kv.second != first_sz) uniform = false;
+            }
+            sys.l3_bytes = total;
+            sys.l3_domains = unsigned(l3_map.size());
+            sys.l3_uniform = uniform;
+        } else if (fallback_sz > 0) {
+            sys.l3_bytes = fallback_sz;
+            sys.l3_domains = 1u;
+            sys.l3_uniform = true;
+        }
+    }
 #elif defined(__APPLE__)
     sys.os = "macOS";
     sys.available = sys.logical;
@@ -265,12 +363,7 @@ inline System system_info() {
     }
 #endif
 #endif
-    const auto first = sys.cpu.find_first_not_of(" \t");
-    if (first == std::string::npos) sys.cpu.clear();
-    else {
-        sys.cpu.erase(0, first);
-        sys.cpu.erase(sys.cpu.find_last_not_of(" \t") + 1);
-    }
+    sys.cpu = clean_spaces(std::move(sys.cpu));
     return sys;
 }
 } // namespace fg_bench

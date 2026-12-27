@@ -377,48 +377,6 @@ struct ExtremeModel : TileModel {
 template<bool Extreme>
 using Model = std::conditional_t<Extreme, ExtremeModel, TileModel>;
 
-template<bool Ranks, bool Learned = true, bool Extreme = false>
-BWT_BOTH unsigned encode_field(const Byte *input, unsigned size, Byte *output, unsigned capacity,
-                               const Byte *ranks, Model<Extreme> &model,
-                               const Byte *initial, unsigned live) {
-    RangeWriter writer{output, capacity};
-    if constexpr (Ranks) {
-        fixed(writer, live - 1, 8);
-        for (unsigned i = 0; i < live; ++i) fixed(writer, initial[i], 8);
-    }
-    for (unsigned at = 0; at < size && live > 1;) {
-        if (writer.used >= capacity) return capacity;
-        const unsigned byte = input[at], group = byte >> 5, rank = ranks[at];
-        unsigned end = at + 1;
-        while (end < size && input[end] == byte) ++end;
-        if constexpr (Ranks) {
-            writer.bit(rank == 0, model.retire);
-            train(model.retire, rank == 0, 6);
-            auto &history = model.rank_history[byte];
-            if constexpr (Extreme) {
-                if (rank) model.rank_field.code(writer, rank, live - 1, 0, model.ranks[byte],
-                                                model.rank_prior[history], history);
-            } else if (rank)
-                integer<Learned>(writer, rank, live - 1, model.ranks[byte], model.rank_prior[history],
-                        model.rank_trend[model.rank_trend_state], model.rank_tail[group], history,
-                        model.rank_trend_state, model.rank_mix[group], model.rank_chain[byte]);
-        } else {
-            const unsigned limit = size - at - live + unsigned(!rank);
-            auto &history = model.run_history[byte];
-            if constexpr (Extreme)
-                model.run_field.code(writer, end - at, limit, rank, model.runs[byte],
-                                     model.run_prior[history], history);
-            else integer<Learned>(writer, end - at, limit, model.runs[byte], model.run_prior[history],
-                    model.run_trend[model.run_trend_state], model.run_tail[group], history,
-                    model.run_trend_state, model.run_mix[group], model.run_chain[byte]);
-        }
-        at = end;
-        live -= rank == 0;
-    }
-    const unsigned used = writer.finish();
-    return used < capacity ? used : capacity;
-}
-
 template <bool Learned = true, bool Extreme = false>
 inline bool decode_tile(const Byte *input, unsigned size, Byte *output, unsigned raw) {
     if (size < 14) return false;

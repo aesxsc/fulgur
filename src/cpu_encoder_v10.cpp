@@ -10,9 +10,11 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <system_error>
 #include <thread>
+#include <vector>
 #ifdef _MSC_VER
 #include <intrin.h>
 #endif
@@ -316,6 +318,47 @@ struct ColumnBook {
     }
 };
 
+struct ColumnWork {
+    std::array<std::array<ByteHistogram, max_column_period>, column_streams> col_samples{};
+    std::array<ByteHistogram, max_column_period> col_hist{};
+    ByteHistogram cluster_hist[max_column_period]{};
+};
+
+class ColumnWorkCache {
+    static constexpr size_t max_cached = 16u;
+    std::mutex mu_;
+    std::array<std::unique_ptr<ColumnWork>, max_cached> free_{};
+    size_t count_ = 0;
+public:
+    std::unique_ptr<ColumnWork> acquire() {
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            if (count_ > 0) return std::move(free_[--count_]);
+        }
+        return std::unique_ptr<ColumnWork>(new (std::nothrow) ColumnWork);
+    }
+    void release(std::unique_ptr<ColumnWork> p) noexcept {
+        if (!p) return;
+        std::lock_guard<std::mutex> lock(mu_);
+        if (count_ < max_cached) free_[count_++] = std::move(p);
+    }
+    void trim() noexcept {
+        std::array<std::unique_ptr<ColumnWork>, max_cached> drop{};
+        size_t n = 0;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            n = count_;
+            for (size_t i = 0; i < n; ++i) drop[i] = std::move(free_[i]);
+            count_ = 0;
+        }
+    }
+};
+
+ColumnWorkCache &col_work_cache() {
+    static ColumnWorkCache cache;
+    return cache;
+}
+
 unsigned encode_column_record(const byte *input, unsigned size, byte *output, unsigned limit,
                               ColumnConfig cfg) {
     const unsigned P = cfg.period;
@@ -326,13 +369,15 @@ unsigned encode_column_record(const byte *input, unsigned size, byte *output, un
     const unsigned tail = (size - prefix) - rows * P;
 
     // Collect per-stream, per-column histograms of the transformed bytes.
-    struct ColumnWork {
-        std::array<std::array<ByteHistogram, max_column_period>, column_streams> col_samples{};
-        std::array<ByteHistogram, max_column_period> col_hist{};
-        ByteHistogram cluster_hist[max_column_period]{};
-    };
-    std::unique_ptr<ColumnWork> work(new (std::nothrow) ColumnWork);
+    auto work = col_work_cache().acquire();
     if (!work) return size;
+    struct ColWorkGuard {
+        std::unique_ptr<ColumnWork> &p;
+        ~ColWorkGuard() { col_work_cache().release(std::move(p)); }
+    } work_guard{work};
+    std::memset(work->col_samples.data(), 0, sizeof(work->col_samples));
+    std::memset(work->col_hist.data(), 0, sizeof(work->col_hist));
+    std::memset(work->cluster_hist, 0, sizeof(work->cluster_hist));
     auto &col_samples = work->col_samples;
     auto &col_hist = work->col_hist;
     auto &cluster_hist = work->cluster_hist;
@@ -728,20 +773,75 @@ bool partition_lz(const byte *input, unsigned packed, unsigned raw, GroupSplit &
     return true;
 }
 
+struct RecordWork {
+    byte scratch[max_tile], entropy[max_tile], split_entropy[max_tile];
+    GroupSplit split;
+    ParsePrices prices;
+    GroupPool pooled;
+};
+
+struct V10WorkerScratch {
+    MatchIndex index;
+    RecordWork rwork;
+};
+
+class V10ScratchCache {
+    static constexpr size_t max_cached = 32u;
+    std::mutex mu_;
+    std::array<std::unique_ptr<V10WorkerScratch>, max_cached> free_{};
+    size_t count_ = 0;
+
+public:
+    std::unique_ptr<V10WorkerScratch> acquire() {
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            if (count_ > 0) return std::move(free_[--count_]);
+        }
+        return std::unique_ptr<V10WorkerScratch>(new (std::nothrow) V10WorkerScratch);
+    }
+
+    void release(std::unique_ptr<V10WorkerScratch> p) noexcept {
+        if (!p) return;
+        p->rwork.pooled.reset();
+        std::lock_guard<std::mutex> lock(mu_);
+        if (count_ < max_cached) free_[count_++] = std::move(p);
+    }
+
+    void trim() noexcept {
+        std::array<std::unique_ptr<V10WorkerScratch>, max_cached> drop{};
+        size_t n = 0;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            n = count_;
+            for (size_t i = 0; i < n; ++i) drop[i] = std::move(free_[i]);
+            count_ = 0;
+        }
+    }
+};
+
+V10ScratchCache &v10_scratch_cache() {
+    static V10ScratchCache cache;
+    return cache;
+}
+
 fg_status encode_records(const byte *input, unsigned begin, unsigned size, unsigned period,
                          byte *output, size_t capacity, size_t &written, bool reset_history,
-                         MatchIndex *reusable_index = nullptr) {
-    std::unique_ptr<MatchIndex> owned_index;
+                         V10WorkerScratch *reusable = nullptr) {
+    std::unique_ptr<V10WorkerScratch> owned_scratch;
+    struct ScratchGuard {
+        std::unique_ptr<V10WorkerScratch> &p;
+        ~ScratchGuard() { v10_scratch_cache().release(std::move(p)); }
+    } scratch_guard{owned_scratch};
+    V10WorkerScratch *ws = reusable;
+    if (!ws) {
+        owned_scratch = v10_scratch_cache().acquire();
+        if (!owned_scratch) return FG_NO_MEMORY;
+        ws = owned_scratch.get();
+    }
     MatchIndex *positions = nullptr;
     if (!period && size >= 4) {
-        if (reusable_index) {
-            positions = reusable_index;
-            std::memset(positions->buckets, 0, sizeof(positions->buckets));
-        } else {
-            owned_index.reset(new (std::nothrow) MatchIndex);
-            if (!owned_index) return FG_NO_MEMORY;
-            positions = owned_index.get();
-        }
+        positions = &ws->index;
+        std::memset(positions->buckets, 0, sizeof(positions->buckets));
         // Seed the local index densely in the near window and sparsely up to 2 MiB back.
         const unsigned far_start = begin - std::min(begin, seed_history);
         const unsigned near_start = begin - std::min(begin, seed_near);
@@ -751,14 +851,9 @@ fg_status encode_records(const byte *input, unsigned begin, unsigned size, unsig
             positions->add(MatchIndex::key(load<uint32_t>(input + pos)), pos);
     }
 
-    struct RecordWork {
-        byte scratch[max_tile], entropy[max_tile], split_entropy[max_tile];
-        GroupSplit split;
-        ParsePrices prices;
-        GroupPool pooled;
-    };
-    std::unique_ptr<RecordWork> rwork(new (std::nothrow) RecordWork);
-    if (!rwork) return FG_NO_MEMORY;
+    RecordWork *rwork = &ws->rwork;
+    rwork->prices = ParsePrices{};
+    rwork->pooled.reset();
     byte *scratch = rwork->scratch, *entropy = rwork->entropy, *split_entropy = rwork->split_entropy;
     GroupSplit &split = rwork->split;
     ParsePrices &prices = rwork->prices;
@@ -1000,10 +1095,14 @@ fg_status encode_parallel(const byte *input, unsigned size, byte *output, unsign
         chunk.capacity = chunk.size + (last - first) * record;
     }
     const auto encode = [&](unsigned worker) {
-        std::unique_ptr<MatchIndex> worker_index;
+        std::unique_ptr<V10WorkerScratch> worker_scratch;
+        struct WorkerScratchGuard {
+            std::unique_ptr<V10WorkerScratch> &p;
+            ~WorkerScratchGuard() { v10_scratch_cache().release(std::move(p)); }
+        } ws_guard{worker_scratch};
         if (!columns) {
-            worker_index.reset(new (std::nothrow) MatchIndex);
-            if (!worker_index) {
+            worker_scratch = v10_scratch_cache().acquire();
+            if (!worker_scratch) {
                 chunks[worker].status = FG_NO_MEMORY;
                 return;
             }
@@ -1022,7 +1121,7 @@ fg_status encode_parallel(const byte *input, unsigned size, byte *output, unsign
                     const unsigned begin = chunk.start - base;
                     chunk.status = encode_records(input + base, begin, begin + chunk.size, 0u,
                                                   output + chunk.offset, chunk.capacity, chunk.written,
-                                                  reset_history || base != 0u, worker_index.get());
+                                                  reset_history || base != 0u, worker_scratch.get());
                 }
             } catch (const std::bad_alloc &) {
                 chunk.status = FG_NO_MEMORY;
@@ -1113,5 +1212,10 @@ bool cpu_try_structured_compress(const byte *src, unsigned size, byte *dst, size
     }
     *written = unsigned(packed);
     return true;
+}
+
+void trim_v10_scratch_cache() noexcept {
+    v10_scratch_cache().trim();
+    col_work_cache().trim();
 }
 }

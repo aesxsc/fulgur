@@ -1,23 +1,22 @@
 # Arch Linux AUR packages
 
-Fulgur provides four AUR packages covering both prebuilt zero-compile installs
-and source builds with shared library and C/CUDA development headers:
+Fulgur provides three AUR packages covering a zero-compile universal binary
+(GPU + CPU) and source builds with shared or CUDA development libraries:
 
 | Package | Build | Installs | Dependencies |
 | --- | --- | --- | --- |
+| [`fulgur-bin`](fulgur-bin/PKGBUILD) | Prebuilt (GPU + CPU) | Universal Linux x86-64 CLI (no CUDA Toolkit required; runs on CPU-only hosts and accelerates on NVIDIA GPUs), man, completions | `glibc>=2.34` (`nvidia-utils` optional at runtime) |
 | [`fulgur`](PKGBUILD) | Source (CPU) | CLI, `libfulgur.so`, `fulgur.h`, CMake, pkg-config, man, completions | `glibc`, `libarchive>=3.8` |
-| [`fulgur-bin`](fulgur-bin/PKGBUILD) | Prebuilt (CPU) | Portable CPU CLI, man, completions | `glibc>=2.34` |
-| [`fulgur-cuda`](fulgur-cuda/PKGBUILD) | Source (CUDA + BWT) | CUDA CLI, static `-fPIC` `libfulgur.a`, `fulgur.h`, `fulgur_cuda.h`, CMake, `fulgur-cuda.pc`, man, completions | `glibc`, `libarchive>=3.8` (`cuda` at build, `nvidia-utils` optional at runtime) |
-| [`fulgur-cuda-bin`](fulgur-cuda-bin/PKGBUILD) | Prebuilt (CUDA + BWT) | Portable CUDA CLI (no CUDA Toolkit required), man, completions | `glibc>=2.34` (`nvidia-utils` optional at runtime) |
+| [`fulgur-cuda`](fulgur-cuda/PKGBUILD) | Source (CUDA + BWT) | Locally compiled CUDA CLI (`CUDAARCHS` overrideable), static `-fPIC` `libfulgur.a`, `fulgur.h`, `fulgur_cuda.h`, CMake, `fulgur-cuda.pc`, man, completions | `glibc`, `libarchive>=3.8` (`cuda` at build, `nvidia-utils` optional at runtime) |
 
-All four packages provide `fulgur-cli` and conflict with each other on
+All three packages provide `fulgur-cli` and conflict with each other on
 `/usr/bin/fulgur`. The CPU source build (`fulgur`) also provides `libfulgur.so`
 for downstream packages linked against the shared library.
 
 ## Staging verified AUR submissions
 
 Run `stage-aur.sh` against a verified release upload directory containing
-`SHA256SUMS` to pin exact release digests and generate `.SRCINFO` for all four
+`SHA256SUMS` to pin exact release digests and generate `.SRCINFO` for all three
 packages without fetching unpublished URLs:
 
 ```sh

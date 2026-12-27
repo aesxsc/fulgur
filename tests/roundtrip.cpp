@@ -2,6 +2,9 @@
 #include "../src/adler32.h"
 #include "../src/filters55.h"
 #include "../src/extreme_sort.h"
+#ifdef FG_TEST_HYBRID_INTERNAL
+#include "../src/hybrid.h"
+#endif
 #include <algorithm>
 #include <future>
 #include <cstdio>
@@ -2392,6 +2395,49 @@ static void concurrent_encoders(fg_backend backend) {
     second.get();
 }
 
+#ifdef FG_TEST_HYBRID_INTERNAL
+static void hybrid_routing_model() {
+    using fg::GpuProfile;
+    using fg::hybrid_gpu_rate_estimate_mbps;
+    using fg::hybrid_should_start_gpu;
+
+    const GpuProfile unknown{};
+    const GpuProfile mx450{14u, 64u, 3501000u};        // ~56.0 GB/s Turing mobile
+    const GpuProfile rtx4070tis{66u, 256u, 10501000u}; // ~672.1 GB/s Ada desktop
+    const GpuProfile bus_only_weak{14u, 64u, 0u};      // fallback when mem_clock unavailable
+
+    // Hardware-scaled estimates stay ordered and realistic.
+    CHECK(hybrid_gpu_rate_estimate_mbps(FG_HIGH, unknown) == 3000.0);
+    CHECK(hybrid_gpu_rate_estimate_mbps(FG_HIGH, mx450) > 150.0 &&
+          hybrid_gpu_rate_estimate_mbps(FG_HIGH, mx450) < 260.0);
+    CHECK(hybrid_gpu_rate_estimate_mbps(FG_FAST, mx450) > 250.0 &&
+          hybrid_gpu_rate_estimate_mbps(FG_FAST, mx450) < 400.0);
+    CHECK(hybrid_gpu_rate_estimate_mbps(FG_LZ, mx450) > 850.0 &&
+          hybrid_gpu_rate_estimate_mbps(FG_LZ, mx450) < 1200.0);
+    CHECK(hybrid_gpu_rate_estimate_mbps(FG_HIGH, rtx4070tis) > 2400.0);
+    CHECK(hybrid_gpu_rate_estimate_mbps(FG_HIGH, bus_only_weak) < 400.0);
+
+    // Fast i5/Ryzen CPU (~300/550/1200 MB/s) beats MX450 on all presets, even warm on 128 MiB.
+    CHECK(!hybrid_should_start_gpu(FG_HIGH, 128ULL << 20, 300.0, true, mx450));
+    CHECK(!hybrid_should_start_gpu(FG_HIGH, 128ULL << 20, 195.0, true, mx450));
+    CHECK(!hybrid_should_start_gpu(FG_FAST, 128ULL << 20, 550.0, true, mx450));
+    CHECK(!hybrid_should_start_gpu(FG_LZ, 128ULL << 20, 1200.0, true, mx450));
+
+    // Weak dual-core CPU (50 MB/s High) + MX450 still benefits from GPU on large files.
+    CHECK(hybrid_should_start_gpu(FG_HIGH, 128ULL << 20, 50.0, false, mx450));
+    CHECK(hybrid_should_start_gpu(FG_HIGH, 16ULL << 20, 50.0, true, mx450));
+    CHECK(!hybrid_should_start_gpu(FG_HIGH, 64ULL << 10, 50.0, true, mx450)); // tiny input stays CPU
+
+    // Desktop RTX 4070 Ti SUPER beats 16-core Ryzen 9 (950 MB/s High) both warm and cold on big files.
+    CHECK(hybrid_should_start_gpu(FG_HIGH, 1024ULL << 20, 950.0, false, rtx4070tis));
+    CHECK(hybrid_should_start_gpu(FG_HIGH, 16ULL << 20, 950.0, true, rtx4070tis));
+    CHECK(!hybrid_should_start_gpu(FG_HIGH, 8ULL << 20, 950.0, false, rtx4070tis)); // cold 8 MiB stays CPU
+
+    // Extreme never routes through HybridSession.
+    CHECK(!hybrid_should_start_gpu(FG_EXTREME, 1024ULL << 20, 10.0, true, rtx4070tis));
+}
+#endif
+
 int main(int argc, char **argv) {
     if (argc == 1) {
         decoder();
@@ -2424,6 +2470,9 @@ int main(int argc, char **argv) {
         CHECK(fg_encoder_backend(probe) == FG_BACKEND_CUDA);
         fg_encoder_destroy(probe);
         gpu();
+#ifdef FG_TEST_HYBRID_INTERNAL
+        hybrid_routing_model();
+#endif
 #ifdef FG_TEST_BWT
         extreme(FG_BACKEND_CUDA);
 #endif

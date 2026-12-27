@@ -28,6 +28,9 @@ static cudaError_t mark(GpuEncoder &enc, TimingPoint point);
 
 struct GpuEncoder {
     unsigned extreme_limit = 64u << 20;
+    unsigned sm_count = 0;
+    unsigned bus_bits = 0;
+    unsigned mem_clock_khz = 0;
     int device = 0;
     CUcontext context = nullptr;
     fg_preset preset = FG_HIGH;
@@ -908,7 +911,7 @@ constexpr bool ranked_layout_fits() {
         const size_t meta_off = v16_enc::Workspace::meta_offset(cap);
         // Pricing and metadata grow monotonically with the active tile count.
         // Bound the key span by its tile streams alone for either entropy path,
-        // and use the smaller Balanced directory to bound both offset starts.
+        // and use the smaller Fast directory to bound both offset starts.
         if (prices > meta_off || v16_enc::Workspace::sequence_bytes<true>(cap) > prices ||
             prices > size_t(cap) * max_tile * 2u +
                          size_t(ranked_key_capacity(cap, false)) * sizeof(unsigned))
@@ -1072,9 +1075,38 @@ cudaError_t reserve(GpuEncoder &enc, unsigned count, bool shared_staging = false
     return cudaSuccess;
 }
 
+#ifndef FG_CUDA_ARCHS_STR
+#define FG_CUDA_ARCHS_STR "unknown"
+#endif
+
 fg_status status(cudaError_t err) {
     if (err == cudaSuccess) return FG_OK;
     const fg_status res = err == cudaErrorMemoryAllocation ? FG_NO_MEMORY : FG_GPU_ERROR;
+    if (err == cudaErrorNoKernelImageForDevice) {
+        int dev = -1, major = 0, minor = 0;
+        if (cudaGetDevice(&dev) == cudaSuccess &&
+            cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
+            cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev) == cudaSuccess) {
+            fg::set_last_error_detail(
+                res, 0, int(err),
+                "CUDA error %d (%s): no kernel image for sm_%d%d (binary built for: %s) — "
+                "use the portable CUDA release or rebuild with -DCMAKE_CUDA_ARCHITECTURES=%d%d",
+                int(err), cudaGetErrorName(err), major, minor, FG_CUDA_ARCHS_STR, major, minor);
+            return res;
+        }
+        cudaGetLastError();
+    } else if (err == cudaErrorMemoryAllocation) {
+        size_t free_b = 0, total_b = 0;
+        if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess) {
+            fg::set_last_error_detail(
+                res, 0, int(err),
+                "CUDA error %d (%s): out of GPU memory (%.0f MiB free / %.0f MiB total)",
+                int(err), cudaGetErrorName(err),
+                double(free_b) / (1024.0 * 1024.0), double(total_b) / (1024.0 * 1024.0));
+            return res;
+        }
+        cudaGetLastError();
+    }
     fg::set_last_error_detail(res, 0, int(err), "CUDA error %d (%s): %s", int(err),
                               cudaGetErrorName(err), cudaGetErrorString(err));
     return res;
@@ -1109,18 +1141,30 @@ const CudaContexts &cuda_contexts() {
 class CudaContextScope {
 public:
     CudaContextScope() {
-        if (api.get && api.set && api.get(&previous) == CUDA_SUCCESS) result = FG_OK;
+        if (!api.get || !api.set) {
+            fg::set_last_error_detail(FG_GPU_ERROR, 0, 0,
+                                      "CUDA driver context entry points unavailable");
+            return;
+        }
+        const CUresult rc = api.get(&previous);
+        if (rc == CUDA_SUCCESS) result = FG_OK;
+        else fg::set_last_error_detail(FG_GPU_ERROR, 0, int(rc),
+                                       "cuCtxGetCurrent failed (CUresult %d)", int(rc));
     }
 
     explicit CudaContextScope(CUcontext context, int fallback_device = -1) : CudaContextScope() {
         if (result != FG_OK || context == previous) return;
         restore = true;
-        if (api.set(context) != CUDA_SUCCESS) {
+        const CUresult rc = api.set(context);
+        if (rc != CUDA_SUCCESS) {
             // Destruction can retry through the runtime only for the same primary context.
             CUcontext primary = nullptr;
             if (fallback_device < 0 || select_primary(fallback_device, primary) != FG_OK ||
-                primary != context)
+                primary != context) {
+                fg::set_last_error_detail(FG_GPU_ERROR, 0, int(rc),
+                                          "cuCtxSetCurrent failed (CUresult %d)", int(rc));
                 result = FG_GPU_ERROR;
+            }
         }
     }
 
@@ -1136,7 +1180,13 @@ public:
         restore = true;
         const auto err = cudaSetDevice(device);
         if (err != cudaSuccess) return status(err);
-        if (api.get(&context) != CUDA_SUCCESS || !context) return FG_GPU_ERROR;
+        const CUresult rc = api.get(&context);
+        if (rc != CUDA_SUCCESS || !context) {
+            fg::set_last_error_detail(FG_GPU_ERROR, 0, int(rc),
+                                      "cuCtxGetCurrent returned no primary context on device %d (CUresult %d)",
+                                      device, int(rc));
+            return FG_GPU_ERROR;
+        }
         restore = context != previous;
         return FG_OK;
     }
@@ -1241,6 +1291,21 @@ fg_status fg::gpu_create(GpuEncoder **encoder, fg_preset preset, int device) {
     ctx->device = device;
     ctx->context = context;
     ctx->preset = preset;
+    {
+        int sm = 0, bus = 0, clk = 0;
+        if (cudaDeviceGetAttribute(&sm, cudaDevAttrMultiProcessorCount, device) == cudaSuccess && sm > 0)
+            ctx->sm_count = static_cast<unsigned>(sm);
+        else
+            cudaGetLastError();
+        if (cudaDeviceGetAttribute(&bus, cudaDevAttrGlobalMemoryBusWidth, device) == cudaSuccess && bus > 0)
+            ctx->bus_bits = static_cast<unsigned>(bus);
+        else
+            cudaGetLastError();
+        if (cudaDeviceGetAttribute(&clk, cudaDevAttrMemoryClockRate, device) == cudaSuccess && clk > 0)
+            ctx->mem_clock_khz = static_cast<unsigned>(clk);
+        else
+            cudaGetLastError();
+    }
     result = cudaStreamCreateWithFlags(&ctx->stream, cudaStreamNonBlocking);
     if (result != cudaSuccess) {
         delete ctx;
@@ -1248,21 +1313,19 @@ fg_status fg::gpu_create(GpuEncoder **encoder, fg_preset preset, int device) {
     }
 #ifdef FG_BWT
     if (fg::is_fbw(preset)) {
-        if (preset == FG_EXTREME) {
-            size_t free_bytes, total;
-            result = cudaMemGetInfo(&free_bytes, &total);
-            if (result != cudaSuccess) {
-                gpu_destroy(ctx);
-                return status(result);
-            }
-            if (vram_cap > 0u && vram_cap < free_bytes) free_bytes = static_cast<size_t>(vram_cap);
-            // libcubwt uses about 20.5 bytes per input byte. Leave room
-            // for the optional LZ trial and allocations by other clients.
-            if (free_bytes >= (14ull << 30)) ctx->extreme_limit = 1u << 30;
-            else if (free_bytes >= (12ull << 30)) ctx->extreme_limit = 512u << 20;
-            else if (free_bytes >= (6ull << 30)) ctx->extreme_limit = 256u << 20;
-            else if (free_bytes >= (3ull << 30)) ctx->extreme_limit = 128u << 20;
+        size_t free_bytes, total;
+        result = cudaMemGetInfo(&free_bytes, &total);
+        if (result != cudaSuccess) {
+            gpu_destroy(ctx);
+            return status(result);
         }
+        if (vram_cap > 0u && vram_cap < free_bytes) free_bytes = static_cast<size_t>(vram_cap);
+        // libcubwt uses about 20.5 bytes per input byte. Leave room
+        // for the optional LZ trial and allocations by other clients.
+        if (free_bytes >= (14ull << 30)) ctx->extreme_limit = 1u << 30;
+        else if (free_bytes >= (12ull << 30)) ctx->extreme_limit = 512u << 20;
+        else if (free_bytes >= (6ull << 30)) ctx->extreme_limit = 256u << 20;
+        else if (free_bytes >= (3ull << 30)) ctx->extreme_limit = 128u << 20;
         const auto created = fbw::create_encoder(&ctx->hybrid, device);
         if (created != FG_OK) {
             gpu_destroy(ctx);
@@ -1417,6 +1480,13 @@ GpuEncoder *fg::gpu_create_buffer_peer(GpuEncoder &encoder) {
 
 unsigned fg::gpu_extreme_limit(const GpuEncoder &encoder) { return encoder.extreme_limit; }
 
+void fg::gpu_device_profile(const GpuEncoder &encoder, unsigned &sm_count,
+                            unsigned &bus_bits, unsigned &mem_clock_khz) noexcept {
+    sm_count = encoder.sm_count;
+    bus_bits = encoder.bus_bits;
+    mem_clock_khz = encoder.mem_clock_khz;
+}
+
 byte *fg::gpu_allocate_upload_slab(const GpuEncoder &encoder, size_t bytes, bool &registered) {
     registered = false;
     if (is_fbw(encoder.preset)) return nullptr;
@@ -1539,7 +1609,7 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
     auto &enc = *encoder;
     cudaError_t err;
 #ifdef FG_BWT
-    if (enc.hybrid) return fbw::encode_member(enc.hybrid, enc.preset == FG_EXTREME, src, size, dst, capacity, written);
+    if (enc.hybrid) return fbw::encode_member(enc.hybrid, src, size, dst, capacity, written);
 #endif
     if constexpr (device_output) {
         if (!size) {
@@ -1743,11 +1813,11 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
 #ifdef FG_BENCHMARK
         if ((err = mark(enc, lz_begin)) != cudaSuccess) return fail(err);
 #endif
-        const bool is_v18 = enc.preset == FG_HIGH;
+        const bool is_high = enc.preset == FG_HIGH;
         const auto wf = WavefrontScratch::from(enc.keys[0], count);
         auto *const local_near = reinterpret_cast<uint16_t *>(enc.positions[0]);
         const auto *offsets = ranked_anchor_offsets(enc);
-        if (is_v18) {
+        if (is_high) {
             prep_tiles_cover<true><<<count, 256, 0, enc.stream>>>(
                 lz_input, size, enc.prepared, offsets,
                 wf.literal_prices, wf.tile_seg_mask, wf.tile_greedy, local_near);
@@ -1760,7 +1830,7 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
 #ifdef FG_BENCHMARK
         if ((err = mark(enc, price_begin)) != cudaSuccess) return fail(err);
 #endif
-        if (is_v18) {
+        if (is_high) {
             constexpr unsigned pilot_stride = 8u;
             const unsigned pilots = v16_reparse::total_pilot_count(count, pilot_stride);
             price_segments_cover<true, false><<<pilots * 8u, 128, 0, enc.stream>>>(
@@ -1791,10 +1861,10 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
 #endif
         const auto v16_work = v16_enc::Workspace::from(
             reinterpret_cast<byte *>(enc.prepared), enc.keys[0], enc.keys[1],
-            enc.positions[0], count, is_v18);
+            enc.positions[0], count, is_high);
         const unsigned num_sb = (count + v16::sb_tiles - 1u) / v16::sb_tiles;
         const unsigned num_groups = (num_sb + v16::group_sbs - 1u) / v16::group_sbs;
-        if (is_v18) {
+        if (is_high) {
             v16_enc::emit_tiles_v16<true><<<count, 128, 0, enc.stream>>>(
                 lz_input, size, enc.keys[1], enc.keys[0], v16_work, enc.offsets);
         } else {
@@ -1805,7 +1875,7 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
 #ifdef FG_BENCHMARK
         if ((err = mark(enc, entropy_begin)) != cudaSuccess) return fail(err);
 #endif
-        if (is_v18) {
+        if (is_high) {
             v16_enc::assemble_and_histogram<true><<<num_sb, 512, 0, enc.stream>>>(
                 lz_input, size, count, v16_work, enc.offsets);
             if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
@@ -1839,7 +1909,7 @@ static fg_status compress_batch(GpuEncoder *encoder, const byte *src, unsigned s
         scan_record_offsets<<<1, 256, 0, enc.stream>>>(enc.lengths, enc.offsets, num_sb);
         if ((err = cudaGetLastError()) != cudaSuccess) return fail(err);
         if ((err = wait_for_archive()) != cudaSuccess) return fail(err);
-        if (is_v18) {
+        if (is_high) {
             v16_enc::pack_v16_kernel<device_output, true><<<num_sb, 512, 0, enc.stream>>>(
                 lz_input, num_sb, v16_work, enc.offsets, packed, archive_cursor, use_bcj, enc.bcj_adler);
         } else {
@@ -2166,7 +2236,7 @@ fg_status fg_cuda_compress_batch(fg_cuda_encoder *encoder,
         return FG_OK;
     }
 
-    // Balanced / High batched device compression: read back lightweight chunk
+    // Fast / High batched device compression: read back lightweight chunk
     // descriptors (32 bytes/chunk, zero payload copy) and dispatch chunks across
     // the encoder's CUDA queues with per-chunk error isolation.
     std::vector<const void *> h_srcs;

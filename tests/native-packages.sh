@@ -68,19 +68,14 @@ cp /etc/os-release photos/os
 fulgur photos/os
 fulgur --test photos/os.fg
 fulgur -a --stream-checksum -o photos.tar.fg photos
-"${manager[@]}" remove fulgur
-test ! -e /usr/bin/fulgur
-"${manager[@]}" install fulgur-cuda
-[[ $(fulgur --version) == "$cli_version" ]]
 fulgur -x -o unpacked photos.tar.fg
 sha256sum photos/os photos/os.fg > expected
 (cd unpacked && sha256sum -c ../expected)
 fulgur --backend cpu -o copy.fg photos/os
-"${manager[@]}" remove fulgur-cuda
-"${manager[@]}" install fulgur
 fulgur -d -o restored copy.fg
 sha256sum photos/os | sed 's|photos/os$|restored|' | sha256sum -c -
 "${manager[@]}" remove fulgur
+test ! -e /usr/bin/fulgur
 if [[ ${1:-} == sdk ]]; then
     "${manager[@]}" install "$dev"
     [[ $(pkg-config --modversion fulgur) == "${cli_version#fulgur }" ]]

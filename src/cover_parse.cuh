@@ -92,7 +92,7 @@ constexpr bool exact_triple_tags() {
 }
 static_assert(exact_triple_tags() && max_tile <= (1u << 14));
 
-// Warp-local matches (Balanced) plus a tile-local three-byte dictionary
+// Warp-local matches (Fast) plus a tile-local three-byte dictionary
 // (High). The ranked cover supplies cross-tile matches.
 template<bool Dense>
 __global__ void prep_tiles_cover(const byte *input, unsigned size,
@@ -561,7 +561,7 @@ price_segments_cover(const byte *input, unsigned size, const uint2 *prepared, co
         const unsigned g_base = start + w_base;
 
         // 32 starts plus six bytes of backward reach span.
-        // High samples pairs; Balanced keeps its triples.
+        // High samples pairs; Fast keeps its triples.
         uint2 anch = make_uint2(0u, 0u);
         unsigned offset = 0u;
         int rel = 0;

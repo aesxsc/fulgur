@@ -2,9 +2,11 @@
 
 #include <algorithm>
 #include <clocale>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <string_view>
 
 #ifdef _WIN32
@@ -192,6 +194,22 @@ inline Glyphs glyphs(const Caps &caps) {
         return {"\xe2\x9c\x93", "\xe2\x9c\x97", "\xe2\x86\x92", "\xc2\xb7",
                 "\xe2\x94\x81", "\xe2\x94\x80", "\xe2\x80\xa6"};
     return {};
+}
+
+inline bool unicode_glyphs(const Glyphs &g) {
+    return static_cast<unsigned char>(g.arrow[0]) >= 0x80;
+}
+
+inline std::string comma_uint(uint64_t value) {
+    const std::string digits = std::to_string(value);
+    std::string out;
+    out.reserve(digits.size() + digits.size() / 3);
+    const size_t first = digits.size() % 3 ? digits.size() % 3 : 3;
+    for (size_t i = 0; i < digits.size(); ++i) {
+        if (i >= first && (i - first) % 3 == 0) out.push_back(',');
+        out.push_back(digits[i]);
+    }
+    return out;
 }
 
 } // namespace fg_term

@@ -47,7 +47,7 @@ struct Workspace {
     byte *tile_lits;       // [batch] in the predecessor arena after pricing
     byte *tile_extra;      // [batch] in the predecessor arena after tile_lits
     uint32_t *tile_seqs;   // in enc.positions[0]
-    uint32_t *sb_seqs;     // after tile_seqs in Balanced, in enc.keys[0] in High
+    uint32_t *sb_seqs;     // after tile_seqs in Fast, in enc.keys[0] in High
     byte *sb_lits;         // [batch] in enc.keys[1]
     byte *sb_extra;        // [batch] in enc.keys[1] + 8 MiB
     byte *lit_stage;       // [batch] in enc.keys[1] + 16 MiB

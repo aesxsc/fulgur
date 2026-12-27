@@ -89,6 +89,29 @@ private:
         pos_ = 0;
         avail_ = 0;
         end_ = rem;
+        // Direct zero-copy path for large payload reads once the 16-byte tail is primed,
+        // avoiding a second memcpy of compressed stream bytes on the main decode thread.
+        constexpr size_t direct_min = 32 * 1024;
+        if (rem == footer_size && capacity >= direct_min + footer_size) {
+            auto *out = static_cast<unsigned char *>(data);
+            std::memcpy(out, buf_.get(), footer_size);
+            const size_t want = std::min(capacity - footer_size, chunk_size);
+            size_t got = 0;
+            const auto status = read_(user_, out + footer_size, want, &got);
+            if (status != FG_OK) return status;
+            if (got > want) return FG_IO_ERROR;
+            if (!got) {
+                const auto footer = digest_.finish();
+                if (std::memcmp(out, footer.digest, footer_size)) return FG_BAD_DATA;
+                verified_ = true;
+                return FG_OK;
+            }
+            const auto hashed = digest_.add(out, got);
+            if (hashed != FG_OK) return hashed;
+            std::memcpy(buf_.get(), out + got, footer_size);
+            count = got;
+            return FG_OK;
+        }
         while (end_ <= footer_size) {
             const size_t space = buf_cap - end_;
             size_t got = 0;

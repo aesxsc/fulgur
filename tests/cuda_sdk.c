@@ -825,13 +825,13 @@ int main(void) {
                     "CPU batch restoration after trim failed");
         }
     }
-    fg_encoder *balanced = NULL;
-    check_fulgur(fg_encoder_create_with_backend(&balanced, FG_FAST, FG_BACKEND_CUDA, -1));
+    fg_encoder *fast_enc = NULL;
+    check_fulgur(fg_encoder_create_with_backend(&fast_enc, FG_FAST, FG_BACKEND_CUDA, -1));
     for (size_t i = 0; i < bytes; ++i) {
         rng = rng * 1664525u + 1013904223u;
         input[i] = (unsigned char)(rng >> 28);
     }
-    check_fulgur(fg_compress(balanced, input, bytes, archive, capacity, archive_length));
+    check_fulgur(fg_compress(fast_enc, input, bytes, archive, capacity, archive_length));
 
     fg_backend backend = FG_BACKEND_CPU;
     size_t count = 1;
@@ -852,7 +852,7 @@ int main(void) {
         if ((i >> 14) & 1) input[i] = (unsigned char)(rng >> 24);
     }
     memcpy(decoded, input, single);
-    check_fulgur(fg_compress(balanced, input, single, archive + 1, capacity - 1, archive_length));
+    check_fulgur(fg_compress(fast_enc, input, single, archive + 1, capacity - 1, archive_length));
     memset(input, 0xcc, single);
     archive[17] ^= 1;
     require(fg_cuda_decompress_host(decoder, archive + 1, *archive_length, input, single,
@@ -867,7 +867,7 @@ int main(void) {
     fg_cuda_decoder_destroy(decoder);
     check_fulgur(fg_cuda_decoder_create(&decoder));
     check_verbatim_stream(decoder, input, decoded, archive);
-    check_stream(decoder, balanced, input, bytes, decoded, archive, capacity);
+    check_stream(decoder, fast_enc, input, bytes, decoded, archive, capacity);
     fg_encoder *high_enc = NULL;
     check_fulgur(fg_encoder_create_with_backend(&high_enc, FG_HIGH, FG_BACKEND_CUDA, -1));
     check_stream(decoder, high_enc, input, bytes, decoded, archive, capacity);
@@ -907,7 +907,7 @@ int main(void) {
     free(restored);
     free(source);
     fg_encoder_destroy(high_enc);
-    fg_encoder_destroy(balanced);
+    fg_encoder_destroy(fast_enc);
     fg_cuda_decoder_destroy(decoder);
     check_cuda(cudaStreamDestroy(stream));
     check_cuda(cudaFreeHost(pinned_length));

@@ -37,10 +37,13 @@ def run(*args, status=0, **kwargs):
 
 for name in ("bench", "-b", "--benchmark"):
     assert b"--duration" in run(name, "--help").stdout
+assert b"--duration" in run("-v", "bench", "--help").stdout
 for arg in ("--duration 0", "--duration 3s", "--level other", "--backend bad",
             "--backend cpu --device 0", "--device -1", "extra", "--json -o file",
             "--cold --warm", "--cold --duration 2", "--full --extended",
-            "--full --compare zstd", "--full --quick", "--full --cold", "--save"):
+            "--full --compare bogus", "--full --compare zstd --no-compare", "--no-compare",
+            "--full --quick", "--full --cold", "--save",
+            "--compare-reports", "--compare-reports only_one.json", "--diff"):
     assert not run("bench", *arg.split(), status=2).stdout
 for flag in ("--duration=", "--device=", "--backend=", "--level=", "--preset=", "--json=1",
              "--extended=yes", "--full=1", "--save=", "--verbose=", "--quiet=1", "--cold=1", "--warm=1", "--help=true", "-l"):
@@ -120,8 +123,10 @@ if require_gpu:
         saved = Path(tmp) / "full-gpu.json"
         fp = run("bench", "--full", "--duration", "12", "-l", "lz", "--save", str(saved))
         assert b"fulgur bench --full" in fp.stdout
+        assert b"At a Glance" in fp.stdout
         assert b"Host & Streaming" in fp.stdout and b"CUDA" in fp.stdout
         assert b"Resident VRAM" in fp.stdout and b"Batched VRAM" in fp.stdout
+        assert b"By Data Type" in fp.stdout and b"Startup & Thread Scaling" in fp.stdout
         fdoc = json.loads(saved.read_text(encoding="utf-8"))
         assert fdoc["schema"] == 2 and fdoc["profile"] == "full" and fdoc["corpus_version"] == 2
         assert fdoc["verified"] is True and len(fdoc["workloads"]) == 6
@@ -134,15 +139,25 @@ if require_gpu:
                    for b in fdoc["cuda_batch"])
         assert fdoc["cpu_scaling"] is not None and fdoc["cpu_scaling"]["threads_1_encode_mb_s"] > 0
         assert len(fdoc["cold_probes"]) >= 2
+        if os.name == "posix":
+            assert len(fdoc["cold_cli_probes"]) >= 1
+            assert b"Cold CLI" in fp.stdout
+        cmp_out = run("bench", "--compare-reports", str(saved), str(saved))
+        assert b"fulgur bench --compare-reports" in cmp_out.stdout
+        cmp_json = json.loads(run("bench", "--diff", str(saved), str(saved), "--json").stdout)
+        assert cmp_json["corpus_version"] == 2 and len(cmp_json["rows"]) > 0
     sys.exit(0)
 
 with tempfile.TemporaryDirectory() as tmp:
     saved = Path(tmp) / "full-cpu.json"
-    fp = run("bench", "--full", "--duration", "6", "-l", "fast", "--save", str(saved))
-    assert b"fulgur bench --full" in fp.stdout and b"Host & Streaming" in fp.stdout
+    fp = run("bench", "--full", "--no-compare", "--duration", "6", "-l", "fast", "--save", str(saved))
+    assert b"fulgur bench --full" in fp.stdout and b"At a Glance" in fp.stdout
+    assert b"projected from in-memory" in fp.stdout
+    assert b"Host & Streaming" in fp.stdout and b"By Data Type" in fp.stdout
     fdoc = json.loads(saved.read_text(encoding="utf-8"))
     assert fdoc["schema"] == 2 and fdoc["profile"] == "full" and fdoc["corpus_version"] == 2
     assert fdoc["verified"] is True and len(fdoc["workloads"]) == 6
+    assert fdoc["peer_comparisons"] is None
     assert [w["name"] for w in fdoc["workloads"]] == ["prose", "logs", "tabular", "source", "binary", "random"]
     assert all(r["backend"] == "CPU" for r in fdoc["rows"])
     assert all(len(r["per_workload"]) == 6 for r in fdoc["rows"])
@@ -150,6 +165,19 @@ with tempfile.TemporaryDirectory() as tmp:
     assert fdoc["cpu_scaling"] is not None and fdoc["cpu_scaling"]["threads_1_encode_mb_s"] > 0
     assert len(fdoc["cold_probes"]) == 2
     assert fdoc["system"]["isa"] and fdoc["timestamp_utc"].endswith("Z")
+    if os.name == "posix":
+        assert len(fdoc["cold_cli_probes"]) == 1 and fdoc["cold_cli_probes"][0]["wall_ms"] > 0
+        if shutil.which("zstd"):
+            p_cmp = run("bench", "--full", "--compare", "zstd", "--duration", "6", "-l", "fast", "--json")
+            p_doc = json.loads(p_cmp.stdout)
+            assert p_doc["peer_comparisons"] is not None
+            assert p_doc["peer_comparisons"]["input_bytes"] > 0
+            codecs = {row["codec"] for row in p_doc["peer_comparisons"]["rows"]}
+            assert "fulgur" in codecs and "zstd" in codecs
+    cmp_out = run("bench", "--compare-reports", str(saved), str(saved))
+    assert b"CPU Host & Streaming" in cmp_out.stdout
+    cmp_json = json.loads(run("bench", "--diff", str(saved), str(saved), "--json").stdout)
+    assert cmp_json["corpus_version"] == 2 and len(cmp_json["rows"]) >= 2
 
 with tempfile.TemporaryDirectory() as tmp:
     Path(tmp, "bench").write_bytes(b"original")
@@ -202,7 +230,7 @@ with tempfile.TemporaryDirectory() as tmp:
     repeated = json.loads(run("bench", "--runs=2", "-lfast", "--json", "--", second, first).stdout)
     assert repeated["results"][0]["runs"] == 2 and repeated["dataset"]["files"] == 2
 
-    peers = {name for name in ("zstd", "lz4", "xz") if shutil.which(name)}
+    peers = {name for name in ("zstd", "lz4", "xz", "gzip") if shutil.which(name)}
     for names in ["all", *sorted(peers)]:
         if not peers:
             break

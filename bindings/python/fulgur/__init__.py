@@ -216,6 +216,15 @@ def _buffer_nbytes(obj: object) -> int | None:
         return None
 
 
+def _scalar_cache_key(
+    data: object, level: str, backend: str, device: int
+) -> tuple[str, str, int]:
+    nbytes = _buffer_nbytes(data)
+    eff_backend = "cpu" if (backend == "auto" and nbytes is not None and nbytes < _AUTO_SMALL_BYTES) else backend
+    eff_device = -1 if eff_backend == "cpu" else device
+    return (level, eff_backend, eff_device)
+
+
 def compress(
     data: object,
     level: str = "high",
@@ -226,14 +235,12 @@ def compress(
     """Compress a C-contiguous host buffer, transparently reusing warm encoders."""
     if not _should_cache(level, backend, device):
         return _fulgur.compress(data, level, backend, device, checked)
-    nbytes = _buffer_nbytes(data)
-    eff_backend = "cpu" if (backend == "auto" and nbytes is not None and nbytes < _AUTO_SMALL_BYTES) else backend
-    eff_device = -1 if eff_backend == "cpu" else device
-    enc = _acquire_encoder(level, eff_backend, eff_device)
+    key = _scalar_cache_key(data, level, backend, device)
+    enc = _acquire_encoder(*key)
     try:
         return enc.compress(data, checked=checked)
     finally:
-        _release_encoder((level, eff_backend, eff_device), enc)
+        _release_encoder(key, enc)
 
 
 def compress_into(
@@ -247,14 +254,12 @@ def compress_into(
     """Compress src into writable buffer dst and return bytes written."""
     if not _should_cache(level, backend, device):
         return _fulgur.compress_into(src, dst, level, backend, device, checked)
-    nbytes = _buffer_nbytes(src)
-    eff_backend = "cpu" if (backend == "auto" and nbytes is not None and nbytes < _AUTO_SMALL_BYTES) else backend
-    eff_device = -1 if eff_backend == "cpu" else device
-    enc = _acquire_encoder(level, eff_backend, eff_device)
+    key = _scalar_cache_key(src, level, backend, device)
+    enc = _acquire_encoder(*key)
     try:
         return enc.compress_into(src, dst, checked=checked)
     finally:
-        _release_encoder((level, eff_backend, eff_device), enc)
+        _release_encoder(key, enc)
 
 
 def compress_batch(

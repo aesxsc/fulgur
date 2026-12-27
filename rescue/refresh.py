@@ -52,7 +52,6 @@ def snapshot():
             text = text.replace('pipeline, gpu);', 'pipeline);')
         if name == 'bwt_range.h':
             text = omit(text, '// Reverse MTF records', 'struct ExtremeField')
-            text = omit(text, 'template<bool Ranks,', 'template <bool Learned = true, bool Extreme')
             text = '#define BWT_TILE_LOG 18\n' + text
         if name == 'joint.h':
             text = text[:text.index('inline unsigned encode_joint')] + '}\n'

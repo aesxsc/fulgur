@@ -126,7 +126,6 @@ constexpr unsigned sb_tiles = 16u;
 constexpr unsigned sb_bytes = sb_tiles * wire_tile_bytes;   // 262,144 bytes
 constexpr unsigned group_sbs = 2u;                          // encoder default: 2 SBs per shared table group
 constexpr unsigned max_sbs_per_batch = 32u;                 // 8 MiB / 256 KiB
-constexpr unsigned max_groups_per_batch = max_sbs_per_batch;
 
 static_assert(wire_tile_bytes == fg::max_tile, "v16 wire tile size must match implementation");
 static_assert(sb_tiles == fg::superblock_tiles && sb_bytes == fg::superblock_size,
@@ -160,8 +159,6 @@ constexpr unsigned alpha_align = 16u;
 
 constexpr unsigned max_seqs_per_tile = wire_tile_bytes / 4u;       // 4096 (v16/v17)
 constexpr unsigned v18_max_seqs_per_tile = wire_tile_bytes / 3u;   // 5461 (v18 ML=3)
-constexpr unsigned max_seqs_per_sb = sb_bytes / 4u;                // 65536
-constexpr unsigned v18_max_seqs_per_sb = sb_bytes / 3u;            // 87381
 constexpr unsigned max_groups_per_stream = 4u;            // 1, 2, or 4 warps per stream
 constexpr unsigned sb_header_bytes = 16u;
 constexpr unsigned tile_dir_bytes = 8u;
@@ -307,10 +304,6 @@ struct EdgeCodec {
     FG_HD static unsigned reference(uint32_t e) {
         if constexpr (Affine) return e & ref_mask;
         else return e;
-    }
-    FG_HD static uint32_t compose(uint32_t e, uint32_t next) {
-        if constexpr (Affine) return next + (e & delta_mask);
-        else return next;
     }
     FG_HD static bool all4_terminal(uint32_t v0, uint32_t v1, uint32_t v2, uint32_t v3) {
         return terminal(v0 & v1 & v2 & v3);
