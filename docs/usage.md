@@ -345,13 +345,17 @@ arguments. A handled interrupt returns 130. A handled SIGTERM on Linux returns
 | --- | --- |
 | `high` (default) | Everyday compression and frequent restores (`FULG v19` GPU / `v10` CPU) |
 | `fast` | High throughput with strong ratio (`FULG v17` GPU / `v7` CPU) |
-| `extreme` | Spend more time on compression to reduce storage (`FBW v56`, CPU restore) |
+| `extreme` | Archival density (`FBW v56`): GPU-accelerated BWT encode & restore, portable CPU restore |
 | `lz` | Raw GPU-native LZ (`FULG v7`) for minimum VRAM and maximum GPU/batched throughput |
 
-`extreme` restores on the CPU and uses reversible filters and adaptive
-joint coding (FBW v56). On GPUs, the encoder automatically selects its maximum
-block size based on available free VRAM at encoding time (other GPU workloads
-reduce free VRAM and lower the selected tier):
+`extreme` uses reversible structured filters, Burrows–Wheeler block sorting, and
+adaptive joint coding (`FBW v56`). Every archive restores portably on any CPU;
+on NVIDIA GPUs, large archives (`>= 32 MiB` compressed in `--backend auto`, or
+any `>= 8 MiB` member under `--backend cuda` / `fg_cuda_decoder`) automatically
+accelerate inverse BWT on the GPU, avoiding the ~2 GiB host link table while
+preserving full checkpoint verification. On GPUs, the encoder automatically
+selects its maximum block size based on available free VRAM at encoding time
+(other GPU workloads reduce free VRAM and lower the selected tier):
 
 | Free GPU VRAM | Maximum `extreme` block size |
 | --- | --- |

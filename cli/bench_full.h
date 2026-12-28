@@ -658,10 +658,7 @@ inline void execute_full(FullReport &r, const std::string &self_exe, const std::
                             if (explicit_peers) r.skipped.push_back("compare " + pname + ": not found in PATH");
                             continue;
                         }
-                        std::string pver;
-                        try {
-                            pver = launch({pcmd, "--version"}, null_device_path(), {}, log_path, stop, &clean_env).message;
-                        } catch (...) {}
+                        const std::string pver = probe_tool_version(pcmd, log_path, stop, &clean_env);
                         Args enc, dec{pcmd, "-d", "-c"};
                         if (pname == "zstd") enc = {pcmd, "-3", "-T0", "-c"};
                         else if (pname == "lz4") enc = {pcmd, "-1", "-c"};
@@ -1501,7 +1498,7 @@ inline void present_full(const FullReport &r) {
         for (const auto &b : r.batch_rows) {
             const auto ew = summarize_times(b.enc_wall_s);
             const auto dw = summarize_times(b.dec_wall_s), de = summarize_times(b.dec_event_s);
-            char ch[16], st[16];
+            char ch[32], st[16];
             std::snprintf(ch, sizeof ch, "%zu KiB", b.chunk_bytes / 1024);
             std::snprintf(st, sizeof st, "%.1f%%", 100.0 * b.stored_bytes / b.input_bytes);
             std::printf("%-10s%8zu%13s%13s%13s%8s%4zu   %s\n",

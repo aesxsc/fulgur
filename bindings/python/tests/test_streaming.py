@@ -62,6 +62,31 @@ def test_open_mode_validation(tmp_path):
     with pytest.raises(ValueError):
         fg.open(path, "rb", encoding="utf-8")
 
+    # Invalid level/backend/device must fail BEFORE creating or truncating disk files.
+    existing = tmp_path / "keep.fg"
+    existing.write_bytes(b"original-bytes")
+    for kwargs in (
+        dict(level="bogus"),
+        dict(level="balanced"),
+        dict(level="max-ratio"),
+        dict(backend="bogus"),
+        dict(backend="cpu", device=0),
+        dict(backend="cuda", device=-2),
+    ):
+        with pytest.raises(ValueError):
+            fg.open(existing, "wb", **kwargs)
+        assert existing.read_bytes() == b"original-bytes"
+        with pytest.raises(ValueError):
+            fg.open(path, "wb", **kwargs)
+        assert not path.exists()
+
+    # TextIOWrapper argument error must close underlying FulgurFile cleanly (no thread leak).
+    import threading
+    before = threading.active_count()
+    with pytest.raises(ValueError):
+        fg.open(tmp_path / "bad_nl.fg", "wt", level="fast", backend="cpu", newline="invalid")
+    assert threading.active_count() <= before
+
 
 def test_stream_callback_retained_slice_is_safe():
     payload = b"retain slice ownership test " * 20000

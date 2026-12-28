@@ -18,12 +18,16 @@ For an application, choose the boundary where your data lives:
 - **Machine and binaries.** Linux x86-64, Ryzen 9 5900XT (16 cores / 32
   threads), RTX 4070 Ti SUPER, CUDA 13.5. CLI measurements used native `0.1.0`
   CUDA and CPU-shared release builds. [Raw JSON](../bench/public/) records the
-  exact executable SHA-256 hashes, including the separate SDK benchmark
-  binaries.
-- **Integrity.** Each timed comparison required a complete byte comparison
-  outside the timers. CLI times include startup, file I/O and process exit.
-  Outputs went to tmpfs without a durability flush. Each codec restored its own
-  output. All Fulgur CLI restores used the CPU-only build.
+  exact executable SHA-256 hashes for the everyday CLI, Wikipedia, Silesia,
+  supplementary archival, and SDK suites (and tool version strings in
+  `v010-bwt-compare.json`).
+- **Integrity.** Each timed comparison verified every restored byte outside the
+  timers (direct byte comparison/`cmp` in the everyday CLI, SDK, and Wikipedia
+  harnesses; SHA-256 verification in the archival BWT, Silesia, and
+  supplementary harnesses). CLI times include startup, file I/O and process
+  exit. Outputs went to tmpfs without a durability flush. Each codec restored
+  its own output. All Fulgur CLI restores used the CPU-only build except the
+  explicitly labeled `GPU restore` Extreme rows.
 - **Units.** Rates use original bytes and decimal MB or GB. Stored is the
   complete archive size divided by input size. For CLI sizes we use the
   **largest total in any one complete round per configuration** and carry that
@@ -94,9 +98,14 @@ warm GPU session (`v010-daemonless.json`), High encoded `enwik9` in **0.284 s
 | bzip2 -9 | 253,977,891 | 45.040 | 22.398 |
 | gzip -6 | 323,742,882 | 25.325 | 2.601 |
 
-CUDA Extreme cut `enwik9` to **164.0 MB** against **233.4 MB** for `xz -6`
-(with parallelized `restore_words` + 32-thread `bwt_forward_links`). `xz -6`
-and `zstd -19` still restore much faster on CPU (0.74–0.75 s).
+CUDA Extreme cut `enwik9` to **164.0 MB** against **210.6 MB** for `7z -mx=9`,
+**213.7 MB** for `zstd --ultra -22`, **214.2 MB** for `xz -9e`, and **233.4 MB**
+for `xz -6` (in `v010-bwt-compare.json`, Extreme finishes `enwik9` in **6.20 s**
+encode, **4.81 s** CPU restore, and **4.54 s** GPU restore). Including the
+standalone 3-file C++20 rescue decoder (`115,472 B` source `.tar.xz`;
+`240,472 B` stripped binary), the self-contained LTCB footprint is
+**164.15 MB** source / **164.28 MB** binary. `xz` and `zstd` still restore much
+faster on CPU.
 
 [Text trials, command templates and hashes](../bench/public/v010-ltcb.json)
 
@@ -202,35 +211,40 @@ dense FP32/BF16 ML weights (`bert-base-uncased.safetensors`,
 
 </details>
 
-### Archival BWT comparison
+### Archival BWT & LZMA2 comparison (5.46 GB)
 
-The [BWT harness](../bench/bwt_compare.py) compares Fulgur Extreme (CUDA) and
-High (CUDA) against `bsc` 3.4.1 (OpenMP CPU and `-G` CUDA GPU), `bzip3` 1.5.5
-(`-j 32` across 16 MiB, 64 MiB, and 256 MiB blocks), `xz -6 -T0`, and
-`zstd -19 -T0` across four real-world files totaling **5.46 GB** on tmpfs
-(`enwik9`, `HDFS.log`, `linux-6.12.tar`, and `ghcn-2020.csv`). Every restored
-file was SHA-256 verified on the CPU outside the timed intervals (`contaminated: false`).
+The [BWT harness](../bench/bwt_compare.py) compares Fulgur Extreme (CUDA, both
+portable CPU restore and CUDA GPU inverse-BWT restore) and High (CUDA) against
+`bsc` 3.4.1 (OpenMP CPU and `-G` CUDA GPU), `bzip3` 1.5.5 (`-j 32` across
+16 MiB, 64 MiB, and 256 MiB blocks), `xz -6`/`-9e -T0`, `7z -mx=9` (LZMA2), and
+`zstd -19`/`--ultra -22 -T0` across four real-world files totaling **5.46 GB**
+on tmpfs (`enwik9`, `HDFS.log`, `linux-6.12.tar`, and `ghcn-2020.csv`). Every
+restored file was SHA-256 verified outside the timed intervals
+(`contaminated: false`).
 
-| Encoder | Total (5.46 GB in) | Stored | Encode MB/s | CPU restore MB/s | `enwik9` | `HDFS.log` | `linux-6.12.tar` | `ghcn-2020.csv` |
+| Encoder | Total (5.46 GB in) | Stored | Encode MB/s | Restore MB/s | `enwik9` | `HDFS.log` | `linux-6.12.tar` | `ghcn-2020.csv` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Fulgur Extreme (CUDA)** | **437.5 MB** | **8.02%** | 228 | 319 | **164.0 MB** | **62.8 MB** | 143.1 MB | **67.6 MB** |
+| **Fulgur Extreme (CPU restore)** | **438.0 MB** | **8.03%** | 233 | 337 | **164.0 MB** | **62.8 MB** | 143.6 MB | **67.6 MB** |
+| **Fulgur Extreme (GPU restore)** | **438.0 MB** | **8.03%** | 233 | 362 | **164.0 MB** | **62.8 MB** | 143.6 MB | **67.6 MB** |
 | `bzip3 -b 256 -j 32` | 520.9 MB | 9.55% | 67 | 80 | 175.2 MB | 82.3 MB | 142.2 MB | 121.1 MB |
-| `bsc -b128 -e2 -G` (GPU) | 521.0 MB | 9.55% | **457** | 437 | 180.2 MB | 80.8 MB | **141.8 MB** | 118.2 MB |
-| `bsc -b128 -e2` (CPU) | 521.0 MB | 9.55% | 97 | 433 | 180.2 MB | 80.8 MB | **141.8 MB** | 118.2 MB |
-| `bzip3 -b 64 -j 32` | 533.1 MB | 9.77% | 108 | 209 | 185.7 MB | 86.5 MB | 142.8 MB | 118.2 MB |
-| `bsc` default (CPU) | 548.7 MB | 10.05% | 119 | 551 | 195.7 MB | 87.6 MB | 145.9 MB | 119.5 MB |
-| `bzip3` default (`-j 32`) | 555.6 MB | 10.18% | 126 | 285 | 198.6 MB | 90.3 MB | 146.0 MB | 120.7 MB |
-| `xz -6 -T0` | 582.7 MB | 10.68% | 62 | 1,632 | 233.4 MB | 100.3 MB | 150.9 MB | 98.0 MB |
-| `zstd -19 -T0` | 593.1 MB | 10.87% | 27 | **1,915** | 235.3 MB | 98.3 MB | 152.5 MB | 107.0 MB |
+| `bsc -b128 -e2 -G` (GPU) | 521.0 MB | 9.55% | **422** | 437 | 180.2 MB | 80.8 MB | 141.8 MB | 118.2 MB |
+| `xz -9e -T0` | 531.1 MB | 9.73% | 8 | 1,010 | 214.2 MB | 85.9 MB | **139.9 MB** | 91.1 MB |
+| `bzip3 -b 64 -j 32` | 533.1 MB | 9.77% | 108 | 212 | 185.7 MB | 86.5 MB | 142.8 MB | 118.2 MB |
+| `7z -mx=9` (LZMA2) | 543.0 MB | 9.95% | 17 | 782 | 210.6 MB | 95.4 MB | 141.0 MB | 96.0 MB |
+| `zstd --ultra -22 -T0` | 553.1 MB | 10.14% | 4 | 1,543 | 213.7 MB | 92.2 MB | 143.6 MB | 103.6 MB |
+| `xz -6 -T0` | 582.7 MB | 10.68% | 62 | 1,595 | 233.4 MB | 100.3 MB | 150.9 MB | 98.0 MB |
+| `zstd -19 -T0` | 593.1 MB | 10.87% | 28 | **1,915** | 235.3 MB | 98.3 MB | 152.5 MB | 107.0 MB |
 
-Fulgur Extreme produced the smallest total across the 5.46 GB set (**437.5 MB**,
-saving **83.4 MB** over `bzip3 -b 256` and **83.5 MB** over `bsc -b128 -e2 -G`,
-and **145–156 MB** over `xz -6` and `zstd -19`), winning `enwik9`, `HDFS.log`,
-and `ghcn-2020.csv` (**67.6 MB**, **−31%** smaller than `xz -6` via `FBW v56`'s
-existing `short_striped` filter — zero wire change, 100% compatible with
-existing decoders). Trade-offs: GPU `bsc -b128 -e2 -G` is faster in both
-directions and wins `linux-6.12.tar` by 1.3 MB, and `xz -6` / `zstd -19`
-restore far faster on CPU.
+Fulgur Extreme produced the smallest total across the 5.46 GB set (**438.0 MB**,
+saving **82.9 MB** over `bzip3 -b 256` and `bsc -b128 -e2 -G`, **93.0 MB** over
+`xz -9e` at **29.8×** its encode speed, **104.9 MB** over `7z -mx=9` at
+**13.4×** its speed, and **115.1 MB** over `zstd --ultra -22` at **61.2×** its
+speed), winning `enwik9`, `HDFS.log`, and `ghcn-2020.csv`. On all four large
+files, GPU-accelerated inverse BWT (`362 MB/s` aggregate) beats portable CPU
+restore (`337 MB/s`) while verifying every `FBW` checkpoint identically.
+Trade-offs: `xz -9e` (`139.9 MB`) and `7z -mx=9` (`141.0 MB`) beat Extreme on
+`linux-6.12.tar` (`143.6 MB`), GPU `bsc -b128 -e2 -G` encodes faster, and
+`xz`/`7z`/`zstd` restore faster on CPU.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/performance-bwt-dark.svg">
@@ -239,6 +253,97 @@ restore far faster on CPU.
 </picture>
 
 [BWT raw trials and per-file commands](../bench/public/v010-bwt-compare.json)
+
+### Silesia corpus (12 canonical files, 211.9 MB)
+
+The [Silesia harness](../bench/silesia_compare.py) stages the 12 canonical
+Silesia files (211,938,580 B) on tmpfs and runs each compressor and CPU
+decompressor in fresh cold CLI processes (`--no-gpu-session` for Fulgur,
+SHA-256 verified outside timers, `contaminated: false`).
+
+| Encoder | Total (211.9 MB in) | Stored | Encode s | CPU restore s |
+| --- | ---: | ---: | ---: | ---: |
+| **Fulgur Extreme (CUDA, cold)** | **45.43 MB** | **21.44%** | 7.58 | 4.50 |
+| `bzip3 -b 64 -j 32` | 46.43 MB | 21.91% | 10.44 | 12.95 |
+| `bsc -b64 -e2` (CPU / GPU) | 46.54 MB | 21.96% | **2.63** / 3.70 | 1.17 / 1.18 |
+| `xz -9e -T0` | 48.46 MB | 22.86% | 61.30 | 1.25 |
+| `7z -mx=9` (LZMA2) | 48.76 MB | 23.01% | 24.99 | 1.30 |
+| `xz -6 -T0` | 49.41 MB | 23.31% | 32.54 | 0.99 |
+| `zstd --ultra -22 -T0` | 52.37 MB | 24.71% | 75.17 | 0.28 |
+| `zstd -19 -T0` | 52.90 MB | 24.96% | 45.76 | 0.23 |
+| **Fulgur High (CUDA, cold)** | **56.98 MB** | **26.89%** | 2.22 | 0.27 |
+| `zstd -3 -T0` | 66.22 MB | 31.24% | 0.56 | **0.19** |
+| `lz4 -1` | 100.34 MB | 47.35% | 0.20 | 0.21 |
+
+Fulgur Extreme leads total Silesia density at **45.43 MB (21.44%)**, beating
+`bzip3 -b 64` by **995 KB** (while encoding **1.38×** faster and restoring
+**2.88×** faster on CPU), `bsc -b64 -e2` by **1.11 MB**, `xz -9e` by
+**3.02 MB** (**8.1×** faster even cold), `7z -mx=9` by **3.33 MB** (**3.3×**
+faster), and `zstd --ultra -22` by **6.94 MB** (**9.9×** faster). Everyday
+Fulgur High stores **9.23 MB (−13.9%)** less than `zstd -3`. Per-file
+trade-offs: Extreme wins only two individual files outright (`ooffice` and
+`xml`) and leads the aggregate by avoiding LZMA2's large text/image losses and
+`bzip3`/`bsc`'s ~1 MB loss on `mozilla`; `7z -mx=9` wins `mozilla`
+(`13.34 MB` vs `14.90 MB`) and `sao` (`4.41 MB` vs `4.75 MB`), `xz -9e` wins
+`samba` (`3.74 MB` vs `3.97 MB`), `bzip3` wins `dickens`, `mr`, `reymont`, and
+`x-ray`, and `bsc` wins `nci`, `osdb`, and `webster`. `bsc` is also faster in
+both directions on Silesia's 5–51 MB files, and cold `--no-gpu-session` pays
+12× CUDA startup across the 12 small files (making GPU inverse BWT slower than
+CPU restore on Silesia).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/performance-silesia-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="../assets/performance-silesia-light.svg">
+  <img alt="Silesia corpus (12 files, 211.9 MB) archive size and timings" src="../assets/performance-silesia-light.svg" width="100%">
+</picture>
+
+[Silesia raw trials and per-file breakdown](../bench/public/v010-silesia.json)
+
+### Supplementary 9-file archival comparison (1.95 GB)
+
+The [supplementary archival manifest](../bench/unseen-holdout-manifest.json)
+evaluates Extreme and High against archival peers across nine diverse real-world
+files totaling **1.95 GB** that were not used for Extreme filter tuning (files
+overlap with earlier everyday `high`/CLI manifests): Ruby and Rust source
+tarballs (`ruby-3.4.5.tar`, `rust-1.90.tar`), French and English prose
+(`hugo-les-miserables.txt`, `gutenberg.tar`), NOAA weather telemetry
+(`725030-14732-2022.isd`), NetCDF-4 scientific grids (`ncep-air-2023.nc`),
+mixed binary game assets (`godot-demo-assets.tar`), FP32 weights
+(`mpnet.safetensors`), and 4-bit quantized LLM weights
+(`qwen2.5-0.5b-instruct-q4_k_m.gguf`). Run via the
+[supplementary archival harness](../bench/unseen_holdout_compare.py)
+(`--no-gpu-session`, SHA-256 verified, `contaminated: false`):
+
+| Encoder | Total (1.95 GB in) | Stored | Encode MB/s | CPU restore MB/s |
+| --- | ---: | ---: | ---: | ---: |
+| **Fulgur Extreme (CUDA, cold)** | **1,421.8 MB** | **73.04%** | 53 | 118 |
+| `bzip3 -b 64 -j 32` | 1,427.8 MB | 73.35% | 34 | 45 |
+| `bsc -b128 -e2 -G` (GPU) | 1,431.3 MB | 73.53% | 151 | 122 |
+| **Fulgur High (CUDA, cold)** | **1,432.3 MB** | **73.58%** | **824** | **1,702** |
+| `7z -mx=9` (LZMA2) | 1,437.0 MB | 73.82% | 16 | 128 |
+| `xz -6 -T0` | 1,456.8 MB | 74.83% | 39 | 692 |
+| `zstd -19 -T0` | 1,466.4 MB | 75.33% | 27 | 1,645 |
+| `zstd -3 -T0` | 1,512.6 MB | 77.70% | 1,142 | 1,774 |
+
+**Fulgur Extreme** produced the smallest measured total (**1,421.8 MB**, within
+the 0.5% size-parity threshold of `bzip3 -b 64` at `1,427.8 MB` [−0.42%] while
+encoding **1.54×** faster and restoring **2.59×** faster on CPU, and smaller
+than `bsc -b128 -e2 -G`, `7z -mx=9`, `xz -6`, and `zstd -19`). Everyday
+**Fulgur High** (**1,432.3 MB** at **824 MB/s** cold encode / **1,702 MB/s**
+CPU restore) reached size parity with `7z -mx=9` (`1,437.0 MB`, −0.33%) at
+**52×** its encode speed and beat `xz -6`, `zstd -19`, and `zstd -3`, driven by
+FP32 and quantized weights (`mpnet.safetensors` `364.5 MB` High / `365.8 MB`
+Extreme vs `393.0 MB` `7z -mx=9` and `401.1 MB` `xz -6`). Per-file losses:
+`7z -mx=9` wins `godot-demo-assets.tar` (`204.0` vs `217.2 MB`) and
+`ruby-3.4.5.tar` (`16.47` vs `17.50 MB`); `bsc` wins `rust-1.90.tar` (`21.82`
+vs `22.00 MB`) and `ncep-air-2023.nc` (`315.9` vs `318.1 MB`); `bzip3` wins
+both prose files (`hugo-les-miserables.txt` `0.775` vs `0.777 MB`,
+`gutenberg.tar` `1.126` vs `1.143 MB`); and everyday Fulgur High beats Extreme
+on both `mpnet.safetensors` (`364.5` vs `365.8 MB`) and 4-bit quantized
+`qwen2.5-0.5b-instruct-q4_k_m.gguf` (`467.7` vs `478.9 MB`, beating every
+other tested codec).
+
+[Supplementary archival raw trials](../bench/public/v010-unseen-holdout.json)
 
 ### Realistic 6-command workflow
 
@@ -319,7 +424,7 @@ VRAM, excluding PCIe transfers ([raw trials](../bench/public/v010-resident.json)
 | nvCOMP LZ4 | 568,097,295 | 77.43% | 5.14 | 39.70 |
 
 **Fulgur LZ** encodes **2.36× faster** than `nvCOMP LZ4` (**12.14** vs
-5.14 GB/s) and decodes at **37.03 GB/s** (**+65%** vs RC.4 via 64-way parallel
+5.14 GB/s) and decodes at **37.03 GB/s** (via 64-way parallel
 speculative v7 scanning), surpassing `nvCOMP GDeflate 1` (30.81 GB/s) and
 retaining per-tile Adler-32 integrity and portable CPU decoding (with
 `nvCOMP LZ4` storing 1.1 pp less and decoding at 39.70 GB/s). **Fulgur Fast**

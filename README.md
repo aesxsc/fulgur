@@ -13,7 +13,9 @@ with **1.57 GB smaller** archives, and 2.7× faster than `zstd -3` while still
 beating it on size.
 
 For archival storage, Fulgur Extreme packs 1 GB of Wikipedia (`enwik9`) into
-**164 MB**, **30% smaller** than `xz -6`.
+**164 MB** (**22% smaller** than `7z -mx=9` and `xz -9e` at **20× their speed**)
+and leads the 12-file Silesia corpus (**45.43 MB**, **21.44%**) ahead of
+`bzip3`, `bsc`, `xz -9e`, `7z -mx=9`, and `zstd --ultra -22`.
 
 ### Install on Linux
 
@@ -58,9 +60,11 @@ tmpfs, with multithreaded CPU peers at full thread count where supported
 On `enwik9` (1.00 GB), cold `auto` High already beats `zstd -3` in both size
 and speed (274 MB in 0.53 s, restoring on plain CPU in 0.44 s), while a warm
 GPU session finishes in 0.28 s (3.52 GB/s). Archival Extreme reaches 164 MB on
-`enwik9` and 67.6 MB on `ghcn-2020.csv` (31% smaller than `xz -6`, 43% smaller
-than `bsc`/`bzip3`); `bsc -G` still encodes faster, and `xz`/`zstd -19` restore
-faster on CPU.
+`enwik9` and 438.0 MB across our 5.46 GB archival suite (82.9 MB smaller than
+`bzip3 -b 256` and GPU `bsc`, 93–115 MB smaller than `xz -9e`, `7z -mx=9`, and
+`zstd --ultra -22` at 13×–61× their speed, restoring at 337 MB/s on CPU or
+362 MB/s with GPU inverse BWT); `bsc -G` encodes faster, `xz -9e` wins
+`linux-6.12.tar`, and `xz`/`7z`/`zstd` restore faster on CPU.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/performance-cli-hero-dark.svg">
@@ -126,8 +130,9 @@ included, with SDK CPU fallback on one incompressible PBF file), High
   both real-world suites, multi-GB/s on GPU, fast portable CPU restore.
 - **`fast`** — Peak everyday throughput (4.03 GB/s warm GPU on the 18-file
   suite) while staying smaller than `zstd -3`.
-- **`extreme`** — Archival storage via GPU BWT and structured filters
-  (`FBW v56`), with portable multi-core CPU restore.
+- **`extreme`** — Archival storage via GPU BWT and exact filter selection
+  (`FBW v56`), with portable multi-core CPU restore and optional GPU inverse
+  BWT on `>= 32 MiB` archives.
 
 Pass `-l lz` (`FG_LZ`) for low-VRAM streaming or zero-workspace batched GPU
 buffers. [CLI reference](docs/usage.md)
@@ -143,12 +148,15 @@ That interleaved layout maps directly onto multi-core x86-64 and ARM64 NEON
 CPUs on decode ([`v16_encoder.cuh`](src/v16_encoder.cuh),
 [`v16_cpu_decoder.h`](src/v16_cpu_decoder.h)).
 
-**1 GiB GPU BWT with multi-core CPU restore.** For archival compression,
+**1 GiB GPU BWT with parallel CPU or GPU restore.** For archival compression,
 `extreme` runs the Burrows–Wheeler transform on blocks up to 1 GiB directly on
-the GPU, combined with member-trained word tables, a striped filter for tabular
-and numeric columns, and a joint context mixer. Embedded self-synchronizing
-checkpoints let plain CPUs invert 1 GiB blocks in parallel across all cores
-([`fbw_encoder.h`](src/fbw_encoder.h), [`bwt_inverse.h`](src/bwt_inverse.h)).
+the GPU, uses stratified exact BWT+Joint scoring to pick member-trained word
+tables, striped tabular/numeric transforms, or byte-plane gathers, and finishes
+with a cache-aligned joint context mixer. Embedded self-synchronizing
+checkpoints let plain CPUs invert 1 GiB blocks across all cores, while CUDA
+builds can accelerate inverse BWT on the GPU for `>= 32 MiB` archives
+([`fbw_encoder.h`](src/fbw_encoder.h), [`bwt_inverse.h`](src/bwt_inverse.h),
+[`fbw_unbwt.cuh`](src/fbw_unbwt.cuh)).
 
 **Hiding CUDA's cold start.** Initializing CUDA takes ~131 ms on our test host,
 long enough to make small-file CLIs feel sluggish. On cold runs, Fulgur begins

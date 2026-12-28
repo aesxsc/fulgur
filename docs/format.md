@@ -28,16 +28,16 @@ describes the full utility.
 | 4 | FULG | Legacy | Split models and repeat distance | Yes |
 | 5 | FULG | Legacy | 8 MiB history | Yes |
 | 6 | FULG | Legacy | Three recent distances | Yes |
-| 7 | FULG | CPU Fast/Balanced, CUDA Fast | LZ, optional control slots | Yes |
+| 7 | FULG | CPU LZ/Fast, CUDA LZ | LZ, optional control slots | Yes |
 | 10 | FULG | CPU High | Context groups, SPPE, direct rANS | Yes |
 | 12, 64 | FULG | Earlier CUDA High | Shared striped rANS | Yes |
 | 16 | FULG | Earlier CUDA | Super-block rANS | Yes |
-| 17 | FULG | CUDA Balanced | Adds WPPE and BCJ | Yes |
+| 17 | FULG | CUDA Fast | Adds WPPE and BCJ | Yes |
 | 18 | FULG | Earlier CUDA High | Adds short matches and conditional controls | Yes |
 | 19 | FULG | CUDA High | Adds optional SUB-rep0 literal prediction | Yes |
 | 35, 36, 49, 50 | FULG | Adaptive variants, including nested 49 | LZ and range coding | Yes |
 | 51 | FBW3 | Legacy | Block sort and learned mixing | Yes |
-| 53 | FBW5 | CPU/CUDA Max Ratio | Block sort and fixed mixing | Yes |
+| 53 | FBW5 | Legacy Max Ratio | Block sort and fixed mixing | Yes |
 | 54 | FBW6 | Legacy Extreme | Filtered block sort and adaptive mixing | Yes |
 | 55 | FBW7 | Legacy Extreme | Joint reverse rank and run coding | Yes |
 | 56 | FBW8 | CPU/CUDA Extreme | Member dictionaries and short striped predictions | Yes |

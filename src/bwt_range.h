@@ -304,8 +304,8 @@ BWT_BOTH inline unsigned integer(Coder &coder, unsigned value, unsigned limit, s
 
 // Reverse MTF records how far the head should move back after each run.
 // A zero code retires a byte on its last occurrence.
-BWT_BOTH inline unsigned reverse_runs(const Byte *input, unsigned size, Byte *ranks,
-                                       Byte *list) {
+BWT_BOTH static inline unsigned reverse_runs(const Byte *input, unsigned size, Byte *ranks,
+                                              Byte *list) {
     unsigned live = 0;
     for (unsigned end = size; end;) {
         const Byte byte = input[--end];

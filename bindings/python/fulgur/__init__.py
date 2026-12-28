@@ -386,7 +386,7 @@ class _StreamAbort(Exception):
 class FulgurFile(_io.RawIOBase):
     """Streaming binary file-like object backed by Fulgur's C streaming codec.
 
-    Supports bounded-memory reading ('rb') and writing ('wb', 'xb', 'ab') over
+    Supports bounded-memory reading ('rb') and writing ('wb', 'xb') over
     file paths or existing binary file objects.
     """
 
@@ -412,6 +412,26 @@ class FulgurFile(_io.RawIOBase):
             )
         else:
             raise ValueError(f"invalid mode: {mode!r}")
+
+        if self._mode != "rb":
+            if not isinstance(level, str):
+                raise TypeError("level must be a str")
+            if level == "balanced":
+                raise ValueError(
+                    "balanced was promoted to 'fast'; use level='fast' (or level='lz' for raw LZ)"
+                )
+            if level == "max-ratio":
+                raise ValueError("max-ratio was retired; use level='extreme'")
+            if level not in ("lz", "fast", "high", "extreme"):
+                raise ValueError(f"unknown level: {level!r}")
+            if not isinstance(backend, str):
+                raise TypeError("backend must be a str")
+            if backend not in ("auto", "cpu", "cuda"):
+                raise ValueError(f"unknown backend: {backend!r}")
+            if not isinstance(device, int) or isinstance(device, bool) or device < -1:
+                raise ValueError(f"invalid CUDA device: {device!r}")
+            if backend != "cuda" and device != -1:
+                raise ValueError("device requires backend='cuda'")
 
         self._owns_raw = False
         if isinstance(filename, (str, bytes, _os.PathLike)):
@@ -639,8 +659,12 @@ def open(
             checked=checked,
             pipelined=pipelined,
         )
-        buffered = _io.BufferedReader(raw) if bin_mode == "rb" else _io.BufferedWriter(raw)
-        return _io.TextIOWrapper(buffered, encoding=encoding, errors=errors, newline=newline)
+        try:
+            buffered = _io.BufferedReader(raw) if bin_mode == "rb" else _io.BufferedWriter(raw)
+            return _io.TextIOWrapper(buffered, encoding=encoding, errors=errors, newline=newline)
+        except BaseException:
+            raw.close()
+            raise
     if encoding is not None or errors is not None or newline is not None:
         raise ValueError("encoding, errors, and newline are only valid in text mode")
     raw = FulgurFile(
@@ -652,4 +676,8 @@ def open(
         checked=checked,
         pipelined=pipelined,
     )
-    return _io.BufferedReader(raw) if raw.readable() else _io.BufferedWriter(raw)
+    try:
+        return _io.BufferedReader(raw) if raw.readable() else _io.BufferedWriter(raw)
+    except BaseException:
+        raw.close()
+        raise

@@ -49,6 +49,8 @@ def snapshot():
             text = omit(text, 'fg_status fg::accelerated_stream(', 'fg_status fg_decompress_stream(')
             text = text[:text.index('fg_status fg_decompress_stream_pipelined(')]
             text = text.replace(', StreamAccelerator *gpu = nullptr', '')
+            text = text.replace('StreamAccelerator *gpu = nullptr, fg_decoder *ctx = nullptr',
+                                'StreamAccelerator * = nullptr, fg_decoder * = nullptr', 1)
             text = text.replace('pipeline, gpu);', 'pipeline);')
         if name == 'bwt_range.h':
             text = omit(text, '// Reverse MTF records', 'struct ExtremeField')

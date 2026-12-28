@@ -1,11 +1,12 @@
 {
-  "boundary": "Fresh CLI processes on /dev/shm tmpfs; --no-gpu-session for Fulgur; all CPU cores enabled for bsc (OpenMP), bzip3 (-j all), xz (-T0), zstd (-T0); every restored file SHA-256 verified byte-for-byte on CPU outside timed intervals.",
+  "boundary": "Fresh CLI processes on /dev/shm tmpfs; --no-gpu-session for Fulgur (measuring both portable CPU restore and CUDA GPU restore for Extreme); all CPU cores enabled for bsc (OpenMP), bzip3 (-j all), xz (-T0), 7z (-mmt=on), zstd (-T0); every restored file SHA-256 verified byte-for-byte outside timed intervals.",
   "tools": {
     "fulgur_cuda": "fulgur 0.1.0",
     "fulgur_cpu": "fulgur 0.1.0",
     "bsc": "This is bsc, Block Sorting Compressor. Version 3.4.1, 18 November 2026.",
     "bzip3": "bzip3 1.5.5",
     "xz": "xz (XZ Utils) 5.8.5",
+    "7z": "7-Zip 26.06 (x64) : Copyright (c) 1999-2026 Igor Pavlov : 2026-11-06",
     "zstd": "*** Zstandard CLI (64-bit) v1.6.0, by Yann Collet ***",
     "cpu_threads": 32
   },
@@ -19,15 +20,15 @@
         "fulgur-extreme-cuda": {
           "compressed_bytes": 164034776,
           "stored_pct": 16.4035,
-          "encode_s": 6.4256,
-          "decode_s": 4.9182,
-          "encode_mb_s": 155.63,
-          "decode_mb_s": 203.33,
+          "encode_s": 6.1989,
+          "decode_s": 4.8131,
+          "encode_mb_s": 161.32,
+          "decode_mb_s": 207.77,
           "encode_trials_s": [
-            6.4256
+            6.1989
           ],
           "decode_trials_s": [
-            4.9182
+            4.8131
           ],
           "encode_cmd": [
             "fulgur",
@@ -53,22 +54,62 @@
           ],
           "verified": true
         },
+        "fulgur-extreme-cuda-gpudec": {
+          "compressed_bytes": 164034776,
+          "stored_pct": 16.4035,
+          "encode_s": 6.2687,
+          "decode_s": 4.5356,
+          "encode_mb_s": 159.52,
+          "decode_mb_s": 220.48,
+          "encode_trials_s": [
+            6.2687
+          ],
+          "decode_trials_s": [
+            4.5356
+          ],
+          "encode_cmd": [
+            "fulgur",
+            "--no-gpu-session",
+            "--backend",
+            "cuda",
+            "-l",
+            "extreme",
+            "-f",
+            "-q",
+            "-o",
+            "<archive>",
+            "<input>"
+          ],
+          "decode_cmd": [
+            "fulgur",
+            "--no-gpu-session",
+            "-d",
+            "--backend",
+            "cuda",
+            "-f",
+            "-q",
+            "-o",
+            "<restored>",
+            "<archive>"
+          ],
+          "verified": true
+        },
         "fulgur-high-cuda": {
           "compressed_bytes": 272066300,
           "stored_pct": 27.2066,
-          "encode_s": 0.4693,
-          "decode_s": 0.3942,
-          "encode_mb_s": 2130.8,
-          "decode_mb_s": 2536.69,
+          "encode_s": 0.4814,
+          "decode_s": 0.3812,
+          "encode_mb_s": 2077.22,
+          "decode_mb_s": 2623.57,
           "encode_trials_s": [
-            0.5063,
-            0.4693,
-            0.4692
+            0.4498,
+            0.4965,
+            0.4814
           ],
           "decode_trials_s": [
-            0.3929,
-            0.4043,
-            0.3942
+            0.3719,
+            0.3812,
+            0.3821
           ],
           "encode_cmd": [
             "fulgur",
@@ -97,15 +138,15 @@
         "bsc-default-cpu": {
           "compressed_bytes": 195724082,
           "stored_pct": 19.5724,
-          "encode_s": 8.9994,
-          "decode_s": 2.3774,
-          "encode_mb_s": 111.12,
-          "decode_mb_s": 420.62,
+          "encode_s": 8.9322,
+          "decode_s": 2.3733,
+          "encode_mb_s": 111.95,
+          "decode_mb_s": 421.36,
           "encode_trials_s": [
-            8.9994
+            8.9322
           ],
           "decode_trials_s": [
-            2.3774
+            2.3733
           ],
           "encode_cmd": [
             "bsc",
@@ -124,15 +165,15 @@
         "bsc-b128-e2-cpu": {
           "compressed_bytes": 180163156,
           "stored_pct": 18.0163,
-          "encode_s": 11.9352,
-          "decode_s": 2.9835,
-          "encode_mb_s": 83.79,
-          "decode_mb_s": 335.18,
+          "encode_s": 11.7117,
+          "decode_s": 3.0185,
+          "encode_mb_s": 85.38,
+          "decode_mb_s": 331.29,
           "encode_trials_s": [
-            11.9352
+            11.7117
           ],
           "decode_trials_s": [
-            2.9835
+            3.0185
           ],
           "encode_cmd": [
             "bsc",
@@ -153,15 +194,15 @@
         "bsc-b128-e2-gpu": {
           "compressed_bytes": 180163156,
           "stored_pct": 18.0163,
-          "encode_s": 2.4939,
-          "decode_s": 2.9605,
-          "encode_mb_s": 400.98,
-          "decode_mb_s": 337.78,
+          "encode_s": 2.5857,
+          "decode_s": 2.9757,
+          "encode_mb_s": 386.75,
+          "decode_mb_s": 336.06,
           "encode_trials_s": [
-            2.4939
+            2.5857
           ],
           "decode_trials_s": [
-            2.9605
+            2.9757
           ],
           "encode_cmd": [
             "bsc",
@@ -183,15 +224,15 @@
         "bzip3-default-mt": {
           "compressed_bytes": 198619360,
           "stored_pct": 19.8619,
-          "encode_s": 10.4812,
-          "decode_s": 4.6075,
-          "encode_mb_s": 95.41,
-          "decode_mb_s": 217.04,
+          "encode_s": 10.5161,
+          "decode_s": 4.6584,
+          "encode_mb_s": 95.09,
+          "decode_mb_s": 214.67,
           "encode_trials_s": [
-            10.4812
+            10.5161
           ],
           "decode_trials_s": [
-            4.6075
+            4.6584
           ],
           "encode_cmd": [
             "bzip3",
@@ -216,15 +257,15 @@
         "bzip3-b64-mt": {
           "compressed_bytes": 185732906,
           "stored_pct": 18.5733,
-          "encode_s": 12.3629,
-          "decode_s": 6.7273,
-          "encode_mb_s": 80.89,
-          "decode_mb_s": 148.65,
+          "encode_s": 12.4764,
+          "decode_s": 6.7341,
+          "encode_mb_s": 80.15,
+          "decode_mb_s": 148.5,
           "encode_trials_s": [
-            12.3629
+            12.4764
           ],
           "decode_trials_s": [
-            6.7273
+            6.7341
           ],
           "encode_cmd": [
             "bzip3",
@@ -251,15 +292,15 @@
         "bzip3-b256-mt": {
           "compressed_bytes": 175208071,
           "stored_pct": 17.5208,
-          "encode_s": 22.4377,
-          "decode_s": 22.0175,
-          "encode_mb_s": 44.57,
-          "decode_mb_s": 45.42,
+          "encode_s": 22.4209,
+          "decode_s": 22.006,
+          "encode_mb_s": 44.6,
+          "decode_mb_s": 45.44,
           "encode_trials_s": [
-            22.4377
+            22.4209
           ],
           "decode_trials_s": [
-            22.0175
+            22.006
           ],
           "encode_cmd": [
             "bzip3",
@@ -286,15 +327,15 @@
         "xz-6-mt": {
           "compressed_bytes": 233403104,
           "stored_pct": 23.3403,
-          "encode_s": 28.868,
-          "decode_s": 0.7398,
-          "encode_mb_s": 34.64,
-          "decode_mb_s": 1351.75,
+          "encode_s": 28.895,
+          "decode_s": 0.7515,
+          "encode_mb_s": 34.61,
+          "decode_mb_s": 1330.69,
           "encode_trials_s": [
-            28.868
+            28.895
           ],
           "decode_trials_s": [
-            0.7398
+            0.7515
           ],
           "encode_cmd": [
             "xz",
@@ -316,22 +357,122 @@
           ],
           "verified": true
         },
+        "xz-9e-mt": {
+          "compressed_bytes": 214154620,
+          "stored_pct": 21.4155,
+          "encode_s": 125.6935,
+          "decode_s": 1.7554,
+          "encode_mb_s": 7.96,
+          "decode_mb_s": 569.67,
+          "encode_trials_s": [
+            125.6935
+          ],
+          "decode_trials_s": [
+            1.7554
+          ],
+          "encode_cmd": [
+            "xz",
+            "-9e",
+            "-T0",
+            "-k",
+            "-f",
+            "-c",
+            "<input>"
+          ],
+          "decode_cmd": [
+            "xz",
+            "-d",
+            "-T0",
+            "-k",
+            "-f",
+            "-c",
+            "<archive>"
+          ],
+          "verified": true
+        },
+        "7z-mx9-lzma2": {
+          "compressed_bytes": 210604362,
+          "stored_pct": 21.0604,
+          "encode_s": 127.3555,
+          "decode_s": 2.2408,
+          "encode_mb_s": 7.85,
+          "decode_mb_s": 446.28,
+          "encode_trials_s": [
+            127.3555
+          ],
+          "decode_trials_s": [
+            2.2408
+          ],
+          "encode_cmd": [
+            "7z",
+            "a",
+            "-t7z",
+            "-mx=9",
+            "-m0=LZMA2",
+            "-mmt=on",
+            "-y",
+            "<archive>",
+            "<input>"
+          ],
+          "decode_cmd": [
+            "7z",
+            "e",
+            "-so",
+            "<archive>"
+          ],
+          "verified": true
+        },
         "zstd-19-mt": {
           "compressed_bytes": 235328939,
           "stored_pct": 23.5329,
-          "encode_s": 42.9214,
-          "decode_s": 0.7359,
-          "encode_mb_s": 23.3,
-          "decode_mb_s": 1358.82,
+          "encode_s": 43.7065,
+          "decode_s": 0.7314,
+          "encode_mb_s": 22.88,
+          "decode_mb_s": 1367.3,
           "encode_trials_s": [
-            42.9214
+            43.7065
           ],
           "decode_trials_s": [
-            0.7359
+            0.7314
           ],
           "encode_cmd": [
             "zstd",
             "-19",
+            "-T0",
+            "-q",
+            "-f",
+            "-o",
+            "<archive>",
+            "<input>"
+          ],
+          "decode_cmd": [
+            "zstd",
+            "-d",
+            "-q",
+            "-f",
+            "-o",
+            "<restored>",
+            "<archive>"
+          ],
+          "verified": true
+        },
+        "zstd-22-mt": {
+          "compressed_bytes": 213715010,
+          "stored_pct": 21.3715,
+          "encode_s": 322.9591,
+          "decode_s": 0.9775,
+          "encode_mb_s": 3.1,
+          "decode_mb_s": 1023.06,
+          "encode_trials_s": [
+            322.9591
+          ],
+          "decode_trials_s": [
+            0.9775
+          ],
+          "encode_cmd": [
+            "zstd",
+            "--ultra",
+            "-22",
             "-T0",
             "-q",
             "-f",
@@ -360,15 +501,15 @@
         "fulgur-extreme-cuda": {
           "compressed_bytes": 62782180,
           "stored_pct": 3.9786,
-          "encode_s": 3.871,
-          "decode_s": 3.0252,
-          "encode_mb_s": 407.65,
-          "decode_mb_s": 521.6,
+          "encode_s": 3.8184,
+          "decode_s": 2.9074,
+          "encode_mb_s": 413.26,
+          "decode_mb_s": 542.74,
           "encode_trials_s": [
-            3.871
+            3.8184
           ],
           "decode_trials_s": [
-            3.0252
+            2.9074
           ],
           "encode_cmd": [
             "fulgur",
@@ -394,22 +535,62 @@
           ],
           "verified": true
         },
+        "fulgur-extreme-cuda-gpudec": {
+          "compressed_bytes": 62782180,
+          "stored_pct": 3.9786,
+          "encode_s": 3.8418,
+          "decode_s": 2.7215,
+          "encode_mb_s": 410.74,
+          "decode_mb_s": 579.82,
+          "encode_trials_s": [
+            3.8418
+          ],
+          "decode_trials_s": [
+            2.7215
+          ],
+          "encode_cmd": [
+            "fulgur",
+            "--no-gpu-session",
+            "--backend",
+            "cuda",
+            "-l",
+            "extreme",
+            "-f",
+            "-q",
+            "-o",
+            "<archive>",
+            "<input>"
+          ],
+          "decode_cmd": [
+            "fulgur",
+            "--no-gpu-session",
+            "-d",
+            "--backend",
+            "cuda",
+            "-f",
+            "-q",
+            "-o",
+            "<restored>",
+            "<archive>"
+          ],
+          "verified": true
+        },
         "fulgur-high-cuda": {
           "compressed_bytes": 119469232,
           "stored_pct": 7.571,
-          "encode_s": 0.5872,
-          "decode_s": 0.5254,
-          "encode_mb_s": 2687.33,
-          "decode_mb_s": 3003.63,
+          "encode_s": 0.5748,
+          "decode_s": 0.4942,
+          "encode_mb_s": 2745.26,
+          "decode_mb_s": 3192.91,
           "encode_trials_s": [
-            0.6052,
-            0.5755,
-            0.5872
+            0.5748,
+            0.5724,
+            0.5836
           ],
           "decode_trials_s": [
-            0.5249,
-            0.5254,
-            0.5258
+            0.4966,
+            0.4932,
+            0.4942
           ],
           "encode_cmd": [
             "fulgur",
@@ -438,15 +619,15 @@
         "bsc-default-cpu": {
           "compressed_bytes": 87583930,
           "stored_pct": 5.5504,
-          "encode_s": 12.7711,
-          "decode_s": 2.5229,
-          "encode_mb_s": 123.56,
-          "decode_mb_s": 625.47,
+          "encode_s": 12.7738,
+          "decode_s": 2.5252,
+          "encode_mb_s": 123.53,
+          "decode_mb_s": 624.89,
           "encode_trials_s": [
-            12.7711
+            12.7738
           ],
           "decode_trials_s": [
-            2.5229
+            2.5252
           ],
           "encode_cmd": [
             "bsc",
@@ -465,15 +646,15 @@
         "bsc-b128-e2-cpu": {
           "compressed_bytes": 80825270,
           "stored_pct": 5.1221,
-          "encode_s": 15.2445,
-          "decode_s": 3.2317,
-          "encode_mb_s": 103.51,
-          "decode_mb_s": 488.28,
+          "encode_s": 15.1686,
+          "decode_s": 3.1413,
+          "encode_mb_s": 104.03,
+          "decode_mb_s": 502.33,
           "encode_trials_s": [
-            15.2445
+            15.1686
           ],
           "decode_trials_s": [
-            3.2317
+            3.1413
           ],
           "encode_cmd": [
             "bsc",
@@ -494,15 +675,15 @@
         "bsc-b128-e2-gpu": {
           "compressed_bytes": 80825270,
           "stored_pct": 5.1221,
-          "encode_s": 2.8845,
-          "decode_s": 3.2625,
-          "encode_mb_s": 547.05,
-          "decode_mb_s": 483.68,
+          "encode_s": 2.8166,
+          "decode_s": 3.1487,
+          "encode_mb_s": 560.25,
+          "decode_mb_s": 501.15,
           "encode_trials_s": [
-            2.8845
+            2.8166
           ],
           "decode_trials_s": [
-            3.2625
+            3.1487
           ],
           "encode_cmd": [
             "bsc",
@@ -524,15 +705,15 @@
         "bzip3-default-mt": {
           "compressed_bytes": 90307187,
           "stored_pct": 5.723,
-          "encode_s": 8.0388,
-          "decode_s": 4.2548,
-          "encode_mb_s": 196.29,
-          "decode_mb_s": 370.87,
+          "encode_s": 7.9158,
+          "decode_s": 4.2755,
+          "encode_mb_s": 199.35,
+          "decode_mb_s": 369.08,
           "encode_trials_s": [
-            8.0388
+            7.9158
           ],
           "decode_trials_s": [
-            4.2548
+            4.2755
           ],
           "encode_cmd": [
             "bzip3",
@@ -557,15 +738,15 @@
         "bzip3-b64-mt": {
           "compressed_bytes": 86475090,
           "stored_pct": 5.4801,
-          "encode_s": 10.3932,
-          "decode_s": 6.075,
-          "encode_mb_s": 151.83,
-          "decode_mb_s": 259.75,
+          "encode_s": 10.414,
+          "decode_s": 5.893,
+          "encode_mb_s": 151.52,
+          "decode_mb_s": 267.77,
           "encode_trials_s": [
-            10.3932
+            10.414
           ],
           "decode_trials_s": [
-            6.075
+            5.893
           ],
           "encode_cmd": [
             "bzip3",
@@ -592,15 +773,15 @@
         "bzip3-b256-mt": {
           "compressed_bytes": 82343672,
           "stored_pct": 5.2183,
-          "encode_s": 16.0847,
-          "decode_s": 12.2712,
-          "encode_mb_s": 98.1,
-          "decode_mb_s": 128.59,
+          "encode_s": 16.1546,
+          "decode_s": 12.2478,
+          "encode_mb_s": 97.68,
+          "decode_mb_s": 128.84,
           "encode_trials_s": [
-            16.0847
+            16.1546
           ],
           "decode_trials_s": [
-            12.2712
+            12.2478
           ],
           "encode_cmd": [
             "bzip3",
@@ -627,15 +808,15 @@
         "xz-6-mt": {
           "compressed_bytes": 100337096,
           "stored_pct": 6.3586,
-          "encode_s": 19.9937,
-          "decode_s": 0.897,
-          "encode_mb_s": 78.92,
-          "decode_mb_s": 1759.25,
+          "encode_s": 20.0703,
+          "decode_s": 0.9278,
+          "encode_mb_s": 78.62,
+          "decode_mb_s": 1700.81,
           "encode_trials_s": [
-            19.9937
+            20.0703
           ],
           "decode_trials_s": [
-            0.897
+            0.9278
           ],
           "encode_cmd": [
             "xz",
@@ -657,22 +838,122 @@
           ],
           "verified": true
         },
+        "xz-9e-mt": {
+          "compressed_bytes": 85863164,
+          "stored_pct": 5.4413,
+          "encode_s": 291.0818,
+          "decode_s": 1.1074,
+          "encode_mb_s": 5.42,
+          "decode_mb_s": 1424.95,
+          "encode_trials_s": [
+            291.0818
+          ],
+          "decode_trials_s": [
+            1.1074
+          ],
+          "encode_cmd": [
+            "xz",
+            "-9e",
+            "-T0",
+            "-k",
+            "-f",
+            "-c",
+            "<input>"
+          ],
+          "decode_cmd": [
+            "xz",
+            "-d",
+            "-T0",
+            "-k",
+            "-f",
+            "-c",
+            "<archive>"
+          ],
+          "verified": true
+        },
+        "7z-mx9-lzma2": {
+          "compressed_bytes": 95385812,
+          "stored_pct": 6.0448,
+          "encode_s": 66.348,
+          "decode_s": 1.4947,
+          "encode_mb_s": 23.78,
+          "decode_mb_s": 1055.75,
+          "encode_trials_s": [
+            66.348
+          ],
+          "decode_trials_s": [
+            1.4947
+          ],
+          "encode_cmd": [
+            "7z",
+            "a",
+            "-t7z",
+            "-mx=9",
+            "-m0=LZMA2",
+            "-mmt=on",
+            "-y",
+            "<archive>",
+            "<input>"
+          ],
+          "decode_cmd": [
+            "7z",
+            "e",
+            "-so",
+            "<archive>"
+          ],
+          "verified": true
+        },
         "zstd-19-mt": {
           "compressed_bytes": 98273857,
           "stored_pct": 6.2278,
-          "encode_s": 76.2082,
-          "decode_s": 0.5137,
-          "encode_mb_s": 20.71,
-          "decode_mb_s": 3071.79,
+          "encode_s": 75.8051,
+          "decode_s": 0.5293,
+          "encode_mb_s": 20.82,
+          "decode_mb_s": 2981.35,
           "encode_trials_s": [
-            76.2082
+            75.8051
           ],
           "decode_trials_s": [
-            0.5137
+            0.5293
           ],
           "encode_cmd": [
             "zstd",
             "-19",
+            "-T0",
+            "-q",
+            "-f",
+            "-o",
+            "<archive>",
+            "<input>"
+          ],
+          "decode_cmd": [
+            "zstd",
+            "-d",
+            "-q",
+            "-f",
+            "-o",
+            "<restored>",
+            "<archive>"
+          ],
+          "verified": true
+        },
+        "zstd-22-mt": {
+          "compressed_bytes": 92187043,
+          "stored_pct": 5.8421,
+          "encode_s": 552.0972,
+          "decode_s": 0.6927,
+          "encode_mb_s": 2.86,
+          "decode_mb_s": 2277.87,
+          "encode_trials_s": [
+            552.0972
+          ],
+          "decode_trials_s": [
+            0.6927
+          ],
+          "encode_cmd": [
+            "zstd",
+            "--ultra",
+            "-22",
             "-T0",
             "-q",
             "-f",
@@ -699,17 +980,17 @@
       "sha256": "d1da13cc60d2fb52b8d7cc436fd97990d308ade6e9b6a0ee4712d6b2ee07816d",
       "codecs": {
         "fulgur-extreme-cuda": {
-          "compressed_bytes": 143076673,
-          "stored_pct": 9.254,
-          "encode_s": 8.2909,
-          "decode_s": 5.4129,
-          "encode_mb_s": 186.48,
-          "decode_mb_s": 285.63,
+          "compressed_bytes": 143626386,
+          "stored_pct": 9.2896,
+          "encode_s": 8.0585,
+          "decode_s": 4.8748,
+          "encode_mb_s": 191.86,
+          "decode_mb_s": 317.16,
           "encode_trials_s": [
-            8.2909
+            8.0585
           ],
           "decode_trials_s": [
-            5.4129
+            4.8748
           ],
           "encode_cmd": [
             "fulgur",
@@ -735,22 +1016,62 @@
           ],
           "verified": true
         },
+        "fulgur-extreme-cuda-gpudec": {
+          "compressed_bytes": 143626386,
+          "stored_pct": 9.2896,
+          "encode_s": 7.9747,
+          "decode_s": 4.6744,
+          "encode_mb_s": 193.88,
+          "decode_mb_s": 330.76,
+          "encode_trials_s": [
+            7.9747
+          ],
+          "decode_trials_s": [
+            4.6744
+          ],
+          "encode_cmd": [
+            "fulgur",
+            "--no-gpu-session",
+            "--backend",
+            "cuda",
+            "-l",
+            "extreme",
+            "-f",
+            "-q",
+            "-o",
+            "<archive>",
+            "<input>"
+          ],
+          "decode_cmd": [
+            "fulgur",
+            "--no-gpu-session",
+            "-d",
+            "--backend",
+            "cuda",
+            "-f",
+            "-q",
+            "-o",
+            "<restored>",
+            "<archive>"
+          ],
+          "verified": true
+        },
         "fulgur-high-cuda": {
           "compressed_bytes": 186278495,
           "stored_pct": 12.0482,
-          "encode_s": 0.6112,
-          "decode_s": 0.5443,
-          "encode_mb_s": 2529.44,
-          "decode_mb_s": 2840.44,
+          "encode_s": 0.594,
+          "decode_s": 0.5258,
+          "encode_mb_s": 2602.89,
+          "decode_mb_s": 2940.43,
           "encode_trials_s": [
-            0.6124,
-            0.6112,
-            0.5924
+            0.6077,
+            0.594,
+            0.5904
           ],
           "decode_trials_s": [
-            0.5458,
-            0.5404,
-            0.5443
+            0.5287,
+            0.5241,
+            0.5258
           ],
           "encode_cmd": [
             "fulgur",
@@ -779,15 +1100,15 @@
         "bsc-default-cpu": {
           "compressed_bytes": 145913072,
           "stored_pct": 9.4375,
-          "encode_s": 11.8005,
-          "decode_s": 2.4076,
-          "encode_mb_s": 131.02,
-          "decode_mb_s": 642.18,
+          "encode_s": 11.8839,
+          "decode_s": 2.4622,
+          "encode_mb_s": 130.1,
+          "decode_mb_s": 627.95,
           "encode_trials_s": [
-            11.8005
+            11.8839
           ],
           "decode_trials_s": [
-            2.4076
+            2.4622
           ],
           "encode_cmd": [
             "bsc",
@@ -806,15 +1127,15 @@
         "bsc-b128-e2-cpu": {
           "compressed_bytes": 141752022,
           "stored_pct": 9.1683,
-          "encode_s": 14.6892,
-          "decode_s": 3.0883,
-          "encode_mb_s": 105.25,
-          "decode_mb_s": 500.63,
+          "encode_s": 14.7831,
+          "decode_s": 2.9706,
+          "encode_mb_s": 104.59,
+          "decode_mb_s": 520.48,
           "encode_trials_s": [
-            14.6892
+            14.7831
           ],
           "decode_trials_s": [
-            3.0883
+            2.9706
           ],
           "encode_cmd": [
             "bsc",
@@ -835,15 +1156,15 @@
         "bsc-b128-e2-gpu": {
           "compressed_bytes": 141752022,
           "stored_pct": 9.1683,
-          "encode_s": 3.391,
-          "decode_s": 3.0132,
-          "encode_mb_s": 455.94,
-          "decode_mb_s": 513.11,
+          "encode_s": 4.3324,
+          "decode_s": 3.0407,
+          "encode_mb_s": 356.87,
+          "decode_mb_s": 508.47,
           "encode_trials_s": [
-            3.391
+            4.3324
           ],
           "decode_trials_s": [
-            3.0132
+            3.0407
           ],
           "encode_cmd": [
             "bsc",
@@ -865,15 +1186,15 @@
         "bzip3-default-mt": {
           "compressed_bytes": 146034914,
           "stored_pct": 9.4453,
-          "encode_s": 9.6791,
-          "decode_s": 4.8048,
-          "encode_mb_s": 159.74,
-          "decode_mb_s": 321.78,
+          "encode_s": 9.7142,
+          "decode_s": 4.7049,
+          "encode_mb_s": 159.16,
+          "decode_mb_s": 328.61,
           "encode_trials_s": [
-            9.6791
+            9.7142
           ],
           "decode_trials_s": [
-            4.8048
+            4.7049
           ],
           "encode_cmd": [
             "bzip3",
@@ -898,15 +1219,15 @@
         "bzip3-b64-mt": {
           "compressed_bytes": 142754394,
           "stored_pct": 9.2332,
-          "encode_s": 11.8848,
-          "decode_s": 6.0866,
-          "encode_mb_s": 130.09,
-          "decode_mb_s": 254.02,
+          "encode_s": 11.9813,
+          "decode_s": 5.9815,
+          "encode_mb_s": 129.04,
+          "decode_mb_s": 258.48,
           "encode_trials_s": [
-            11.8848
+            11.9813
           ],
           "decode_trials_s": [
-            6.0866
+            5.9815
           ],
           "encode_cmd": [
             "bzip3",
@@ -933,15 +1254,15 @@
         "bzip3-b256-mt": {
           "compressed_bytes": 142238993,
           "stored_pct": 9.1998,
-          "encode_s": 19.5308,
-          "decode_s": 15.7458,
-          "encode_mb_s": 79.16,
-          "decode_mb_s": 98.19,
+          "encode_s": 19.7367,
+          "decode_s": 15.5998,
+          "encode_mb_s": 78.34,
+          "decode_mb_s": 99.11,
           "encode_trials_s": [
-            19.5308
+            19.7367
           ],
           "decode_trials_s": [
-            15.7458
+            15.5998
           ],
           "encode_cmd": [
             "bzip3",
@@ -968,15 +1289,15 @@
         "xz-6-mt": {
           "compressed_bytes": 150926312,
           "stored_pct": 9.7617,
-          "encode_s": 17.4098,
-          "decode_s": 0.9248,
-          "encode_mb_s": 88.81,
-          "decode_mb_s": 1671.82,
+          "encode_s": 17.4613,
+          "decode_s": 0.9526,
+          "encode_mb_s": 88.54,
+          "decode_mb_s": 1622.96,
           "encode_trials_s": [
-            17.4098
+            17.4613
           ],
           "decode_trials_s": [
-            0.9248
+            0.9526
           ],
           "encode_cmd": [
             "xz",
@@ -998,22 +1319,122 @@
           ],
           "verified": true
         },
+        "xz-9e-mt": {
+          "compressed_bytes": 139937532,
+          "stored_pct": 9.051,
+          "encode_s": 131.4278,
+          "decode_s": 1.3796,
+          "encode_mb_s": 11.76,
+          "decode_mb_s": 1120.68,
+          "encode_trials_s": [
+            131.4278
+          ],
+          "decode_trials_s": [
+            1.3796
+          ],
+          "encode_cmd": [
+            "xz",
+            "-9e",
+            "-T0",
+            "-k",
+            "-f",
+            "-c",
+            "<input>"
+          ],
+          "decode_cmd": [
+            "xz",
+            "-d",
+            "-T0",
+            "-k",
+            "-f",
+            "-c",
+            "<archive>"
+          ],
+          "verified": true
+        },
+        "7z-mx9-lzma2": {
+          "compressed_bytes": 140971601,
+          "stored_pct": 9.1178,
+          "encode_s": 65.6915,
+          "decode_s": 1.7325,
+          "encode_mb_s": 23.54,
+          "decode_mb_s": 892.4,
+          "encode_trials_s": [
+            65.6915
+          ],
+          "decode_trials_s": [
+            1.7325
+          ],
+          "encode_cmd": [
+            "7z",
+            "a",
+            "-t7z",
+            "-mx=9",
+            "-m0=LZMA2",
+            "-mmt=on",
+            "-y",
+            "<archive>",
+            "<input>"
+          ],
+          "decode_cmd": [
+            "7z",
+            "e",
+            "-so",
+            "<archive>"
+          ],
+          "verified": true
+        },
         "zstd-19-mt": {
           "compressed_bytes": 152472479,
           "stored_pct": 9.8617,
-          "encode_s": 42.0412,
-          "decode_s": 0.74,
-          "encode_mb_s": 36.78,
-          "decode_mb_s": 2089.47,
+          "encode_s": 38.6907,
+          "decode_s": 0.738,
+          "encode_mb_s": 39.96,
+          "decode_mb_s": 2095.03,
           "encode_trials_s": [
-            42.0412
+            38.6907
           ],
           "decode_trials_s": [
-            0.74
+            0.738
           ],
           "encode_cmd": [
             "zstd",
             "-19",
+            "-T0",
+            "-q",
+            "-f",
+            "-o",
+            "<archive>",
+            "<input>"
+          ],
+          "decode_cmd": [
+            "zstd",
+            "-d",
+            "-q",
+            "-f",
+            "-o",
+            "<restored>",
+            "<archive>"
+          ],
+          "verified": true
+        },
+        "zstd-22-mt": {
+          "compressed_bytes": 143593817,
+          "stored_pct": 9.2874,
+          "encode_s": 259.1258,
+          "decode_s": 0.9088,
+          "encode_mb_s": 5.97,
+          "decode_mb_s": 1701.2,
+          "encode_trials_s": [
+            259.1258
+          ],
+          "decode_trials_s": [
+            0.9088
+          ],
+          "encode_cmd": [
+            "zstd",
+            "--ultra",
+            "-22",
             "-T0",
             "-q",
             "-f",
@@ -1042,15 +1463,15 @@
         "fulgur-extreme-cuda": {
           "compressed_bytes": 67590130,
           "stored_pct": 5.0698,
-          "encode_s": 5.3179,
-          "decode_s": 3.7373,
-          "encode_mb_s": 250.7,
-          "decode_mb_s": 356.73,
+          "encode_s": 5.3231,
+          "decode_s": 3.5898,
+          "encode_mb_s": 250.45,
+          "decode_mb_s": 371.38,
           "encode_trials_s": [
-            5.3179
+            5.3231
           ],
           "decode_trials_s": [
-            3.7373
+            3.5898
           ],
           "encode_cmd": [
             "fulgur",
@@ -1076,22 +1497,62 @@
           ],
           "verified": true
         },
+        "fulgur-extreme-cuda-gpudec": {
+          "compressed_bytes": 67590130,
+          "stored_pct": 5.0698,
+          "encode_s": 5.3071,
+          "decode_s": 3.1397,
+          "encode_mb_s": 251.21,
+          "decode_mb_s": 424.63,
+          "encode_trials_s": [
+            5.3071
+          ],
+          "decode_trials_s": [
+            3.1397
+          ],
+          "encode_cmd": [
+            "fulgur",
+            "--no-gpu-session",
+            "--backend",
+            "cuda",
+            "-l",
+            "extreme",
+            "-f",
+            "-q",
+            "-o",
+            "<archive>",
+            "<input>"
+          ],
+          "decode_cmd": [
+            "fulgur",
+            "--no-gpu-session",
+            "-d",
+            "--backend",
+            "cuda",
+            "-f",
+            "-q",
+            "-o",
+            "<restored>",
+            "<archive>"
+          ],
+          "verified": true
+        },
         "fulgur-high-cuda": {
           "compressed_bytes": 143099911,
           "stored_pct": 10.7336,
-          "encode_s": 0.553,
-          "decode_s": 0.4665,
-          "encode_mb_s": 2410.98,
-          "decode_mb_s": 2857.66,
+          "encode_s": 0.5322,
+          "decode_s": 0.4488,
+          "encode_mb_s": 2505.07,
+          "decode_mb_s": 2970.3,
           "encode_trials_s": [
-            0.553,
-            0.5671,
-            0.5409
+            0.5615,
+            0.5322,
+            0.5322
           ],
           "decode_trials_s": [
-            0.4619,
-            0.4665,
-            0.4729
+            0.451,
+            0.4488,
+            0.4407
           ],
           "encode_cmd": [
             "fulgur",
@@ -1120,15 +1581,15 @@
         "bsc-default-cpu": {
           "compressed_bytes": 119498626,
           "stored_pct": 8.9633,
-          "encode_s": 12.3997,
-          "decode_s": 2.5975,
-          "encode_mb_s": 107.52,
-          "decode_mb_s": 513.25,
+          "encode_s": 12.4131,
+          "decode_s": 2.5845,
+          "encode_mb_s": 107.4,
+          "decode_mb_s": 515.83,
           "encode_trials_s": [
-            12.3997
+            12.4131
           ],
           "decode_trials_s": [
-            2.5975
+            2.5845
           ],
           "encode_cmd": [
             "bsc",
@@ -1147,15 +1608,15 @@
         "bsc-b128-e2-cpu": {
           "compressed_bytes": 118222584,
           "stored_pct": 8.8676,
-          "encode_s": 14.5427,
-          "decode_s": 3.2905,
-          "encode_mb_s": 91.67,
-          "decode_mb_s": 405.17,
+          "encode_s": 14.4255,
+          "decode_s": 3.286,
+          "encode_mb_s": 92.42,
+          "decode_mb_s": 405.72,
           "encode_trials_s": [
-            14.5427
+            14.4255
           ],
           "decode_trials_s": [
-            3.2905
+            3.286
           ],
           "encode_cmd": [
             "bsc",
@@ -1176,15 +1637,15 @@
         "bsc-b128-e2-gpu": {
           "compressed_bytes": 118222584,
           "stored_pct": 8.8676,
-          "encode_s": 3.163,
-          "decode_s": 3.242,
-          "encode_mb_s": 421.5,
-          "decode_mb_s": 411.22,
+          "encode_s": 3.1902,
+          "decode_s": 3.3132,
+          "encode_mb_s": 417.91,
+          "decode_mb_s": 402.39,
           "encode_trials_s": [
-            3.163
+            3.1902
           ],
           "decode_trials_s": [
-            3.242
+            3.3132
           ],
           "encode_cmd": [
             "bsc",
@@ -1206,15 +1667,15 @@
         "bzip3-default-mt": {
           "compressed_bytes": 120662852,
           "stored_pct": 9.0506,
-          "encode_s": 15.0841,
-          "decode_s": 5.5133,
-          "encode_mb_s": 88.38,
-          "decode_mb_s": 241.82,
+          "encode_s": 15.1176,
+          "decode_s": 5.48,
+          "encode_mb_s": 88.19,
+          "decode_mb_s": 243.28,
           "encode_trials_s": [
-            15.0841
+            15.1176
           ],
           "decode_trials_s": [
-            5.5133
+            5.48
           ],
           "encode_cmd": [
             "bzip3",
@@ -1239,15 +1700,15 @@
         "bzip3-b64-mt": {
           "compressed_bytes": 118186995,
           "stored_pct": 8.8649,
-          "encode_s": 15.7958,
-          "decode_s": 7.2432,
-          "encode_mb_s": 84.4,
-          "decode_mb_s": 184.06,
+          "encode_s": 15.879,
+          "decode_s": 7.1805,
+          "encode_mb_s": 83.96,
+          "decode_mb_s": 185.67,
           "encode_trials_s": [
-            15.7958
+            15.879
           ],
           "decode_trials_s": [
-            7.2432
+            7.1805
           ],
           "encode_cmd": [
             "bzip3",
@@ -1274,15 +1735,15 @@
         "bzip3-b256-mt": {
           "compressed_bytes": 121120862,
           "stored_pct": 9.085,
-          "encode_s": 23.3561,
-          "decode_s": 18.2167,
-          "encode_mb_s": 57.08,
-          "decode_mb_s": 73.19,
+          "encode_s": 23.3766,
+          "decode_s": 18.0992,
+          "encode_mb_s": 57.03,
+          "decode_mb_s": 73.66,
           "encode_trials_s": [
-            23.3561
+            23.3766
           ],
           "decode_trials_s": [
-            18.2167
+            18.0992
           ],
           "encode_cmd": [
             "bzip3",
@@ -1309,15 +1770,15 @@
         "xz-6-mt": {
           "compressed_bytes": 97989624,
           "stored_pct": 7.35,
-          "encode_s": 21.5917,
-          "decode_s": 0.7822,
-          "encode_mb_s": 61.75,
-          "decode_mb_s": 1704.38,
+          "encode_s": 21.4166,
+          "decode_s": 0.7888,
+          "encode_mb_s": 62.25,
+          "decode_mb_s": 1690.18,
           "encode_trials_s": [
-            21.5917
+            21.4166
           ],
           "decode_trials_s": [
-            0.7822
+            0.7888
           ],
           "encode_cmd": [
             "xz",
@@ -1339,22 +1800,122 @@
           ],
           "verified": true
         },
+        "xz-9e-mt": {
+          "compressed_bytes": 91112024,
+          "stored_pct": 6.8341,
+          "encode_s": 148.255,
+          "decode_s": 1.1627,
+          "encode_mb_s": 8.99,
+          "decode_mb_s": 1146.65,
+          "encode_trials_s": [
+            148.255
+          ],
+          "decode_trials_s": [
+            1.1627
+          ],
+          "encode_cmd": [
+            "xz",
+            "-9e",
+            "-T0",
+            "-k",
+            "-f",
+            "-c",
+            "<input>"
+          ],
+          "decode_cmd": [
+            "xz",
+            "-d",
+            "-T0",
+            "-k",
+            "-f",
+            "-c",
+            "<archive>"
+          ],
+          "verified": true
+        },
+        "7z-mx9-lzma2": {
+          "compressed_bytes": 96004201,
+          "stored_pct": 7.2011,
+          "encode_s": 53.0784,
+          "decode_s": 1.5132,
+          "encode_mb_s": 25.12,
+          "decode_mb_s": 881.06,
+          "encode_trials_s": [
+            53.0784
+          ],
+          "decode_trials_s": [
+            1.5132
+          ],
+          "encode_cmd": [
+            "7z",
+            "a",
+            "-t7z",
+            "-mx=9",
+            "-m0=LZMA2",
+            "-mmt=on",
+            "-y",
+            "<archive>",
+            "<input>"
+          ],
+          "decode_cmd": [
+            "7z",
+            "e",
+            "-so",
+            "<archive>"
+          ],
+          "verified": true
+        },
         "zstd-19-mt": {
           "compressed_bytes": 107008945,
           "stored_pct": 8.0265,
-          "encode_s": 38.4206,
-          "decode_s": 0.8604,
-          "encode_mb_s": 34.7,
-          "decode_mb_s": 1549.56,
+          "encode_s": 37.9143,
+          "decode_s": 0.8508,
+          "encode_mb_s": 35.16,
+          "decode_mb_s": 1566.92,
           "encode_trials_s": [
-            38.4206
+            37.9143
           ],
           "decode_trials_s": [
-            0.8604
+            0.8508
           ],
           "encode_cmd": [
             "zstd",
             "-19",
+            "-T0",
+            "-q",
+            "-f",
+            "-o",
+            "<archive>",
+            "<input>"
+          ],
+          "decode_cmd": [
+            "zstd",
+            "-d",
+            "-q",
+            "-f",
+            "-o",
+            "<restored>",
+            "<archive>"
+          ],
+          "verified": true
+        },
+        "zstd-22-mt": {
+          "compressed_bytes": 103601911,
+          "stored_pct": 7.7709,
+          "encode_s": 298.4177,
+          "decode_s": 0.9569,
+          "encode_mb_s": 4.47,
+          "decode_mb_s": 1393.25,
+          "encode_trials_s": [
+            298.4177
+          ],
+          "decode_trials_s": [
+            0.9569
+          ],
+          "encode_cmd": [
+            "zstd",
+            "--ultra",
+            "-22",
             "-T0",
             "-q",
             "-f",
@@ -1378,93 +1939,129 @@
   ],
   "aggregate": {
     "fulgur-extreme-cuda": {
-      "compressed_bytes": 437483759,
-      "stored_pct": 8.0165,
-      "encode_s": 23.9054,
-      "decode_s": 17.0936,
-      "encode_mb_s": 228.29,
-      "decode_mb_s": 319.26,
+      "compressed_bytes": 438033472,
+      "stored_pct": 8.0266,
+      "encode_s": 23.3989,
+      "decode_s": 16.1851,
+      "encode_mb_s": 233.23,
+      "decode_mb_s": 337.18,
+      "verified": true
+    },
+    "fulgur-extreme-cuda-gpudec": {
+      "compressed_bytes": 438033472,
+      "stored_pct": 8.0266,
+      "encode_s": 23.3923,
+      "decode_s": 15.0712,
+      "encode_mb_s": 233.29,
+      "decode_mb_s": 362.1,
       "verified": true
     },
     "fulgur-high-cuda": {
       "compressed_bytes": 720913938,
       "stored_pct": 13.2101,
-      "encode_s": 2.2207,
-      "decode_s": 1.9304,
-      "encode_mb_s": 2457.46,
-      "decode_mb_s": 2827.02,
+      "encode_s": 2.1824,
+      "decode_s": 1.85,
+      "encode_mb_s": 2500.59,
+      "decode_mb_s": 2949.88,
       "verified": true
     },
     "bsc-default-cpu": {
       "compressed_bytes": 548719710,
       "stored_pct": 10.0548,
-      "encode_s": 45.9707,
-      "decode_s": 9.9054,
-      "encode_mb_s": 118.71,
-      "decode_mb_s": 550.94,
+      "encode_s": 46.003,
+      "decode_s": 9.9452,
+      "encode_mb_s": 118.63,
+      "decode_mb_s": 548.74,
       "verified": true
     },
     "bsc-b128-e2-cpu": {
       "compressed_bytes": 520963032,
       "stored_pct": 9.5462,
-      "encode_s": 56.4116,
-      "decode_s": 12.594,
-      "encode_mb_s": 96.74,
-      "decode_mb_s": 433.32,
+      "encode_s": 56.0889,
+      "decode_s": 12.4164,
+      "encode_mb_s": 97.3,
+      "decode_mb_s": 439.52,
       "verified": true
     },
     "bsc-b128-e2-gpu": {
       "compressed_bytes": 520963032,
       "stored_pct": 9.5462,
-      "encode_s": 11.9324,
-      "decode_s": 12.4782,
-      "encode_mb_s": 457.35,
-      "decode_mb_s": 437.35,
+      "encode_s": 12.9249,
+      "decode_s": 12.4783,
+      "encode_mb_s": 422.23,
+      "decode_mb_s": 437.34,
       "verified": true
     },
     "bzip3-default-mt": {
       "compressed_bytes": 555624313,
       "stored_pct": 10.1813,
-      "encode_s": 43.2832,
-      "decode_s": 19.1804,
-      "encode_mb_s": 126.08,
-      "decode_mb_s": 284.52,
+      "encode_s": 43.2637,
+      "decode_s": 19.1188,
+      "encode_mb_s": 126.14,
+      "decode_mb_s": 285.44,
       "verified": true
     },
     "bzip3-b64-mt": {
       "compressed_bytes": 533149385,
       "stored_pct": 9.7695,
-      "encode_s": 50.4367,
-      "decode_s": 26.1321,
-      "encode_mb_s": 108.2,
-      "decode_mb_s": 208.83,
+      "encode_s": 50.7507,
+      "decode_s": 25.7891,
+      "encode_mb_s": 107.53,
+      "decode_mb_s": 211.61,
       "verified": true
     },
     "bzip3-b256-mt": {
       "compressed_bytes": 520911598,
       "stored_pct": 9.5453,
-      "encode_s": 81.4093,
-      "decode_s": 68.2512,
-      "encode_mb_s": 67.04,
-      "decode_mb_s": 79.96,
+      "encode_s": 81.6888,
+      "decode_s": 67.9528,
+      "encode_mb_s": 66.81,
+      "decode_mb_s": 80.31,
       "verified": true
     },
     "xz-6-mt": {
       "compressed_bytes": 582656136,
       "stored_pct": 10.6767,
-      "encode_s": 87.8632,
-      "decode_s": 3.3438,
-      "encode_mb_s": 62.11,
-      "decode_mb_s": 1632.06,
+      "encode_s": 87.8432,
+      "decode_s": 3.4207,
+      "encode_mb_s": 62.13,
+      "decode_mb_s": 1595.37,
+      "verified": true
+    },
+    "xz-9e-mt": {
+      "compressed_bytes": 531067340,
+      "stored_pct": 9.7313,
+      "encode_s": 696.4581,
+      "decode_s": 5.4051,
+      "encode_mb_s": 7.84,
+      "decode_mb_s": 1009.65,
+      "verified": true
+    },
+    "7z-mx9-lzma2": {
+      "compressed_bytes": 542965976,
+      "stored_pct": 9.9494,
+      "encode_s": 312.4734,
+      "decode_s": 6.9812,
+      "encode_mb_s": 17.46,
+      "decode_mb_s": 781.71,
       "verified": true
     },
     "zstd-19-mt": {
       "compressed_bytes": 593084220,
       "stored_pct": 10.8678,
-      "encode_s": 199.5914,
-      "decode_s": 2.85,
-      "encode_mb_s": 27.34,
-      "decode_mb_s": 1914.84,
+      "encode_s": 196.1166,
+      "decode_s": 2.8495,
+      "encode_mb_s": 27.83,
+      "decode_mb_s": 1915.17,
+      "verified": true
+    },
+    "zstd-22-mt": {
+      "compressed_bytes": 553097781,
+      "stored_pct": 10.135,
+      "encode_s": 1432.5998,
+      "decode_s": 3.5359,
+      "encode_mb_s": 3.81,
+      "decode_mb_s": 1543.39,
       "verified": true
     }
   },

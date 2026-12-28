@@ -802,6 +802,9 @@ void encode_tar(TarInput &pipe, const std::vector<fs::path> &inputs, const Optio
     std::vector<DirKey> ancestors;
     CreatedSymlinks symlinks;
     for (const auto &input : inputs) {
+        std::error_code ec;
+        if (!safe_raw_ancestors(input, ec))
+            throw std::runtime_error("archive source must have a link-free parent");
         const fs::path source = fs::absolute(input).lexically_normal();
         const fs::path filename = source.filename().empty() ? source.parent_path().filename() : source.filename();
         if (!names.insert(filename).second)
@@ -891,7 +894,7 @@ public:
         }
     }
 
-    void finish(archive_entry *entry) {
+    void finish(archive_entry *entry, bool sync_output) {
         const bool atime = archive_entry_atime_is_set(entry);
         const bool mtime = archive_entry_mtime_is_set(entry);
 #ifdef _WIN32
@@ -902,6 +905,7 @@ public:
         if ((atime || mtime || birthtime) &&
             !SetFileTime(file, birthtime ? &created : nullptr, atime ? &accessed : nullptr, mtime ? &modified : nullptr))
             fail("cannot restore timestamps of");
+        if (sync_output && !FlushFileBuffers(file)) fail("cannot sync");
         const auto handle = file;
         file = INVALID_HANDLE_VALUE;
         if (!CloseHandle(handle)) fail("cannot close");
@@ -912,12 +916,43 @@ public:
             {archive_entry_mtime(entry), mtime ? archive_entry_mtime_nsec(entry) : UTIME_OMIT},
         };
         if ((atime || mtime) && futimens(file, times) != 0) fail("cannot restore timestamps of");
+        if (sync_output && ::fsync(file) != 0) fail("cannot sync");
         const int fd = file;
         file = -1;
         if (::close(fd) != 0) fail("cannot close");
 #endif
     }
 };
+
+#ifndef _WIN32
+void sync_directory_fd(const fs::path &dir) {
+    const int fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0)
+        throw ArchiveWriteError("cannot open directory for sync: " +
+                                std::error_code(errno, std::generic_category()).message());
+    const int rc = ::fsync(fd);
+    const int err = errno;
+    ::close(fd);
+    if (rc != 0)
+        throw ArchiveWriteError("cannot sync extracted directory: " +
+                                std::error_code(err, std::generic_category()).message());
+}
+
+void sync_extracted_tree(const fs::path &root) {
+    std::vector<fs::path> dirs;
+    dirs.push_back(root);
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(root, fs::directory_options::none, ec), end;
+         !ec && it != end; it.increment(ec)) {
+        const auto st = it->symlink_status(ec);
+        if (ec) break;
+        if (fs::is_directory(st)) dirs.push_back(it->path());
+    }
+    if (ec)
+        throw ArchiveWriteError("cannot walk extracted tree for sync: " + ec.message());
+    for (auto it = dirs.rbegin(); it != dirs.rend(); ++it) sync_directory_fd(*it);
+}
+#endif
 
 void decode_tar(Pipe &pipe, Action action, const fs::path &staging,
                 fg_write_fn list_writer, void *list_output, const Options &opt, Stats &stats) {
@@ -1122,7 +1157,7 @@ void decode_tar(Pipe &pipe, Action action, const fs::path &staging,
         if (consumed != size) throw std::runtime_error("incomplete tar member");
         if (selected && disk && !symlink) {
             if (directory) require_disk(disk.get(), archive_write_finish_entry(disk.get()));
-            else output.finish(entry);
+            else output.finish(entry, opt.sync_output);
         }
         if (selected) {
             ++stats.members;
@@ -1157,7 +1192,12 @@ void decode_tar(Pipe &pipe, Action action, const fs::path &staging,
                         [](unsigned char c) { return c != 0; }))
             throw std::runtime_error("trailing tar data");
     } while (n);
-    if (disk) require_disk(disk.get(), archive_write_close(disk.get()));
+    if (disk) {
+        require_disk(disk.get(), archive_write_close(disk.get()));
+#ifndef _WIN32
+        if (opt.sync_output) sync_extracted_tree(staging);
+#endif
+    }
 }
 }
 
@@ -1174,6 +1214,27 @@ bool safe_ancestors(const fs::path &path, std::error_code &error) {
         if (current == current.root_path()) return true;
         current = current.parent_path();
     }
+}
+
+bool safe_raw_ancestors(const fs::path &path, std::error_code &error) {
+    auto raw = fs::absolute(path, error);
+    if (error) return false;
+    while (raw.has_relative_path() && raw.filename().empty())
+        raw = raw.parent_path();
+    const auto final_name = raw.filename();
+    const bool check_self = final_name.empty() || final_name == "." || final_name == "..";
+    const fs::path cur = check_self ? raw : raw.parent_path();
+    const fs::path root_name = cur.root_name();
+    fs::path prefix;
+    bool first = true;
+    for (const auto &part : cur) {
+        prefix = first ? part : (prefix / part);
+        first = false;
+        if (!root_name.empty() && prefix == root_name) continue;
+        const auto status = fs::symlink_status(prefix, error);
+        if (error || !fs::is_directory(status) || !ordinary(prefix, status)) return false;
+    }
+    return !first;
 }
 
 bool create_staging(const fs::path &path, std::error_code &error) {

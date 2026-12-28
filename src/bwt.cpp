@@ -311,7 +311,7 @@ fg_status decode_record(const byte *&input, const byte *end, unsigned raw, unsig
     if (primary) {
         if (gpu && !serial && raw >= (8u << 20)) {
             const auto gst = gpu->fbw_inverse_bwt(transformed, output, raw, indexes.data(), stride);
-            if (gst == FG_OK || gst == FG_BAD_DATA) return gst;
+            if (gst != FG_UNSUPPORTED) return gst;
         }
         // The forward-link builder writes every entry before traversal.
         unsigned *link_data = work.links.prepare(raw + 1);
@@ -341,15 +341,15 @@ struct Member {
         return word(primary);
     }
 
-    uint64_t estimated_ram() const noexcept {
+    uint64_t estimated_ram(uint64_t record_bytes = 0ULL) const noexcept {
         return uint64_t(size) + (filter ? uint64_t(size) : 0ULL) +
                (primary && primary < verbatim_member ? link_alloc_bytes(size + 1u) : 0ULL) +
-               uint64_t(raw);
+               uint64_t(raw) + record_bytes;
     }
 
-    fg_status check_memlimit() const {
+    fg_status check_memlimit(uint64_t record_bytes = 0ULL) const {
         if (const uint64_t limit = fg::decode_memlimit()) {
-            const uint64_t need = estimated_ram();
+            const uint64_t need = estimated_ram(record_bytes);
             if (need > limit) {
                 fg::set_last_error_detail(
                     FG_NO_MEMORY, 0, 0,
@@ -657,7 +657,7 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
             const bool lz = ready && primary == lz_member && !member.filter && lz_limit > 1;
             const bool eligible = lz || (ready && raw <= (1u << 20) && primary && primary <= raw);
             first_member = false;
-            const uint64_t member_ram = (status == FG_OK && raw) ? member.estimated_ram() : 0u;
+            const uint64_t member_ram = (status == FG_OK && raw) ? member.estimated_ram(uint64_t(member.size)) : 0u;
             const bool exceeds_batch_budget =
                 memlim > 0u && count > 0u && member_ram > 0u &&
                 (member_ram > memlim || queued_ram > memlim - member_ram);
@@ -683,10 +683,12 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
             const unsigned slot = lz ? (head + count) % lz_limit : count;
             auto &entry = batch[slot];
             static_cast<Member &>(entry) = member;
-            status = member.check_memlimit();
+            status = member.check_memlimit(uint64_t(member.size));
             if (status == FG_OK) {
                 try {
                     status = read_record(input, &entry.record, member.size, primary, member.version);
+                    if (status == FG_OK)
+                        status = member.check_memlimit(entry.record.capacity());
                 } catch (const std::bad_alloc &) {
                     // Pending members still precede this failure in archive order.
                     status = FG_NO_MEMORY;

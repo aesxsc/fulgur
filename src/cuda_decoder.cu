@@ -1,4 +1,5 @@
 #include "fulgur_cuda.h"
+#include "stream_checksum.h"
 #include "warp_restore.cuh"
 #include "cuda_high_decoder.cuh"
 #include "fbw_unbwt.cuh"
@@ -54,7 +55,8 @@ struct UnifiedStreamAccel : fg::StreamAccelerator {
 
     fg_status fbw_inverse_bwt(const fg::byte *transformed, fg::byte *output, unsigned size,
                               const unsigned *indexes, unsigned stride) override {
-        const auto st = dec.unbwt.inverse_bwt(transformed, output, size, indexes, stride);
+        const size_t other_vram = dec.high.device_bytes() + dec.impl.device_bytes();
+        const auto st = dec.unbwt.inverse_bwt(transformed, output, size, indexes, stride, other_vram);
         if (st == FG_OK) used_gpu = true;
         return st;
     }
@@ -62,6 +64,7 @@ struct UnifiedStreamAccel : fg::StreamAccelerator {
 } // namespace
 
 fg_status fg_cuda_decoder_create(fg_cuda_decoder **decoder) {
+    fg::clear_last_error();
     if (!decoder) return FG_INVALID_ARGUMENT;
     *decoder = nullptr;
     auto *ctx = new (std::nothrow) fg_cuda_decoder;
@@ -73,6 +76,7 @@ fg_status fg_cuda_decoder_create(fg_cuda_decoder **decoder) {
 }
 
 fg_status fg_cuda_decoder_trim(fg_cuda_decoder *decoder) {
+    fg::clear_last_error();
     if (!decoder) return FG_INVALID_ARGUMENT;
     if (!decoder->high.on_device()) return FG_GPU_ERROR;
     const auto high_st = decoder->high.trim();
@@ -88,6 +92,7 @@ void fg_cuda_decoder_destroy(fg_cuda_decoder *decoder) {
 
 fg_status fg_cuda_decompress_host(fg_cuda_decoder *decoder, const void *src, size_t size,
                                   void *dst, size_t capacity, size_t *written, fg_backend *backend) {
+    fg::clear_last_error();
     if (backend) *backend = FG_BACKEND_NONE;
     if (!written) return FG_INVALID_ARGUMENT;
     *written = 0;
@@ -116,12 +121,33 @@ fg_status fg_cuda_decompress_host(fg_cuda_decoder *decoder, const void *src, siz
     }
     if (high_status != FG_UNSUPPORTED) return high_status;
 
-    // GPU-accelerated inverse BWT for FBW archives (falls back cleanly to CPU on small blocks/OOM).
-    if (size >= 3 && std::memcmp(in, fg::fbw_magic, 3) == 0) {
-        UnifiedStreamAccel accel(*decoder);
-        const auto fbw_st = fg::fbw_decompress(src, size, dst, capacity, written, &accel);
-        if (fbw_st == FG_OK && backend) *backend = accel.used_gpu ? FG_BACKEND_CUDA : FG_BACKEND_CPU;
-        return fbw_st;
+    // GPU-accelerated inverse BWT for raw or FGIC-checked FBW archives
+    // (falls back cleanly to CPU on small blocks or VRAM limits).
+    {
+        const fg::byte *fbw_in = in;
+        size_t fbw_size = size;
+        bool is_fbw = (fbw_size >= 3 && std::memcmp(fbw_in, fg::fbw_magic, 3) == 0);
+        if (!is_fbw && fg_checksum::has_magic(in, size)) {
+            constexpr size_t hdr_sz = sizeof(fg_checksum::header);
+            if (size >= hdr_sz + fg_checksum::footer_size &&
+                std::memcmp(in, fg_checksum::header, hdr_sz) == 0 &&
+                size - hdr_sz - fg_checksum::footer_size >= 3 &&
+                std::memcmp(in + hdr_sz, fg::fbw_magic, 3) == 0) {
+                const size_t covered = size - fg_checksum::footer_size;
+                const auto footer = fg_checksum::canonical(XXH3_128bits(in, covered));
+                if (std::memcmp(in + covered, footer.digest, fg_checksum::footer_size) != 0)
+                    return FG_BAD_DATA;
+                fbw_in = in + hdr_sz;
+                fbw_size = covered - hdr_sz;
+                is_fbw = true;
+            }
+        }
+        if (is_fbw) {
+            UnifiedStreamAccel accel(*decoder);
+            const auto fbw_st = fg::fbw_decompress(fbw_in, fbw_size, dst, capacity, written, &accel);
+            if (fbw_st == FG_OK && backend) *backend = accel.used_gpu ? FG_BACKEND_CUDA : FG_BACKEND_CPU;
+            return fbw_st;
+        }
     }
 
     // Seamless portable CPU fallback for small/legacy/atypical archives (v10, v12 serial, etc.).
@@ -132,6 +158,7 @@ fg_status fg_cuda_decompress_host(fg_cuda_decoder *decoder, const void *src, siz
 
 fg_status fg_cuda_decompress_stream(fg_cuda_decoder *decoder, fg_read_fn reader,
                                     fg_write_fn writer, void *user, fg_backend *backend) {
+    fg::clear_last_error();
     if (backend) *backend = FG_BACKEND_NONE;
     if (!decoder) return FG_INVALID_ARGUMENT;
     if (!decoder->high.on_device()) return FG_GPU_ERROR;
@@ -145,6 +172,7 @@ fg_status fg_cuda_decompress_stream(fg_cuda_decoder *decoder, fg_read_fn reader,
 fg_status fg_cuda_decompress(fg_cuda_decoder *decoder, const void *src, size_t size,
                              void *dst, size_t capacity, fg_cuda_decode_result *result,
                              struct CUstream_st *stream) {
+    fg::clear_last_error();
     if (!decoder || !result || (!src && size) || (!dst && capacity))
         return FG_INVALID_ARGUMENT;
     if ((reinterpret_cast<uintptr_t>(dst) & 3u) != 0u ||
@@ -163,6 +191,7 @@ fg_status fg_cuda_decompress_batch(fg_cuda_decoder *decoder,
                                    size_t *d_written, int32_t *d_statuses, size_t count,
                                    const fg_cuda_batch_options *options,
                                    struct CUstream_st *stream) {
+    fg::clear_last_error();
     if (!decoder) return FG_INVALID_ARGUMENT;
     if (!decoder->high.on_device()) return FG_GPU_ERROR;
     return decoder->high.decode_device_batch(

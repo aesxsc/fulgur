@@ -10,7 +10,7 @@
 | GCC runtime libraries | Linux binaries linked with GCC runtime code | GCC copyright, GPL and applicable GCC Runtime Library Exception notices |
 | GNU libc 2.41 | Static Linux CPU executable | LGPL-2.1+ and the matching Linux relink archive |
 
-For standalone Linux downloads, keep `Fulgur-0.1.0-rc.4-linux-NOTICES.txt`
+For standalone Linux downloads, keep `Fulgur-0.1.0-linux-NOTICES.txt`
 with the executables. The static CPU build also has a
 [relink kit](../release/distribution.md#standalone-linux-builds).
 Check the notices for the exact build you redistribute.

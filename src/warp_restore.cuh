@@ -439,6 +439,16 @@ public:
         return status;
     }
 
+    size_t device_bytes() const noexcept {
+        size_t total = 0;
+        const size_t per_slot =
+            Slot::align256(Slot::align256(Slot::align256(Slot::align256(batch) + batch) + batch) +
+                           Slot::records * sizeof(Span)) + sizeof(unsigned);
+        for (const auto &slot : slots)
+            if (slot.d_arena) total += per_slot;
+        return total;
+    }
+
     fg_status trim() {
         completed_bytes = 0;
         for (auto &slot : slots) {

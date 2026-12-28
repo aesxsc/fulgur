@@ -626,6 +626,29 @@ static void check_device_batch(fg_cuda_decoder *decoder, cudaStream_t stream) {
                     h_statuses[2] == FG_OK && h_statuses[3] == FG_OK,
                     "4-warp batch decoder missed corrupt checksum in warp 2");
         }
+        /* Audit regression: unaligned destination in High non-v7 fallback on a non-NULL stream
+           must isolate FG_INVALID_ARGUMENT + written=0 with zero stack-local async UAF. */
+        if (eidx == 1) {
+            void *saved_dst = h_douts[3];
+            size_t saved_cap = h_ocaps[3];
+            h_douts[3] = (unsigned char *)saved_dst + 1u;
+            h_ocaps[3] = saved_cap > 0u ? saved_cap - 1u : 0u;
+            check_cuda(cudaMemcpy(d_outs, h_douts, n_big * sizeof(void *), cudaMemcpyHostToDevice));
+            check_cuda(cudaMemcpy(d_ocaps, h_ocaps, n_big * sizeof(size_t), cudaMemcpyHostToDevice));
+            check_fulgur(fg_cuda_decompress_batch(decoder, (const void *const *)d_arcs, d_written,
+                                                  d_outs, d_ocaps, d_dec_written, d_statuses,
+                                                  n_big, NULL, stream));
+            check_cuda(cudaStreamSynchronize(stream));
+            check_cuda(cudaMemcpy(h_statuses, d_statuses, n_big * sizeof(int32_t), cudaMemcpyDeviceToHost));
+            check_cuda(cudaMemcpy(h_dec_written, d_dec_written, n_big * sizeof(size_t), cudaMemcpyDeviceToHost));
+            require(h_statuses[3] == FG_INVALID_ARGUMENT && h_dec_written[3] == 0u &&
+                    h_statuses[2] == FG_OK && h_dec_written[2] == big_sizes[2],
+                    "High batch fallback did not isolate unaligned destination");
+            h_douts[3] = saved_dst;
+            h_ocaps[3] = saved_cap;
+            check_cuda(cudaMemcpy(d_outs, h_douts, n_big * sizeof(void *), cudaMemcpyHostToDevice));
+            check_cuda(cudaMemcpy(d_ocaps, h_ocaps, n_big * sizeof(size_t), cudaMemcpyHostToDevice));
+        }
     }
 
     /* I3 + I4: Enforce fg_set_vram_limit() on fresh CUDA decoder workspace and check FG_NO_MEMORY status */
@@ -642,8 +665,9 @@ static void check_device_batch(fg_cuda_decoder *decoder, cudaStream_t stream) {
         fg_error_info einfo;
         memset(&einfo, 0, sizeof(einfo));
         einfo.struct_size = (uint32_t)sizeof(einfo);
+        const fg_status est = fg_get_last_error(&einfo);
         require(fg_set_vram_limit(saved_vram) == FG_OK, "restore vram limit failed");
-        require(vst == FG_NO_MEMORY && fg_get_last_error(&einfo) == FG_OK &&
+        require(vst == FG_NO_MEMORY && est == FG_OK &&
                 einfo.status == FG_NO_MEMORY && einfo.message[0],
                 "CUDA decoder did not enforce fg_set_vram_limit with FG_NO_MEMORY status");
         check_cuda(cudaFree(d_res));
@@ -948,8 +972,8 @@ int main(void) {
                                         &count, &backend) == FG_BAD_DATA,
                 "GPU FBW decoder failed to reject corrupted auxiliary checkpoint");
         fbw_arc[26] ^= 1u;
-        /* Tight VRAM cap forces clean CPU fallback with exact output. */
-        check_fulgur(fg_cuda_decoder_trim(decoder));
+        /* Tight VRAM cap without explicit trim must release oversized retained FBW
+           workspace and fall back cleanly to CPU with exact output. */
         fg_set_vram_limit(16u << 20);
         memset(fbw_out, 0x33, fbw_raw);
         check_fulgur(fg_cuda_decompress_host(decoder, fbw_arc, fbw_len, fbw_out, fbw_raw,
@@ -957,6 +981,81 @@ int main(void) {
         fg_set_vram_limit(0);
         require(backend == FG_BACKEND_CPU && count == fbw_raw && !memcmp(fbw_src, fbw_out, fbw_raw),
                 "GPU FBW VRAM-limit fallback failed");
+        /* FGIC-checked FBW archive via fg_cuda_decompress_host must accelerate on GPU. */
+        {
+            unsigned char *checked_arc = malloc(fbw_cap + 64u);
+            require(checked_arc != NULL, "Unable to allocate checked FBW buffer");
+            fg_encoder *chk_enc = NULL;
+            check_fulgur(fg_encoder_create_with_backend(&chk_enc, FG_EXTREME, FG_BACKEND_CPU, -1));
+            struct transfer enc_t = {fbw_src, checked_arc, fbw_raw, fbw_cap + 64u, 0};
+            check_fulgur(fg_compress_stream_checked(chk_enc, read_chunk, write_chunk, &enc_t, 0));
+            fg_encoder_destroy(chk_enc);
+            require(enc_t.written > 64u && memcmp(checked_arc, "FGIC", 4) == 0 &&
+                    memcmp(checked_arc + 8, "FBW", 3) == 0,
+                    "Expected FGIC-checked FBW archive");
+            memset(fbw_out, 0x77, fbw_raw);
+            backend = FG_BACKEND_NONE;
+            check_fulgur(fg_cuda_decompress_host(decoder, checked_arc, enc_t.written, fbw_out,
+                                                 fbw_raw, &count, &backend));
+            require(backend == FG_BACKEND_CUDA && count == fbw_raw &&
+                    !memcmp(fbw_src, fbw_out, fbw_raw),
+                    "GPU FBW host restore failed for FGIC-checked archive");
+            free(checked_arc);
+        }
+        /* Adversarial 2-cycle FBW archive (>= 8 MiB): construct stored-tile
+           FBW v51 with primary = 4 MiB and L = [4M x 0x00, $, 1 x 0x02, (4M-1) x 0x01].
+           LF forms two disjoint cycles of lengths (4M+1) and 4M, each hitting 8,192
+           marked segments within <= 513 steps so survey_segments_kernel completes
+           cleanly and exercises the host visited-segment completeness guard. */
+        {
+            const uint32_t bad_n = (8u << 20);
+            const uint32_t half = (4u << 20);
+            const uint32_t tile_w = 262144u;
+            const uint32_t tiles = bad_n / tile_w;
+            const uint32_t stride = 262144u;
+            const uint32_t ckpts = (bad_n - 1u) / stride;
+            const size_t bad_sz = 6u + 4u + 4u + 4u * ckpts + tiles * (8u + tile_w) + 4u;
+            unsigned char *bad = calloc(1, bad_sz);
+            require(bad != NULL, "Unable to allocate adversarial 2-cycle FBW archive");
+            size_t off = 0;
+            memcpy(bad, "FBW3\x12\x1a", 6);
+            off = 6;
+            memcpy(bad + off, &bad_n, 4); off += 4;
+            const uint32_t prim = half;
+            memcpy(bad + off, &prim, 4); off += 4;
+            for (uint32_t c = 0; c < ckpts; ++c) {
+                const uint32_t idx = 1u;
+                memcpy(bad + off, &idx, 4); off += 4;
+            }
+            for (uint32_t ti = 0; ti < tiles; ++ti) {
+                memcpy(bad + off, &tile_w, 4); off += 4;
+                unsigned char *tp = bad + off + 4;
+                const uint32_t base = ti * tile_w;
+                uint32_t a = 1u, b = 0u;
+                for (uint32_t j = 0; j < tile_w; ++j) {
+                    const uint32_t gpos = base + j;
+                    const unsigned char v = (gpos < half) ? 0x00u : (gpos == half ? 0x02u : 0x01u);
+                    tp[j] = v;
+                    a += v; if (a >= 65521u) a -= 65521u;
+                    b += a; if (b >= 65521u) b -= 65521u;
+                }
+                const uint32_t adler = ((b << 16) | a) ^ prim;
+                memcpy(bad + off, &adler, 4);
+                off += 4u + tile_w;
+            }
+            /* Trailing 0-length terminator already zeroed by calloc. */
+            backend = FG_BACKEND_NONE;
+            require(fg_cuda_decompress_host(decoder, bad, bad_sz, fbw_out, bad_n,
+                                            &count, &backend) == FG_BAD_DATA,
+                    "GPU FBW host decoder failed to reject 2-cycle archive");
+            struct transfer bad_t = {bad, fbw_out, bad_sz, bad_n, 0};
+            require(fg_cuda_decompress_stream(decoder, read_chunk, write_chunk, &bad_t,
+                                              &backend) == FG_BAD_DATA,
+                    "GPU FBW stream decoder failed to reject 2-cycle archive");
+            require(fg_decompress(bad, bad_sz, fbw_out, bad_n, &count) == FG_BAD_DATA,
+                    "CPU FBW decoder failed to reject 2-cycle archive");
+            free(bad);
+        }
         free(fbw_out);
         free(fbw_arc);
         free(fbw_src);

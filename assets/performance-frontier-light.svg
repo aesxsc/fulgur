@@ -46,20 +46,20 @@
 <text x="208.0" y="244.5" class="hanno-peer">gzip -6</text>
 <polygon points="119.53,279.38 126.75,292.09 112.31,292.09" class="pt-slow"/>
 <text x="117.5" y="273.3" class="hanno-peer">bzip2 -9</text>
-<rect x="121.21" y="294.01" width="9.46" height="9.46" rx="1.5" class="pt-zstd"/>
-<text x="123.9" y="320.7" class="hanno-peer">zstd -19</text>
-<polygon points="178.64,293.16 185.86,305.88 171.42,305.88" class="pt-slow"/>
-<text x="190.6" y="305.0" class="hanno-peer">xz -6</text>
-<polygon points="212.13,332.14 219.01,339.02 212.13,345.89 205.26,339.02" class="pt-bwt"/>
-<text x="199.1" y="344.0" class="hanno-peer" text-anchor="end">bzip3 -b 256</text>
-<polygon points="504.05,328.82 510.92,335.70 504.05,342.57 497.17,335.70" class="pt-bwt"/>
-<text x="517.0" y="340.7" class="hanno-peer">bsc -G (GPU)</text>
+<rect x="118.80" y="294.01" width="9.46" height="9.46" rx="1.5" class="pt-zstd"/>
+<text x="121.5" y="320.7" class="hanno-peer">zstd -19</text>
+<polygon points="178.52,293.16 185.74,305.88 171.30,305.88" class="pt-slow"/>
+<text x="190.5" y="305.0" class="hanno-peer">xz -6</text>
+<polygon points="212.22,332.14 219.09,339.02 212.22,345.89 205.34,339.02" class="pt-bwt"/>
+<text x="199.2" y="344.0" class="hanno-peer" text-anchor="end">bzip3 -b 256</text>
+<polygon points="499.24,328.82 506.12,335.70 499.24,342.57 492.37,335.70" class="pt-bwt"/>
+<text x="512.2" y="340.7" class="hanno-peer">bsc -G (GPU)</text>
 <circle cx="593.87" cy="249.29" r="5.8" class="halo-cpu"/>
 <text x="580.9" y="239.3" class="hanno-peer" text-anchor="end">Fulgur High (CPU)</text>
-<line x1="378.28" y1="337.50" x2="378.28" y2="318.50" class="stem"/>
-<circle cx="378.28" cy="346.50" r="7.8" class="halo-v"/>
-<text x="378.3" y="298.5" class="hanno-v" text-anchor="middle">Fulgur Extreme</text>
-<text x="378.3" y="315.5" class="hanno-sub" text-anchor="middle">164 MB · 156 MB/s</text>
+<line x1="383.06" y1="337.50" x2="383.06" y2="318.50" class="stem"/>
+<circle cx="383.06" cy="346.50" r="7.8" class="halo-v"/>
+<text x="383.1" y="298.5" class="hanno-v" text-anchor="middle">Fulgur Extreme</text>
+<text x="383.1" y="315.5" class="hanno-sub" text-anchor="middle">164 MB · 161 MB/s</text>
 <line x1="710.40" y1="281.83" x2="710.40" y2="294.83" class="stem"/>
 <circle cx="710.40" cy="272.83" r="6.8" class="halo-fg"/>
 <text x="710.4" y="310.8" class="hanno-sm" text-anchor="middle">Fulgur High (cold)</text>

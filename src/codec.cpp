@@ -398,11 +398,11 @@ static void copy_match(byte *dst, unsigned out, unsigned distance, unsigned leng
 }
 
 template<typename Observer>
-static bool decode_adaptive(const byte *src, unsigned packed, byte *dst, unsigned raw,
-                            unsigned history, const Record &info, Observer observer) {
-    if (packed < 5 || src[0] != 0) return false;
+static fg_status decode_adaptive(const byte *src, unsigned packed, byte *dst, unsigned raw,
+                                 unsigned history, const Record &info, Observer observer) {
+    if (packed < 5 || src[0] != 0) return FG_BAD_DATA;
     std::unique_ptr<AdaptiveModel> model_owner(new (std::nothrow) AdaptiveModel);
-    if (!model_owner) return false;
+    if (!model_owner) return FG_NO_MEMORY;
     AdaptiveModel &model = *model_owner;
     for (unsigned i = 0; i < AdaptiveModel::count; ++i)
         model.probability[i] = AdaptiveModel::initial_probability(i);
@@ -413,7 +413,7 @@ static bool decode_adaptive(const byte *src, unsigned packed, byte *dst, unsigne
     while (out < raw) {
         unsigned literals;
         if (!adaptive_decode_value(decoder, model, 0, literals) || literals > raw - out)
-            return false;
+            return FG_BAD_DATA;
         observer.control(0, literals);
         const unsigned literal_start = out;
         for (unsigned i = 0; i < literals; ++i) {
@@ -427,13 +427,13 @@ static bool decode_adaptive(const byte *src, unsigned packed, byte *dst, unsigne
 
         unsigned length, code, min_length;
         if (info.short_repeats) {
-            if (!adaptive_decode_value(decoder, model, 2, code)) return false;
+            if (!adaptive_decode_value(decoder, model, 2, code)) return FG_BAD_DATA;
             const bool is_rep = code < 3;
-            if (!adaptive_decode_value(decoder, model, is_rep ? 3 : 1, length)) return false;
+            if (!adaptive_decode_value(decoder, model, is_rep ? 3 : 1, length)) return FG_BAD_DATA;
             min_length = is_rep ? 2u : 4u;
         } else {
             if (!adaptive_decode_value(decoder, model, 1, length) ||
-                !adaptive_decode_value(decoder, model, 2, code)) return false;
+                !adaptive_decode_value(decoder, model, 2, code)) return FG_BAD_DATA;
             min_length = 4u;
         }
         observer.control(1, length);
@@ -442,14 +442,14 @@ static bool decode_adaptive(const byte *src, unsigned packed, byte *dst, unsigne
         const unsigned remaining = raw - out;
         if (distance == 0 || distance > history + out ||
             remaining < min_length || length > remaining - min_length)
-            return false;
+            return FG_BAD_DATA;
         observer.matched(distance);
         length += min_length;
         recent.use(distance);
         copy_match(dst, out, distance, length);
         out += length;
     }
-    return decoder.finished();
+    return decoder.finished() ? FG_OK : FG_BAD_DATA;
 }
 
 
@@ -1637,8 +1637,9 @@ static fg_status decode(const byte *src, byte *dst, const Record &info, unsigned
         return FG_OK;
     }
     if (info.adaptive) {
-        if (!decode_adaptive(src, info.packed, dst, raw, history, info, observer) ||
-            adler32(dst, raw) != info.checksum) return FG_BAD_DATA;
+        const auto st = decode_adaptive(src, info.packed, dst, raw, history, info, observer);
+        if (st != FG_OK) return st;
+        if (adler32(dst, raw) != info.checksum) return FG_BAD_DATA;
         observer.record_end(true, false);
         return FG_OK;
     }
@@ -2018,6 +2019,7 @@ fg_status fg_encoder_create(fg_encoder **encoder, fg_preset preset, int device) 
 
 fg_status fg_encoder_create_with_backend(fg_encoder **encoder, fg_preset preset,
                                          fg_backend backend, int device) {
+    fg::clear_last_error();
     if (!encoder) return FG_INVALID_ARGUMENT;
     *encoder = nullptr;
     if ((preset != FG_LZ && preset != FG_FAST && preset != FG_HIGH &&
@@ -2109,6 +2111,7 @@ fg_status fg::encoder_compress_batch_records(fg_encoder *encoder, unsigned lane,
 #endif
 
 fg_status fg_encoder_trim(fg_encoder *encoder) {
+    fg::clear_last_error();
     if (!encoder) return FG_INVALID_ARGUMENT;
     try {
 #ifdef FG_CUDA
@@ -2125,6 +2128,7 @@ fg_status fg_encoder_trim(fg_encoder *encoder) {
 }
 
 fg_status fg_decoder_create(fg_decoder **decoder) {
+    fg::clear_last_error();
     if (!decoder) return FG_INVALID_ARGUMENT;
     *decoder = nullptr;
     try {
@@ -2140,6 +2144,7 @@ fg_status fg_decoder_create(fg_decoder **decoder) {
 }
 
 fg_status fg_decoder_trim(fg_decoder *decoder) {
+    fg::clear_last_error();
     if (!decoder) return FG_INVALID_ARGUMENT;
     try {
         decoder->batch_pool.trim();
@@ -2203,6 +2208,7 @@ size_t fg_compress_checked_bound(size_t size) {
 
 fg_status fg_compress(fg_encoder *encoder, const void *src, size_t size,
                       void *dst, size_t capacity, size_t *written) {
+    fg::clear_last_error();
     if (!written) return FG_INVALID_ARGUMENT;
     *written = 0;
     if (!encoder || (!src && size) || (!dst && capacity)) return FG_INVALID_ARGUMENT;
@@ -2305,6 +2311,7 @@ static size_t finish_checked(byte *output, size_t covered) {
 
 fg_status fg_compress_checked(fg_encoder *encoder, const void *src, size_t size,
                               void *dst, size_t capacity, size_t *written) {
+    fg::clear_last_error();
     if (!written) return FG_INVALID_ARGUMENT;
     *written = 0;
     if (!encoder || (!src && size) || (!dst && capacity)) return FG_INVALID_ARGUMENT;
@@ -2510,6 +2517,7 @@ struct FileBatch {
 fg_status fg_compress_batch(fg_encoder *encoder, const void *const *srcs, const size_t *sizes,
                             void *const *dsts, const size_t *capacities, size_t *written,
                             fg_status *statuses, size_t count, int checked) {
+    fg::clear_last_error();
     if (!count) return FG_OK;
     if (!encoder) return FG_INVALID_ARGUMENT;
     return FileBatch{srcs, sizes, dsts, capacities, written, statuses, count, checked != 0}.run(
@@ -2518,12 +2526,14 @@ fg_status fg_compress_batch(fg_encoder *encoder, const void *const *srcs, const 
 
 fg_status fg_decompress_batch(const void *const *srcs, const size_t *sizes, void *const *dsts,
                               const size_t *capacities, size_t *written, fg_status *statuses, size_t count) {
+    fg::clear_last_error();
     if (!count) return FG_OK;
     return FileBatch{srcs, sizes, dsts, capacities, written, statuses, count, false}.run(nullptr);
 }
 
 fg_status fg_decoder_decompress(fg_decoder *decoder, const void *src, size_t size,
                                 void *dst, size_t capacity, size_t *written) {
+    fg::clear_last_error();
     if (!decoder) {
         if (written) *written = 0;
         return FG_INVALID_ARGUMENT;
@@ -2535,6 +2545,7 @@ fg_status fg_decoder_decompress_batch(fg_decoder *decoder, const void *const *sr
                                       const size_t *sizes, void *const *dsts,
                                       const size_t *capacities, size_t *written,
                                       fg_status *statuses, size_t count) {
+    fg::clear_last_error();
     if (!decoder) return FG_INVALID_ARGUMENT;
     if (!count) return FG_OK;
     return FileBatch{srcs, sizes, dsts, capacities, written, statuses, count, false}.run(
@@ -3092,6 +3103,7 @@ bool clear_frame(fg_frame_info *info) {
 } // namespace
 
 fg_status fg_inspect_stream(fg_read_fn read, void *user, fg_frame_info *info, fg_frame_info *inner) {
+    fg::clear_last_error();
     if (!clear_frame(info) || (inner && !clear_frame(inner)) || inner == info || !read)
         return FG_INVALID_ARGUMENT;
     Inspection input{read, user};
@@ -3132,6 +3144,7 @@ fg_status fg_inspect(const void *src, size_t size, fg_frame_info *info) {
 }
 
 fg_status fg_decompress(const void *src, size_t size, void *dst, size_t capacity, size_t *written) {
+    fg::clear_last_error();
     const auto *input = static_cast<const byte *>(src);
     if (input && written && fg_checksum::has_magic(input, size)) {
         *written = 0;
@@ -3536,10 +3549,12 @@ static fg_status compress_stream(fg_encoder *encoder, fg_read_fn reader,
 }
 
 fg_status fg_compress_stream(fg_encoder *encoder, fg_read_fn reader, fg_write_fn writer, void *user) {
+    fg::clear_last_error();
     return compress_stream(encoder, reader, writer, user, false);
 }
 
 fg_status fg_compress_stream_pipelined(fg_encoder *encoder, fg_read_fn reader, fg_write_fn writer, void *user) {
+    fg::clear_last_error();
     return compress_stream(encoder, reader, writer, user, true);
 }
 
@@ -3572,6 +3587,7 @@ static fg_status run_checked_stream(fg_read_fn reader, fg_write_fn writer, void 
 
 fg_status fg_compress_stream_checked(fg_encoder *encoder, fg_read_fn reader,
                                      fg_write_fn writer, void *user, int pipelined) {
+    fg::clear_last_error();
     if (!encoder || !reader || !writer) return FG_INVALID_ARGUMENT;
     return run_checked_stream(reader, writer, user, [&](fg_read_fn r, fg_write_fn w, void *u) {
         return compress_stream(encoder, r, w, u, pipelined != 0);
@@ -4150,8 +4166,9 @@ static fg_status decompress_stream_parallel(fg_read_fn reader, fg_write_fn write
     };
 
     auto end = DecodeRangeEnd::next;
+    bool window_fixed = false;
     while (end == DecodeRangeEnd::next) {
-        if (count == window) {
+        if (count >= window) {
             const auto status = publish();
             if (status != FG_OK) return status;
         }
@@ -4170,20 +4187,27 @@ static fg_status decompress_stream_parallel(fg_read_fn reader, fg_write_fn write
                                       slot.raw, queued[index]);
             if (status != FG_OK) return status;
             if (queued[index]) {
+                window_fixed = true;
                 ++count;
                 continue;
             }
         }
-        if (pool && !pool->has_workers() && version == contextual_group_version &&
-            slot.raw <= 2 * short_range)
-            window = workers;
-        if (pool && !pool->has_workers() && version == v7_version && !slot.heavy) {
-            // Plain v7 LZ77 / verbatim decodes at >5 GB/s per core; keep it within
-            // a single CCD (<= 8 workers, 512 KiB L3-resident slots) to avoid
-            // cross-CCD L3 cacheline bouncing and thread-spawn overhead.
-            const unsigned lz_cap = std::min(workers, 8u);
-            pool->cap_workers(lz_cap);
-            window = std::min(window, std::max(lz_cap, 2u));
+        // Only adjust ring-buffer window before any slot has been queued;
+        // changing the modulus after count > 0 or first > 0 corrupts slot order
+        // if worker thread creation later fails and !pool->has_workers() stays true.
+        if (!window_fixed && first == 0 && count == 0) {
+            if (pool && !pool->has_workers() && version == contextual_group_version &&
+                slot.raw <= 2 * short_range)
+                window = workers;
+            if (pool && !pool->has_workers() && version == v7_version && !slot.heavy) {
+                // Plain v7 LZ77 / verbatim decodes at >5 GB/s per core; keep it within
+                // a single CCD (<= 8 workers, 512 KiB L3-resident slots) to avoid
+                // cross-CCD L3 cacheline bouncing and thread-spawn overhead.
+                const unsigned lz_cap = std::min(workers, 8u);
+                pool->cap_workers(lz_cap);
+                window = std::min(window, std::max(lz_cap, 2u));
+            }
+            window_fixed = true;
         }
         slot.sub_workers = slot_sub_workers;
         slot.ready.store(0, std::memory_order_relaxed);
@@ -4272,15 +4296,18 @@ fg_status fg::accelerated_stream(fg_read_fn reader, fg_write_fn writer, void *us
 }
 
 fg_status fg_decompress_stream(fg_read_fn reader, fg_write_fn writer, void *user) {
+    fg::clear_last_error();
     return decompress_stream(reader, writer, user, false);
 }
 
 fg_status fg_decompress_stream_pipelined(fg_read_fn reader, fg_write_fn writer, void *user) {
+    fg::clear_last_error();
     return decompress_stream(reader, writer, user, true);
 }
 
 fg_status fg_decoder_decompress_stream(fg_decoder *decoder, fg_read_fn reader,
                                        fg_write_fn writer, void *user, int pipelined) {
+    fg::clear_last_error();
     if (!decoder) return FG_INVALID_ARGUMENT;
     return decompress_stream(reader, writer, user, pipelined != 0, nullptr, decoder);
 }

@@ -367,7 +367,7 @@ inline int run_compare_reports(const std::string &base_path, const std::string &
             for (const auto &item : a.batches)
                 if (item.chunk_bytes == bb.chunk_bytes) { ba = &item; break; }
             if (!ba) continue;
-            char ch[16];
+            char ch[32];
             std::snprintf(ch, sizeof ch, "%zu KiB", bb.chunk_bytes / 1024);
             std::printf("%-9s  %10s -> %-10s %s  %10s -> %-10s %s\n",
                         ch,

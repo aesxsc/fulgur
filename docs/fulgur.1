@@ -282,7 +282,7 @@ as the destination to write binary data to standard output.
 .BR \-l ", " \-\-level ", " \-\-preset " " \fIpreset\fR
 Choose
 .BR lz ", " fast ", " high " (the default), or " extreme .
-Extreme writes FBW version 56 and restores on the CPU.
+Extreme writes FBW version 56, restores portably on any CPU, and accelerates large (>= 32 MiB) inverse BWT restores automatically on NVIDIA GPUs.
 All four presets support CPU compression and restoration.
 CUDA compression for extreme requires a build with FULGUR_BWT enabled.
 .TP

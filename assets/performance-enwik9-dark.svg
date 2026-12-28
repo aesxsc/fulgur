@@ -53,42 +53,42 @@
 <rect x="280.00" y="362.00" width="240.00" height="12.00" rx="3" class="track"/>
 <rect x="280.00" y="362.00" width="77.75" height="12.00" rx="3" class="bar-v"/>
 <text x="604.0" y="374.0" class="val-v" text-anchor="end">164.0 MB</text>
-<text x="748.0" y="374.0" class="val" text-anchor="end">6.43 s</text>
-<text x="748.0" y="390.0" class="note" text-anchor="end">156 MB/s</text>
-<text x="932.0" y="374.0" class="val" text-anchor="end">4.92 s</text>
-<text x="932.0" y="390.0" class="note" text-anchor="end">203 MB/s</text>
+<text x="748.0" y="374.0" class="val" text-anchor="end">6.20 s</text>
+<text x="748.0" y="390.0" class="note" text-anchor="end">161 MB/s</text>
+<text x="932.0" y="374.0" class="val" text-anchor="end">4.81 s</text>
+<text x="932.0" y="390.0" class="note" text-anchor="end">208 MB/s</text>
 <text x="28.0" y="420.0" class="lbl">bzip3 -b 256 -j 32</text>
 <rect x="280.00" y="408.00" width="240.00" height="12.00" rx="3" class="track"/>
 <rect x="280.00" y="408.00" width="83.05" height="12.00" rx="3" class="bar-peer"/>
 <text x="604.0" y="420.0" class="lbl" text-anchor="end">175.2 MB</text>
-<text x="748.0" y="420.0" class="val" text-anchor="end">22.44 s</text>
+<text x="748.0" y="420.0" class="val" text-anchor="end">22.42 s</text>
 <text x="748.0" y="436.0" class="note" text-anchor="end">45 MB/s</text>
-<text x="932.0" y="420.0" class="val" text-anchor="end">22.02 s</text>
+<text x="932.0" y="420.0" class="val" text-anchor="end">22.01 s</text>
 <text x="932.0" y="436.0" class="note" text-anchor="end">45 MB/s</text>
 <text x="28.0" y="466.0" class="lbl">bsc -b128 -e2 -G (GPU)</text>
 <rect x="280.00" y="454.00" width="240.00" height="12.00" rx="3" class="track"/>
 <rect x="280.00" y="454.00" width="85.40" height="12.00" rx="3" class="bar-peer"/>
 <text x="604.0" y="466.0" class="lbl" text-anchor="end">180.2 MB</text>
-<text x="748.0" y="466.0" class="val" text-anchor="end">2.49 s</text>
-<text x="748.0" y="482.0" class="note" text-anchor="end">401 MB/s</text>
-<text x="932.0" y="466.0" class="val" text-anchor="end">2.96 s</text>
-<text x="932.0" y="482.0" class="note" text-anchor="end">338 MB/s</text>
+<text x="748.0" y="466.0" class="val" text-anchor="end">2.59 s</text>
+<text x="748.0" y="482.0" class="note" text-anchor="end">387 MB/s</text>
+<text x="932.0" y="466.0" class="val" text-anchor="end">2.98 s</text>
+<text x="932.0" y="482.0" class="note" text-anchor="end">336 MB/s</text>
 <text x="28.0" y="512.0" class="lbl">xz -6 -T0</text>
 <rect x="280.00" y="500.00" width="240.00" height="12.00" rx="3" class="track"/>
 <rect x="280.00" y="500.00" width="110.63" height="12.00" rx="3" class="bar-peer"/>
 <text x="604.0" y="512.0" class="lbl" text-anchor="end">233.4 MB</text>
-<text x="748.0" y="512.0" class="val" text-anchor="end">28.87 s</text>
+<text x="748.0" y="512.0" class="val" text-anchor="end">28.89 s</text>
 <text x="748.0" y="528.0" class="note" text-anchor="end">35 MB/s</text>
-<text x="932.0" y="512.0" class="val" text-anchor="end">0.74 s</text>
-<text x="932.0" y="528.0" class="note" text-anchor="end">1,352 MB/s</text>
+<text x="932.0" y="512.0" class="val" text-anchor="end">0.75 s</text>
+<text x="932.0" y="528.0" class="note" text-anchor="end">1,331 MB/s</text>
 <text x="28.0" y="558.0" class="lbl">zstd -19 -T0</text>
 <rect x="280.00" y="546.00" width="240.00" height="12.00" rx="3" class="track"/>
 <rect x="280.00" y="546.00" width="111.54" height="12.00" rx="3" class="bar-peer"/>
 <text x="604.0" y="558.0" class="lbl" text-anchor="end">235.3 MB</text>
-<text x="748.0" y="558.0" class="val" text-anchor="end">42.92 s</text>
+<text x="748.0" y="558.0" class="val" text-anchor="end">43.71 s</text>
 <text x="748.0" y="574.0" class="note" text-anchor="end">23 MB/s</text>
-<text x="932.0" y="558.0" class="val" text-anchor="end">0.74 s</text>
-<text x="932.0" y="574.0" class="note" text-anchor="end">1,359 MB/s</text>
+<text x="932.0" y="558.0" class="val" text-anchor="end">0.73 s</text>
+<text x="932.0" y="574.0" class="note" text-anchor="end">1,367 MB/s</text>
 <rect x="28.00" y="602.00" width="904.00" height="1.00" class="rule"/>
 <text x="28.0" y="620.0" class="note">All Fulgur restores run on the portable CPU-only build.</text>
 <text x="932.0" y="620.0" class="note" text-anchor="end">v010-ltcb.json · v010-bwt-compare.json</text>

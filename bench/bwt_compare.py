@@ -42,7 +42,8 @@ def tool_version(cmd: list[str]) -> str:
 
 def run_codec(label: str, enc_cmd: list[str], dec_cmd: list[str],
               src: Path, archive: Path, restored: Path, expected_sha: str,
-              repeats: int = 1, stdout_redirect: bool = False) -> dict:
+              repeats: int = 1, stdout_redirect: bool = False,
+              dec_stdout_only: bool = False) -> dict:
     enc_trials = []
     dec_trials = []
     comp_bytes = 0
@@ -61,7 +62,7 @@ def run_codec(label: str, enc_cmd: list[str], dec_cmd: list[str],
         comp_bytes = archive.stat().st_size
 
         t1 = time.perf_counter_ns()
-        if stdout_redirect:
+        if stdout_redirect or dec_stdout_only:
             with restored.open("wb") as f_out:
                 subprocess.run(dec_cmd, check=True, stdout=f_out, stderr=subprocess.PIPE)
         else:
@@ -116,6 +117,7 @@ def benchmark(args, report: dict) -> None:
     bzip3_exe = args.bzip3.resolve() if args.bzip3 else None
     xz_exe = shutil.which("xz")
     zstd_exe = shutil.which("zstd")
+    sevenz_exe = shutil.which("7z")
     threads = os.cpu_count() or 1
 
     # Ensure no warm GPU worker skews isolated single-file runs.
@@ -123,10 +125,13 @@ def benchmark(args, report: dict) -> None:
 
     tools = {
         "fulgur_cuda": tool_version([str(cuda_exe), "--version"]),
+        "fulgur_cuda_sha256": sha256_file(cuda_exe),
         "fulgur_cpu": tool_version([str(cpu_exe), "--version"]),
+        "fulgur_cpu_sha256": sha256_file(cpu_exe),
         "bsc": tool_version([str(bsc_exe), "-h"]) if bsc_exe else None,
         "bzip3": tool_version([str(bzip3_exe), "-V"]) if bzip3_exe else None,
         "xz": tool_version([xz_exe, "--version"]) if xz_exe else None,
+        "7z": tool_version([sevenz_exe, "i"]) if sevenz_exe else None,
         "zstd": tool_version([zstd_exe, "--version"]) if zstd_exe else None,
         "cpu_threads": threads,
     }
@@ -148,6 +153,12 @@ def benchmark(args, report: dict) -> None:
                     "fulgur-extreme-cuda",
                     [str(cuda_exe), "--no-gpu-session", "--backend", "cuda", "-l", "extreme", "-f", "-q", "-o", "{arc}", "{src}"],
                     [str(cpu_exe), "-d", "-f", "-q", "-o", "{out}", "{arc}"],
+                    ".fg",
+                ),
+                (
+                    "fulgur-extreme-cuda-gpudec",
+                    [str(cuda_exe), "--no-gpu-session", "--backend", "cuda", "-l", "extreme", "-f", "-q", "-o", "{arc}", "{src}"],
+                    [str(cuda_exe), "--no-gpu-session", "-d", "--backend", "cuda", "-f", "-q", "-o", "{out}", "{arc}"],
                     ".fg",
                 ),
                 (
@@ -206,6 +217,20 @@ def benchmark(args, report: dict) -> None:
                     [xz_exe, "-d", "-T0", "-k", "-f", "-c", "{arc}"],
                     ".xz",
                 ))
+                if args.archival_peers:
+                    specs.append((
+                        "xz-9e-mt",
+                        [xz_exe, "-9e", "-T0", "-k", "-f", "-c", "{src}"],
+                        [xz_exe, "-d", "-T0", "-k", "-f", "-c", "{arc}"],
+                        ".xz",
+                    ))
+            if sevenz_exe and args.archival_peers:
+                specs.append((
+                    "7z-mx9-lzma2",
+                    [sevenz_exe, "a", "-t7z", "-mx=9", "-m0=LZMA2", "-mmt=on", "-y", "{arc}", "{src}"],
+                    [sevenz_exe, "e", "-so", "{arc}"],
+                    ".7z",
+                ))
             if zstd_exe:
                 specs.append((
                     "zstd-19-mt",
@@ -213,6 +238,13 @@ def benchmark(args, report: dict) -> None:
                     [zstd_exe, "-d", "-q", "-f", "-o", "{out}", "{arc}"],
                     ".zst",
                 ))
+                if args.archival_peers:
+                    specs.append((
+                        "zstd-22-mt",
+                        [zstd_exe, "--ultra", "-22", "-T0", "-q", "-f", "-o", "{arc}", "{src}"],
+                        [zstd_exe, "-d", "-q", "-f", "-o", "{out}", "{arc}"],
+                        ".zst",
+                    ))
 
             for cname, enc_tmpl, dec_tmpl, ext in specs:
                 arc = tdir / f"work_{cname}{ext}"
@@ -223,7 +255,9 @@ def benchmark(args, report: dict) -> None:
 
                 reps = args.repeats if cname == "fulgur-high-cuda" else 1
                 row = run_codec(cname, enc_cmd, dec_cmd, staged, arc, out, expected_sha,
-                                repeats=reps, stdout_redirect=(cname == "xz-6-mt"))
+                                repeats=reps,
+                                stdout_redirect=(cname in {"xz-6-mt", "xz-9e-mt"}),
+                                dec_stdout_only=(cname == "7z-mx9-lzma2"))
                 codecs[cname] = row
                 print(
                     f"  {cname:<20} {row['compressed_bytes']:>13,} B ({row['stored_pct']:6.2f}%)  "
@@ -260,9 +294,10 @@ def benchmark(args, report: dict) -> None:
 
     report.update({
         "boundary": (
-            "Fresh CLI processes on /dev/shm tmpfs; --no-gpu-session for Fulgur; "
-            "all CPU cores enabled for bsc (OpenMP), bzip3 (-j all), xz (-T0), zstd (-T0); "
-            "every restored file SHA-256 verified byte-for-byte on CPU outside timed intervals."
+            "Fresh CLI processes on /dev/shm tmpfs; --no-gpu-session for Fulgur "
+            "(measuring both portable CPU restore and CUDA GPU restore for Extreme); "
+            "all CPU cores enabled for bsc (OpenMP), bzip3 (-j all), xz (-T0), 7z (-mmt=on), zstd (-T0); "
+            "every restored file SHA-256 verified byte-for-byte outside timed intervals."
         ),
         "tools": tools,
         "total_raw_bytes": total_raw,
@@ -280,14 +315,20 @@ def main() -> int:
     parser.add_argument("--bzip3", type=Path, default=None)
     parser.add_argument("--scratch-root", type=Path, default=Path("/dev/shm"))
     parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--archival-peers", action="store_true",
+                        help="Also benchmark xz -9e, 7z -mx=9 LZMA2, and zstd --ultra -22")
+    parser.add_argument("--conditions", type=Path, default=None,
+                        help="Optional path for exclusive.py host-conditions JSON")
     parser.add_argument("files", type=Path, nargs="+")
     args = parser.parse_args()
 
-    conditions = args.output.with_name(args.output.name + ".conditions.json")
+    conditions = args.conditions or args.output.with_name(args.output.name + ".conditions.json")
+    conditions.parent.mkdir(parents=True, exist_ok=True)
     report: dict = {}
     status = guarded(lambda: benchmark(args, report), conditions=conditions, label="bwt-compare")
     if status:
         return status
+    report["contaminated"] = False
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(f"\nWrote {args.output}")

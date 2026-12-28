@@ -181,12 +181,12 @@ FG_API fg_status fg_inspect_stream(fg_read_fn read, void *user, fg_frame_info *i
                                    fg_frame_info *inner);
 FG_API fg_status fg_compress_stream(fg_encoder *encoder, fg_read_fn read,
                                    fg_write_fn write, void *user);
-/* Allows up to two batches of read-ahead for ranked CUDA Balanced and High,
-   or one for CUDA Fast and CPU Fast, Balanced and High. The encoder can use
+/* Allows up to two batches of read-ahead for ranked CUDA Fast and High,
+   or one for CUDA LZ and CPU LZ, Fast, and High. The encoder can use
    less read-ahead if optional buffers, CUDA contexts or workers are unavailable.
    CUDA encoders may keep pinned staging until fg_encoder_destroy. This
-   uses up to 24 MiB plus 36 KiB for ranked Balanced and High or
-   16 MiB plus 24 KiB for Fast, in addition to any separate buffer API allocations.
+   uses up to 24 MiB plus 36 KiB for ranked Fast and High or
+   16 MiB plus 24 KiB for LZ, in addition to any separate buffer API allocations.
    The callback threading, error behavior and output format are the same. */
 FG_API fg_status fg_compress_stream_pipelined(fg_encoder *encoder, fg_read_fn read,
                                              fg_write_fn write, void *user);
@@ -695,6 +695,7 @@ void fg_clear_last_error(void) {
 }
 
 fg_status fg_set_thread_limit(unsigned threads) {
+    fg::clear_last_error();
     if (threads > 256u) {
         fg::set_last_error("thread limit exceeds maximum of 256");
         return FG_INVALID_ARGUMENT;
@@ -731,6 +732,7 @@ unsigned fg_get_thread_limit(void) {
 }
 
 fg_status fg_set_decode_memory_limit(uint64_t bytes) {
+    fg::clear_last_error();
     g_decode_memlimit.store(bytes, std::memory_order_relaxed);
     return FG_OK;
 }
@@ -740,6 +742,7 @@ uint64_t fg_get_decode_memory_limit(void) {
 }
 
 fg_status fg_set_vram_limit(uint64_t bytes) {
+    fg::clear_last_error();
     g_vram_limit.store(bytes, std::memory_order_relaxed);
     return FG_OK;
 }
@@ -799,11 +802,11 @@ struct WinPool {
     }
 };
 
-WinPool &win_pool() noexcept {
+WinPool *win_pool() noexcept {
     // Intentionally immortal: NTDLL threadpool workers never execute user code
     // while idle, avoiding static-destructor / DLL Loader Lock teardown hazards.
-    static WinPool *const instance = new WinPool();
-    return *instance;
+    static WinPool *const instance = new (std::nothrow) WinPool();
+    return instance;
 }
 } // namespace
 
@@ -811,6 +814,11 @@ void parallel_dispatch_win(unsigned workers, void (*fn)(unsigned, void *) noexce
                            void *user) noexcept {
     if (workers <= 1u) {
         if (workers == 1u) fn(0u, user);
+        return;
+    }
+    auto *wp = win_pool();
+    if (!wp) {
+        for (unsigned i = 0u; i < workers; ++i) fn(i, user);
         return;
     }
     struct PoolCtx {
@@ -824,12 +832,11 @@ void parallel_dispatch_win(unsigned workers, void (*fn)(unsigned, void *) noexce
         const unsigned id = c.next.fetch_add(1u, std::memory_order_relaxed);
         if (id < c.limit) c.fn(id, c.user);
     };
-    auto &wp = win_pool();
     const unsigned min_need = workers >= 8u ? std::min(fg_get_thread_limit(), 32u) : (workers - 1u);
-    wp.ensure_min(min_need);
+    wp->ensure_min(min_need);
     TP_CALLBACK_ENVIRON cbe;
     InitializeThreadpoolEnvironment(&cbe);
-    if (wp.pool) SetThreadpoolCallbackPool(&cbe, wp.pool);
+    if (wp->pool) SetThreadpoolCallbackPool(&cbe, wp->pool);
     PTP_WORK work = CreateThreadpoolWork(cb, &ctx, &cbe);
     if (work) {
         for (unsigned i = 1u; i < workers; ++i) SubmitThreadpoolWork(work);
@@ -3517,11 +3524,11 @@ static void copy_match(byte *dst, unsigned out, unsigned distance, unsigned leng
 }
 
 template<typename Observer>
-static bool decode_adaptive(const byte *src, unsigned packed, byte *dst, unsigned raw,
-                            unsigned history, const Record &info, Observer observer) {
-    if (packed < 5 || src[0] != 0) return false;
+static fg_status decode_adaptive(const byte *src, unsigned packed, byte *dst, unsigned raw,
+                                 unsigned history, const Record &info, Observer observer) {
+    if (packed < 5 || src[0] != 0) return FG_BAD_DATA;
     std::unique_ptr<AdaptiveModel> model_owner(new (std::nothrow) AdaptiveModel);
-    if (!model_owner) return false;
+    if (!model_owner) return FG_NO_MEMORY;
     AdaptiveModel &model = *model_owner;
     for (unsigned i = 0; i < AdaptiveModel::count; ++i)
         model.probability[i] = AdaptiveModel::initial_probability(i);
@@ -3532,7 +3539,7 @@ static bool decode_adaptive(const byte *src, unsigned packed, byte *dst, unsigne
     while (out < raw) {
         unsigned literals;
         if (!adaptive_decode_value(decoder, model, 0, literals) || literals > raw - out)
-            return false;
+            return FG_BAD_DATA;
         observer.control(0, literals);
         const unsigned literal_start = out;
         for (unsigned i = 0; i < literals; ++i) {
@@ -3546,13 +3553,13 @@ static bool decode_adaptive(const byte *src, unsigned packed, byte *dst, unsigne
 
         unsigned length, code, min_length;
         if (info.short_repeats) {
-            if (!adaptive_decode_value(decoder, model, 2, code)) return false;
+            if (!adaptive_decode_value(decoder, model, 2, code)) return FG_BAD_DATA;
             const bool is_rep = code < 3;
-            if (!adaptive_decode_value(decoder, model, is_rep ? 3 : 1, length)) return false;
+            if (!adaptive_decode_value(decoder, model, is_rep ? 3 : 1, length)) return FG_BAD_DATA;
             min_length = is_rep ? 2u : 4u;
         } else {
             if (!adaptive_decode_value(decoder, model, 1, length) ||
-                !adaptive_decode_value(decoder, model, 2, code)) return false;
+                !adaptive_decode_value(decoder, model, 2, code)) return FG_BAD_DATA;
             min_length = 4u;
         }
         observer.control(1, length);
@@ -3561,14 +3568,14 @@ static bool decode_adaptive(const byte *src, unsigned packed, byte *dst, unsigne
         const unsigned remaining = raw - out;
         if (distance == 0 || distance > history + out ||
             remaining < min_length || length > remaining - min_length)
-            return false;
+            return FG_BAD_DATA;
         observer.matched(distance);
         length += min_length;
         recent.use(distance);
         copy_match(dst, out, distance, length);
         out += length;
     }
-    return decoder.finished();
+    return decoder.finished() ? FG_OK : FG_BAD_DATA;
 }
 
 
@@ -4756,8 +4763,9 @@ static fg_status decode(const byte *src, byte *dst, const Record &info, unsigned
         return FG_OK;
     }
     if (info.adaptive) {
-        if (!decode_adaptive(src, info.packed, dst, raw, history, info, observer) ||
-            adler32(dst, raw) != info.checksum) return FG_BAD_DATA;
+        const auto st = decode_adaptive(src, info.packed, dst, raw, history, info, observer);
+        if (st != FG_OK) return st;
+        if (adler32(dst, raw) != info.checksum) return FG_BAD_DATA;
         observer.record_end(true, false);
         return FG_OK;
     }
@@ -5211,6 +5219,7 @@ bool clear_frame(fg_frame_info *info) {
 } // namespace
 
 fg_status fg_inspect_stream(fg_read_fn read, void *user, fg_frame_info *info, fg_frame_info *inner) {
+    fg::clear_last_error();
     if (!clear_frame(info) || (inner && !clear_frame(inner)) || inner == info || !read)
         return FG_INVALID_ARGUMENT;
     Inspection input{read, user};
@@ -5251,6 +5260,7 @@ fg_status fg_inspect(const void *src, size_t size, fg_frame_info *info) {
 }
 
 fg_status fg_decompress(const void *src, size_t size, void *dst, size_t capacity, size_t *written) {
+    fg::clear_last_error();
     const auto *input = static_cast<const byte *>(src);
     if (input && written && fg_checksum::has_magic(input, size)) {
         *written = 0;
@@ -5346,7 +5356,7 @@ static fg_status decompress_stream_serial(fg_read_fn reader, fg_write_fn writer,
 
 static fg_status decode_stream(byte (&header)[record], fg_read_fn reader,
                                fg_write_fn writer, void *user, bool pipeline,
-                               StreamAccelerator *gpu = nullptr, fg_decoder *ctx = nullptr) {
+                               StreamAccelerator * = nullptr, fg_decoder * = nullptr) {
     if (std::memcmp(header, fbw_magic, 3) == 0)
         return fbw_decompress_stream(header, reader, writer, user, pipeline);
     size_t got;
@@ -5389,6 +5399,7 @@ static fg_status decompress_stream(fg_read_fn reader, fg_write_fn writer, void *
 }
 
 fg_status fg_decompress_stream(fg_read_fn reader, fg_write_fn writer, void *user) {
+    fg::clear_last_error();
     return decompress_stream(reader, writer, user, false);
 }
 
@@ -7194,7 +7205,7 @@ fg_status decode_record(const byte *&input, const byte *end, unsigned raw, unsig
     if (primary) {
         if (gpu && !serial && raw >= (8u << 20)) {
             const auto gst = gpu->fbw_inverse_bwt(transformed, output, raw, indexes.data(), stride);
-            if (gst == FG_OK || gst == FG_BAD_DATA) return gst;
+            if (gst != FG_UNSUPPORTED) return gst;
         }
         // The forward-link builder writes every entry before traversal.
         unsigned *link_data = work.links.prepare(raw + 1);
@@ -7224,15 +7235,15 @@ struct Member {
         return word(primary);
     }
 
-    uint64_t estimated_ram() const noexcept {
+    uint64_t estimated_ram(uint64_t record_bytes = 0ULL) const noexcept {
         return uint64_t(size) + (filter ? uint64_t(size) : 0ULL) +
                (primary && primary < verbatim_member ? link_alloc_bytes(size + 1u) : 0ULL) +
-               uint64_t(raw);
+               uint64_t(raw) + record_bytes;
     }
 
-    fg_status check_memlimit() const {
+    fg_status check_memlimit(uint64_t record_bytes = 0ULL) const {
         if (const uint64_t limit = fg::decode_memlimit()) {
-            const uint64_t need = estimated_ram();
+            const uint64_t need = estimated_ram(record_bytes);
             if (need > limit) {
                 fg::set_last_error_detail(
                     FG_NO_MEMORY, 0, 0,
@@ -7540,7 +7551,7 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
             const bool lz = ready && primary == lz_member && !member.filter && lz_limit > 1;
             const bool eligible = lz || (ready && raw <= (1u << 20) && primary && primary <= raw);
             first_member = false;
-            const uint64_t member_ram = (status == FG_OK && raw) ? member.estimated_ram() : 0u;
+            const uint64_t member_ram = (status == FG_OK && raw) ? member.estimated_ram(uint64_t(member.size)) : 0u;
             const bool exceeds_batch_budget =
                 memlim > 0u && count > 0u && member_ram > 0u &&
                 (member_ram > memlim || queued_ram > memlim - member_ram);
@@ -7566,10 +7577,12 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
             const unsigned slot = lz ? (head + count) % lz_limit : count;
             auto &entry = batch[slot];
             static_cast<Member &>(entry) = member;
-            status = member.check_memlimit();
+            status = member.check_memlimit(uint64_t(member.size));
             if (status == FG_OK) {
                 try {
                     status = read_record(input, &entry.record, member.size, primary, member.version);
+                    if (status == FG_OK)
+                        status = member.check_memlimit(entry.record.capacity());
                 } catch (const std::bad_alloc &) {
                     // Pending members still precede this failure in archive order.
                     status = FG_NO_MEMORY;

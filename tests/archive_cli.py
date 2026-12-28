@@ -714,6 +714,52 @@ def main(root):
             assert b"unsafe archive pathname" in quote_res.stderr
             assert b"portable archives forbid" in quote_res.stderr
 
+            # Raw lexical parent check must reject symlink/../target before normalization
+            # for both archive creation and extraction.
+            lex_root = root / "lex_sym"
+            (lex_root / "elsewhere" / "sub").mkdir(parents=True)
+            (lex_root / "elsewhere" / "book").mkdir(parents=True)
+            (lex_root / "elsewhere" / "book" / "page").write_bytes(b"requested")
+            (lex_root / "book").mkdir()
+            (lex_root / "book" / "page").write_bytes(b"wrong-tree")
+            (lex_root / "link").symlink_to(lex_root / "elsewhere" / "sub")
+            lex_arc = lex_root / "which.fg"
+            lex_res = subprocess.run(
+                [EXE, *ENCODER_ARGS, "-a", "-o", str(lex_arc), "link/../book"],
+                cwd=lex_root, capture_output=True,
+            )
+            assert lex_res.returncode != 0 and b"link-free parent" in lex_res.stderr, lex_res.stderr
+            assert not lex_arc.exists()
+            good_lex = lex_root / "good.tar.fg"
+            call("-a", "-o", good_lex, lex_root / "book")
+            lex_ext = subprocess.run(
+                [DECODER, "-x", "-o", "link/../extracted", str(good_lex)],
+                cwd=lex_root, capture_output=True,
+            )
+            assert lex_ext.returncode != 0 and b"link-free parent" in lex_ext.stderr, lex_ext.stderr
+            assert not (lex_root / "extracted").exists()
+
+    # Multi-input destination collision (directory "book" -> "book.tar.fg" vs file "book.tar" -> "book.tar.fg")
+    # must fail the colliding second input without overwriting the first, even under -f.
+    for order in (("book", "book.tar"), ("book.tar", "book")):
+        coll = root / ("coll_" + "_".join(order))
+        (coll / "book").mkdir(parents=True)
+        (coll / "book" / "inside.txt").write_bytes(b"directory payload")
+        (coll / "book.tar").write_bytes(b"regular file payload")
+        res = subprocess.run(
+            [EXE, *ENCODER_ARGS, "-f", order[0], order[1]],
+            cwd=coll, capture_output=True,
+        )
+        assert res.returncode == 1 and b"another output in this batch" in res.stderr, res.stderr
+        out_arc = coll / "book.tar.fg"
+        assert out_arc.is_file()
+        if order[0] == "book":
+            out_dir = coll / "check_dir"
+            call("-x", "-o", out_dir, out_arc, exe=DECODER)
+            assert (out_dir / "book" / "inside.txt").read_bytes() == b"directory payload"
+        else:
+            assert call("-d", "-c", out_arc, exe=DECODER) == b"regular file payload"
+
 
 if ENCODER_ARGS[:1] == ["--interrupt-only"]:
     check_interrupts(*(Path(argument) for argument in ENCODER_ARGS[1:]))

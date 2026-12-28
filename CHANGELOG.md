@@ -72,18 +72,38 @@ Definitive first public release of Fulgur.
   diagnostics, JSON schema 2 (`--save`), and zero-dependency
   cross-machine/historical report comparison (`--compare-reports` / `--diff`).
 
-### Extreme (`FBW v56`) tabular density and CPU restore speed (zero wire changes)
+### Extreme (`FBW v56`) archival density, CPU speedups, and GPU inverse BWT (zero wire changes)
 
-- Enabled `FBW v56`'s existing `short_striped` filter in `predict_stripes()`
-  for short-record structured/tabular files, shrinking `ghcn-2020.csv` (1.33 GB)
-  from `121.2 MB` to **67.6 MB (5.07%, 19.7×)** — **−31%** smaller than
-  `xz -6` (98.0 MB) and **−43%** smaller than `bsc`/`bzip3` (118.2 MB), while
-  remaining 100% compatible with existing decoders.
-- Parallelized `restore_words()` across up to 32 threads using exact `< 128`
-  token-boundary self-synchronization, lifted `bwt_forward_links()` (with
-  per-symbol write-combining buffers) and LZP chunk restoration to 32 workers,
-  balanced `inverse_bwt_sampled()`, and parallelized final Adler-32 — cutting
-  `enwik9` Extreme CPU restore from `6.33 s` to **5.46 s** (`5.05–5.46 s`).
+- Replaced order-0 filter heuristics in `src/extreme.h` with parallel exact
+  SA-IS BWT + production `Joint` scoring across stratified windows, added
+  explicit forward byte-plane gather (`2..32`) in `src/filters55.h`, and
+  enabled `short_striped` for short-record tabular files (zero wire change,
+  100% compatible with existing decoders). Reaches **45.43 MB (21.44%)** on
+  the 12-file **Silesia corpus** (smallest total ahead of `bzip3 -b 64`,
+  `bsc -b64 -e2`, `xz -9e`, `7z -mx=9`, and `zstd --ultra -22`),
+  **438.0 MB (8.03%)** on the **5.46 GB archival suite** (including
+  `ghcn-2020.csv` at **67.6 MB / 5.07%**), and **1,421.8 MB (73.04%)** on the
+  **1.95 GB supplementary archival suite** (smallest measured total, within
+  0.5% size parity of `bzip3 -b 64` at 1.54× faster encode and 2.59× faster
+  CPU restore).
+- Added bijective GF(2) linear context-index permutations (`JointPerm` in
+  `src/joint.h`, packing hot rank/run nodes `0..3` into one 64-byte cache line
+  while preserving every adaptive collision bit-for-bit), pointer-based
+  branchless `RangeReader` + SSE2 `reverse_runs`, flat 65,536-slot word
+  hashing, 2 MiB `MADV_HUGEPAGE` link buffers, packed 32-bit `< 16 MiB` CPU
+  inverse-BWT links, dynamic `TileQueue` scheduling in CPU Extreme, and
+  parallelized `restore_words()` / `bwt_forward_links()` / LZP / Adler-32
+  restoration — reaching **337 MB/s** CPU restore across the 5.46 GB archival
+  suite (`enwik9` **4.81 s** in `v010-bwt-compare.json`).
+- Added a pure standalone CUDA inverse-BWT decoder (`src/fbw_unbwt.cuh`,
+  SM 75+, cycle-bounded 16,384-segment survey with exact host single-cycle
+  completeness proof, verifying every `FBW` checkpoint and respecting
+  `fg_get_vram_limit()`), integrated into `fg_cuda_decompress_host`,
+  `fg_cuda_decompress_stream`, warm GPU sessions, and CLI `--backend auto` for
+  `>= 32 MiB` `FBW` archives — lifting 5.46 GB Extreme restore to **362 MB/s**
+  (`enwik9` **4.54 s**, `HDFS.log` **2.72 s**, `ghcn-2020.csv` **3.14 s**).
+- Fixed `likely_incompressible` in `src/extreme.h` so `> 512 MiB`
+  incompressible GPU members split cleanly under the decoder's `plain_limit`.
 
 ### Batched CUDA Device API, C ABI diagnostics, and Python streaming
 

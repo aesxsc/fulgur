@@ -108,8 +108,7 @@ MAD is median absolute deviation of whole-pass times as a percentage of
 the median, reported from three passes onward. Treat low counts as
 preliminary. CUDA speedup divides encoding rates for the same preset and
 host path. The Decode column always measures portable CPU restoration.
-With the CUDA device API enabled, LZ, Fast and High can also report
-a separate GPU decode rate. Extreme uses the CPU for restoration.
+With the CUDA device API enabled, LZ, Fast, High, and large Extreme members can also report a separate GPU decode rate.
 
 - **buffer** measures synchronous memory calls including CUDA transfers.
 - **checked** uses pipelined checked streams and bounded memory callbacks.

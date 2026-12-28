@@ -224,6 +224,7 @@ void fg_clear_last_error(void) {
 }
 
 fg_status fg_set_thread_limit(unsigned threads) {
+    fg::clear_last_error();
     if (threads > 256u) {
         fg::set_last_error("thread limit exceeds maximum of 256");
         return FG_INVALID_ARGUMENT;
@@ -260,6 +261,7 @@ unsigned fg_get_thread_limit(void) {
 }
 
 fg_status fg_set_decode_memory_limit(uint64_t bytes) {
+    fg::clear_last_error();
     g_decode_memlimit.store(bytes, std::memory_order_relaxed);
     return FG_OK;
 }
@@ -269,6 +271,7 @@ uint64_t fg_get_decode_memory_limit(void) {
 }
 
 fg_status fg_set_vram_limit(uint64_t bytes) {
+    fg::clear_last_error();
     g_vram_limit.store(bytes, std::memory_order_relaxed);
     return FG_OK;
 }
@@ -328,11 +331,11 @@ struct WinPool {
     }
 };
 
-WinPool &win_pool() noexcept {
+WinPool *win_pool() noexcept {
     // Intentionally immortal: NTDLL threadpool workers never execute user code
     // while idle, avoiding static-destructor / DLL Loader Lock teardown hazards.
-    static WinPool *const instance = new WinPool();
-    return *instance;
+    static WinPool *const instance = new (std::nothrow) WinPool();
+    return instance;
 }
 } // namespace
 
@@ -340,6 +343,11 @@ void parallel_dispatch_win(unsigned workers, void (*fn)(unsigned, void *) noexce
                            void *user) noexcept {
     if (workers <= 1u) {
         if (workers == 1u) fn(0u, user);
+        return;
+    }
+    auto *wp = win_pool();
+    if (!wp) {
+        for (unsigned i = 0u; i < workers; ++i) fn(i, user);
         return;
     }
     struct PoolCtx {
@@ -353,12 +361,11 @@ void parallel_dispatch_win(unsigned workers, void (*fn)(unsigned, void *) noexce
         const unsigned id = c.next.fetch_add(1u, std::memory_order_relaxed);
         if (id < c.limit) c.fn(id, c.user);
     };
-    auto &wp = win_pool();
     const unsigned min_need = workers >= 8u ? std::min(fg_get_thread_limit(), 32u) : (workers - 1u);
-    wp.ensure_min(min_need);
+    wp->ensure_min(min_need);
     TP_CALLBACK_ENVIRON cbe;
     InitializeThreadpoolEnvironment(&cbe);
-    if (wp.pool) SetThreadpoolCallbackPool(&cbe, wp.pool);
+    if (wp->pool) SetThreadpoolCallbackPool(&cbe, wp->pool);
     PTP_WORK work = CreateThreadpoolWork(cb, &ctx, &cbe);
     if (work) {
         for (unsigned i = 1u; i < workers; ++i) SubmitThreadpoolWork(work);

@@ -1,0 +1,65 @@
+[
+  {
+    "name": "ruby-3.4.5.tar",
+    "category": "source_ruby",
+    "path": "data/real-holdout/ruby-3.4.5.tar",
+    "bytes": 129758208,
+    "sha256": "a91af03d6a1d6421b338bc435695b976fe44e3e96844e95da180dd326836470b"
+  },
+  {
+    "name": "rust-1.90.tar",
+    "category": "source_rust",
+    "path": "data/validation-supplement/rust-1.90.tar",
+    "bytes": 235991040,
+    "sha256": "a73d3b4d3861f983a478178f5a6c48a91e71aa1d217954d41488472422b17e90"
+  },
+  {
+    "name": "hugo-les-miserables.txt",
+    "category": "prose_french",
+    "path": "data/real-holdout/hugo-les-miserables.txt",
+    "bytes": 3369207,
+    "sha256": "6cf3b9d6fc5e6f733737425267d3af296d7f99f9b9fd1d255a3ab7689a6346ab"
+  },
+  {
+    "name": "gutenberg.tar",
+    "category": "prose_english_tar",
+    "path": "data/validation-supplement/gutenberg.tar",
+    "bytes": 4782080,
+    "sha256": "9395e477764238b72ddfad20fd6c35d8031804053fef795d56729b74d71fd24a"
+  },
+  {
+    "name": "725030-14732-2022.isd",
+    "category": "weather_telemetry",
+    "path": "data/real-holdout/725030-14732-2022.isd",
+    "bytes": 5315839,
+    "sha256": "041d4e769f826c7c2e67b264c43dc9ccefc2e044b0d6ec40464f34aae652fa86"
+  },
+  {
+    "name": "ncep-air-2023.nc",
+    "category": "scientific_netcdf",
+    "path": "data/validation-supplement/ncep-air-2023.nc",
+    "bytes": 320757967,
+    "sha256": "a9aa1d6610f3d9f962be5c843464430f5fabf1783181593f0a034ed32ab37e0d"
+  },
+  {
+    "name": "godot-demo-assets.tar",
+    "category": "game_assets",
+    "path": "data/validation-supplement/godot-demo-assets.tar",
+    "bytes": 317306880,
+    "sha256": "498285ee04d99500bf02882e6950409222cd5a3ce084e0a76c015acde95c3eb2"
+  },
+  {
+    "name": "mpnet.safetensors",
+    "category": "ml_weights_fp32",
+    "path": "data/validation-supplement/mpnet.safetensors",
+    "bytes": 437971872,
+    "sha256": "78c0197b6159d92658e319bc1d72e4c73a9a03dd03815e70e555c5ef05615658"
+  },
+  {
+    "name": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+    "category": "ml_weights_q4_gguf",
+    "path": "data/real-specialized/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+    "bytes": 491400032,
+    "sha256": "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db"
+  }
+]

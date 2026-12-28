@@ -2197,6 +2197,7 @@ struct fg_cuda_encoder {
 
 fg_status fg_cuda_encoder_create(fg_cuda_encoder **encoder, fg_preset preset,
                                  int device, unsigned queues) {
+    fg::clear_last_error();
     if (!encoder) return FG_INVALID_ARGUMENT;
     *encoder = nullptr;
     if (!queues || queues > fg_cuda_encoder::max_queues || device < -1) return FG_INVALID_ARGUMENT;
@@ -2216,6 +2217,7 @@ fg_status fg_cuda_encoder_create(fg_cuda_encoder **encoder, fg_preset preset,
 }
 
 fg_status fg_cuda_encoder_trim(fg_cuda_encoder *encoder) {
+    fg::clear_last_error();
     if (!encoder) return FG_INVALID_ARGUMENT;
     const CudaContextScope current(encoder->queues[0]->context);
     if (current.result != FG_OK) return current.result;
@@ -2236,6 +2238,7 @@ void fg_cuda_encoder_destroy(fg_cuda_encoder *encoder) {
 
 fg_status fg_cuda_compress(fg_cuda_encoder *encoder, const void *src, size_t size,
                             void *dst, size_t capacity, size_t *written, cudaStream_t stream) {
+    fg::clear_last_error();
     if (!encoder) return FG_INVALID_ARGUMENT;
     CUcontext context = nullptr;
     if (cuda_contexts().get(&context) != CUDA_SUCCESS) return FG_GPU_ERROR;
@@ -2262,6 +2265,7 @@ fg_status fg_cuda_compress_batch(fg_cuda_encoder *encoder,
                                  void *const *d_dsts, const size_t *d_dst_capacities,
                                  size_t *d_written, int32_t *d_statuses, size_t count,
                                  const fg_cuda_batch_options *options, cudaStream_t stream) {
+    fg::clear_last_error();
     if (!encoder) return FG_INVALID_ARGUMENT;
     if (options && (options->struct_size < sizeof(fg_cuda_batch_options) || options->flags != 0u))
         return FG_INVALID_ARGUMENT;
@@ -2334,6 +2338,7 @@ fg_status fg_cuda_compress_batch(fg_cuda_encoder *encoder,
     }
     cudaError_t err = cudaMemcpyAsync(h_srcs.data(), d_srcs, count * sizeof(void *),
                                       cudaMemcpyDeviceToHost, stream);
+    bool queued_d2h = (err == cudaSuccess);
     if (err == cudaSuccess)
         err = cudaMemcpyAsync(h_src_sizes.data(), d_src_sizes, count * sizeof(size_t),
                               cudaMemcpyDeviceToHost, stream);
@@ -2343,8 +2348,14 @@ fg_status fg_cuda_compress_batch(fg_cuda_encoder *encoder,
     if (err == cudaSuccess)
         err = cudaMemcpyAsync(h_dst_caps.data(), d_dst_capacities, count * sizeof(size_t),
                               cudaMemcpyDeviceToHost, stream);
-    if (err == cudaSuccess) err = cudaStreamSynchronize(stream);
-    if (err != cudaSuccess) return status(err);
+    if (err == cudaSuccess) {
+        err = cudaStreamSynchronize(stream);
+        queued_d2h = false;
+    }
+    if (err != cudaSuccess) {
+        if (queued_d2h) (void)cudaStreamSynchronize(stream);
+        return status(err);
+    }
 
     for (size_t i = 0u; i < count; ++i) {
         const size_t bound = fg_compress_bound(h_src_sizes[i]);
@@ -2373,6 +2384,10 @@ fg_status fg_cuda_compress_batch(fg_cuda_encoder *encoder,
     if (d_statuses) {
         err = cudaMemcpyAsync(d_statuses, h_statuses.data(), count * sizeof(int32_t),
                               cudaMemcpyHostToDevice, stream);
+        if (err != cudaSuccess) return status(err);
+        // h_statuses is stack-local pageable memory: keep it alive until the
+        // H2D transfer completes on stream before returning.
+        err = cudaStreamSynchronize(stream);
         if (err != cudaSuccess) return status(err);
     }
     if (!stream) {

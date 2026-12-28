@@ -914,11 +914,16 @@ static PyObject *device_batch_into(Context *c, PyObject *args, PyObject *kw) {
             if (e == cudaSuccess) e = cudaMalloc((void **)&d_dcap, count * sizeof(size_t));
             if (e == cudaSuccess) e = cudaMalloc((void **)&d_written, count * sizeof(size_t));
             if (e == cudaSuccess) e = cudaMalloc((void **)&d_statuses, count * sizeof(int32_t));
-            if (e == cudaSuccess) e = cudaMemcpyAsync(d_srcs, h_srcs, count * sizeof(void *), cudaMemcpyHostToDevice, st);
+            int queued = 0;
+            if (e == cudaSuccess) {
+                e = cudaMemcpyAsync(d_srcs, h_srcs, count * sizeof(void *), cudaMemcpyHostToDevice, st);
+                if (e == cudaSuccess) queued = 1;
+            }
             if (e == cudaSuccess) e = cudaMemcpyAsync(d_dsts, h_dsts, count * sizeof(void *), cudaMemcpyHostToDevice, st);
             if (e == cudaSuccess) e = cudaMemcpyAsync(d_ssz, h_ssz, count * sizeof(size_t), cudaMemcpyHostToDevice, st);
             if (e == cudaSuccess) e = cudaMemcpyAsync(d_dcap, h_dcap, count * sizeof(size_t), cudaMemcpyHostToDevice, st);
             if (e != cudaSuccess) {
+                if (queued) (void)cudaStreamSynchronize(st);
                 s = e == cudaErrorMemoryAllocation ? FG_NO_MEMORY : FG_GPU_ERROR;
             } else {
                 fg_cuda_batch_options opts = {
@@ -937,13 +942,14 @@ static PyObject *device_batch_into(Context *c, PyObject *args, PyObject *kw) {
                     e = cudaMemcpyAsync(h_written, d_written, count * sizeof(size_t), cudaMemcpyDeviceToHost, st);
                     if (e == cudaSuccess)
                         e = cudaMemcpyAsync(h_statuses, d_statuses, count * sizeof(int32_t), cudaMemcpyDeviceToHost, st);
-                    if (e == cudaSuccess)
+                    if (e == cudaSuccess) {
                         e = cudaStreamSynchronize(st);
+                        queued = 0;
+                    }
                     if (e != cudaSuccess)
                         s = FG_GPU_ERROR;
-                } else if (st) {
-                    (void)cudaStreamSynchronize(st);
                 }
+                if (queued) (void)cudaStreamSynchronize(st);
             }
             if (d_statuses) cudaFree(d_statuses);
             if (d_written) cudaFree(d_written);

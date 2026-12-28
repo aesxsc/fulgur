@@ -143,12 +143,12 @@ FG_API fg_status fg_inspect_stream(fg_read_fn read, void *user, fg_frame_info *i
                                    fg_frame_info *inner);
 FG_API fg_status fg_compress_stream(fg_encoder *encoder, fg_read_fn read,
                                    fg_write_fn write, void *user);
-/* Allows up to two batches of read-ahead for ranked CUDA Balanced and High,
-   or one for CUDA Fast and CPU Fast, Balanced and High. The encoder can use
+/* Allows up to two batches of read-ahead for ranked CUDA Fast and High,
+   or one for CUDA LZ and CPU LZ, Fast, and High. The encoder can use
    less read-ahead if optional buffers, CUDA contexts or workers are unavailable.
    CUDA encoders may keep pinned staging until fg_encoder_destroy. This
-   uses up to 24 MiB plus 36 KiB for ranked Balanced and High or
-   16 MiB plus 24 KiB for Fast, in addition to any separate buffer API allocations.
+   uses up to 24 MiB plus 36 KiB for ranked Fast and High or
+   16 MiB plus 24 KiB for LZ, in addition to any separate buffer API allocations.
    The callback threading, error behavior and output format are the same. */
 FG_API fg_status fg_compress_stream_pipelined(fg_encoder *encoder, fg_read_fn read,
                                              fg_write_fn write, void *user);

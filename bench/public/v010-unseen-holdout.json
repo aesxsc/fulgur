@@ -1,0 +1,905 @@
+{
+  "corpus": "supplementary-archival-2026",
+  "manifest_sha256": "235c30c644c20c6ddbe7a0534165a186d08b27bd5624f990f697f077a3939471",
+  "boundary": "Supplementary 9-file archival comparison (1.95 GB) not used for Extreme filter tuning (files overlap with earlier everyday manifests); fresh CLI processes on /dev/shm tmpfs; --no-gpu-session for Fulgur; all CPU threads enabled for peers; every restored file SHA-256 verified outside timed intervals.",
+  "tools": {
+    "fulgur_cuda": "fulgur 0.1.0",
+    "fulgur_cuda_sha256": "76c61b398d7fc8f0c3a1627db26ec154cd4c9631ce34a40e134e13ba2c5579a9",
+    "fulgur_cpu": "fulgur 0.1.0",
+    "fulgur_cpu_sha256": "ec63637fd23394051ce49fc988d323a2166e1ba6b0db5fdc8f8a8c579c50a3ba",
+    "bsc": "This is bsc, Block Sorting Compressor. Version 3.4.1, 18 November 2026.",
+    "bzip3": "bzip3 1.5.5",
+    "xz": "xz (XZ Utils) 5.8.5",
+    "7z": "7-Zip 26.06 (x64) : Copyright (c) 1999-2026 Igor Pavlov : 2026-11-06",
+    "zstd": "*** Zstandard CLI (64-bit) v1.6.0, by Yann Collet ***",
+    "cpu_threads": 32
+  },
+  "total_raw_bytes": 1946653125,
+  "files": [
+    {
+      "file": "ruby-3.4.5.tar",
+      "category": "source_ruby",
+      "raw_bytes": 129758208,
+      "sha256": "a91af03d6a1d6421b338bc435695b976fe44e3e96844e95da180dd326836470b",
+      "codecs": {
+        "fulgur-extreme-cuda": {
+          "compressed_bytes": 17495403,
+          "stored_pct": 13.4831,
+          "encode_s": 1.3386,
+          "decode_s": 0.6886,
+          "encode_mb_s": 96.94,
+          "decode_mb_s": 188.45,
+          "verified": true
+        },
+        "fulgur-extreme-cuda-gpudec": {
+          "compressed_bytes": 17495403,
+          "stored_pct": 13.4831,
+          "encode_s": 1.324,
+          "decode_s": 0.8335,
+          "encode_mb_s": 98.01,
+          "decode_mb_s": 155.67,
+          "verified": true
+        },
+        "fulgur-high-cuda": {
+          "compressed_bytes": 20633533,
+          "stored_pct": 15.9015,
+          "encode_s": 0.2285,
+          "decode_s": 0.0626,
+          "encode_mb_s": 567.86,
+          "decode_mb_s": 2074.03,
+          "verified": true
+        },
+        "bsc-b128-e2-gpu": {
+          "compressed_bytes": 17191714,
+          "stored_pct": 13.249,
+          "encode_s": 0.6532,
+          "decode_s": 0.4717,
+          "encode_mb_s": 198.65,
+          "decode_mb_s": 275.09,
+          "verified": true
+        },
+        "bzip3-b64-mt": {
+          "compressed_bytes": 17642482,
+          "stored_pct": 13.5964,
+          "encode_s": 3.159,
+          "decode_s": 3.0287,
+          "encode_mb_s": 41.08,
+          "decode_mb_s": 42.84,
+          "verified": true
+        },
+        "xz-6-mt": {
+          "compressed_bytes": 17404276,
+          "stored_pct": 13.4129,
+          "encode_s": 5.3488,
+          "decode_s": 0.1533,
+          "encode_mb_s": 24.26,
+          "decode_mb_s": 846.67,
+          "verified": true
+        },
+        "7z-mx9-lzma2": {
+          "compressed_bytes": 16465974,
+          "stored_pct": 12.6897,
+          "encode_s": 14.0021,
+          "decode_s": 0.4815,
+          "encode_mb_s": 9.27,
+          "decode_mb_s": 269.49,
+          "verified": true
+        },
+        "zstd-19-mt": {
+          "compressed_bytes": 17885183,
+          "stored_pct": 13.7835,
+          "encode_s": 9.8653,
+          "decode_s": 0.075,
+          "encode_mb_s": 13.15,
+          "decode_mb_s": 1730.16,
+          "verified": true
+        },
+        "zstd-3-mt": {
+          "compressed_bytes": 24221379,
+          "stored_pct": 18.6665,
+          "encode_s": 0.1262,
+          "decode_s": 0.0746,
+          "encode_mb_s": 1027.87,
+          "decode_mb_s": 1738.74,
+          "verified": true
+        }
+      }
+    },
+    {
+      "file": "rust-1.90.tar",
+      "category": "source_rust",
+      "raw_bytes": 235991040,
+      "sha256": "a73d3b4d3861f983a478178f5a6c48a91e71aa1d217954d41488472422b17e90",
+      "codecs": {
+        "fulgur-extreme-cuda": {
+          "compressed_bytes": 22000756,
+          "stored_pct": 9.3227,
+          "encode_s": 1.7452,
+          "decode_s": 0.8927,
+          "encode_mb_s": 135.22,
+          "decode_mb_s": 264.36,
+          "verified": true
+        },
+        "fulgur-extreme-cuda-gpudec": {
+          "compressed_bytes": 22000756,
+          "stored_pct": 9.3227,
+          "encode_s": 1.6865,
+          "decode_s": 0.9949,
+          "encode_mb_s": 139.93,
+          "decode_mb_s": 237.2,
+          "verified": true
+        },
+        "fulgur-high-cuda": {
+          "compressed_bytes": 28840454,
+          "stored_pct": 12.221,
+          "encode_s": 0.2641,
+          "decode_s": 0.0983,
+          "encode_mb_s": 893.6,
+          "decode_mb_s": 2401.05,
+          "verified": true
+        },
+        "bsc-b128-e2-gpu": {
+          "compressed_bytes": 21817786,
+          "stored_pct": 9.2452,
+          "encode_s": 0.6786,
+          "decode_s": 0.5133,
+          "encode_mb_s": 347.77,
+          "decode_mb_s": 459.79,
+          "verified": true
+        },
+        "bzip3-b64-mt": {
+          "compressed_bytes": 22005191,
+          "stored_pct": 9.3246,
+          "encode_s": 3.1177,
+          "decode_s": 3.0747,
+          "encode_mb_s": 75.69,
+          "decode_mb_s": 76.75,
+          "verified": true
+        },
+        "xz-6-mt": {
+          "compressed_bytes": 25132004,
+          "stored_pct": 10.6496,
+          "encode_s": 6.4317,
+          "decode_s": 0.2116,
+          "encode_mb_s": 36.69,
+          "decode_mb_s": 1115.31,
+          "verified": true
+        },
+        "7z-mx9-lzma2": {
+          "compressed_bytes": 23262175,
+          "stored_pct": 9.8572,
+          "encode_s": 25.9091,
+          "decode_s": 0.7219,
+          "encode_mb_s": 9.11,
+          "decode_mb_s": 326.89,
+          "verified": true
+        },
+        "zstd-19-mt": {
+          "compressed_bytes": 25101597,
+          "stored_pct": 10.6367,
+          "encode_s": 11.299,
+          "decode_s": 0.1178,
+          "encode_mb_s": 20.89,
+          "decode_mb_s": 2004.16,
+          "verified": true
+        },
+        "zstd-3-mt": {
+          "compressed_bytes": 33810681,
+          "stored_pct": 14.3271,
+          "encode_s": 0.1748,
+          "decode_s": 0.1133,
+          "encode_mb_s": 1350.39,
+          "decode_mb_s": 2083.79,
+          "verified": true
+        }
+      }
+    },
+    {
+      "file": "hugo-les-miserables.txt",
+      "category": "prose_french",
+      "raw_bytes": 3369207,
+      "sha256": "6cf3b9d6fc5e6f733737425267d3af296d7f99f9b9fd1d255a3ab7689a6346ab",
+      "codecs": {
+        "fulgur-extreme-cuda": {
+          "compressed_bytes": 777474,
+          "stored_pct": 23.0759,
+          "encode_s": 0.4701,
+          "decode_s": 0.2457,
+          "encode_mb_s": 7.17,
+          "decode_mb_s": 13.71,
+          "verified": true
+        },
+        "fulgur-extreme-cuda-gpudec": {
+          "compressed_bytes": 777474,
+          "stored_pct": 23.0759,
+          "encode_s": 0.4296,
+          "decode_s": 0.4015,
+          "encode_mb_s": 7.84,
+          "decode_mb_s": 8.39,
+          "verified": true
+        },
+        "fulgur-high-cuda": {
+          "compressed_bytes": 1098422,
+          "stored_pct": 32.6018,
+          "encode_s": 0.1647,
+          "decode_s": 0.0122,
+          "encode_mb_s": 20.46,
+          "decode_mb_s": 275.58,
+          "verified": true
+        },
+        "bsc-b128-e2-gpu": {
+          "compressed_bytes": 778442,
+          "stored_pct": 23.1046,
+          "encode_s": 0.237,
+          "decode_s": 0.0302,
+          "encode_mb_s": 14.22,
+          "decode_mb_s": 111.54,
+          "verified": true
+        },
+        "bzip3-b64-mt": {
+          "compressed_bytes": 774511,
+          "stored_pct": 22.9879,
+          "encode_s": 0.2052,
+          "decode_s": 0.3044,
+          "encode_mb_s": 16.42,
+          "decode_mb_s": 11.07,
+          "verified": true
+        },
+        "xz-6-mt": {
+          "compressed_bytes": 972000,
+          "stored_pct": 28.8495,
+          "encode_s": 0.7916,
+          "decode_s": 0.022,
+          "encode_mb_s": 4.26,
+          "decode_mb_s": 152.95,
+          "verified": true
+        },
+        "7z-mx9-lzma2": {
+          "compressed_bytes": 972865,
+          "stored_pct": 28.8752,
+          "encode_s": 0.3431,
+          "decode_s": 0.0242,
+          "encode_mb_s": 9.82,
+          "decode_mb_s": 138.94,
+          "verified": true
+        },
+        "zstd-19-mt": {
+          "compressed_bytes": 985014,
+          "stored_pct": 29.2358,
+          "encode_s": 0.7391,
+          "decode_s": 0.0059,
+          "encode_mb_s": 4.56,
+          "decode_mb_s": 574.36,
+          "verified": true
+        },
+        "zstd-3-mt": {
+          "compressed_bytes": 1230794,
+          "stored_pct": 36.5307,
+          "encode_s": 0.0227,
+          "decode_s": 0.0054,
+          "encode_mb_s": 148.73,
+          "decode_mb_s": 619.08,
+          "verified": true
+        }
+      }
+    },
+    {
+      "file": "gutenberg.tar",
+      "category": "prose_english_tar",
+      "raw_bytes": 4782080,
+      "sha256": "9395e477764238b72ddfad20fd6c35d8031804053fef795d56729b74d71fd24a",
+      "codecs": {
+        "fulgur-extreme-cuda": {
+          "compressed_bytes": 1142877,
+          "stored_pct": 23.8992,
+          "encode_s": 0.5106,
+          "decode_s": 0.3139,
+          "encode_mb_s": 9.37,
+          "decode_mb_s": 15.23,
+          "verified": true
+        },
+        "fulgur-extreme-cuda-gpudec": {
+          "compressed_bytes": 1142877,
+          "stored_pct": 23.8992,
+          "encode_s": 0.4989,
+          "decode_s": 0.4666,
+          "encode_mb_s": 9.59,
+          "decode_mb_s": 10.25,
+          "verified": true
+        },
+        "fulgur-high-cuda": {
+          "compressed_bytes": 1550932,
+          "stored_pct": 32.4322,
+          "encode_s": 0.1735,
+          "decode_s": 0.016,
+          "encode_mb_s": 27.57,
+          "decode_mb_s": 298.71,
+          "verified": true
+        },
+        "bsc-b128-e2-gpu": {
+          "compressed_bytes": 1138938,
+          "stored_pct": 23.8168,
+          "encode_s": 0.2332,
+          "decode_s": 0.0341,
+          "encode_mb_s": 20.51,
+          "decode_mb_s": 140.3,
+          "verified": true
+        },
+        "bzip3-b64-mt": {
+          "compressed_bytes": 1126076,
+          "stored_pct": 23.5478,
+          "encode_s": 0.2814,
+          "decode_s": 0.3756,
+          "encode_mb_s": 17.0,
+          "decode_mb_s": 12.73,
+          "verified": true
+        },
+        "xz-6-mt": {
+          "compressed_bytes": 1380300,
+          "stored_pct": 28.864,
+          "encode_s": 1.1432,
+          "decode_s": 0.0288,
+          "encode_mb_s": 4.18,
+          "decode_mb_s": 166.1,
+          "verified": true
+        },
+        "7z-mx9-lzma2": {
+          "compressed_bytes": 1380704,
+          "stored_pct": 28.8725,
+          "encode_s": 0.4995,
+          "decode_s": 0.0334,
+          "encode_mb_s": 9.57,
+          "decode_mb_s": 143.3,
+          "verified": true
+        },
+        "zstd-19-mt": {
+          "compressed_bytes": 1392223,
+          "stored_pct": 29.1133,
+          "encode_s": 1.0719,
+          "decode_s": 0.0083,
+          "encode_mb_s": 4.46,
+          "decode_mb_s": 572.89,
+          "verified": true
+        },
+        "zstd-3-mt": {
+          "compressed_bytes": 1726657,
+          "stored_pct": 36.1068,
+          "encode_s": 0.0311,
+          "decode_s": 0.0066,
+          "encode_mb_s": 153.95,
+          "decode_mb_s": 728.09,
+          "verified": true
+        }
+      }
+    },
+    {
+      "file": "725030-14732-2022.isd",
+      "category": "weather_telemetry",
+      "raw_bytes": 5315839,
+      "sha256": "041d4e769f826c7c2e67b264c43dc9ccefc2e044b0d6ec40464f34aae652fa86",
+      "codecs": {
+        "fulgur-extreme-cuda": {
+          "compressed_bytes": 407586,
+          "stored_pct": 7.6674,
+          "encode_s": 0.3146,
+          "decode_s": 0.0945,
+          "encode_mb_s": 16.9,
+          "decode_mb_s": 56.27,
+          "verified": true
+        },
+        "fulgur-extreme-cuda-gpudec": {
+          "compressed_bytes": 407586,
+          "stored_pct": 7.6674,
+          "encode_s": 0.2646,
+          "decode_s": 0.2429,
+          "encode_mb_s": 20.09,
+          "decode_mb_s": 21.88,
+          "verified": true
+        },
+        "fulgur-high-cuda": {
+          "compressed_bytes": 714597,
+          "stored_pct": 13.4428,
+          "encode_s": 0.1758,
+          "decode_s": 0.0138,
+          "encode_mb_s": 30.23,
+          "decode_mb_s": 384.49,
+          "verified": true
+        },
+        "bsc-b128-e2-gpu": {
+          "compressed_bytes": 408578,
+          "stored_pct": 7.686,
+          "encode_s": 0.2253,
+          "decode_s": 0.0212,
+          "encode_mb_s": 23.6,
+          "decode_mb_s": 251.03,
+          "verified": true
+        },
+        "bzip3-b64-mt": {
+          "compressed_bytes": 420862,
+          "stored_pct": 7.9171,
+          "encode_s": 0.2382,
+          "decode_s": 0.3354,
+          "encode_mb_s": 22.31,
+          "decode_mb_s": 15.85,
+          "verified": true
+        },
+        "xz-6-mt": {
+          "compressed_bytes": 569484,
+          "stored_pct": 10.713,
+          "encode_s": 1.1075,
+          "decode_s": 0.0214,
+          "encode_mb_s": 4.8,
+          "decode_mb_s": 248.83,
+          "verified": true
+        },
+        "7z-mx9-lzma2": {
+          "compressed_bytes": 569434,
+          "stored_pct": 10.712,
+          "encode_s": 0.527,
+          "decode_s": 0.0249,
+          "encode_mb_s": 10.09,
+          "decode_mb_s": 213.32,
+          "verified": true
+        },
+        "zstd-19-mt": {
+          "compressed_bytes": 582699,
+          "stored_pct": 10.9616,
+          "encode_s": 1.5803,
+          "decode_s": 0.0078,
+          "encode_mb_s": 3.36,
+          "decode_mb_s": 677.5,
+          "verified": true
+        },
+        "zstd-3-mt": {
+          "compressed_bytes": 897126,
+          "stored_pct": 16.8765,
+          "encode_s": 0.0213,
+          "decode_s": 0.0067,
+          "encode_mb_s": 249.86,
+          "decode_mb_s": 789.82,
+          "verified": true
+        }
+      }
+    },
+    {
+      "file": "ncep-air-2023.nc",
+      "category": "scientific_netcdf",
+      "raw_bytes": 320757967,
+      "sha256": "a9aa1d6610f3d9f962be5c843464430f5fabf1783181593f0a034ed32ab37e0d",
+      "codecs": {
+        "fulgur-extreme-cuda": {
+          "compressed_bytes": 318101406,
+          "stored_pct": 99.1718,
+          "encode_s": 8.4942,
+          "decode_s": 3.8927,
+          "encode_mb_s": 37.76,
+          "decode_mb_s": 82.4,
+          "verified": true
+        },
+        "fulgur-extreme-cuda-gpudec": {
+          "compressed_bytes": 318101406,
+          "stored_pct": 99.1718,
+          "encode_s": 8.568,
+          "decode_s": 3.9204,
+          "encode_mb_s": 37.44,
+          "decode_mb_s": 81.82,
+          "verified": true
+        },
+        "fulgur-high-cuda": {
+          "compressed_bytes": 319165073,
+          "stored_pct": 99.5034,
+          "encode_s": 0.3254,
+          "decode_s": 0.1588,
+          "encode_mb_s": 985.87,
+          "decode_mb_s": 2020.05,
+          "verified": true
+        },
+        "bsc-b128-e2-gpu": {
+          "compressed_bytes": 315917546,
+          "stored_pct": 98.4909,
+          "encode_s": 2.6292,
+          "decode_s": 3.6357,
+          "encode_mb_s": 122.0,
+          "decode_mb_s": 88.23,
+          "verified": true
+        },
+        "bzip3-b64-mt": {
+          "compressed_bytes": 316607760,
+          "stored_pct": 98.7061,
+          "encode_s": 12.0566,
+          "decode_s": 9.5203,
+          "encode_mb_s": 26.6,
+          "decode_mb_s": 33.69,
+          "verified": true
+        },
+        "xz-6-mt": {
+          "compressed_bytes": 319428828,
+          "stored_pct": 99.5856,
+          "encode_s": 6.9693,
+          "decode_s": 0.3002,
+          "encode_mb_s": 46.02,
+          "decode_mb_s": 1068.49,
+          "verified": true
+        },
+        "7z-mx9-lzma2": {
+          "compressed_bytes": 319348926,
+          "stored_pct": 99.5607,
+          "encode_s": 16.2676,
+          "decode_s": 1.2145,
+          "encode_mb_s": 19.72,
+          "decode_mb_s": 264.11,
+          "verified": true
+        },
+        "zstd-19-mt": {
+          "compressed_bytes": 316843565,
+          "stored_pct": 98.7796,
+          "encode_s": 9.7603,
+          "decode_s": 0.1196,
+          "encode_mb_s": 32.86,
+          "decode_mb_s": 2683.03,
+          "verified": true
+        },
+        "zstd-3-mt": {
+          "compressed_bytes": 319395550,
+          "stored_pct": 99.5753,
+          "encode_s": 0.3023,
+          "decode_s": 0.1129,
+          "encode_mb_s": 1061.22,
+          "decode_mb_s": 2841.59,
+          "verified": true
+        }
+      }
+    },
+    {
+      "file": "godot-demo-assets.tar",
+      "category": "game_assets",
+      "raw_bytes": 317306880,
+      "sha256": "498285ee04d99500bf02882e6950409222cd5a3ce084e0a76c015acde95c3eb2",
+      "codecs": {
+        "fulgur-extreme-cuda": {
+          "compressed_bytes": 217236305,
+          "stored_pct": 68.4625,
+          "encode_s": 6.4809,
+          "decode_s": 3.5107,
+          "encode_mb_s": 48.96,
+          "decode_mb_s": 90.38,
+          "verified": true
+        },
+        "fulgur-extreme-cuda-gpudec": {
+          "compressed_bytes": 217236305,
+          "stored_pct": 68.4625,
+          "encode_s": 6.3844,
+          "decode_s": 3.8075,
+          "encode_mb_s": 49.7,
+          "decode_mb_s": 83.34,
+          "verified": true
+        },
+        "fulgur-high-cuda": {
+          "compressed_bytes": 228041488,
+          "stored_pct": 71.8678,
+          "encode_s": 0.3086,
+          "decode_s": 0.1867,
+          "encode_mb_s": 1028.31,
+          "decode_mb_s": 1699.75,
+          "verified": true
+        },
+        "bsc-b128-e2-gpu": {
+          "compressed_bytes": 221281316,
+          "stored_pct": 69.7373,
+          "encode_s": 2.119,
+          "decode_s": 2.575,
+          "encode_mb_s": 149.75,
+          "decode_mb_s": 123.23,
+          "verified": true
+        },
+        "bzip3-b64-mt": {
+          "compressed_bytes": 218953059,
+          "stored_pct": 69.0036,
+          "encode_s": 8.3547,
+          "decode_s": 7.541,
+          "encode_mb_s": 37.98,
+          "decode_mb_s": 42.08,
+          "verified": true
+        },
+        "xz-6-mt": {
+          "compressed_bytes": 213134372,
+          "stored_pct": 67.1698,
+          "encode_s": 10.4878,
+          "decode_s": 0.5632,
+          "encode_mb_s": 30.25,
+          "decode_mb_s": 563.37,
+          "verified": true
+        },
+        "7z-mx9-lzma2": {
+          "compressed_bytes": 203983114,
+          "stored_pct": 64.2858,
+          "encode_s": 26.7627,
+          "decode_s": 2.6794,
+          "encode_mb_s": 11.86,
+          "decode_mb_s": 118.43,
+          "verified": true
+        },
+        "zstd-19-mt": {
+          "compressed_bytes": 222969135,
+          "stored_pct": 70.2692,
+          "encode_s": 14.2901,
+          "decode_s": 0.26,
+          "encode_mb_s": 22.2,
+          "decode_mb_s": 1220.57,
+          "verified": true
+        },
+        "zstd-3-mt": {
+          "compressed_bytes": 249359986,
+          "stored_pct": 78.5864,
+          "encode_s": 0.2812,
+          "decode_s": 0.1951,
+          "encode_mb_s": 1128.22,
+          "decode_mb_s": 1625.97,
+          "verified": true
+        }
+      }
+    },
+    {
+      "file": "mpnet.safetensors",
+      "category": "ml_weights_fp32",
+      "raw_bytes": 437971872,
+      "sha256": "78c0197b6159d92658e319bc1d72e4c73a9a03dd03815e70e555c5ef05615658",
+      "codecs": {
+        "fulgur-extreme-cuda": {
+          "compressed_bytes": 365791170,
+          "stored_pct": 83.5193,
+          "encode_s": 10.1556,
+          "decode_s": 3.5614,
+          "encode_mb_s": 43.13,
+          "decode_mb_s": 122.98,
+          "verified": true
+        },
+        "fulgur-extreme-cuda-gpudec": {
+          "compressed_bytes": 365791170,
+          "stored_pct": 83.5193,
+          "encode_s": 10.1633,
+          "decode_s": 3.4142,
+          "encode_mb_s": 43.09,
+          "decode_mb_s": 128.28,
+          "verified": true
+        },
+        "fulgur-high-cuda": {
+          "compressed_bytes": 364528257,
+          "stored_pct": 83.231,
+          "encode_s": 0.3444,
+          "decode_s": 0.2284,
+          "encode_mb_s": 1271.62,
+          "decode_mb_s": 1917.81,
+          "verified": true
+        },
+        "bsc-b128-e2-gpu": {
+          "compressed_bytes": 376947300,
+          "stored_pct": 86.0666,
+          "encode_s": 2.8118,
+          "decode_s": 4.0374,
+          "encode_mb_s": 155.76,
+          "decode_mb_s": 108.48,
+          "verified": true
+        },
+        "bzip3-b64-mt": {
+          "compressed_bytes": 374751185,
+          "stored_pct": 85.5651,
+          "encode_s": 13.7114,
+          "decode_s": 8.9808,
+          "encode_mb_s": 31.94,
+          "decode_mb_s": 48.77,
+          "verified": true
+        },
+        "xz-6-mt": {
+          "compressed_bytes": 401090372,
+          "stored_pct": 91.579,
+          "encode_s": 8.9509,
+          "decode_s": 0.8,
+          "encode_mb_s": 48.93,
+          "decode_mb_s": 547.46,
+          "verified": true
+        },
+        "7z-mx9-lzma2": {
+          "compressed_bytes": 393025400,
+          "stored_pct": 89.7376,
+          "encode_s": 21.182,
+          "decode_s": 6.692,
+          "encode_mb_s": 20.68,
+          "decode_mb_s": 65.45,
+          "verified": true
+        },
+        "zstd-19-mt": {
+          "compressed_bytes": 404091381,
+          "stored_pct": 92.2642,
+          "encode_s": 11.7963,
+          "decode_s": 0.3479,
+          "encode_mb_s": 37.13,
+          "decode_mb_s": 1258.81,
+          "verified": true
+        },
+        "zstd-3-mt": {
+          "compressed_bytes": 404520910,
+          "stored_pct": 92.3623,
+          "encode_s": 0.3574,
+          "decode_s": 0.3539,
+          "encode_mb_s": 1225.45,
+          "decode_mb_s": 1237.7,
+          "verified": true
+        }
+      }
+    },
+    {
+      "file": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+      "category": "ml_weights_q4_gguf",
+      "raw_bytes": 491400032,
+      "sha256": "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db",
+      "codecs": {
+        "fulgur-extreme-cuda": {
+          "compressed_bytes": 478877464,
+          "stored_pct": 97.4517,
+          "encode_s": 7.385,
+          "decode_s": 3.3456,
+          "encode_mb_s": 66.54,
+          "decode_mb_s": 146.88,
+          "verified": true
+        },
+        "fulgur-extreme-cuda-gpudec": {
+          "compressed_bytes": 478877464,
+          "stored_pct": 97.4517,
+          "encode_s": 7.3872,
+          "decode_s": 3.6951,
+          "encode_mb_s": 66.52,
+          "decode_mb_s": 132.99,
+          "verified": true
+        },
+        "fulgur-high-cuda": {
+          "compressed_bytes": 467690456,
+          "stored_pct": 95.1751,
+          "encode_s": 0.377,
+          "decode_s": 0.3668,
+          "encode_mb_s": 1303.55,
+          "decode_mb_s": 1339.74,
+          "verified": true
+        },
+        "bsc-b128-e2-gpu": {
+          "compressed_bytes": 475803368,
+          "stored_pct": 96.8261,
+          "encode_s": 3.3336,
+          "decode_s": 4.6538,
+          "encode_mb_s": 147.41,
+          "decode_mb_s": 105.59,
+          "verified": true
+        },
+        "bzip3-b64-mt": {
+          "compressed_bytes": 475524282,
+          "stored_pct": 96.7693,
+          "encode_s": 15.7344,
+          "decode_s": 9.6537,
+          "encode_mb_s": 31.23,
+          "decode_mb_s": 50.9,
+          "verified": true
+        },
+        "xz-6-mt": {
+          "compressed_bytes": 477660440,
+          "stored_pct": 97.204,
+          "encode_s": 8.8215,
+          "decode_s": 0.7136,
+          "encode_mb_s": 55.7,
+          "decode_mb_s": 688.59,
+          "verified": true
+        },
+        "7z-mx9-lzma2": {
+          "compressed_bytes": 477971506,
+          "stored_pct": 97.2673,
+          "encode_s": 17.6964,
+          "decode_s": 3.3081,
+          "encode_mb_s": 27.77,
+          "decode_mb_s": 148.55,
+          "verified": true
+        },
+        "zstd-19-mt": {
+          "compressed_bytes": 476499225,
+          "stored_pct": 96.9677,
+          "encode_s": 12.0143,
+          "decode_s": 0.2412,
+          "encode_mb_s": 40.9,
+          "decode_mb_s": 2037.55,
+          "verified": true
+        },
+        "zstd-3-mt": {
+          "compressed_bytes": 477420582,
+          "stored_pct": 97.1552,
+          "encode_s": 0.3882,
+          "decode_s": 0.2287,
+          "encode_mb_s": 1265.72,
+          "decode_mb_s": 2148.99,
+          "verified": true
+        }
+      }
+    }
+  ],
+  "aggregate": {
+    "fulgur-extreme-cuda": {
+      "compressed_bytes": 1421830441,
+      "stored_pct": 73.0397,
+      "encode_s": 36.8948,
+      "decode_s": 16.5458,
+      "encode_mb_s": 52.76,
+      "decode_mb_s": 117.65,
+      "verified": true
+    },
+    "fulgur-extreme-cuda-gpudec": {
+      "compressed_bytes": 1421830441,
+      "stored_pct": 73.0397,
+      "encode_s": 36.7065,
+      "decode_s": 17.7766,
+      "encode_mb_s": 53.03,
+      "decode_mb_s": 109.51,
+      "verified": true
+    },
+    "fulgur-high-cuda": {
+      "compressed_bytes": 1432263212,
+      "stored_pct": 73.5757,
+      "encode_s": 2.362,
+      "decode_s": 1.1436,
+      "encode_mb_s": 824.15,
+      "decode_mb_s": 1702.22,
+      "verified": true
+    },
+    "bsc-b128-e2-gpu": {
+      "compressed_bytes": 1431284988,
+      "stored_pct": 73.5254,
+      "encode_s": 12.9209,
+      "decode_s": 15.9724,
+      "encode_mb_s": 150.66,
+      "decode_mb_s": 121.88,
+      "verified": true
+    },
+    "bzip3-b64-mt": {
+      "compressed_bytes": 1427805408,
+      "stored_pct": 73.3467,
+      "encode_s": 56.8586,
+      "decode_s": 42.8146,
+      "encode_mb_s": 34.24,
+      "decode_mb_s": 45.47,
+      "verified": true
+    },
+    "xz-6-mt": {
+      "compressed_bytes": 1456772076,
+      "stored_pct": 74.8347,
+      "encode_s": 50.0523,
+      "decode_s": 2.8141,
+      "encode_mb_s": 38.89,
+      "decode_mb_s": 691.75,
+      "verified": true
+    },
+    "7z-mx9-lzma2": {
+      "compressed_bytes": 1436980098,
+      "stored_pct": 73.818,
+      "encode_s": 123.1895,
+      "decode_s": 15.1799,
+      "encode_mb_s": 15.8,
+      "decode_mb_s": 128.24,
+      "verified": true
+    },
+    "zstd-19-mt": {
+      "compressed_bytes": 1466350022,
+      "stored_pct": 75.3267,
+      "encode_s": 72.4166,
+      "decode_s": 1.1835,
+      "encode_mb_s": 26.88,
+      "decode_mb_s": 1644.83,
+      "verified": true
+    },
+    "zstd-3-mt": {
+      "compressed_bytes": 1512583665,
+      "stored_pct": 77.7018,
+      "encode_s": 1.7052,
+      "decode_s": 1.0972,
+      "encode_mb_s": 1141.6,
+      "decode_mb_s": 1774.2,
+      "verified": true
+    }
+  },
+  "contaminated": false
+}

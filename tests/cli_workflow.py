@@ -253,6 +253,36 @@ def check_source_removal_sync(root, shim, payload):
         ):
             failed = invoke(fault, "--rm")
             assert failed.returncode == status and message in failed.stderr, failed
+
+        # Archive extraction with --sync must fsync extracted files, staged dirs,
+        # and the destination parent directory.
+        sync_tree = root / "sync-tree"
+        (sync_tree / "sub").mkdir(parents=True, exist_ok=True)
+        (sync_tree / "sub" / "member.bin").write_bytes(payload)
+        sync_arc = root / "sync-tree.tar.fg"
+        if "--archive" in run("--help").stdout.decode():
+            run("-q", "--backend", "cpu", "-a", "-o", sync_arc, sync_tree)
+            ext_file_fail = root / "sync-ext-file"
+            res = subprocess.run(
+                [EXE, "-q", "-x", "--sync", "-o", ext_file_fail, sync_arc],
+                capture_output=True, env={**env, "FG_FAULT_SYNC": "file"},
+                pass_fds=(fd,), timeout=10,
+            )
+            assert res.returncode == 1 and b"cannot sync" in res.stderr, res
+            assert not ext_file_fail.exists()
+
+            ext_dir_fail = root / "sync-ext-dir"
+            res = subprocess.run(
+                [EXE, "-q", "-x", "--sync", "-o", ext_dir_fail, sync_arc],
+                capture_output=True, env={**env, "FG_FAULT_SYNC": "directory"},
+                pass_fds=(fd,), timeout=10,
+            )
+            assert res.returncode == 1 and b"sync" in res.stderr, res
+            assert not ext_dir_fail.exists()
+
+            ext_ok = root / "sync-ext-ok"
+            run("-q", "-x", "--sync", "-o", ext_ok, sync_arc)
+            assert (ext_ok / "sync-tree" / "sub" / "member.bin").read_bytes() == payload
             assert source.read_bytes() == payload
             assert run("-d", "-c", target).stdout == payload
             assert not list(root.glob(".fulgur-*.tmp"))

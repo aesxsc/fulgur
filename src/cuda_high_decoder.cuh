@@ -4244,6 +4244,14 @@ __global__ void store_batch_result_kernel(const fg_cuda_decode_result *d_res,
     }
 }
 
+__global__ void store_batch_status_kernel(size_t *d_written, int32_t *d_statuses,
+                                          size_t idx, size_t written, int32_t st) {
+    if (!threadIdx.x && !blockIdx.x) {
+        d_written[idx] = written;
+        if (d_statuses) d_statuses[idx] = st;
+    }
+}
+
 // Lightweight persistent host copy pool (3 workers + caller = 4 parallel memcpy threads).
 // Eliminates the single-threaded DRAM memcpy bottleneck when staging pinned H2D/D2H buffers.
 class HostCopyPool {
@@ -5287,6 +5295,14 @@ public:
         if (d_tmp_statuses) { cudaFree(d_tmp_statuses); d_tmp_statuses = nullptr; d_tmp_statuses_cap = 0u; }
     }
 
+    size_t device_bytes() const noexcept {
+        size_t total = slots[0].total_decoder_vram();
+        if (d_batch_flag) total += sizeof(unsigned);
+        if (d_batch_res) total += sizeof(fg_cuda_decode_result);
+        if (d_tmp_statuses) total += d_tmp_statuses_cap * sizeof(int32_t);
+        return total;
+    }
+
     fg_status trim() {
         initialized = false;
         initialized_slots = 0u;
@@ -5834,25 +5850,36 @@ public:
         } catch (const std::bad_alloc &) {
             return FG_NO_MEMORY;
         }
-        if ((e = cudaMemcpyAsync(h_statuses.data(), status_dst, count * sizeof(int32_t),
-                                 cudaMemcpyDeviceToHost, caller_stream)) != cudaSuccess ||
-            (e = cudaMemcpyAsync(h_srcs.data(), d_srcs, count * sizeof(void *),
-                                 cudaMemcpyDeviceToHost, caller_stream)) != cudaSuccess ||
-            (e = cudaMemcpyAsync(h_src_sizes.data(), d_src_sizes, count * sizeof(size_t),
-                                 cudaMemcpyDeviceToHost, caller_stream)) != cudaSuccess ||
-            (e = cudaMemcpyAsync(h_dsts.data(), d_dsts, count * sizeof(void *),
-                                 cudaMemcpyDeviceToHost, caller_stream)) != cudaSuccess ||
-            (e = cudaMemcpyAsync(h_dst_caps.data(), d_dst_capacities, count * sizeof(size_t),
-                                 cudaMemcpyDeviceToHost, caller_stream)) != cudaSuccess ||
-            (e = cudaStreamSynchronize(caller_stream)) != cudaSuccess)
+        e = cudaMemcpyAsync(h_statuses.data(), status_dst, count * sizeof(int32_t),
+                            cudaMemcpyDeviceToHost, caller_stream);
+        bool queued_d2h = (e == cudaSuccess);
+        if (e == cudaSuccess)
+            e = cudaMemcpyAsync(h_srcs.data(), d_srcs, count * sizeof(void *),
+                                cudaMemcpyDeviceToHost, caller_stream);
+        if (e == cudaSuccess)
+            e = cudaMemcpyAsync(h_src_sizes.data(), d_src_sizes, count * sizeof(size_t),
+                                cudaMemcpyDeviceToHost, caller_stream);
+        if (e == cudaSuccess)
+            e = cudaMemcpyAsync(h_dsts.data(), d_dsts, count * sizeof(void *),
+                                cudaMemcpyDeviceToHost, caller_stream);
+        if (e == cudaSuccess)
+            e = cudaMemcpyAsync(h_dst_caps.data(), d_dst_capacities, count * sizeof(size_t),
+                                cudaMemcpyDeviceToHost, caller_stream);
+        if (e == cudaSuccess) {
+            e = cudaStreamSynchronize(caller_stream);
+            queued_d2h = false;
+        }
+        if (e != cudaSuccess) {
+            if (queued_d2h) (void)cudaStreamSynchronize(caller_stream);
             return from_cuda(e);
+        }
 
         for (size_t i = 0u; i < count; ++i) {
             if (h_statuses[i] != int32_t(FG_UNSUPPORTED)) continue;
             if ((reinterpret_cast<uintptr_t>(h_dsts[i]) & 3u) != 0u) {
-                const int32_t inv = int32_t(FG_INVALID_ARGUMENT);
-                if (d_statuses)
-                    cudaMemcpyAsync(d_statuses + i, &inv, sizeof(inv), cudaMemcpyHostToDevice, caller_stream);
+                store_batch_status_kernel<<<1, 1, 0, caller_stream>>>(
+                    d_written, d_statuses, i, 0u, int32_t(FG_INVALID_ARGUMENT));
+                if ((e = cudaGetLastError()) != cudaSuccess) return from_cuda(e);
                 continue;
             }
             const auto st = decode_device(static_cast<const byte *>(h_srcs[i]), h_src_sizes[i],

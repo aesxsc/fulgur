@@ -1523,6 +1523,28 @@ void show_cli(const Report &r, const std::vector<Tool> &tools, const std::vector
     if (json_mode) out << "],\"verified\":true}\n";
 }
 
+std::string probe_tool_version(const std::string &cmd, const std::filesystem::path &log,
+                               const std::atomic<int> &stop,
+                               const std::vector<std::pair<std::string, std::string>> *env = nullptr) {
+    try {
+        return launch({cmd, "--version"}, null_device_path(), {}, log, stop, env).message;
+    } catch (const std::exception &e) {
+        if (stop) throw;
+        const std::string msg = e.what();
+        const auto bb = msg.find("BusyBox ");
+        if (bb != std::string::npos) {
+            const auto nl = msg.find('\n', bb);
+            return msg.substr(bb, nl == std::string::npos ? std::string::npos : nl - bb);
+        }
+    }
+    try {
+        return launch({cmd, "-V"}, null_device_path(), {}, log, stop, env).message;
+    } catch (...) {
+        if (stop) throw;
+    }
+    return "unknown";
+}
+
 void compare(Report &r, std::string self, const std::atomic<int> &stop) {
     const auto &o = r.opt;
     auto files = collect(o.inputs, o.quiet, stop);
@@ -1576,7 +1598,7 @@ void compare(Report &r, std::string self, const std::atomic<int> &stop) {
             r.skipped.push_back(name);
             continue;
         }
-        tools.back().version = launch({cmd, "--version"}, null_device_path(), {}, dir / "log", stop).message;
+        tools.back().version = probe_tool_version(cmd, dir / "log", stop);
         Args dec{cmd, "-d", "-c"};
         if (name == "lz4") rows.push_back({name, {cmd, "-1", "-c"}, dec, {}, {}});
         else if (name == "gzip") rows.push_back({name, {cmd, "-6", "-c"}, dec, {}, {}});

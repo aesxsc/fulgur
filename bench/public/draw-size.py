@@ -728,13 +728,14 @@ def draw_bwt(bwt):
     require(total_raw == bwt["total_raw_bytes"], "BWT total_raw_bytes mismatch")
     total_gb = total_raw / 1e9
     selected = [
-        ("fulgur-extreme-cuda", "Fulgur Extreme (CUDA)"),
+        ("fulgur-extreme-cuda", "Fulgur Extreme (CPU restore)"),
+        ("fulgur-extreme-cuda-gpudec", "Fulgur Extreme (GPU restore)"),
         ("bzip3-b256-mt", "bzip3 -b 256 -j 32"),
         ("bsc-b128-e2-gpu", "bsc -b128 -e2 -G (GPU)"),
-        ("bsc-b128-e2-cpu", "bsc -b128 -e2 (CPU)"),
+        ("xz-9e-mt", "xz -9e -T0"),
         ("bzip3-b64-mt", "bzip3 -b 64 -j 32"),
-        ("bsc-default-cpu", "bsc default (CPU)"),
-        ("bzip3-default-mt", "bzip3 default (-j 32)"),
+        ("7z-mx9-lzma2", "7z -mx=9 LZMA2"),
+        ("zstd-22-mt", "zstd --ultra -22 -T0"),
         ("xz-6-mt", "xz -6 -T0"),
         ("zstd-19-mt", "zstd -19 -T0"),
     ]
@@ -743,13 +744,13 @@ def draw_bwt(bwt):
         comp_sum = sum(f["codecs"][key]["compressed_bytes"] for f in bwt["files"])
         require(comp_sum == agg[key]["compressed_bytes"], f"BWT aggregate size mismatch for {key}")
     title = f"Archival BWT & LZMA2 · 4 real-world files ({total_gb:.2f} GB)"
-    desc = "enwik9 (1.00 GB), HDFS.log (1.58 GB), linux-6.12.tar (1.55 GB), ghcn-2020.csv (1.33 GB) · SHA-256 verified CPU restore"
+    desc = "enwik9 (1.00 GB), HDFS.log (1.58 GB), linux-6.12.tar (1.55 GB), ghcn-2020.csv (1.33 GB) · SHA-256 verified"
     lines = header(W, "ARCHIVAL COMPRESSION", title, desc)
     lines += [
         T(28, 114, "ENCODER", "sec"),
         T(544, 114, "TOTAL SIZE (5.46 GB IN)", "sec", "end"),
         T(758, 114, "ENCODE · MB/s", "sec", "end"),
-        T(972, 114, "CPU RESTORE · MB/s", "sec", "end"),
+        T(972, 114, "RESTORE · MB/s", "sec", "end"),
         R(28, 123, W - 56, 1, "rule"),
     ]
     max_sz = max(agg[k]["compressed_bytes"] for k, _ in selected)
@@ -760,19 +761,20 @@ def draw_bwt(bwt):
         a = agg[key]
         fg = key.startswith("fulgur")
         cls = "bar-v" if fg else "bar-peer"
+        dec_cls = "bar-cyan" if key == "fulgur-extreme-cuda-gpudec" else cls
         lines += [
             T(28, y, label, "lbl-v" if fg else "lbl"),
-            R(256, y - 10, 110, 9, "track", rx=2.5),
-            R(256, y - 10, 110 * a["compressed_bytes"] / max_sz, 9, cls, rx=2.5),
-            T(544, y, f'{a["compressed_bytes"]/1e6:.1f} MB ({a["stored_pct"]:.2f}%)', "val-v" if fg else "lbl", "end"),
+            R(266, y - 10, 100, 9, "track", rx=2.5),
+            R(266, y - 10, 100 * a["compressed_bytes"] / max_sz, 9, cls, rx=2.5),
+            T(544, y, f'{a["compressed_bytes"]/1e6:.1f} MB ({100.0*a["compressed_bytes"]/total_raw:.2f}%)', "val-v" if fg else "lbl", "end"),
             R(584, y - 10, 96, 9, "track", rx=2.5),
             R(584, y - 10, 96 * a["encode_mb_s"] / max_enc, 9, cls, rx=2.5),
             T(758, y, f'{a["encode_mb_s"]:,.0f}', "val", "end"),
             R(794, y - 10, 96, 9, "track", rx=2.5),
-            R(794, y - 10, 96 * a["decode_mb_s"] / max_dec, 9, cls, rx=2.5),
+            R(794, y - 10, 96 * a["decode_mb_s"] / max_dec, 9, dec_cls, rx=2.5),
             T(972, y, f'{a["decode_mb_s"]:,.0f}', "val", "end"),
         ]
-        y += 34
+        y += 33
     y += 12
     lines += [
         R(28, y - 14, W - 56, 1, "rule"),
@@ -788,8 +790,9 @@ def draw_bwt(bwt):
         ("fulgur-extreme-cuda", "Fulgur Extreme (CUDA)"),
         ("bzip3-b256-mt", "bzip3 -b 256 -j 32"),
         ("bsc-b128-e2-gpu", "bsc -b128 -e2 -G (GPU)"),
-        ("xz-6-mt", "xz -6 -T0"),
-        ("zstd-19-mt", "zstd -19 -T0"),
+        ("xz-9e-mt", "xz -9e -T0"),
+        ("7z-mx9-lzma2", "7z -mx=9 LZMA2"),
+        ("zstd-22-mt", "zstd --ultra -22 -T0"),
     ]:
         fg = key.startswith("fulgur")
         lines.append(T(28, y, label, "lbl-v" if fg else "lbl"))
@@ -799,18 +802,76 @@ def draw_bwt(bwt):
             is_best = c["compressed_bytes"] == best
             cell_cls = "val-v" if (is_best and fg) else ("val" if is_best else "subval")
             lines.append(T(x, y, f'{c["compressed_bytes"]/1e6:.1f} MB', cell_cls, "end"))
-        y += 29
+        y += 28
     ext_tot = agg["fulgur-extreme-cuda"]["compressed_bytes"]
     bz3_tot = agg["bzip3-b256-mt"]["compressed_bytes"]
-    ghcn_ext = by_file["ghcn-2020.csv"]["fulgur-extreme-cuda"]["compressed_bytes"]
-    ghcn_xz = by_file["ghcn-2020.csv"]["xz-6-mt"]["compressed_bytes"]
+    xz9_tot = agg["xz-9e-mt"]["compressed_bytes"]
     lines += footer(
         W, y + 18,
-        f"Fulgur Extreme leads total (−{(bz3_tot-ext_tot)/1e6:.1f} MB), enwik9, HDFS.log, and ghcn-2020.csv "
-        f"(−{100*(1-ghcn_ext/ghcn_xz):.0f}% vs xz -6). bsc -G encodes faster; xz/zstd restore faster.",
+        f"Extreme leads total (−{(bz3_tot-ext_tot)/1e6:.1f} MB vs bzip3, −{(xz9_tot-ext_tot)/1e6:.1f} MB vs xz -9e). "
+        "xz -9e wins linux-6.12; bsc -G encodes faster; xz/zstd restore faster.",
         "v010-bwt-compare.json",
     )
     write_chart("bwt", W, y + 36, title, desc, lines)
+
+
+def draw_silesia(silesia):
+    require(not silesia.get("contaminated", True), "Silesia report must be uncontaminated")
+    W = 1000
+    agg = silesia["aggregate"]
+    total_raw = sum(f["raw_bytes"] for f in silesia["files"])
+    require(total_raw == silesia["total_raw_bytes"] and len(silesia["files"]) == 12, "Silesia corpus mismatch")
+    selected = [
+        ("fulgur-extreme-cuda", "Fulgur Extreme (CUDA, cold)"),
+        ("bzip3-b64-mt", "bzip3 -b 64 -j 32"),
+        ("bsc-b64-e2-gpu", "bsc -b64 -e2 -G (GPU)"),
+        ("xz-9e-mt", "xz -9e -T0"),
+        ("7z-mx9-lzma2", "7z -mx=9 LZMA2"),
+        ("xz-6-mt", "xz -6 -T0"),
+        ("zstd-22-mt", "zstd --ultra -22 -T0"),
+        ("zstd-19-mt", "zstd -19 -T0"),
+        ("fulgur-high-cuda", "Fulgur High (CUDA, cold)"),
+        ("zstd-3-mt", "zstd -3 -T0"),
+        ("lz4-1", "lz4 -1"),
+    ]
+    for key, _ in selected:
+        require(all(f["codecs"][key]["verified"] for f in silesia["files"]), f"Unverified Silesia row for {key}")
+        comp_sum = sum(f["codecs"][key]["compressed_bytes"] for f in silesia["files"])
+        require(comp_sum == agg[key]["compressed_bytes"], f"Silesia aggregate size mismatch for {key}")
+    title = f"Silesia Corpus (12 canonical files · {total_raw/1e6:.1f} MB)"
+    desc = "Fresh cold CLI processes per file on tmpfs (--no-gpu-session for Fulgur) · CPU restore · SHA-256 verified"
+    lines = header(W, "STANDARD CORPUS BENCHMARK", title, desc)
+    lines += [
+        T(28, 114, "ENCODER", "sec"),
+        T(544, 114, "TOTAL SIZE (211.9 MB IN)", "sec", "end"),
+        T(758, 114, "ENCODE · s", "sec", "end"),
+        T(972, 114, "CPU RESTORE · s", "sec", "end"),
+        R(28, 123, W - 56, 1, "rule"),
+    ]
+    max_sz = max(agg[k]["compressed_bytes"] for k, _ in selected)
+    y = 152
+    for key, label in selected:
+        a = agg[key]
+        is_ext = key == "fulgur-extreme-cuda"
+        is_hi = key == "fulgur-high-cuda"
+        lbl_cls = "lbl-v" if is_ext else ("lbl-hi" if is_hi else "lbl")
+        bar_cls = "bar-v" if is_ext else ("bar-fg" if is_hi else "bar-peer")
+        val_cls = "val-v" if is_ext else ("val-hi" if is_hi else "lbl")
+        lines += [
+            T(28, y, label, lbl_cls),
+            R(266, y - 10, 110, 9, "track", rx=2.5),
+            R(266, y - 10, 110 * a["compressed_bytes"] / max_sz, 9, bar_cls, rx=2.5),
+            T(544, y, f'{a["compressed_bytes"]/1e6:.2f} MB ({100.0*a["compressed_bytes"]/total_raw:.2f}%)', val_cls, "end"),
+            T(758, y, f'{a["encode_s"]:.2f} s', "val", "end"),
+            T(972, y, f'{a["decode_s"]:.2f} s', "val", "end"),
+        ]
+        y += 32
+    lines += footer(
+        W, y + 14,
+        "Extreme leads total (45.43 MB), ooffice & xml; 7z/xz win mozilla/sao/samba; bzip3/bsc win text/x-ray/mr.",
+        "v010-silesia.json",
+    )
+    write_chart("silesia", W, y + 32, title, desc, lines)
 
 
 def draw_cuda_batch(batch_data):
@@ -957,6 +1018,7 @@ def main():
     # Detailed docs/performance.md charts
     draw_enwik9(data, wiki, bwt, daemonless)
     draw_bwt(bwt)
+    draw_silesia(load("silesia"))
     draw_cuda_batch(cuda_batch)
     draw_deltas("holdout", hold, sizes, True)
     draw_deltas("workloads-2026", work, prod_sizes, False)

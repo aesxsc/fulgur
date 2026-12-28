@@ -34,6 +34,7 @@ struct Options {
     bool verbose_list = false;
     bool json = false;
     bool quiet = false;
+    bool sync_output = false;
     std::string color = "auto";
 };
 
@@ -53,6 +54,7 @@ fg_status read(const Decompressor &decompressor, fg_read_fn reader, void *user,
                fg_write_fn writer, void *output, const Options &options = {},
                Stats *stats = nullptr);
 bool safe_ancestors(const std::filesystem::path &path, std::error_code &error);
+bool safe_raw_ancestors(const std::filesystem::path &path, std::error_code &error);
 bool create_staging(const std::filesystem::path &path, std::error_code &error);
 bool contains(const std::filesystem::path &root, const std::filesystem::path &path);
 

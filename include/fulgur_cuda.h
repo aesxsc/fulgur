@@ -27,20 +27,22 @@ FG_API void fg_cuda_decoder_destroy(fg_cuda_decoder *decoder);
 FG_API fg_status fg_cuda_decoder_trim(fg_cuda_decoder *decoder);
 
 /* Same nonoverlapping host buffers and failure semantics as fg_decompress.
-   Accelerates eligible FULG v7, v16, v17, v18, v19 and v64 archives on GPU.
-   Other archives use portable CPU decoding. Optional backend reports CUDA
-   when GPU work contributed, CPU for portable execution and NONE on failure.
-   Recreate after FG_GPU_ERROR or FG_NO_MEMORY. */
+   Accelerates eligible FULG v7, v16, v17, v18, v19, v64 and FBW (inverse BWT
+   on members >= 8 MiB) archives on GPU. Other archives use portable CPU
+   decoding. Optional backend reports CUDA when GPU work contributed, CPU for
+   portable execution and NONE on failure. Recreate after FG_GPU_ERROR or
+   FG_NO_MEMORY. */
 FG_API fg_status fg_cuda_decompress_host(fg_cuda_decoder *decoder, const void *src,
                                          size_t size, void *dst, size_t capacity,
                                          size_t *written, fg_backend *backend);
 
 /* Same callback contract and checked-stream validation as
-   fg_decompress_stream_pipelined. Accelerates FULG v7, v16, v17, v18, v19 and v64 ranges on
-   GPU with bounded memory. Keep the decoder device current during callbacks.
-   Verbatim ranges are copied and checked on the CPU. CUDA indicates at least
-   one range used the GPU. On failure, discard all output, including bytes
-   already delivered to the writer. */
+   fg_decompress_stream_pipelined. Accelerates FULG v7, v16, v17, v18, v19, v64
+   ranges and FBW inverse BWT (members >= 8 MiB) on GPU with bounded memory.
+   Keep the decoder device current during callbacks. Verbatim ranges are copied
+   and checked on the CPU. CUDA indicates at least one range or FBW member used
+   the GPU. On failure, discard all output, including bytes already delivered
+   to the writer. */
 FG_API fg_status fg_cuda_decompress_stream(fg_cuda_decoder *decoder, fg_read_fn reader,
                                            fg_write_fn writer, void *user, fg_backend *backend);
 

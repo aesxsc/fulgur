@@ -1373,7 +1373,8 @@ struct Sfx {
 };
 
 #ifdef FG_ARCHIVE
-std::error_code merge_sfx(const fs::path &from, const fs::path &to, bool force, bool publish) {
+std::error_code merge_sfx(const fs::path &from, const fs::path &to, bool force, bool publish,
+                          bool write_through = false) {
     std::error_code ec;
     if (!fg_archive::safe_ancestors(to, ec))
         return ec ? ec : std::make_error_code(std::errc::not_a_directory);
@@ -1383,7 +1384,7 @@ std::error_code merge_sfx(const fs::path &from, const fs::path &to, bool force, 
         const auto status = fs::symlink_status(target, ec);
         if (ec && ec != std::errc::no_such_file_or_directory) return ec;
         if (fs::is_directory(status) && entry.is_directory()) {
-            ec = merge_sfx(entry.path(), target, force, publish);
+            ec = merge_sfx(entry.path(), target, force, publish, write_through);
             if (ec) return ec;
             continue;
         }
@@ -1392,7 +1393,7 @@ std::error_code merge_sfx(const fs::path &from, const fs::path &to, bool force, 
             return std::make_error_code(std::errc::text_file_busy);
         if (fs::exists(status) && !replace) return std::make_error_code(std::errc::file_exists);
         if (publish) {
-            ec = rename_output(entry.path(), target, replace);
+            ec = rename_output(entry.path(), target, replace, write_through);
             if (ec) return ec;
         }
     }
@@ -1618,6 +1619,7 @@ fg_archive::Options make_archive_options(const Options &opt) {
     ao.json = opt.json;
     ao.color = opt.color;
     ao.quiet = opt.quiet;
+    ao.sync_output = opt.sync_output;
     return ao;
 }
 #endif
@@ -1657,7 +1659,10 @@ size_t pread_at(FILE *stream, void *dst, size_t len, uint64_t offset) {
     if (SetFilePointerEx(h, target, nullptr, FILE_BEGIN)) {
         (void)ReadFile(h, dst, static_cast<DWORD>(len), &got, nullptr);
     }
-    SetFilePointerEx(h, saved, nullptr, FILE_BEGIN);
+    if (!SetFilePointerEx(h, saved, nullptr, FILE_BEGIN)) {
+        (void)_lseeki64(_fileno(stream), saved.QuadPart, SEEK_SET);
+        return 0;
+    }
     return got;
 #else
     const ssize_t n = ::pread(fileno(stream), dst, len, static_cast<off_t>(offset));
@@ -1744,6 +1749,13 @@ bool inspect_or_extract(const Options &opt, const std::string &name,
         const auto absolute = fs::absolute(destination, ec);
         if (ec) {
             path_error(destination, "cannot resolve extraction destination", ec);
+            return false;
+        }
+        if (!fg_archive::safe_raw_ancestors(absolute, ec)) {
+            const auto raw_parent = absolute.filename().empty()
+                ? absolute.parent_path().parent_path() : absolute.parent_path();
+            path_error(raw_parent.empty() ? destination : raw_parent,
+                       "extraction requires an existing, link-free parent directory", ec);
             return false;
         }
         destination = absolute.lexically_normal();
@@ -1917,20 +1929,30 @@ bool inspect_or_extract(const Options &opt, const std::string &name,
     clear_progress(io);
 #ifdef FG_ARCHIVE
     input.reset();
-    std::error_code flush_error, publish_error;
+    std::error_code flush_error, publish_error, dir_sync_error;
     if ((opt.list && !opt.json) || opt.to_stdout) {
         if (status == FG_OK && std::fflush(stdout)) flush_error = stdio_error();
     }
     if (interrupted || flush_error) status = FG_IO_ERROR;
     if (staging.owned && status == FG_OK) {
         if (merge) {
-            publish_error = merge_sfx(staging.path, destination, opt.force, false);
-            if (!publish_error) publish_error = merge_sfx(staging.path, destination, opt.force, true);
+            publish_error = merge_sfx(staging.path, destination, opt.force, false, opt.sync_output);
+            if (!publish_error)
+                publish_error = merge_sfx(staging.path, destination, opt.force, true, opt.sync_output);
         } else {
-            publish_error = rename_output(staging.path, destination, false);
+            publish_error = rename_output(staging.path, destination, false, opt.sync_output);
             if (!publish_error) staging.owned = false;
         }
-        if (publish_error) status = FG_IO_ERROR;
+        if (publish_error) {
+            status = FG_IO_ERROR;
+        } else if (opt.sync_output) {
+#ifndef _WIN32
+            dir_sync_error = sync_output_directory(destination);
+            if (!dir_sync_error && merge)
+                dir_sync_error = sync_output_directory(destination / ".");
+            if (dir_sync_error) status = FG_IO_ERROR;
+#endif
+        }
     }
 #else
     if (interrupted) status = FG_IO_ERROR;
@@ -1945,6 +1967,7 @@ bool inspect_or_extract(const Options &opt, const std::string &name,
                        opt.to_stdout ? "cannot write output" : "cannot write archive listing",
                        listing.write_error);
         else if (publish_error) path_error(destination, "cannot publish extraction destination", publish_error);
+        else if (dir_sync_error) path_error(destination, "cannot sync destination directory", dir_sync_error);
         else if (flush_error)
             path_error(argument_path("-"),
                        opt.to_stdout ? "cannot flush output" : "cannot flush archive listing",
@@ -2652,7 +2675,17 @@ bool publish_chunk(SmallBatch &batch, const Options &opt,
             }
         }
     }
-    if (!ordered) chunk_io(batch.count, publish);
+    if (!ordered) {
+        chunk_io(batch.count, publish);
+        if (opt.force && opt.inputs.size() > 1) {
+            for (size_t i = 0; i < batch.count; ++i) {
+                if (results[i].published) {
+                    if (auto id = file_identity(batch.files[i].target))
+                        flat_outputs.insert(*id);
+                }
+            }
+        }
+    }
     const auto elapsed = batch.per_file +
         (std::chrono::steady_clock::now() - start) / static_cast<int>(batch.count);
     const auto backend = !opt.decode && batch.backend == FG_BACKEND_CUDA ? "cuda" : "cpu";
@@ -2924,12 +2957,20 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
             path_error(source, "--output-dir-flat requires regular files");
             return false;
         }
+        if (!fg_archive::safe_raw_ancestors(source, error)) {
+            error_label_line("archive source must have a link-free parent");
+            return false;
+        }
         source = fs::absolute(source, error).lexically_normal();
         if (source.filename().empty()) source = source.parent_path();
         if (opt.archive) {
             for (const auto &in : opt.inputs) archive_inputs.push_back(argument_path(in));
         } else archive_inputs.push_back(source);
         for (auto &in : archive_inputs) {
+            if (!fg_archive::safe_raw_ancestors(in, error)) {
+                error_label_line("archive source must have a link-free parent");
+                return false;
+            }
             in = fs::absolute(in, error).lexically_normal();
             if (in.filename().empty()) in = in.parent_path();
             if (error || in.filename().empty() || !fg_archive::safe_ancestors(in.parent_path(), error)) {
@@ -3521,7 +3562,7 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
         path_error(target, "cannot publish destination", publish_error);
         return false;
     }
-    if (opt.force && !flat_target.empty()) {
+    if (opt.force && (!flat_target.empty() || opt.inputs.size() > 1)) {
         if (const auto id = file_identity(target)) flat_outputs.insert(*id);
     }
     if (durable_sync && !to_stdout) {

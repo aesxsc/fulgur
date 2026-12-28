@@ -623,6 +623,21 @@ int main(int argc, char **argv) {
         err_info.struct_size = (uint32_t)sizeof(err_info);
         if (fg_get_last_error(&err_info) != FG_OK ||
             err_info.status != FG_INVALID_ARGUMENT || !err_info.message[0]) return 17;
+        /* A subsequent public API call must not inherit stale diagnostics from an earlier call. */
+        fg_encoder *tmp_enc = NULL;
+        size_t tmp_w = 99;
+        if (fg_encoder_create_with_backend(&tmp_enc, FG_FAST, FG_BACKEND_CPU, -1) != FG_OK) return 17;
+        if (fg_set_thread_limit(257) != FG_INVALID_ARGUMENT || !fg_last_error()[0]) {
+            fg_encoder_destroy(tmp_enc);
+            return 17;
+        }
+        if (fg_compress(tmp_enc, input, 3, NULL, 0, &tmp_w) != FG_NO_SPACE || tmp_w != 0) {
+            fg_encoder_destroy(tmp_enc);
+            return 17;
+        }
+        fg_encoder_destroy(tmp_enc);
+        if (fg_last_error()[0] != '\0') return 17;
+        if (fg_get_last_error(&err_info) != FG_OK || err_info.status != FG_OK || err_info.message[0]) return 17;
         fg_clear_last_error();
         if (fg_get_last_error(&err_info) != FG_OK || err_info.status != FG_OK || err_info.message[0]) return 17;
     }
