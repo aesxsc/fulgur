@@ -51,7 +51,7 @@
 <text x="856.0" y="232.0" class="hval-hi" text-anchor="end">3.81 GB (36.8%)</text>
 <text x="856.0" y="249.0" class="hval-hi" text-anchor="end">−407 MB</text>
 <rect x="24.00" y="254.00" width="832.00" height="1.00" class="rule"/>
-<text x="24.0" y="284.0" class="hlbl">lz4 -1</text>
+<text x="24.0" y="284.0" class="hlbl">lz4 -1 -T0</text>
 <text x="24.0" y="301.0" class="hmeta">32 threads</text>
 <rect x="210.00" y="271.00" width="188.77" height="13.00" rx="3" class="bar-peer"/>
 <text x="406.8" y="283.0" class="hval">2.01</text>
@@ -59,7 +59,7 @@
 <text x="445.5" y="296.0" class="hmeta">2.42</text>
 <text x="856.0" y="284.0" class="hval" text-anchor="end">5.47 GB (52.7%)</text>
 <text x="856.0" y="301.0" class="hmeta" text-anchor="end">+1.25 GB</text>
-<text x="24.0" y="328.0" class="hlbl">zstd -3</text>
+<text x="24.0" y="328.0" class="hlbl">zstd -3 -T0</text>
 <text x="24.0" y="345.0" class="hmeta">32 threads</text>
 <rect x="210.00" y="315.00" width="138.56" height="13.00" rx="3" class="bar-peer"/>
 <text x="356.6" y="327.0" class="hval">1.47</text>

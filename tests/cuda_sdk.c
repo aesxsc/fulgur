@@ -98,7 +98,7 @@ static void check_host_encoder_context(int devices, const unsigned char *input, 
     require(get_context(&primary) == CUDA_SUCCESS && primary, "CUDA primary context unavailable");
     fg_encoder *automatic = NULL;
     require(set_context(NULL) == CUDA_SUCCESS, "Unable to clear the caller context");
-    check_fulgur(fg_encoder_create_with_backend(&automatic, FG_FAST, FG_BACKEND_AUTO, -1));
+    check_fulgur(fg_encoder_create(&automatic, FG_FAST, FG_BACKEND_AUTO, -1));
     check_current_context(NULL);
     require(fg_encoder_backend(automatic) == FG_BACKEND_CUDA, "Expected automatic CUDA encoding");
     fg_encoder_destroy(automatic);
@@ -119,10 +119,10 @@ static void check_host_encoder_context(int devices, const unsigned char *input, 
     require(set_context(alternate) == CUDA_SUCCESS, "Unable to set the caller context");
 
     fg_encoder *encoder = NULL;
-    require(fg_encoder_create(&encoder, FG_FAST, devices) == FG_GPU_ERROR && !encoder,
+    require(fg_encoder_create(&encoder, FG_FAST, FG_BACKEND_CUDA, devices) == FG_GPU_ERROR && !encoder,
             "The host encoder accepted a nonexistent CUDA device");
     check_current_context(alternate);
-    check_fulgur(fg_encoder_create(&encoder, FG_FAST, 0));
+    check_fulgur(fg_encoder_create(&encoder, FG_FAST, FG_BACKEND_CUDA, 0));
     check_current_context(alternate);
     require(fg_encoder_backend(encoder) == FG_BACKEND_CUDA, "Expected host CUDA encoding");
     // Fill all 512 tiles, spill into another launch, then use two normal queues.
@@ -159,14 +159,15 @@ static void check_host_encoder_context(int devices, const unsigned char *input, 
         require(set_context(primary) == CUDA_SUCCESS, "Unable to set the primary context");
         struct context_transfer stream = {{input, archive, size, capacity, 0},
                                           primary, alternate, 1, 0};
-        check_fulgur(fg_compress_stream_checked(encoder, context_read, context_write, &stream, 1));
+        check_fulgur(fg_compress_stream(encoder, context_read, context_write, &stream,
+                                        FG_STREAM_CHECKED | FG_STREAM_PIPELINED));
         check_current_context(alternate);
         check_fulgur(fg_decompress(archive, stream.data.written, decoded, size, &written));
         require(written == size && !memcmp(input, decoded, size), "Checked stream round trip failed");
 
         struct context_transfer failure = {{input, archive, size, capacity, 0},
                                            alternate, NULL, 0, 1};
-        require(fg_compress_stream(encoder, context_read, context_write, &failure) == FG_IO_ERROR,
+        require(fg_compress_stream(encoder, context_read, context_write, &failure, 0) == FG_IO_ERROR,
                 "Writer failure was not propagated");
         check_current_context(alternate);
     }
@@ -220,7 +221,7 @@ static void check_verbatim_stream(fg_cuda_decoder *decoder, const unsigned char 
     }
     memset(record, 0, 12);
     const size_t packed = (size_t)(record - archive) + 12;
-    const unsigned versions[] = {7, 18};
+    const unsigned versions[] = {7, 19};
     for (unsigned i = 0; i < sizeof(versions) / sizeof(versions[0]); ++i) {
         archive[4] = (unsigned char)versions[i];
         struct transfer decode = {archive, decoded, packed, bytes, 0};
@@ -234,7 +235,8 @@ static void check_verbatim_stream(fg_cuda_decoder *decoder, const unsigned char 
 static void check_stream(fg_cuda_decoder *decoder, fg_encoder *encoder, unsigned char *input,
                          size_t bytes, unsigned char *decoded, unsigned char *archive, size_t capacity) {
     struct transfer encode = {input, archive, bytes, capacity, 0};
-    check_fulgur(fg_compress_stream_checked(encoder, read_chunk, write_chunk, &encode, 1));
+    check_fulgur(fg_compress_stream(encoder, read_chunk, write_chunk, &encode,
+                                    FG_STREAM_CHECKED | FG_STREAM_PIPELINED));
     for (unsigned trial = 0; trial < 5; ++trial) {
         struct transfer decode = {archive, decoded, encode.written, bytes, 0};
         fg_backend backend = FG_BACKEND_CPU;
@@ -780,7 +782,7 @@ int main(void) {
         require(written == bytes && memcmp(input, decoded, bytes) == 0, "CUDA SDK archive differs from input");
         if (presets[i] == FG_LZ) {
             fg_encoder *fast = NULL;
-            check_fulgur(fg_encoder_create_with_backend(&fast, FG_LZ, FG_BACKEND_CUDA, -1));
+            check_fulgur(fg_encoder_create(&fast, FG_LZ, FG_BACKEND_CUDA, -1));
             unsigned char *host_archive = malloc(*archive_length + 1u);
             require(host_archive != NULL, "Unable to allocate Fast host archive");
             const size_t expected = *archive_length;
@@ -794,7 +796,7 @@ int main(void) {
                     memcmp(host_archive, archive, expected) == 0,
                     "Fast host archive differs from device archive");
             struct transfer encode = {decoded, host_archive, bytes, expected, 0};
-            check_fulgur(fg_compress_stream_pipelined(fast, read_chunk, write_chunk, &encode));
+            check_fulgur(fg_compress_stream(fast, read_chunk, write_chunk, &encode, FG_STREAM_PIPELINED));
             require(!encode.left && encode.written == expected &&
                     host_archive[expected] == 0xa5 && memcmp(host_archive, archive, expected) == 0,
                     "Fast stream archive differs from device archive");
@@ -832,7 +834,7 @@ int main(void) {
 
         // Restore a CPU batch through the CUDA host API, including portable fallback.
         fg_encoder *cpu = NULL;
-        check_fulgur(fg_encoder_create_with_backend(&cpu, presets[i], FG_BACKEND_CPU, -1));
+        check_fulgur(fg_encoder_create(&cpu, presets[i], FG_BACKEND_CPU, -1));
         const void *sources[] = {input, input + small};
         size_t sizes[] = {small, small - 1};
         size_t caps[] = {fg_compress_bound(small), fg_compress_bound(small)};
@@ -850,7 +852,7 @@ int main(void) {
         }
     }
     fg_encoder *fast_enc = NULL;
-    check_fulgur(fg_encoder_create_with_backend(&fast_enc, FG_FAST, FG_BACKEND_CUDA, -1));
+    check_fulgur(fg_encoder_create(&fast_enc, FG_FAST, FG_BACKEND_CUDA, -1));
     for (size_t i = 0; i < bytes; ++i) {
         rng = rng * 1664525u + 1013904223u;
         input[i] = (unsigned char)(rng >> 28);
@@ -893,7 +895,7 @@ int main(void) {
     check_verbatim_stream(decoder, input, decoded, archive);
     check_stream(decoder, fast_enc, input, bytes, decoded, archive, capacity);
     fg_encoder *high_enc = NULL;
-    check_fulgur(fg_encoder_create_with_backend(&high_enc, FG_HIGH, FG_BACKEND_CUDA, -1));
+    check_fulgur(fg_encoder_create(&high_enc, FG_HIGH, FG_BACKEND_CUDA, -1));
     check_stream(decoder, high_enc, input, bytes, decoded, archive, capacity);
     check_fulgur(fg_compress(high_enc, input, bytes, archive, capacity, archive_length));
     memset(decoded, 0xa5, bytes);
@@ -947,7 +949,7 @@ int main(void) {
             fbw_src[i] = (unsigned char)("the quick brown fox jumps over  "[r]);
         }
         fg_encoder *ext_enc = NULL;
-        check_fulgur(fg_encoder_create_with_backend(&ext_enc, FG_EXTREME, FG_BACKEND_CPU, -1));
+        check_fulgur(fg_encoder_create(&ext_enc, FG_EXTREME, FG_BACKEND_CPU, -1));
         size_t fbw_len = 0;
         check_fulgur(fg_compress(ext_enc, fbw_src, fbw_raw, fbw_arc, fbw_cap, &fbw_len));
         fg_encoder_destroy(ext_enc);
@@ -986,9 +988,9 @@ int main(void) {
             unsigned char *checked_arc = malloc(fbw_cap + 64u);
             require(checked_arc != NULL, "Unable to allocate checked FBW buffer");
             fg_encoder *chk_enc = NULL;
-            check_fulgur(fg_encoder_create_with_backend(&chk_enc, FG_EXTREME, FG_BACKEND_CPU, -1));
+            check_fulgur(fg_encoder_create(&chk_enc, FG_EXTREME, FG_BACKEND_CPU, -1));
             struct transfer enc_t = {fbw_src, checked_arc, fbw_raw, fbw_cap + 64u, 0};
-            check_fulgur(fg_compress_stream_checked(chk_enc, read_chunk, write_chunk, &enc_t, 0));
+            check_fulgur(fg_compress_stream(chk_enc, read_chunk, write_chunk, &enc_t, FG_STREAM_CHECKED));
             fg_encoder_destroy(chk_enc);
             require(enc_t.written > 64u && memcmp(checked_arc, "FGIC", 4) == 0 &&
                     memcmp(checked_arc + 8, "FBW", 3) == 0,
@@ -1002,46 +1004,64 @@ int main(void) {
                     "GPU FBW host restore failed for FGIC-checked archive");
             free(checked_arc);
         }
-        /* Adversarial 2-cycle FBW archive (>= 8 MiB): construct stored-tile
-           FBW v51 with primary = 4 MiB and L = [4M x 0x00, $, 1 x 0x02, (4M-1) x 0x01].
-           LF forms two disjoint cycles of lengths (4M+1) and 4M, each hitting 8,192
-           marked segments within <= 513 steps so survey_segments_kernel completes
-           cleanly and exercises the host visited-segment completeness guard. */
+        /* Adversarial 2-cycle FBW v56 archive (8 MiB): construct FBW v56 with
+           primary = 4 MiB and L = [4M x 0x00, $, 1 x 0x02, (4M-1) x 0x01].
+           Tiles 0..1 (2 MiB of 0x00 each) use 7-byte Joint payloads so total
+           member body stays well below raw + 4; tiles 2..3 are stored verbatim.
+           LF forms two disjoint cycles of lengths (4M+1) and 4M, each hitting
+           8,192 marked segments within <= 513 steps so survey_segments_kernel
+           completes cleanly and exercises the visited-segment completeness guard. */
         {
             const uint32_t bad_n = (8u << 20);
             const uint32_t half = (4u << 20);
-            const uint32_t tile_w = 262144u;
+            const uint32_t tile_w = (2u << 20);
             const uint32_t tiles = bad_n / tile_w;
             const uint32_t stride = 262144u;
             const uint32_t ckpts = (bad_n - 1u) / stride;
-            const size_t bad_sz = 6u + 4u + 4u + 4u * ckpts + tiles * (8u + tile_w) + 4u;
+            const uint32_t joint_zero_sz = 7u;
+            const size_t bad_sz = 6u + 20u + 4u * ckpts +
+                                  2u * (8u + joint_zero_sz) + 2u * (8u + tile_w) + 4u;
             unsigned char *bad = calloc(1, bad_sz);
             require(bad != NULL, "Unable to allocate adversarial 2-cycle FBW archive");
             size_t off = 0;
-            memcpy(bad, "FBW3\x12\x1a", 6);
+            memcpy(bad, "FBW8\x15\x1e", 6);
             off = 6;
-            memcpy(bad + off, &bad_n, 4); off += 4;
+            const uint32_t zero_u32 = 0u;
             const uint32_t prim = half;
-            memcpy(bad + off, &prim, 4); off += 4;
+            memcpy(bad + off, &bad_n, 4); off += 4;    /* raw */
+            memcpy(bad + off, &zero_u32, 4); off += 4; /* integrity (not reached) */
+            memcpy(bad + off, &zero_u32, 4); off += 4; /* filter = 0 */
+            memcpy(bad + off, &bad_n, 4); off += 4;    /* size = raw */
+            memcpy(bad + off, &prim, 4); off += 4;     /* primary */
             for (uint32_t c = 0; c < ckpts; ++c) {
                 const uint32_t idx = 1u;
                 memcpy(bad + off, &idx, 4); off += 4;
             }
             for (uint32_t ti = 0; ti < tiles; ++ti) {
-                memcpy(bad + off, &tile_w, 4); off += 4;
-                unsigned char *tp = bad + off + 4;
                 const uint32_t base = ti * tile_w;
                 uint32_t a = 1u, b = 0u;
-                for (uint32_t j = 0; j < tile_w; ++j) {
-                    const uint32_t gpos = base + j;
-                    const unsigned char v = (gpos < half) ? 0x00u : (gpos == half ? 0x02u : 0x01u);
-                    tp[j] = v;
-                    a += v; if (a >= 65521u) a -= 65521u;
-                    b += a; if (b >= 65521u) b -= 65521u;
+                if (ti < 2u) {
+                    /* All-0x00 tile: Adler-32 has a = 1, b = tile_w % 65521. */
+                    b = tile_w % 65521u;
+                    const uint32_t adler = ((b << 16) | a) ^ prim;
+                    memcpy(bad + off, &joint_zero_sz, 4); off += 4;
+                    memcpy(bad + off, &adler, 4); off += 4;
+                    /* 7 zero bytes already zeroed by calloc. */
+                    off += joint_zero_sz;
+                } else {
+                    memcpy(bad + off, &tile_w, 4); off += 4;
+                    unsigned char *tp = bad + off + 4;
+                    for (uint32_t j = 0; j < tile_w; ++j) {
+                        const uint32_t gpos = base + j;
+                        const unsigned char v = (gpos == half ? 0x02u : 0x01u);
+                        tp[j] = v;
+                        a += v; if (a >= 65521u) a -= 65521u;
+                        b += a; if (b >= 65521u) b -= 65521u;
+                    }
+                    const uint32_t adler = ((b << 16) | a) ^ prim;
+                    memcpy(bad + off, &adler, 4);
+                    off += 4u + tile_w;
                 }
-                const uint32_t adler = ((b << 16) | a) ^ prim;
-                memcpy(bad + off, &adler, 4);
-                off += 4u + tile_w;
             }
             /* Trailing 0-length terminator already zeroed by calloc. */
             backend = FG_BACKEND_NONE;

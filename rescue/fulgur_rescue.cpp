@@ -56,7 +56,7 @@ fg_status recover(IO &io) {
     const bool tar = !std::memcmp(io.prefix, "FGAR", 4);
     if (!tar) io.pending = got;
     else if (fg::get32(io.prefix + 4) != 1) return FG_UNSUPPORTED;
-    status = fg_decompress_stream(read_bytes, write_bytes, &io);
+    status = fg_decompress_stream(read_bytes, write_bytes, &io, 0);
     if (io.out && (std::fflush(io.out) || std::ferror(io.out))) return FG_IO_ERROR;
     if (status == FG_OK && tar)
         std::fputs("FGAR payload is a standard .tar stream. Inspect with tar -tf FILE.tar before using tar -xf FILE.tar\n", stderr);

@@ -25,14 +25,15 @@ cp "$packages"/*.deb apt/pool/main/
 cp "$packages"/*.rpm rpm/x86_64/
 (
     cd apt
-    dist=dists/beta
+    suite=${FULGUR_APT_SUITE:-stable}
+    dist=dists/$suite
     index=$dist/main/binary-amd64
     mkdir -p "$index"
     apt-ftparchive packages pool > "$index/Packages"
     gzip -nk "$index/Packages"
     apt-ftparchive -o APT::FTPArchive::Release::Origin=Fulgur \
-        -o APT::FTPArchive::Release::Suite=beta \
-        -o APT::FTPArchive::Release::Codename=beta \
+        -o "APT::FTPArchive::Release::Suite=$suite" \
+        -o "APT::FTPArchive::Release::Codename=$suite" \
         -o APT::FTPArchive::Release::Architectures=amd64 \
         -o APT::FTPArchive::Release::Components=main release "$dist" > Release
     mv Release "$dist/"

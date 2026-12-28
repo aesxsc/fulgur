@@ -84,13 +84,13 @@ your own compatible libc development package. Run in this directory:
 dpkg-deb -x libc6-dev_*.deb runtime
 lib=\$PWD/runtime/usr/lib/x86_64-linux-gnu
 sed -i 's|/usr/lib/x86_64-linux-gnu/||g' "\$lib/libm.a"
-g++ -B"\$lib/" -L"\$lib" -O3 -DNDEBUG -static -s main.cpp.o platform_io.cpp.o benchmark.cpp.o gpu_worker.cpp.o gpu_worker_transport.cpp.o tar_archive.cpp.o libfulgur.a libarchive.a -lm -o fulgur
+g++ -B"\$lib/" -L"\$lib" -O3 -DNDEBUG -static -s main.cpp.o platform_io.cpp.o benchmark.cpp.o gpu_worker.cpp.o gpu_worker_transport.cpp.o gpu_worker_win.cpp.o tar_archive.cpp.o libfulgur.a libarchive.a -lm -o fulgur
 With the original Ubuntu 22.04 toolchain this reproduces the release ELF.
 See standalone.sh for the build from source and NOTICES for licenses.
 END
 (
     cd relink
-    g++ -B"$lib/" -L"$lib" -O3 -DNDEBUG -static -s main.cpp.o platform_io.cpp.o benchmark.cpp.o gpu_worker.cpp.o gpu_worker_transport.cpp.o tar_archive.cpp.o libfulgur.a libarchive.a -lm -o check
+    g++ -B"$lib/" -L"$lib" -O3 -DNDEBUG -static -s main.cpp.o platform_io.cpp.o benchmark.cpp.o gpu_worker.cpp.o gpu_worker_transport.cpp.o gpu_worker_win.cpp.o tar_archive.cpp.o libfulgur.a libarchive.a -lm -o check
     cmp check ../build/fulgur
     rm check
 )

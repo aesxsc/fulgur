@@ -121,7 +121,7 @@ int main(int argc, char **argv) try {
         device_encoders.emplace_back(queues[i], fg::gpu_destroy);
     }
     fg_encoder *host = nullptr;
-    check(fg_encoder_create_with_backend(&host, preset, FG_BACKEND_CUDA, 0));
+    check(fg_encoder_create(&host, preset, FG_BACKEND_CUDA, 0));
     const std::unique_ptr<fg_encoder, decltype(&fg_encoder_destroy)> host_encoder(host, fg_encoder_destroy);
     const auto submit = [&](size_t capacity) {
         return fg::gpu_compress_device(queues.data(), queue_count, size ? device_input.get() : nullptr, size,

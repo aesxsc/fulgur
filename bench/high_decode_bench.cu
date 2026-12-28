@@ -25,7 +25,7 @@ static bool run_fault_tests(fg::high_decode::HighDecoder &dec, const std::vector
 
     // 1. Short capacity -> FG_NO_SPACE, output untouched
     if (raw_size > 0) {
-        auto st = dec.decode_host(archive.data(), archive.size(), out.data(), raw_size - 1, &written, used, true);
+        auto st = dec.decode_host(archive.data(), archive.size(), out.data(), raw_size - 1, &written, used);
         if (st != FG_NO_SPACE || out[0] != 0xa5) {
             std::fprintf(stderr, "FAULT FAIL: short capacity returned %d\n", int(st));
             return false;
@@ -33,7 +33,7 @@ static bool run_fault_tests(fg::high_decode::HighDecoder &dec, const std::vector
     }
     // 2. Truncated archive -> FG_BAD_DATA
     if (archive.size() > 16) {
-        auto st = dec.decode_host(archive.data(), archive.size() - 1, out.data(), raw_size, &written, used, true);
+        auto st = dec.decode_host(archive.data(), archive.size() - 1, out.data(), raw_size, &written, used);
         if (st != FG_BAD_DATA) {
             std::fprintf(stderr, "FAULT FAIL: truncated archive returned %d\n", int(st));
             return false;
@@ -43,7 +43,7 @@ static bool run_fault_tests(fg::high_decode::HighDecoder &dec, const std::vector
     {
         auto bad = archive;
         bad.push_back(0);
-        auto st = dec.decode_host(bad.data(), bad.size(), out.data(), raw_size, &written, used, true);
+        auto st = dec.decode_host(bad.data(), bad.size(), out.data(), raw_size, &written, used);
         if (st != FG_BAD_DATA) {
             std::fprintf(stderr, "FAULT FAIL: trailing byte returned %d\n", int(st));
             return false;
@@ -54,7 +54,7 @@ static bool run_fault_tests(fg::high_decode::HighDecoder &dec, const std::vector
         auto bad = archive;
         bad[16] ^= 1;
         std::fill(out.begin(), out.end(), 0xa5);
-        auto st = dec.decode_host(bad.data(), bad.size(), out.data(), raw_size, &written, used, true);
+        auto st = dec.decode_host(bad.data(), bad.size(), out.data(), raw_size, &written, used);
         if (st != FG_BAD_DATA || (raw_size > 0 && out[0] != 0xa5)) {
             std::fprintf(stderr, "FAULT FAIL: corrupted checksum returned %d\n", int(st));
             return false;
@@ -66,7 +66,7 @@ static bool run_fault_tests(fg::high_decode::HighDecoder &dec, const std::vector
         bad[archive.size() / 2] ^= 0x55;
         std::fill(out.begin(), out.end(), 0xa5);
         written = 12345;
-        auto st = dec.decode_host(bad.data(), bad.size(), out.data(), raw_size, &written, used, true);
+        auto st = dec.decode_host(bad.data(), bad.size(), out.data(), raw_size, &written, used);
         if (st != FG_BAD_DATA || written != 0) {
             std::fprintf(stderr, "FAULT FAIL: corrupted payload returned %d written=%zu\n", int(st), written);
             return false;
@@ -80,7 +80,6 @@ int main(int argc, char **argv) {
     unsigned trials = 5u;
     fg_preset preset = FG_HIGH;
     bool faults = false;
-    bool allow_v12 = true;
     std::vector<const char *> files;
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
@@ -101,7 +100,7 @@ int main(int argc, char **argv) {
     }
 
     fg_encoder *enc = nullptr;
-    if (fg_encoder_create_with_backend(&enc, preset, FG_BACKEND_CUDA, 0) != FG_OK) {
+    if (fg_encoder_create(&enc, preset, FG_BACKEND_CUDA, 0) != FG_OK) {
         std::fprintf(stderr, "Failed to create CUDA encoder\n");
         return 1;
     }
@@ -147,7 +146,7 @@ int main(int argc, char **argv) {
             cudaDeviceSynchronize() != cudaSuccess) return 5;
 
         fg::high_decode::IndexedArchive idx;
-        auto ires = fg::high_decode::index_archive(archive.data(), packed, n, idx, allow_v12);
+        auto ires = fg::high_decode::index_archive(archive.data(), packed, n, idx);
         if (ires != fg::high_decode::IndexResult::Ok) {
             std::fprintf(stderr, "index_archive failed (%d) on %s (ver=%u)\n", int(ires), path, unsigned(archive[4]));
             cudaFree(d_arch);
@@ -172,7 +171,7 @@ int main(int argc, char **argv) {
         size_t warm_written = 0;
         bool warm_gpu = false;
         if (dec.decode_host(archive.data(), packed, decoded.data(), n, &warm_written,
-                            warm_gpu, allow_v12) != FG_OK || warm_written != n || decoded != raw) {
+                            warm_gpu) != FG_OK || warm_written != n || decoded != raw) {
             std::fprintf(stderr, "Host warm-up failed on %s\n", path);
             return 10;
         }
@@ -199,7 +198,7 @@ int main(int argc, char **argv) {
             size_t written = 0;
             bool used_gpu = false;
             auto t0 = Clock::now();
-            st = dec.decode_host(archive.data(), packed, decoded.data(), n, &written, used_gpu, allow_v12);
+            st = dec.decode_host(archive.data(), packed, decoded.data(), n, &written, used_gpu);
             const double host_ms = ms_since(t0);
             if (st != FG_OK || (!used_gpu && indep_batches != idx.batches.size()) || written != n || decoded != raw) {
                 std::fprintf(stderr, "Host decode failed (st=%d used=%d) on %s\n", int(st), int(used_gpu), path);

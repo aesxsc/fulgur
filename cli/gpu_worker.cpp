@@ -50,9 +50,8 @@ constexpr uint64_t kDefaultAutoIdleSec = 60u;
 constexpr uint64_t kDefaultManualIdleSec = 300u;
 constexpr uint64_t kDefaultTrimSec = 5u;
 
-uint64_t env_u64_pair(const char *primary, const char *legacy, uint64_t fallback) {
-    const char *v = std::getenv(primary);
-    if (!v || !*v) v = std::getenv(legacy);
+uint64_t env_u64(const char *name, uint64_t fallback) {
+    const char *v = std::getenv(name);
     if (!v || !*v) return fallback;
     uint64_t out = 0;
     const auto res = std::from_chars(v, v + std::strlen(v), out);
@@ -643,7 +642,7 @@ struct WorkerRuntime {
             cudaGetLastError();
         // Pre-warm the primary context and default High encoder handle (no buffers yet).
         fg_encoder *enc = nullptr;
-        if (fg_encoder_create_with_backend(&enc, FG_HIGH, FG_BACKEND_CUDA, device) != FG_OK)
+        if (fg_encoder_create(&enc, FG_HIGH, FG_BACKEND_CUDA, device) != FG_OK)
             return false;
         encoders[2] = enc;
         context_ready = true;
@@ -656,8 +655,8 @@ struct WorkerRuntime {
         const int slot = preset_slot(preset);
         if (slot >= 0) {
             if (!encoders[slot]) {
-                const auto st = fg_encoder_create_with_backend(&encoders[slot], preset,
-                                                               FG_BACKEND_CUDA, device);
+                const auto st = fg_encoder_create(&encoders[slot], preset,
+                                                  FG_BACKEND_CUDA, device);
                 if (st != FG_OK) {
                     if (st == FG_GPU_ERROR) fatal_gpu_error = true;
                     return st;
@@ -667,7 +666,7 @@ struct WorkerRuntime {
             return FG_OK;
         }
         // Extreme: allocate on demand and destroy immediately after job.
-        const auto st = fg_encoder_create_with_backend(&out, preset, FG_BACKEND_CUDA, device);
+        const auto st = fg_encoder_create(&out, preset, FG_BACKEND_CUDA, device);
         if (st != FG_OK) {
             if (st == FG_GPU_ERROR) fatal_gpu_error = true;
             return st;
@@ -932,19 +931,10 @@ struct WorkerRuntime {
                 resp.fg_st = static_cast<uint32_t>(est);
                 return resp;
             }
-            const bool checked = (req.flags & kFlagChecked) != 0;
-            const bool pipelined = (req.flags & kFlagPipelined) != 0;
-            fg_status st = FG_OK;
-            if (checked) {
-                st = fg_compress_stream_checked(enc, WorkerStreamIO::read_cb,
-                                                WorkerStreamIO::write_cb, &io, pipelined ? 1 : 0);
-            } else if (pipelined) {
-                st = fg_compress_stream_pipelined(enc, WorkerStreamIO::read_cb,
-                                                  WorkerStreamIO::write_cb, &io);
-            } else {
-                st = fg_compress_stream(enc, WorkerStreamIO::read_cb,
-                                        WorkerStreamIO::write_cb, &io);
-            }
+            const uint32_t sflags = ((req.flags & kFlagChecked) ? FG_STREAM_CHECKED : 0u) |
+                                    ((req.flags & kFlagPipelined) ? FG_STREAM_PIPELINED : 0u);
+            fg_status st = fg_compress_stream(enc, WorkerStreamIO::read_cb,
+                                              WorkerStreamIO::write_cb, &io, sflags);
             if (st == FG_OK && !io.flush_output()) st = FG_IO_ERROR;
             // Never retain multi-GiB Extreme workspaces across idle intervals.
             if (temporary && enc) {
@@ -1053,10 +1043,8 @@ JobResult run_job(const fs::path &exe_path, DaemonPolicy policy,
 
     UniqueFd sock(connect_socket(cfg.sock_path));
     if (!sock && allow_spawn) {
-        const uint64_t idle_sec = env_u64_pair("FULGUR_GPU_IDLE_SECONDS", "FULGUR_DAEMON_IDLE_SECONDS",
-                                               kDefaultAutoIdleSec);
-        const uint64_t trim_sec = env_u64_pair("FULGUR_GPU_TRIM_SECONDS", "FULGUR_DAEMON_TRIM_SECONDS",
-                                               kDefaultTrimSec);
+        const uint64_t idle_sec = env_u64("FULGUR_GPU_IDLE_SECONDS", kDefaultAutoIdleSec);
+        const uint64_t trim_sec = env_u64("FULGUR_GPU_TRIM_SECONDS", kDefaultTrimSec);
         if (spawn_worker(exe_path, cfg, idle_sec, trim_sec)) {
             sock.reset(connect_socket(cfg.sock_path));
         }
@@ -1186,10 +1174,8 @@ struct RemoteHybridClient::Impl {
             ready = true;
             return;
         }
-        const uint64_t idle_sec = env_u64_pair("FULGUR_GPU_IDLE_SECONDS", "FULGUR_DAEMON_IDLE_SECONDS",
-                                               kDefaultAutoIdleSec);
-        const uint64_t trim_sec = env_u64_pair("FULGUR_GPU_TRIM_SECONDS", "FULGUR_DAEMON_TRIM_SECONDS",
-                                               kDefaultTrimSec);
+        const uint64_t idle_sec = env_u64("FULGUR_GPU_IDLE_SECONDS", kDefaultAutoIdleSec);
+        const uint64_t trim_sec = env_u64("FULGUR_GPU_TRIM_SECONDS", kDefaultTrimSec);
         spawn = start_worker_async(exe_path, cfg, idle_sec, trim_sec, false);
         spawn_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(5000);
         if (!spawn.started) {
@@ -1512,10 +1498,8 @@ int run_daemon_command(const fs::path &exe_path, const std::vector<std::string> 
         return 2;
     }
     int device = 0;
-    uint64_t idle_sec = env_u64_pair("FULGUR_GPU_IDLE_SECONDS", "FULGUR_DAEMON_IDLE_SECONDS",
-                                     kDefaultManualIdleSec);
-    uint64_t trim_sec = env_u64_pair("FULGUR_GPU_TRIM_SECONDS", "FULGUR_DAEMON_TRIM_SECONDS",
-                                     kDefaultTrimSec);
+    uint64_t idle_sec = env_u64("FULGUR_GPU_IDLE_SECONDS", kDefaultManualIdleSec);
+    uint64_t trim_sec = env_u64("FULGUR_GPU_TRIM_SECONDS", kDefaultTrimSec);
     bool json = false;
     bool set_idle = false, set_trim = false;
     for (size_t i = 3; i < args.size(); ++i) {

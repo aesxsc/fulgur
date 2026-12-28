@@ -12,7 +12,7 @@
 
 For standalone Linux downloads, keep `Fulgur-0.1.0-linux-NOTICES.txt`
 with the executables. The static CPU build also has a
-[relink kit](../release/distribution.md#standalone-linux-builds).
+[relink kit](../release/distribution.md#redistribution-obligations).
 Check the notices for the exact build you redistribute.
 
 ## Stream checksum

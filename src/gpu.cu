@@ -518,15 +518,14 @@ __global__ void fast_batch_compress_1warp_kernel(
     const unsigned raw = unsigned(raw_sz);
     alignas(16) __shared__ uint16_t table[2048];
     const unsigned rec = fast_lz_tile_core<2048, max_tile, false>(src, raw, dst + 20u, table);
-    const unsigned flags = rec & repeat_flag;
-    const unsigned payload = (rec & ~repeat_flag) - record;
+    const unsigned payload = rec - record;
     if (payload == raw) {
         for (unsigned i = lane; i < raw; i += 32u) dst[20u + i] = __ldg(src + i);
     }
     const unsigned adler = warp_adler32(src, raw);
     if (!lane) {
         put32(dst + 8u, raw);
-        put32(dst + 12u, payload == raw ? raw : (payload | flags));
+        put32(dst + 12u, payload);
         put32(dst + 16u, adler);
         write_fulg_eof(dst + 20u + payload);
         d_written[idx] = size_t(20u) + payload + record;
@@ -605,9 +604,7 @@ __global__ void fast_batch_compress_nwarp_kernel(
         __syncthreads();
 
         for (unsigned w = 0u; w < wave_n; ++w) {
-            const unsigned rec = s_rec[w];
-            const unsigned flags = rec & repeat_flag;
-            const unsigned payload = (rec & ~repeat_flag) - record;
+            const unsigned payload = s_rec[w] - record;
             const unsigned raw_t = s_raw[w];
             const size_t src_off = (t0 + w) * max_tile;
             byte *dst_rec = dst + out_pos;
@@ -630,7 +627,7 @@ __global__ void fast_batch_compress_nwarp_kernel(
             }
             if (!tid) {
                 put32(dst_rec, raw_t);
-                put32(dst_rec + 4u, payload == raw_t ? raw_t : (payload | flags));
+                put32(dst_rec + 4u, payload);
                 put32(dst_rec + 8u, s_adler[w]);
             }
             out_pos += size_t(record) + payload;
@@ -717,9 +714,7 @@ __global__ void pack(const byte *input, unsigned size, unsigned tile_size,
                      bool compact_raw) {
     const unsigned start = blockIdx.x * tile_size;
     const unsigned raw = min(tile_size, size - start);
-    const unsigned rec_word = records[blockIdx.x];
-    const unsigned flags = rec_word & repeat_flag;
-    const unsigned payload = (rec_word & ~repeat_flag) - record;
+    const unsigned payload = records[blockIdx.x] - record;
     const byte *src = input + start;
     if constexpr (device_output) {
         if (archive_cursor) packed += *archive_cursor;
@@ -753,7 +748,7 @@ __global__ void pack(const byte *input, unsigned size, unsigned tile_size,
             b += weights[i];
         }
         put32(dst, raw);
-        put32(dst + 4, payload == raw ? raw : (payload | flags));
+        put32(dst + 4, payload);
         put32(dst + 8, ((b % 65521) << 16) | (a % 65521));
     }
 }
@@ -761,7 +756,7 @@ __global__ void pack(const byte *input, unsigned size, unsigned tile_size,
 __device__ unsigned transfer_length(const unsigned *lengths, unsigned count, unsigned index,
                                     unsigned compact_raw_size) {
     if (index >= count) return 0u;
-    const unsigned length = lengths[index] & ~repeat_flag;
+    const unsigned length = lengths[index];
     if (compact_raw_size &&
         length == record + min(max_tile, compact_raw_size - index * max_tile))
         return record;

@@ -14,45 +14,33 @@
 #include <memory>
 
 namespace fg::extreme {
-// FBW54 through FBW56 member: original length, Adler32, filter, transformed length,
+// FBW v56 member: original length, Adler32, filter, transformed length,
 // then the FBW record starting at its primary index or special tag.
-// Filter 0 is identity, 1 is LZP, 2..32 are byte-plane strides,
-// and 33 is the independent 4 KiB x86 branch transform from FULG17.
+// Active filters: 0 (identity), 2..32 (byte-plane gather), 33 (4 KiB x86 BCJ),
+// 36 (ARM), 37 (planes16), 38 (planes32), 39..42 (PCM), 43 (striped LZP),
+// 44..75 (delta 1..32), 76 (short striped LZP), 77 (word table).
 constexpr unsigned bcj = 33;
-constexpr unsigned chunk = 1 << 20, escape = 242, minimum = 72, maximum = 4096;
 constexpr unsigned overhead = 24;
 
-inline bool valid(unsigned n, unsigned filter, unsigned size, unsigned version) {
-    if (version == 56 && filter == word_table)
+inline bool valid(unsigned n, unsigned filter, unsigned size) {
+    if (filter == word_table)
         return size >= 6 && size < n && size <= transform_limit && n <= 32ull * (size - 5);
     if (n > plain_limit) return false;
-    if (version == 56 && filter == short_striped) return size >= 10 && size < n;
-    if (version >= 55) {
-        if (filter >= delta && filter < delta + 32) return size == n && n > filter - delta + 1;
-        if (filter == lzp55 || filter == striped) return size >= 10 && size < n;
-        if (filter >= arm && filter < pcm + 4) return size == n;
-    }
-    return filter == 1 ? n >= minimum + 5 && size >= 8 && size < n :
-           size == n && (!filter || filter == bcj || (filter <= 32 && filter <= n));
+    if (filter == striped || filter == short_striped) return size >= 10 && size < n;
+    if (filter >= delta && filter < delta + 32) return size == n && n > filter - delta + 1;
+    if (filter >= arm && filter < pcm + 4) return size == n;
+    return size == n && (filter == 0 || filter == bcj || (filter >= 2 && filter <= 32 && filter <= n));
 }
 
-inline unsigned bucket(const byte *p) {
-    unsigned c = unsigned(p[-4]) << 24 | unsigned(p[-3]) << 16 | unsigned(p[-2]) << 8 | p[-1];
-    return (c ^ (c >> 15) ^ (c >> 3)) & 32767;
-}
-
-// Both predictors include positions inside matches. The LZP55 escape
-// is explicit, while v54 always uses 242. A zero length quotes a literal.
-template<bool Modern, unsigned Region = region>
+// Striped order-5 LZP predictor. Includes positions inside matches; escape byte is explicit.
+// A zero length quotes a literal escape byte.
 inline bool restore_predictions(const byte *src, unsigned size, byte *dst, unsigned n, unsigned *table,
                                 unsigned marker, unsigned min_length) {
-    constexpr unsigned chunk_size = Modern ? Region : chunk;
-    constexpr unsigned order = Modern ? 5 : 4;
-    const auto index = [](const byte *p) { return Modern ? context5(p) : bucket(p); };
+    constexpr unsigned order = 5;
     const byte *end = src + size;
-    for (unsigned base = 0; base < n; base += chunk_size) {
-        std::fill_n(table, Modern ? slots : 32768, 0u);
-        const unsigned count = std::min(chunk_size, n - base);
+    for (unsigned base = 0; base < n; base += stripe) {
+        std::fill_n(table, slots, 0u);
+        const unsigned count = std::min(stripe, n - base);
         auto *p = dst + base;
         for (unsigned i = 0; i < count;) {
             if (src == end) return false;
@@ -63,15 +51,14 @@ inline bool restore_predictions(const byte *src, unsigned size, byte *dst, unsig
                 length = src[0] | unsigned(src[1]) << 8;
                 src += 2;
             }
-            if (length && (i < order || length < min_length ||
-                           length > (Modern ? 65535u : maximum) || length > count - i))
+            if (length && (i < order || length < min_length || length > 65535u || length > count - i))
                 return false;
             unsigned j = 0;
-            if (i >= order) j = table[index(p + i)];
+            if (i >= order) j = table[context5(p + i)];
             if (length && !j) return false;
             const unsigned stop = i + (length ? length : 1);
             do {
-                if (i >= order) table[index(p + i)] = i;
+                if (i >= order) table[context5(p + i)] = i;
                 p[i++] = length ? p[j++] : value;
             } while (i < stop);
         }
@@ -79,29 +66,24 @@ inline bool restore_predictions(const byte *src, unsigned size, byte *dst, unsig
     return src == end;
 }
 
-// Predictor state resets at chunk boundaries. Locate those implicit boundaries without
+// Predictor state resets at stripe boundaries. Locate those implicit boundaries without
 // reconstructing any bytes. Skip literal runs, including a final all-literal
 // tail, and consume the two length bytes only after a complete escape.
-template<bool Modern, unsigned Region = region>
 inline bool restore_chunks(const byte *src, unsigned size, byte *dst, unsigned n,
-                           unsigned min_length = Modern ? 32u : minimum) {
-    constexpr unsigned limit = 32, chunk_size = Modern ? Region : chunk;
-    constexpr unsigned entries = Modern ? slots : 32768;
-    unsigned marker = escape;
-    if (Modern) {
-        if (!size) return false;
-        marker = *src++;
-        --size;
-    }
-    const unsigned chunks = 1 + (n - 1) / chunk_size;
-    const unsigned workers = n < 4 * chunk_size ? 1u :
+                           unsigned min_length = 32u) {
+    constexpr unsigned limit = 32;
+    if (!size) return false;
+    const unsigned marker = *src++;
+    --size;
+    const unsigned chunks = 1 + (n - 1) / stripe;
+    const unsigned workers = n < 4 * stripe ? 1u :
         std::clamp(available_threads(), 1u, std::min(chunks, limit));
     // Allocate on the calling thread so allocation failures retain FG_NO_MEMORY.
-    std::unique_ptr<unsigned[]> tables(new unsigned[entries * workers]);
-    if (workers == 1) return restore_predictions<Modern, Region>(src, size, dst, n, tables.get(), marker, min_length);
+    std::unique_ptr<unsigned[]> tables(new unsigned[slots * workers]);
+    if (workers == 1) return restore_predictions(src, size, dst, n, tables.get(), marker, min_length);
     std::array<unsigned, limit + 1> offsets{};
     unsigned cursor = 0;
-    const auto boundary = [=](unsigned i) { return std::min(n, (i * chunks / workers) * chunk_size); };
+    const auto boundary = [=](unsigned i) { return std::min(n, (i * chunks / workers) * stripe); };
     for (unsigned c = 0; c + 1 < workers; ++c) {
         unsigned left = boundary(c + 1) - boundary(c);
         while (left) {
@@ -126,17 +108,16 @@ inline bool restore_chunks(const byte *src, unsigned size, byte *dst, unsigned n
     }
     offsets[workers] = size;
     return bwt::parallel_ranges<limit>(workers, workers, [&](unsigned first, unsigned last) {
-        return restore_predictions<Modern, Region>(src + offsets[first], offsets[last] - offsets[first],
+        return restore_predictions(src + offsets[first], offsets[last] - offsets[first],
                                    dst + boundary(first), boundary(last) - boundary(first),
-                                   tables.get() + entries * first, marker, min_length);
+                                   tables.get() + slots * first, marker, min_length);
     });
 }
 
 inline bool restore(const byte *src, unsigned size, byte *dst, unsigned n, unsigned filter) {
     if (filter == word_table) return restore_words(src, size, dst, n);
-    if (filter == short_striped) return restore_chunks<true, stripe>(src, size, dst, n, 16);
-    if (filter == striped) return restore_chunks<true, stripe>(src, size, dst, n);
-    if (filter == lzp55) return restore_chunks<true>(src, size, dst, n);
+    if (filter == short_striped) return restore_chunks(src, size, dst, n, 16);
+    if (filter == striped) return restore_chunks(src, size, dst, n, 32);
     if (filter >= arm) {
         permute(src, dst, n, filter, true);
         return true;
@@ -146,12 +127,9 @@ inline bool restore(const byte *src, unsigned size, byte *dst, unsigned n, unsig
         v16::bcj_x86_range(dst, n, 0, false);
         return true;
     }
-    if (filter != 1) {
-        for (unsigned lane = 0; lane < filter; ++lane)
-            for (unsigned i = lane; i < n; i += filter) dst[i] = *src++;
-        return true;
-    }
-    return restore_chunks<false>(src, size, dst, n);
+    for (unsigned lane = 0; lane < filter; ++lane)
+        for (unsigned i = lane; i < n; i += filter) dst[i] = *src++;
+    return true;
 }
 
 // Estimate the entropy reduction from conditioning the next byte on

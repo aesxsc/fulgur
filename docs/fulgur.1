@@ -125,25 +125,25 @@ Use \-l PRESET to select one. Decode measures portable CPU restoration.
 Device rows also time GPU restoration.
 .PP
 .B fulgur bench \-\-quick \-\-compare zstd,lz4 \-l high ./data/
-runs one verified CLI pass on local files (POSIX).
+runs one verified CLI pass on local files.
 Paths, \-\-compare, \-\-quick, \-\-runs, \-\-cold or \-\-warm select this mode.
 Without paths it writes generated inputs to temporary files.
 Each file and direction gets a fresh process. Times include startup and I/O.
 Fulgur restores on the CPU. Install requested peers (zstd, lz4, xz, gzip or all)
 on a trusted PATH. Missing peers are skipped. If all requested peers
-are missing, the command fails. With \-\-full on POSIX, installed zstd, lz4, and
+are missing, the command fails. With \-\-full, installed zstd, lz4, and
 gzip are auto-detected on the 24 MiB mixed slice unless \-\-no\-compare is passed
 (or \-\-compare selects specific tools).
 .PP
 Use \-\-runs N for 1 to 100 passes instead of the adaptive default.
 Do not supply \-\-duration in this mode. Choose \-\-cold to disable session
 reuse per encode or \-\-warm to request GPU session warmup before timing
-(Linux CUDA builds, auto or cuda backend). Auto can proceed if warmup fails.
+(Linux and Windows CUDA builds, auto or cuda backend). Auto can proceed if warmup fails.
 .PP
 Run fulgur bench \-\-help for options. Aliases are \-b and \-\-benchmark.
 Use fulgur \-\- bench for a file named bench.
 .SH GPU SESSION
-Linux CUDA builds can reuse a per-user CUDA context across commands.
+Linux and Windows CUDA builds can reuse a per-user CUDA context across commands.
 Use fulgur gpu status to inspect it, fulgur gpu warm to initialize it
 and fulgur gpu stop to shut it down. By default, idle workspaces are
 trimmed after 5 seconds. Automatic sessions exit after 60 idle seconds.
@@ -248,7 +248,9 @@ Strip
 .I count
 leading path components during
 .B \-x
-extraction.
+extraction or
+.B \-\-list
+listing.
 .TP
 .B \-\-symlinks
 Opt in to storing and extracting safe relative intra-archive symbolic links.

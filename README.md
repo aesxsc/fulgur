@@ -8,9 +8,9 @@ restores byte-for-byte on plain x86-64 or ARM64 CPUs with no GPU or NVIDIA
 driver.
 
 On a single RTX 4070 Ti SUPER, Fulgur Fast compresses 10.37 GB of real-world
-workloads at **4.03 GB/s** (warm session). That is twice the speed of `lz4 -1`
-with **1.57 GB smaller** archives, and 2.7× faster than `zstd -3` while still
-beating it on size.
+workloads at **4.03 GB/s** (warm session). That is twice the speed of
+`lz4 -1 -T0` with **1.57 GB smaller** archives, and 2.7× faster than
+`zstd -3 -T0` while still beating it on size.
 
 For archival storage, Fulgur Extreme packs 1 GB of Wikipedia (`enwik9`) into
 **164 MB** (**22% smaller** than `7z -mx=9` and `xz -9e` at **20× their speed**)
@@ -158,7 +158,7 @@ builds can accelerate inverse BWT on the GPU for `>= 32 MiB` archives
 ([`fbw_encoder.h`](src/fbw_encoder.h), [`bwt_inverse.h`](src/bwt_inverse.h),
 [`fbw_unbwt.cuh`](src/fbw_unbwt.cuh)).
 
-**Hiding CUDA's cold start.** Initializing CUDA takes ~131 ms on our test host,
+**Hiding CUDA's cold start.** Initializing CUDA takes ~128 ms on our test host,
 long enough to make small-file CLIs feel sluggish. On cold runs, Fulgur begins
 compressing on the CPU immediately while warming the GPU in the background,
 handing off mid-stream only when the input is large enough to win

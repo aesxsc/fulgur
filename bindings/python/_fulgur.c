@@ -10,7 +10,7 @@
 
 static PyObject *Error;
 static PyTypeObject Encoder, Decoder, CudaEncoder, CudaDecoder;
-static const char *levels[] = {NULL, "lz", "fast", "high", NULL, "extreme"};
+static const char *levels[] = {NULL, "lz", "fast", "high", "extreme"};
 static const char *backends[] = {"none", "auto", "cpu", "cuda"};
 
 typedef struct {
@@ -97,12 +97,7 @@ static int options(Context *c, const char *level, const char *backend, int devic
         if (!strcmp(backend, backends[i]))
             c->backend = (fg_backend)i;
     if (!c->level) {
-        if (!strcmp(level, "balanced"))
-            invalid("balanced was promoted to 'fast'; use level='fast' (or level='lz' for raw LZ)");
-        else if (!strcmp(level, "max-ratio"))
-            invalid("max-ratio was retired; use level='extreme'");
-        else
-            invalid("expected fast, high, extreme, or lz");
+        invalid("expected fast, high, extreme, or lz");
     } else if (!c->backend)
         invalid("expected auto, cpu or cuda");
     else if (device < -1 || (device != -1 && c->backend != FG_BACKEND_CUDA))
@@ -117,7 +112,7 @@ static int options(Context *c, const char *level, const char *backend, int devic
     return 0;
 }
 static fg_status open_host(Context *c) {
-    fg_status s = fg_encoder_create_with_backend(&c->host, c->level, c->backend, c->device);
+    fg_status s = fg_encoder_create(&c->host, c->level, c->backend, c->device);
     if (s == FG_OK)
         c->backend = fg_encoder_backend(c->host);
     return s;
@@ -379,9 +374,9 @@ static PyObject *stream_decode(Context *c, Py_buffer *src, size_t limit) {
     } else
 #endif
     if (c && c->host_dec)
-        s = fg_decoder_decompress_stream(c->host_dec, read_span, write_span, &b, 0);
+        s = fg_decoder_decompress_stream(c->host_dec, read_span, write_span, &b, 0u);
     else
-        s = fg_decompress_stream(read_span, write_span, &b);
+        s = fg_decompress_stream(read_span, write_span, &b, 0u);
     Py_END_ALLOW_THREADS
     if (c && !c->host_dec) {
         check_context(c, s);
@@ -1187,12 +1182,9 @@ static PyObject *py_compress_stream(Context *c, PyObject *args, PyObject *kw) {
     Py_BEGIN_ALLOW_THREADS
     s = c->host ? FG_OK : open_host(c);
     if (s == FG_OK) {
-        if (checked)
-            s = fg_compress_stream_checked(c->host, py_read_cb, py_write_cb, &io, pipelined);
-        else if (pipelined)
-            s = fg_compress_stream_pipelined(c->host, py_read_cb, py_write_cb, &io);
-        else
-            s = fg_compress_stream(c->host, py_read_cb, py_write_cb, &io);
+        const uint32_t sflags = (checked ? FG_STREAM_CHECKED : 0u) |
+                                (pipelined ? FG_STREAM_PIPELINED : 0u);
+        s = fg_compress_stream(c->host, py_read_cb, py_write_cb, &io, sflags);
     }
     Py_END_ALLOW_THREADS
     return stream_finish(c, &io, s, 1);
@@ -1222,11 +1214,11 @@ static PyObject *py_decompress_stream_impl(Context *c, PyObject *args, PyObject 
     } else
 #endif
     if (c && c->host_dec) {
-        s = fg_decoder_decompress_stream(c->host_dec, py_read_cb, py_write_cb, &io, pipelined);
-    } else if (pipelined) {
-        s = fg_decompress_stream_pipelined(py_read_cb, py_write_cb, &io);
+        s = fg_decoder_decompress_stream(c->host_dec, py_read_cb, py_write_cb, &io,
+                                         pipelined ? FG_STREAM_PIPELINED : 0u);
     } else {
-        s = fg_decompress_stream(py_read_cb, py_write_cb, &io);
+        s = fg_decompress_stream(py_read_cb, py_write_cb, &io,
+                                 pipelined ? FG_STREAM_PIPELINED : 0u);
     }
     Py_END_ALLOW_THREADS
     if (c && !c->host_dec) {

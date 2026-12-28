@@ -85,7 +85,7 @@ void hybrid_session_start_gpu(HybridSession *session) {
     try {
         session->init_thread = std::thread([session]() {
             fg_encoder *enc = nullptr;
-            const auto st = fg_encoder_create_with_backend(&enc, session->preset, FG_BACKEND_CUDA,
+            const auto st = fg_encoder_create(&enc, session->preset, FG_BACKEND_CUDA,
                                                            session->device);
             if (st == FG_OK && hybrid_detail::encoder_gpu(enc)) {
                 session->gpu_enc = enc;

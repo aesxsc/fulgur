@@ -60,11 +60,8 @@ struct VerifySpan {
 struct BatchCounts {
     unsigned stripes, groups, v7, raw_recs, direct, structured, verify_cnt, raw_bytes;
     unsigned independent_only; // 1 iff no LZ edges / no jump needed
-    unsigned legacy_v12;       // 1 iff version == 12 shared_rans
-    unsigned is_v16;           // 1 iff version >= 16 (warp-parallel slot-rANS)
-    unsigned is_v17;           // 1 iff version >= 17 (WPPE + optional BCJ)
-    unsigned is_v18;           // 1 iff version >= 18 (ML=3 + 12-model conditional sequence entropy)
-    unsigned is_v19;           // 1 iff version == 19 (affine copy graph + optional SUB4)
+    unsigned is_sb;            // 1 iff version is v17 or v19 (warp-parallel superblock)
+    unsigned is_v19;           // 1 iff version == 19 (12-model conditional + ML=3 + optional SUB-rep0)
     size_t source_offset;      // Batch start relative to the compressed source buffer.
 };
 
@@ -109,20 +106,20 @@ __device__ __forceinline__ unsigned warp_scan_inc(unsigned x, unsigned lane) {
 // 1. Shared rANS table installation (1 CTA / group, 256 threads)
 // ============================================================================
 __device__ bool unpack_group_tables(const byte *src, Group &g, uint16_t cdf[table_models][257],
-                                    bool is_v16, bool is_v18) {
+                                    bool is_v19) {
     unsigned p = g.offset, end = g.end;
-    const unsigned hdr_bytes = is_v18 ? v16::v18_group_header_bytes : 3u;
+    const unsigned hdr_bytes = is_v19 ? v16::v18_group_header_bytes : 3u;
     if (end - p < hdr_bytes) return false;
     const unsigned span = src[p];
-    const unsigned mask = is_v18 ? rd16(src + p + 1u) : unsigned(src[p + 1u]);
-    const unsigned bitmap = is_v18 ? rd16(src + p + 3u) : unsigned(src[p + 2u]);
+    const unsigned mask = is_v19 ? rd16(src + p + 1u) : unsigned(src[p + 1u]);
+    const unsigned bitmap = is_v19 ? rd16(src + p + 3u) : unsigned(src[p + 2u]);
     p += hdr_bytes;
-    const unsigned nmodels = is_v18 ? v16::v18_num_models : fg::shared_rans_models;
+    const unsigned nmodels = is_v19 ? v16::v18_num_models : fg::shared_rans_models;
     if (!span || span > 32u || !mask || (mask & ~((1u << nmodels) - 1u)) || (bitmap & ~mask))
         return false;
     for (unsigned m = 0u; m < nmodels; ++m) {
         if (!(mask & (1u << m))) continue;
-        const unsigned alpha = is_v18 ? v16::v18_model_alphabet(m) : (is_v16 ? v16::model_alphabet(m) : 256u);
+        const unsigned alpha = is_v19 ? v16::v18_model_alphabet(m) : v16::model_alphabet(m);
         const unsigned bmp_bytes = (alpha + 7u) / 8u;
         const bool dense = (bitmap & (1u << m)) != 0u;
         if (end - p < (dense ? bmp_bytes : 1u)) return false;
@@ -168,221 +165,68 @@ __global__ void install_tables_kernel(const byte *data, Group *groups, unsigned 
     __shared__ bool valid;
     if (!lane) {
         valid = unpack_group_tables(batch_data(data, counts, y), g, cdf,
-                                    counts[y].is_v16 != 0u, counts[y].is_v18 != 0u);
+                                    counts[y].is_v19 != 0u);
         present = valid ? g.present : 0u;
         if (!valid) atomicExch(error, 1u);
     }
     __syncthreads();
     if (!valid) return;
     unsigned *dst = tables + (size_t(y) * max_groups + k) * table_words;
-    const bool compact = counts[y].is_v16 != 0u;
     for (unsigned m = 0u; m < table_models; ++m) {
         if (!(present & (1u << m))) continue;
         const uint16_t *mcdf = cdf[m];
         const uint16_t *ends = mcdf + 1;
-        unsigned *mdst = dst + (compact ? compact_model_words : 4096u) * m;
-        // In v16+ each superblock stages these two planes in shared memory.
+        unsigned *mdst = dst + compact_model_words * m;
+        // Each superblock stages these two planes in shared memory.
         // Emit frequency and start once per symbol, then one byte per slot.
-        if (compact) {
-            mdst[compact_symbol_words + lane] = (ends[lane] - mcdf[lane]) | (unsigned(mcdf[lane]) << 16);
-            for (unsigned w = lane; w < 1024u; w += 256u) {
-                const unsigned base_slot = w << 2;
-                unsigned s0 = 0u;
-                #pragma unroll
-                for (unsigned d = 128u; d; d >>= 1)
-                    if (ends[s0 + d - 1u] <= base_slot) s0 += d;
-                unsigned packed;
-                if (base_slot + 3u < ends[s0]) {
-                    packed = s0 * 0x01010101u;
-                } else {
-                    unsigned s1 = s0;
-                    if (ends[s1] <= base_slot + 1u) {
-                        s1 = 0u;
-                        #pragma unroll
-                        for (unsigned d = 128u; d; d >>= 1)
-                            if (ends[s1 + d - 1u] <= base_slot + 1u) s1 += d;
-                    }
-                    unsigned s2 = s1;
-                    if (ends[s2] <= base_slot + 2u) {
-                        s2 = 0u;
-                        #pragma unroll
-                        for (unsigned d = 128u; d; d >>= 1)
-                            if (ends[s2 + d - 1u] <= base_slot + 2u) s2 += d;
-                    }
-                    unsigned s3 = s2;
-                    if (ends[s3] <= base_slot + 3u) {
-                        s3 = 0u;
-                        #pragma unroll
-                        for (unsigned d = 128u; d; d >>= 1)
-                            if (ends[s3 + d - 1u] <= base_slot + 3u) s3 += d;
-                    }
-                    packed = s0 | (s1 << 8) | (s2 << 16) | (s3 << 24);
-                }
-                mdst[w] = packed;
-            }
-            continue;
-        }
-        for (unsigned slot = lane; slot < 4096u; slot += 256u) {
-            unsigned sym = 0u;
+        mdst[compact_symbol_words + lane] = (ends[lane] - mcdf[lane]) | (unsigned(mcdf[lane]) << 16);
+        for (unsigned w = lane; w < 1024u; w += 256u) {
+            const unsigned base_slot = w << 2;
+            unsigned s0 = 0u;
             #pragma unroll
             for (unsigned d = 128u; d; d >>= 1)
-                if (ends[sym + d - 1u] <= slot) sym += d;
-            const unsigned base = mcdf[sym];
-            const unsigned freq = unsigned(ends[sym]) - base;
-            mdst[slot] = sym | ((freq - 1u) << 8) | ((slot - base) << 20);
-        }
-    }
-}
-
-// ============================================================================
-// 2. Shared rANS v64 (parallel) & v12 (compatibility serial) decoders
-// ============================================================================
-struct RansStripe {
-    unsigned state, p, end;
-    __device__ __forceinline__ bool pop(const byte *data, const unsigned *model, unsigned &sym) {
-        const unsigned e = model[state & 4095u];
-        sym = e & 255u;
-        state = (((e >> 8) & 4095u) + 1u) * (state >> 12) + (e >> 20);
-        while (state < fg::ans12_lower) {
-            if (p == end) return false;
-            state = (state << 8) | data[p++];
-        }
-        return true;
-    }
-};
-
-template<bool LegacyV12>
-__device__ bool decode_shared_tile(const Stripe s, const unsigned *tables, const byte *data,
-                                   const Group g, unsigned *edges) {
-    const unsigned begin = (s.pos == g.offset) ? g.body : s.pos;
-    if (begin > s.end || s.end - begin < 22u) return false;
-    auto half = [&](unsigned i) { return rd16(data + begin + 2u * i); };
-    unsigned p = begin + 6u;
-    RansStripe a, b, c, d;
-    auto load = [&](unsigned k, RansStripe &lane) -> bool {
-        if (p > s.end) return false;
-        const unsigned sz = (k == 3u) ? (s.end - p) : half(k);
-        if (sz < 4u || sz > s.end - p) return false;
-        const unsigned x = rd32(data + p);
-        if (x < fg::ans12_lower || x >= (fg::ans12_lower << 8)) return false;
-        lane = {x, p + 4u, p + sz};
-        p += sz;
-        return true;
-    };
-    if (!load(0u, a) || !load(1u, b) || !load(2u, c) || !load(3u, d)) return false;
-
-    auto pop = [&](unsigned model, unsigned &v) -> bool {
-        if (!(g.present & (1u << model)) || !a.pop(data, tables + model * 4096u, v)) return false;
-        const RansStripe tmp = a;
-        a = b; b = c; c = d; d = tmp;
-        return true;
-    };
-    auto field = [&](unsigned model, unsigned &v) -> bool {
-        v = 0u;
-        for (unsigned shift = 0u; shift <= 21u; shift += 7u) {
-            unsigned sym;
-            if (!pop(model, sym)) return false;
-            v |= (sym & 127u) << shift;
-            if (sym < 128u) return !shift || sym != 0u;
-        }
-        return false;
-    };
-
-    fg::recent_distances recent;
-    unsigned pos = s.start;
-    const unsigned stop = pos + s.raw;
-    while (pos < stop) {
-        unsigned n;
-        if (!field(4u, n) || n > stop - pos) return false;
-        unsigned model = LegacyV12 ? 0u : 2u;
-        if constexpr (LegacyV12) {
-            if (n && pos != s.start) {
-                unsigned i = pos - 1u;
-                while (!EdgeCodec<false>::terminal(edges[i])) {
-                    if (edges[i] >= i) return false;
-                    i = edges[i];
+                if (ends[s0 + d - 1u] <= base_slot) s0 += d;
+            unsigned packed;
+            if (base_slot + 3u < ends[s0]) {
+                packed = s0 * 0x01010101u;
+            } else {
+                unsigned s1 = s0;
+                if (ends[s1] <= base_slot + 1u) {
+                    s1 = 0u;
+                    #pragma unroll
+                    for (unsigned d = 128u; d; d >>= 1)
+                        if (ends[s1 + d - 1u] <= base_slot + 1u) s1 += d;
                 }
-                model = EdgeCodec<false>::value(edges[i]) >> 6;
+                unsigned s2 = s1;
+                if (ends[s2] <= base_slot + 2u) {
+                    s2 = 0u;
+                    #pragma unroll
+                    for (unsigned d = 128u; d; d >>= 1)
+                        if (ends[s2 + d - 1u] <= base_slot + 2u) s2 += d;
+                }
+                unsigned s3 = s2;
+                if (ends[s3] <= base_slot + 3u) {
+                    s3 = 0u;
+                    #pragma unroll
+                    for (unsigned d = 128u; d; d >>= 1)
+                        if (ends[s3 + d - 1u] <= base_slot + 3u) s3 += d;
+                }
+                packed = s0 | (s1 << 8) | (s2 << 16) | (s3 << 24);
             }
-        }
-        for (unsigned j = 0u; j < n; ++j) {
-            unsigned sym;
-            if (!pop(model, sym)) return false;
-            edges[pos++] = EdgeCodec<false>::literal(sym);
-            model = sym >> 6;
-        }
-        if (pos == stop) break;
-        unsigned len, code;
-        if (!field(5u, len) || !field(6u, code) || len + 4u > stop - pos) return false;
-        const unsigned distance = recent.resolve(code);
-        if (!distance || distance > pos - s.restart) return false;
-        recent.use(distance);
-        unsigned src = pos - distance;
-        const unsigned total = len + 4u;
-        // Intra-tile path compression: entries in [s.start, pos) are exclusively
-        // written by this thread, so copying their already-compressed edge value
-        // resolves intra-tile literals and chains in zero jump passes.
-        if (src >= s.start) {
-            for (unsigned j = 0u; j < total; ++j) {
-                edges[pos + j] = edges[src++];
-                if (src == pos) src = pos - distance;
-            }
-        } else {
-            for (unsigned j = 0u; j < total; ++j) {
-                const unsigned cur = src++;
-                edges[pos + j] = (cur >= s.start) ? edges[cur] : cur;
-                if (src == pos) src = pos - distance;
-            }
-        }
-        pos += total;
-    }
-    auto done = [](const RansStripe &l) { return l.p == l.end && l.state == fg::ans12_lower; };
-    return done(a) && done(b) && done(c) && done(d);
-}
-
-__global__ void entropy_v64_kernel(const Stripe *stripes, const BatchCounts *counts,
-                                   const unsigned *tables, const byte *data,
-                                   const Group *groups, unsigned *edges, unsigned *error) {
-    const unsigned y = blockIdx.y;
-    const unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (counts[y].legacy_v12 || counts[y].is_v16 || i >= counts[y].stripes) return;
-    if (EdgeAtomic(*error).load(cuda::memory_order_relaxed)) return;
-    const Stripe s = stripes[y * max_stripes + i];
-    const Group g = groups[y * max_groups + s.aux];
-    if (!g.present || !decode_shared_tile<false>(
-            s, tables + (size_t(y) * max_groups + s.aux) * table_words,
-            batch_data(data, counts, y), g, edges + size_t(y) * batch_bytes)) {
-        atomicExch(error, 1u);
-    }
-}
-
-__global__ void entropy_v12_serial_kernel(const Stripe *stripes, const BatchCounts *counts,
-                                          const unsigned *tables, const byte *data,
-                                          const Group *groups, unsigned *edges, unsigned *error) {
-    const unsigned y = blockIdx.x;
-    if (!counts[y].legacy_v12 || !counts[y].stripes) return;
-    if (EdgeAtomic(*error).load(cuda::memory_order_relaxed)) return;
-    for (unsigned i = 0u; i < counts[y].stripes; ++i) {
-        const Stripe s = stripes[y * max_stripes + i];
-        const Group g = groups[y * max_groups + s.aux];
-        if (!g.present || !decode_shared_tile<true>(
-                s, tables + (size_t(y) * max_groups + s.aux) * table_words,
-                batch_data(data, counts, y), g, edges + size_t(y) * batch_bytes)) {
-            atomicExch(error, 1u);
-            return;
+            mdst[w] = packed;
         }
     }
 }
 
 // ============================================================================
-// 2B. FULG v16 Warp-Parallel Super-Block Slot-rANS GPU Decoder
+// 2. FULG v17/v19 Warp-Parallel Super-Block Slot-rANS GPU Decoder
 // ============================================================================
 __global__ void v16_parse_sb_headers_kernel(const Stripe *stripes, const BatchCounts *counts,
                                             const Group *groups, const byte *data,
                                             V16SBInfo *sb_infos, unsigned *error) {
     const unsigned y = blockIdx.y;
     const unsigned sb = blockIdx.x;
-    if (!counts[y].is_v16 || sb >= counts[y].stripes || threadIdx.x != 0u) return;
+    if (!counts[y].is_sb || sb >= counts[y].stripes || threadIdx.x != 0u) return;
     auto &info = sb_infos[y * max_v16_sbs + sb];
     info.valid = 0u;
     if (EdgeAtomic(*error).load(cuda::memory_order_relaxed)) return;
@@ -406,14 +250,15 @@ __global__ void v16_parse_sb_headers_kernel(const Stripe *stripes, const BatchCo
     const unsigned reserved = base[p + 15u];
     p += v16::sb_header_bytes;
 
-    const unsigned allowed_flags = (counts[y].is_v18
-        ? (v16::sb_flag_bcj_x86 | v16::sb_flag_ml3 | v16::sb_flag_v18_seq)
-        : (counts[y].is_v17 ? v16::sb_flag_bcj_x86 : 0u))
-        | (counts[y].is_v19 ? v16::sb_flag_sub_rep0 : 0u);
+    const unsigned allowed_flags = counts[y].is_v19
+        ? (v16::sb_flag_bcj_x86 | v16::sb_flag_ml3 | v16::sb_flag_v18_seq | v16::sb_flag_sub_rep0)
+        : v16::sb_flag_bcj_x86;
     const unsigned min_ml = (reserved & v16::sb_flag_ml3) ? 3u : 4u;
     const bool has_v18_seq = (reserved & v16::sb_flag_v18_seq) != 0u;
+    const bool has_sub = (reserved & v16::sb_flag_sub_rep0) != 0u;
     const unsigned expected_tiles = (s.raw + fg::max_tile - 1u) / fg::max_tile;
-    if ((reserved & ~allowed_flags) != 0u || tile_count != expected_tiles || tile_count == 0u ||
+    if ((reserved & ~allowed_flags) != 0u || (has_sub && !has_v18_seq) ||
+        tile_count != expected_tiles || tile_count == 0u ||
         tile_count > v16::sb_tiles ||
         num_lits > s.raw || num_seqs > s.raw / min_ml ||
         (lit_groups != 0u && lit_groups != 1u && lit_groups != 2u && lit_groups != 4u) ||
@@ -544,7 +389,7 @@ __device__ __forceinline__ void v16_decode_lits(unsigned sb, LiteralTables &scra
                                        const Group *groups,
                                        const byte *data, byte *output_scratch, unsigned *error) {
     const unsigned y = blockIdx.y;
-    if (!counts[y].is_v16 || sb >= counts[y].stripes) return;
+    if (!counts[y].is_sb || sb >= counts[y].stripes) return;
     const auto &info = sb_infos[y * max_v16_sbs + sb];
     if (!info.valid) return;
     const unsigned tid = threadIdx.x & 127u;
@@ -719,7 +564,7 @@ __device__ __forceinline__ void v18_decode_ctrls(unsigned sb, HighControls &scra
                                         const Group *groups,
                                         const byte *data, uint32_t *seqs_out, unsigned *error) {
     const unsigned y = blockIdx.y;
-    if (!counts[y].is_v16 || sb >= counts[y].stripes) return;
+    if (!counts[y].is_sb || sb >= counts[y].stripes) return;
     const auto &info = sb_infos[y * max_v16_sbs + sb];
     if (!info.valid || info.ctrl_groups == 0u) return;
 
@@ -836,7 +681,7 @@ __global__ void decode_models_kernel(const V16SBInfo *sb_infos, const BatchCount
     const unsigned y = blockIdx.y;
     const unsigned sb = blockIdx.x >> 1;
     const unsigned ns = counts[y].stripes;
-    if (!counts[y].is_v16 || sb >= ns) return;
+    if (!counts[y].is_sb || sb >= ns) return;
     const auto *infos = sb_infos + y * max_v16_sbs;
     const auto &first = infos[sb];
     if (!first.valid) return;
@@ -899,7 +744,7 @@ __global__ void v16_expand_tiles_kernel(const V16SBInfo *sb_infos, const BatchCo
                                         const uint32_t *seqs_in, unsigned *edges_all,
                                         unsigned *error) {
     const unsigned y = blockIdx.y;
-    if (!counts[y].is_v16) return;
+    if (!counts[y].is_sb) return;
     const unsigned warp = threadIdx.x >> 5;
     const unsigned tile = blockIdx.x * expand_warps + warp;
     const unsigned sb = tile / v16::sb_tiles;
@@ -1317,11 +1162,10 @@ __device__ bool parse_direct_tables(const byte *&p, const byte *end, unsigned mo
 }
 
 __device__ bool parse_direct_header(const byte *src, const byte *end, unsigned raw,
-                                    DirectHeader &h, uint16_t cdf[4][257],
-                                    bool is_v16, bool is_v17) {
+                                    DirectHeader &h, uint16_t cdf[4][257]) {
     if (src >= end) return false;
     const unsigned mode = *src;
-    if (is_v17 && (mode & fg::v16::wppe_flag)) {
+    if (mode & fg::v16::wppe_flag) {
         if (end - src < 4) return false;
         h.is_wppe = 1u;
         h.tr = mode & 3u;
@@ -1397,7 +1241,7 @@ __device__ bool parse_direct_header(const byte *src, const byte *end, unsigned r
     h.models = (h.tr == 0u || h.tr == 6u) ? 1u
              : (h.tr == 1u || h.tr == 3u) ? 2u
              : (h.tr == 7u) ? 3u : 4u;
-    if ((mode & 0xe0u) != fg::direct_rans_interleaved_flag || h.tr > (is_v16 ? 7u : 6u) ||
+    if ((mode & 0xe0u) != fg::direct_rans_interleaved_flag || h.tr > 7u ||
         h.groups > fg::direct_rans_max_groups || raw < h.models)
         return false;
     const byte *p = src + 1;
@@ -1441,8 +1285,7 @@ __global__ void direct_rans_kernel(const Stripe *direct_recs, const BatchCounts 
     const unsigned lane = tid & 31u;
 
     if (!tid)
-        valid = parse_direct_header(src, end, s.raw, h, cdf,
-                                    counts[y].is_v16 != 0u, counts[y].is_v17 != 0u);
+        valid = parse_direct_header(src, end, s.raw, h, cdf);
     __syncthreads();
     if (!valid) {
         if (!tid) atomicExch(error, 1u);
@@ -1791,36 +1634,17 @@ __device__ bool parse_model(Header &h, unsigned m, const byte *&p, const byte *e
     if (end - p < 2) return false;
     const unsigned tag = *p++;
     if (!tag) { h.model[m] = *p++; return true; }
-    const byte *bitmap = nullptr, *list = nullptr;
-    unsigned count = 256u;
-    if (tag == 2u) {
-        if (end - p < 32) return false;
-        bitmap = p;
-        count = 0u;
-        for (unsigned i = 0u; i < 32u; ++i) count += unsigned(__popc(*p++));
-    } else if (tag == 3u) {
-        count = unsigned(*p++) + 1u;
-        if (count > 64u || unsigned(end - p) < count) return false;
-        list = p;
-        p += count;
-        for (unsigned i = 1u; i < count; ++i)
-            if (list[i] <= list[i - 1u]) return false;
-    } else if (tag != 1u) return false;
-    if (count < 2u || unsigned(end - p) < (count + 1u) / 2u || ((count & 1u) && (p[count / 2u] >> 4)))
-        return false;
+    if (tag != 1u || unsigned(end - p) < 128u) return false;
     unsigned hist[fg::sppe_max_code_bits + 1u]{};
-    unsigned k = 0u;
+    unsigned nonzero = 0u;
     for (unsigned s = 0u; s < 256u; ++s) {
-        unsigned l = 0u;
-        if ((!bitmap || (bitmap[s >> 3] & (1u << (s & 7u)))) && (!list || (k < count && list[k] == s))) {
-            l = (p[k >> 1] >> (4u * (k & 1u))) & 15u;
-            if (l > fg::sppe_max_code_bits || (!l && tag != 1u)) return false;
-            if (l) ++hist[l];
-            ++k;
-        }
+        const unsigned l = (p[s >> 1] >> (4u * (s & 1u))) & 15u;
+        if (l > fg::sppe_max_code_bits) return false;
+        if (l) { ++hist[l]; ++nonzero; }
         h.len[m][s] = byte(l);
     }
-    p += (count + 1u) / 2u;
+    if (nonzero < 2u) return false;
+    p += 128u;
     unsigned next = 0u;
     for (unsigned l = 1u; l <= fg::sppe_max_code_bits; ++l) {
         const unsigned n = hist[l];
@@ -2548,7 +2372,7 @@ __global__ void v17_bcj_inverse_kernel(const V16SBInfo *sb_infos, const BatchCou
     const unsigned y = blockIdx.y;
     const unsigned sb = blockIdx.x;
     const BatchCounts c = counts[y];
-    if (!c.is_v17 || sb >= c.stripes) return;
+    if (!c.is_sb || sb >= c.stripes) return;
     const unsigned chunk = threadIdx.x; // 64 threads = 64 x 4 KiB chunks per 256 KiB SB
     if (sb == 0u && chunk == 0u && !EdgeAtomic(*error).load(cuda::memory_order_relaxed)) {
         const V16SBInfo *sbs = sb_infos + y * max_v16_sbs;
@@ -2788,10 +2612,7 @@ struct IndexedBatch {
     unsigned data_bytes = 0;
     const byte *data_base = nullptr;
     bool independent_only = true;
-    bool legacy_v12 = false;
-    bool is_v16 = false;
-    bool is_v17 = false;
-    bool is_v18 = false;
+    bool is_sb = false;
     bool is_v19 = false;
     bool has_sub = false;
     bool has_v7_entropy = false;
@@ -2807,7 +2628,7 @@ struct IndexedArchive {
 };
 
 inline IndexResult index_archive(const byte *src, size_t size, size_t capacity,
-                                 IndexedArchive &out, bool allow_v12_serial = false) {
+                                 IndexedArchive &out) {
     out.batches.clear();
     out.total_raw = 0;
     out.version = 0;
@@ -2829,16 +2650,12 @@ inline IndexResult index_archive(const byte *src, size_t size, size_t capacity,
     if (size < sizeof(fg::magic) + fg::record) return IndexResult::Fallback;
     if (std::memcmp(src, fg::magic, 4) != 0) return IndexResult::Fallback;
     const unsigned version = rd32(src + 4);
-    if (version != 7u && version != fg::striped_rans_version && version != fg::run_version &&
-        !v16::is_v16_like(version))
+    if (version != 7u && !v16::is_superblock(version))
         return IndexResult::Fallback;
     out.version = version;
 
-    const bool is_v16 = v16::is_v16_like(version);
-    const bool is_v17 = v16::is_v17(version);
-    const bool is_v18 = v16::is_v18(version);
+    const bool is_sb = v16::is_superblock(version);
     const bool is_v19 = v16::is_v19(version);
-    const bool striped_ver = (version == fg::striped_rans_version || version == fg::run_version || is_v16);
     constexpr unsigned flags_v7 = fg::entropy_flag | fg::linked_flag | fg::repeat_flag |
                                   fg::split_flag | fg::slot_flag | fg::short_repeat_flag |
                                   fg::adaptive_flag | fg::rep0_literal_flag;
@@ -2862,10 +2679,10 @@ inline IndexResult index_archive(const byte *src, size_t size, size_t capacity,
         const bool split = (field & fg::split_flag) != 0u;
         const bool slots = (field & fg::slot_flag) != 0u;
         const bool repeats = (field & fg::repeat_flag) != 0u;
-        const bool direct_rans = striped_ver && ((field & fg::direct_rans_flag) != 0u);
-        const bool struct_ent = striped_ver && ((field & fg::structured_entropy_flag) != 0u);
-        const bool shared_rans = striped_ver && ((field & fg::shared_rans_flag) != 0u);
-        const bool shared_install = striped_ver && ((field & fg::shared_rans_install_flag) != 0u);
+        const bool direct_rans = is_sb && ((field & fg::direct_rans_flag) != 0u);
+        const bool struct_ent = is_v19 && ((field & fg::structured_entropy_flag) != 0u);
+        const bool shared_rans = is_sb && ((field & fg::shared_rans_flag) != 0u);
+        const bool shared_install = is_sb && ((field & fg::shared_rans_install_flag) != 0u);
 
         unsigned packed = field;
         if (entropy) packed &= ~fg::entropy_flag;
@@ -2889,44 +2706,37 @@ inline IndexResult index_archive(const byte *src, size_t size, size_t capacity,
             break;
         }
 
-        // Exact mirror of codec.cpp Record::valid(history) & SharedRansGroup::valid().
+        // Exact mirror of codec.cpp Record::valid(history) & CpuGroup::valid().
         bool ok = false;
         if (shared_rans || shared_install) {
-            if (is_v16) {
-                ok = shared_rans && raw != 0u && raw <= v16::sb_bytes && packed >= v16::sb_header_bytes &&
-                     (shared_install
-                         ? packed <= raw + (is_v18 ? v16::v18_max_table_bytes : v16::max_table_bytes)
-                         : (is_v17 ? packed <= raw + v16::sb_header_bytes + v16::sb_tiles * v16::tile_dir_bytes
-                                   : packed < raw)) &&
-                     !entropy && !split && !slots && !repeats && !direct_rans && !struct_ent &&
-                     (!linked || (history != 0u && raw <= fg::group_size - history));
-            } else {
-                ok = shared_rans && raw <= fg::max_tile && raw > 4u && packed >= 4u &&
-                     (shared_install ? packed <= raw + fg::shared_rans_max_tables : packed < raw) &&
-                     !entropy && !split && !slots && !repeats && !direct_rans && !struct_ent &&
-                     (!linked || (history != 0u && raw <= fg::group_size - history));
-            }
+            const unsigned max_overhead = shared_install
+                ? (is_v19 ? v16::v18_max_table_bytes : v16::max_table_bytes)
+                : (v16::sb_header_bytes + v16::sb_tiles * v16::tile_dir_bytes);
+            ok = shared_rans && raw != 0u && raw <= v16::sb_bytes && packed >= v16::sb_header_bytes &&
+                 packed <= raw + max_overhead &&
+                 !entropy && !split && !slots && !repeats && !direct_rans && !struct_ent &&
+                 (!linked || (history != 0u && raw <= fg::group_size - history));
         } else if (direct_rans || struct_ent) {
             ok = (direct_rans != struct_ent) && raw <= fg::largest_record && packed != 0u &&
                  packed < raw && !entropy && !linked && !split && !slots && !repeats;
-        } else if (striped_ver && raw > fg::max_tile) {
+        } else if (is_sb && raw > fg::max_tile) {
             ok = raw <= fg::largest_record && packed == raw &&
-                 (is_v16 ? (!(field & flags_v7_nonlink) &&
-                            (!linked || (history != 0u && raw <= fg::group_size - history)))
-                         : !(field & flags_v7));
+                 !(field & flags_v7_nonlink) &&
+                 (!linked || (history != 0u && raw <= fg::group_size - history));
         } else {
             ok = raw <= fg::max_tile && packed != 0u && packed <= raw &&
-                 (!entropy || packed < raw) && (!split || entropy) && (!slots || split) &&
+                 (!entropy || packed < raw) && (split == slots) && (!slots || entropy) &&
                  (!linked || (history != 0u && raw <= fg::group_size - history));
         }
         if (!ok || packed > size - pos) return IndexResult::BadData;
 
-        // Group span validation (exact mirror of SharedRansGroup::valid & finish_record).
+        // Group span validation.
         if (group_remaining != 0u) {
             if (!linked || shared_install) return IndexResult::BadData;
             --group_remaining;
         } else if (shared_rans) {
-            if (!shared_install || packed < 3u) return IndexResult::BadData;
+            const unsigned hdr_bytes = is_v19 ? v16::v18_group_header_bytes : fg::shared_rans_group_header;
+            if (!shared_install || packed < hdr_bytes) return IndexResult::BadData;
             const unsigned span = src[pos];
             if (!span || span > fg::shared_rans_group_records) return IndexResult::BadData;
             group_remaining = span - 1u;
@@ -2934,10 +2744,6 @@ inline IndexResult index_archive(const byte *src, size_t size, size_t capacity,
 
         // Capacity check.
         if (raw > capacity - total_raw) return IndexResult::NoSpace;
-
-        // Reject v12 serial shared_rans on GPU if caller prefers CPU fallback.
-        if (shared_rans && version == fg::striped_rans_version && !allow_v12_serial)
-            return IndexResult::Fallback;
 
         // Start a new batch if empty or if unlinked record won't fit in current batch.
         const bool need_new_batch =
@@ -2950,10 +2756,7 @@ inline IndexResult index_archive(const byte *src, size_t size, size_t capacity,
             IndexedBatch b;
             b.out_offset = total_raw;
             b.data_base = src + pos;
-            b.legacy_v12 = (version == fg::striped_rans_version);
-            b.is_v16 = is_v16;
-            b.is_v17 = is_v17;
-            b.is_v18 = is_v18;
+            b.is_sb = is_sb;
             b.is_v19 = is_v19;
             out.batches.push_back(std::move(b));
             restart = 0u;
@@ -2979,17 +2782,15 @@ inline IndexResult index_archive(const byte *src, size_t size, size_t capacity,
                 if (b.groups.size() >= max_groups) return IndexResult::Fallback;
                 b.groups.push_back({unsigned(rel_off), unsigned(rel_off + packed), 0u, 0u});
             }
-            const unsigned stripe_cap = is_v16 ? max_v16_sbs : max_stripes;
-            if (b.groups.empty() || b.stripes.size() >= stripe_cap) return IndexResult::Fallback;
+            if (b.groups.empty() || b.stripes.size() >= max_v16_sbs) return IndexResult::Fallback;
             if (is_v19 && !b.has_sub && v19_record_uses_sub(src + pos, packed, shared_install))
                 b.has_sub = true;
             b.stripes.push_back({local, raw, unsigned(b.groups.size() - 1u),
                                  unsigned(rel_off), unsigned(rel_off + packed), restart, checksum});
         } else if (direct_rans) {
-            // Only interleaved warp-parallel direct rANS and v17 WPPE are decoded on GPU.
             if (!packed || (!(src[pos] & fg::direct_rans_interleaved_flag) &&
-                            !(is_v17 && (src[pos] & v16::wppe_flag))))
-                return IndexResult::Fallback;
+                            !(src[pos] & v16::wppe_flag)))
+                return IndexResult::BadData;
             if (b.direct_recs.size() >= max_direct_recs) return IndexResult::Fallback;
             b.direct_recs.push_back({local, raw, field, unsigned(rel_off), unsigned(rel_off + packed), restart, checksum});
         } else if (struct_ent) {
@@ -2999,8 +2800,6 @@ inline IndexResult index_archive(const byte *src, size_t size, size_t capacity,
             if (b.raw_recs.size() >= max_raw_recs) return IndexResult::Fallback;
             b.raw_recs.push_back({local, raw, field, unsigned(rel_off), unsigned(rel_off + packed), restart, checksum});
         } else {
-            // v7 plain LZ, repeat LZ, entropy, or split+slots (reject non-slot split v4/v6).
-            if (split && !slots) return IndexResult::Fallback;
             if (linked) b.independent_only = false;
             if (b.v7_recs.size() >= max_v7_recs) return IndexResult::Fallback;
             if (entropy) b.has_v7_entropy = true;
@@ -3021,15 +2820,12 @@ inline IndexResult index_archive(const byte *src, size_t size, size_t capacity,
 // Index a single unlinked stream range (no 8-byte file magic, no terminal zero record).
 inline IndexResult index_stream_range(unsigned version, const byte *src, size_t size,
                                       size_t expected_raw, IndexedBatch &b) {
-    if (version != 7u && version != fg::run_version && !v16::is_v16_like(version))
+    if (version != 7u && !v16::is_superblock(version))
         return IndexResult::Fallback;
     if (expected_raw == 0 || expected_raw > batch_bytes || size > data_stride)
         return IndexResult::Fallback;
-    const bool is_v16 = v16::is_v16_like(version);
-    const bool is_v17 = v16::is_v17(version);
-    const bool is_v18 = v16::is_v18(version);
+    const bool is_sb = v16::is_superblock(version);
     const bool is_v19 = v16::is_v19(version);
-    const bool striped_ver = (version == fg::run_version || is_v16);
     constexpr unsigned flags_v7 = fg::entropy_flag | fg::linked_flag | fg::repeat_flag |
                                   fg::split_flag | fg::slot_flag | fg::short_repeat_flag |
                                   fg::adaptive_flag | fg::rep0_literal_flag;
@@ -3037,9 +2833,7 @@ inline IndexResult index_stream_range(unsigned version, const byte *src, size_t 
 
     b = IndexedBatch{};
     b.data_base = src;
-    b.is_v16 = is_v16;
-    b.is_v17 = is_v17;
-    b.is_v18 = is_v18;
+    b.is_sb = is_sb;
     b.is_v19 = is_v19;
     size_t pos = 0;
     unsigned history = 0, group_remaining = 0, restart = 0;
@@ -3056,10 +2850,10 @@ inline IndexResult index_stream_range(unsigned version, const byte *src, size_t 
         const bool split = (field & fg::split_flag) != 0u;
         const bool slots = (field & fg::slot_flag) != 0u;
         const bool repeats = (field & fg::repeat_flag) != 0u;
-        const bool direct_rans = striped_ver && ((field & fg::direct_rans_flag) != 0u);
-        const bool struct_ent = striped_ver && ((field & fg::structured_entropy_flag) != 0u);
-        const bool shared_rans = striped_ver && ((field & fg::shared_rans_flag) != 0u);
-        const bool shared_install = striped_ver && ((field & fg::shared_rans_install_flag) != 0u);
+        const bool direct_rans = is_sb && ((field & fg::direct_rans_flag) != 0u);
+        const bool struct_ent = is_v19 && ((field & fg::structured_entropy_flag) != 0u);
+        const bool shared_rans = is_sb && ((field & fg::shared_rans_flag) != 0u);
+        const bool shared_install = is_sb && ((field & fg::shared_rans_install_flag) != 0u);
         unsigned packed = field;
         if (entropy) packed &= ~fg::entropy_flag;
         if (linked) packed &= ~fg::linked_flag;
@@ -3074,31 +2868,23 @@ inline IndexResult index_stream_range(unsigned version, const byte *src, size_t 
 
         bool ok = false;
         if (shared_rans || shared_install) {
-            if (is_v16) {
-                ok = shared_rans && raw <= v16::sb_bytes && packed >= v16::sb_header_bytes &&
-                     (shared_install
-                         ? packed <= raw + (is_v18 ? v16::v18_max_table_bytes : v16::max_table_bytes)
-                         : (is_v17 ? packed <= raw + v16::sb_header_bytes + v16::sb_tiles * v16::tile_dir_bytes
-                                   : packed < raw)) &&
-                     !entropy && !split && !slots && !repeats && !direct_rans && !struct_ent &&
-                     (!linked || (history != 0u && raw <= fg::group_size - history));
-            } else {
-                ok = shared_rans && raw <= fg::max_tile && raw > 4u && packed >= 4u &&
-                     (shared_install ? packed <= raw + fg::shared_rans_max_tables : packed < raw) &&
-                     !entropy && !split && !slots && !repeats && !direct_rans && !struct_ent &&
-                     (!linked || (history != 0u && raw <= fg::group_size - history));
-            }
+            const unsigned max_overhead = shared_install
+                ? (is_v19 ? v16::v18_max_table_bytes : v16::max_table_bytes)
+                : (v16::sb_header_bytes + v16::sb_tiles * v16::tile_dir_bytes);
+            ok = shared_rans && raw <= v16::sb_bytes && packed >= v16::sb_header_bytes &&
+                 packed <= raw + max_overhead &&
+                 !entropy && !split && !slots && !repeats && !direct_rans && !struct_ent &&
+                 (!linked || (history != 0u && raw <= fg::group_size - history));
         } else if (direct_rans || struct_ent) {
             ok = (direct_rans != struct_ent) && raw <= fg::largest_record && packed != 0u &&
                  packed < raw && !entropy && !linked && !split && !slots && !repeats;
-        } else if (striped_ver && raw > fg::max_tile) {
+        } else if (is_sb && raw > fg::max_tile) {
             ok = raw <= fg::largest_record && packed == raw &&
-                 (is_v16 ? (!(field & flags_v7_nonlink) &&
-                            (!linked || (history != 0u && raw <= fg::group_size - history)))
-                         : !(field & flags_v7));
+                 !(field & flags_v7_nonlink) &&
+                 (!linked || (history != 0u && raw <= fg::group_size - history));
         } else {
             ok = raw <= fg::max_tile && packed != 0u && packed <= raw &&
-                 (!entropy || packed < raw) && (!split || entropy) && (!slots || split) &&
+                 (!entropy || packed < raw) && (split == slots) && (!slots || entropy) &&
                  (!linked || (history != 0u && raw <= fg::group_size - history));
         }
         if (!ok || packed > size - pos) return IndexResult::BadData;
@@ -3107,7 +2893,8 @@ inline IndexResult index_stream_range(unsigned version, const byte *src, size_t 
             if (!linked || shared_install) return IndexResult::BadData;
             --group_remaining;
         } else if (shared_rans) {
-            if (!shared_install || packed < 3u) return IndexResult::BadData;
+            const unsigned hdr_bytes = is_v19 ? v16::v18_group_header_bytes : fg::shared_rans_group_header;
+            if (!shared_install || packed < hdr_bytes) return IndexResult::BadData;
             const unsigned span = src[pos];
             if (!span || span > fg::shared_rans_group_records) return IndexResult::BadData;
             group_remaining = span - 1u;
@@ -3125,14 +2912,13 @@ inline IndexResult index_stream_range(unsigned version, const byte *src, size_t 
                 if (b.groups.size() >= max_groups) return IndexResult::Fallback;
                 b.groups.push_back({rel, rel + packed, 0u, 0u});
             }
-            const unsigned cap = is_v16 ? max_v16_sbs : max_stripes;
-            if (b.groups.empty() || b.stripes.size() >= cap) return IndexResult::Fallback;
+            if (b.groups.empty() || b.stripes.size() >= max_v16_sbs) return IndexResult::Fallback;
             if (is_v19 && !b.has_sub && v19_record_uses_sub(src + pos, packed, shared_install))
                 b.has_sub = true;
             b.stripes.push_back({local, raw, unsigned(b.groups.size() - 1u), rel, rel + packed, restart, checksum});
         } else if (direct_rans) {
             if (!packed || (!(src[pos] & fg::direct_rans_interleaved_flag) &&
-                            !(is_v17 && (src[pos] & v16::wppe_flag)))) return IndexResult::Fallback;
+                            !(src[pos] & v16::wppe_flag))) return IndexResult::BadData;
             if (b.direct_recs.size() >= max_direct_recs) return IndexResult::Fallback;
             b.direct_recs.push_back({local, raw, field, rel, rel + packed, restart, checksum});
         } else if (struct_ent) {
@@ -3142,7 +2928,6 @@ inline IndexResult index_stream_range(unsigned version, const byte *src, size_t 
             if (b.raw_recs.size() >= max_raw_recs) return IndexResult::Fallback;
             b.raw_recs.push_back({local, raw, field, rel, rel + packed, restart, checksum});
         } else {
-            if (split && !slots) return IndexResult::Fallback;
             if (linked) b.independent_only = false;
             if (b.v7_recs.size() >= max_v7_recs) return IndexResult::Fallback;
             if (entropy) b.has_v7_entropy = true;
@@ -3350,7 +3135,7 @@ __device__ __forceinline__ void scan_device_batches_impl(
             return;
         }
         version = rd32(src + 4u);
-        if (version != 7u && version != fg::run_version && !v16::is_v16_like(version)) {
+        if (version != 7u && !v16::is_superblock(version)) {
             if (!lane) plan->scan_status = FG_UNSUPPORTED;
             return;
         }
@@ -3361,11 +3146,8 @@ __device__ __forceinline__ void scan_device_batches_impl(
     // alternating nonblocking slot streams while the preceding wave decodes.
     if (!start_src_pos && version == 7u) max_width = 1u;
 
-    const bool is_v16 = v16::is_v16_like(version);
-    const bool is_v17 = v16::is_v17(version);
-    const bool is_v18 = v16::is_v18(version);
+    const bool is_sb = v16::is_superblock(version);
     const bool is_v19 = v16::is_v19(version);
-    const bool striped_ver = (version == fg::run_version || is_v16);
     constexpr unsigned flags_v7 = fg::entropy_flag | fg::linked_flag | fg::repeat_flag |
                                   fg::split_flag | fg::slot_flag | fg::short_repeat_flag |
                                   fg::adaptive_flag | fg::rep0_literal_flag;
@@ -3381,14 +3163,12 @@ __device__ __forceinline__ void scan_device_batches_impl(
 
     auto close_batch = [&]() {
         if (!open_batch) return;
-        d_counts[y] = {sc, gc, v7c, rc, dc, stc, vc, b_raw, b_indep ? 1u : 0u, 0u,
-                       is_v16 ? 1u : 0u, is_v17 ? 1u : 0u, is_v18 ? 1u : 0u,
-                       is_v19 ? 1u : 0u, batch_base};
+        d_counts[y] = {sc, gc, v7c, rc, dc, stc, vc, b_raw, b_indep ? 1u : 0u,
+                       is_sb ? 1u : 0u, is_v19 ? 1u : 0u, batch_base};
         plan->raw_bytes[y] = b_raw;
         if (b_indep) plan->any_indep = 1u; else plan->any_dep = 1u;
-        if (is_v16 && sc) plan->any_v16 = 1u;
-        if (is_v18 && sc) plan->any_v18 = 1u;
-        if (is_v19 && sc) plan->any_sub = 1u;
+        if (is_sb && sc) plan->any_v16 = 1u;
+        if (is_v19 && sc) { plan->any_v18 = 1u; plan->any_sub = 1u; }
         if (sc > plan->max_ns) plan->max_ns = sc;
         if (gc > plan->max_ng) plan->max_ng = gc;
         if (v7c > plan->max_nv7) plan->max_nv7 = v7c;
@@ -3458,10 +3238,10 @@ __device__ __forceinline__ void scan_device_batches_impl(
             const bool split = (field & fg::split_flag) != 0u;
             const bool slots = (field & fg::slot_flag) != 0u;
             const bool repeats = (field & fg::repeat_flag) != 0u;
-            const bool direct_rans = striped_ver && ((field & fg::direct_rans_flag) != 0u);
-            const bool struct_ent = striped_ver && ((field & fg::structured_entropy_flag) != 0u);
-            const bool shared_rans = striped_ver && ((field & fg::shared_rans_flag) != 0u);
-            const bool shared_install = striped_ver && ((field & fg::shared_rans_install_flag) != 0u);
+            const bool direct_rans = is_sb && ((field & fg::direct_rans_flag) != 0u);
+            const bool struct_ent = is_v19 && ((field & fg::structured_entropy_flag) != 0u);
+            const bool shared_rans = is_sb && ((field & fg::shared_rans_flag) != 0u);
+            const bool shared_install = is_sb && ((field & fg::shared_rans_install_flag) != 0u);
             unsigned packed = field;
             if (entropy) packed &= ~fg::entropy_flag;
             if (linked) packed &= ~fg::linked_flag;
@@ -3489,31 +3269,23 @@ __device__ __forceinline__ void scan_device_batches_impl(
 
             bool ok = false;
             if (shared_rans || shared_install) {
-                if (is_v16) {
-                    ok = shared_rans && raw <= v16::sb_bytes && packed >= v16::sb_header_bytes &&
-                         (shared_install
-                             ? packed <= raw + (is_v18 ? v16::v18_max_table_bytes : v16::max_table_bytes)
-                             : (is_v17 ? packed <= raw + v16::sb_header_bytes + v16::sb_tiles * v16::tile_dir_bytes
-                                       : packed < raw)) &&
-                         !entropy && !split && !slots && !repeats && !direct_rans && !struct_ent &&
-                         (!linked || (history != 0u && raw <= fg::group_size - history));
-                } else {
-                    ok = shared_rans && raw <= fg::max_tile && raw > 4u && packed >= 4u &&
-                         (shared_install ? packed <= raw + fg::shared_rans_max_tables : packed < raw) &&
-                         !entropy && !split && !slots && !repeats && !direct_rans && !struct_ent &&
-                         (!linked || (history != 0u && raw <= fg::group_size - history));
-                }
+                const unsigned max_overhead = shared_install
+                    ? (is_v19 ? v16::v18_max_table_bytes : v16::max_table_bytes)
+                    : (v16::sb_header_bytes + v16::sb_tiles * v16::tile_dir_bytes);
+                ok = shared_rans && raw <= v16::sb_bytes && packed >= v16::sb_header_bytes &&
+                     packed <= raw + max_overhead &&
+                     !entropy && !split && !slots && !repeats && !direct_rans && !struct_ent &&
+                     (!linked || (history != 0u && raw <= fg::group_size - history));
             } else if (direct_rans || struct_ent) {
                 ok = (direct_rans != struct_ent) && raw <= fg::largest_record && packed != 0u &&
                      packed < raw && !entropy && !linked && !split && !slots && !repeats;
-            } else if (striped_ver && raw > fg::max_tile) {
+            } else if (is_sb && raw > fg::max_tile) {
                 ok = raw <= fg::largest_record && packed == raw &&
-                     (is_v16 ? (!(field & flags_v7_nonlink) &&
-                                (!linked || (history != 0u && raw <= fg::group_size - history)))
-                             : !(field & flags_v7));
+                     !(field & flags_v7_nonlink) &&
+                     (!linked || (history != 0u && raw <= fg::group_size - history));
             } else {
                 ok = raw <= fg::max_tile && packed != 0u && packed <= raw &&
-                     (!entropy || packed < raw) && (!split || entropy) && (!slots || split) &&
+                     (!entropy || packed < raw) && (split == slots) && (!slots || entropy) &&
                      (!linked || (history != 0u && raw <= fg::group_size - history));
             }
             if (!ok || packed > size - pos) { plan->scan_status = FG_BAD_DATA; return; }
@@ -3522,7 +3294,8 @@ __device__ __forceinline__ void scan_device_batches_impl(
                 if (!linked || shared_install) { plan->scan_status = FG_BAD_DATA; return; }
                 --group_remaining;
             } else if (shared_rans) {
-                if (!shared_install || packed < 3u) { plan->scan_status = FG_BAD_DATA; return; }
+                const unsigned hdr_bytes = is_v19 ? v16::v18_group_header_bytes : fg::shared_rans_group_header;
+                if (!shared_install || packed < hdr_bytes) { plan->scan_status = FG_BAD_DATA; return; }
                 const unsigned span = src[pos];
                 if (!span || span > fg::shared_rans_group_records) { plan->scan_status = FG_BAD_DATA; return; }
                 group_remaining = span - 1u;
@@ -3569,15 +3342,15 @@ __device__ __forceinline__ void scan_device_batches_impl(
                     if (gc >= max_groups) { plan->scan_status = FG_UNSUPPORTED; return; }
                     d_groups[y * max_groups + gc++] = {unsigned(rel_off), unsigned(rel_off + packed), 0u, 0u};
                 }
-                const unsigned cap = is_v16 ? max_v16_sbs : max_stripes;
-                if (!gc || sc >= cap) { plan->scan_status = FG_UNSUPPORTED; return; }
+                if (!gc || sc >= max_v16_sbs) { plan->scan_status = FG_UNSUPPORTED; return; }
                 d_stripes[y * max_stripes + sc++] = {local, raw, gc - 1u,
                                                      unsigned(rel_off), unsigned(rel_off + packed), restart, checksum};
             } else if (direct_rans) {
                 if (!packed || (!(src[pos] & fg::direct_rans_interleaved_flag) &&
-                                !(is_v17 && (src[pos] & v16::wppe_flag))) || dc >= max_direct_recs) {
-                    plan->scan_status = FG_UNSUPPORTED; return;
+                                !(src[pos] & v16::wppe_flag))) {
+                    plan->scan_status = FG_BAD_DATA; return;
                 }
+                if (dc >= max_direct_recs) { plan->scan_status = FG_UNSUPPORTED; return; }
                 d_direct[y * max_direct_recs + dc++] = {local, raw, field, unsigned(rel_off), unsigned(rel_off + packed), restart, checksum};
             } else if (struct_ent) {
                 if (stc >= max_struct_recs) { plan->scan_status = FG_UNSUPPORTED; return; }
@@ -3586,7 +3359,7 @@ __device__ __forceinline__ void scan_device_batches_impl(
                 if (rc >= max_raw_recs) { plan->scan_status = FG_UNSUPPORTED; return; }
                 d_raw[y * max_raw_recs + rc++] = {local, raw, field, unsigned(rel_off), unsigned(rel_off + packed), restart, checksum};
             } else {
-                if ((split && !slots) || v7c >= max_v7_recs) { plan->scan_status = FG_UNSUPPORTED; return; }
+                if (v7c >= max_v7_recs) { plan->scan_status = FG_UNSUPPORTED; return; }
                 if (linked) b_indep = false;
                 if (entropy) plan->any_v7_entropy = 1u;
                 d_v7[y * max_v7_recs + v7c++] = {local, raw, field, unsigned(rel_off), unsigned(rel_off + packed), restart, checksum};
@@ -3775,7 +3548,7 @@ __global__ void v7_stitch_plan_kernel(
             v7c += __popc(v7_mask);
         }
         if (!lane) {
-            d_counts[y] = {0u, 0u, v7c, rc, 0u, 0u, 512u, batch_bytes, 1u, 0u, 0u, 0u, 0u, 0u, batch_base};
+            d_counts[y] = {0u, 0u, v7c, rc, 0u, 0u, 512u, batch_bytes, 1u, 0u, 0u, batch_base};
             if (v7c > plan->max_nv7) plan->max_nv7 = v7c;
             if (rc > plan->max_nraw) plan->max_nraw = rc;
         }
@@ -4037,7 +3810,7 @@ __global__ void batch_decompress_v7_1warp_kernel(
     }
     const unsigned version = rd32(src + 4u);
     if (version != 7u) {
-        if (version == fg::run_version || v16::is_v16_like(version)) {
+        if (v16::is_superblock(version)) {
             if (!lane && d_any_complex) atomicExch(d_any_complex, 1u);
             finish(0u, FG_UNSUPPORTED);
         } else {
@@ -4137,7 +3910,7 @@ __global__ void batch_decompress_v7_nwarp_kernel(
         } else {
             const unsigned version = rd32(src + 4u);
             if (version != 7u) {
-                if ((version == fg::run_version || v16::is_v16_like(version)) && d_any_complex)
+                if (v16::is_superblock(version) && d_any_complex)
                     atomicExch(d_any_complex, 1u);
                 s_init_status = int32_t(FG_UNSUPPORTED);
                 s_wave_stop = 1u;
@@ -4499,7 +4272,7 @@ public:
 
     static Workspace workspace(const IndexedBatch &batch) {
         return workspace(!batch.independent_only, !batch.groups.empty(),
-                         batch.is_v16 && !batch.stripes.empty());
+                         batch.is_sb && !batch.stripes.empty());
     }
 
     struct ArenaBuilder {
@@ -4885,8 +4658,8 @@ public:
         cudaError_t launch_kernels_impl(const byte *data, unsigned height, unsigned max_ns, unsigned max_ng,
                                         unsigned max_nv7, unsigned max_nraw, unsigned max_ndir,
                                         unsigned max_nstr, unsigned max_nver, unsigned max_raw_bytes,
-                                        bool any_indep, bool any_dep, bool any_v12, bool any_v16,
-                                        bool any_v7_entropy, bool any_v18,
+                                        bool any_indep, bool any_dep, bool any_sb,
+                                        bool any_v7_entropy, bool any_v19,
                                         byte *custom_output) {
             cudaError_t e;
             byte *out_buf = custom_output ? custom_output : d_output;
@@ -4969,32 +4742,22 @@ public:
                     }
                 }
             }
-            if (max_ns) {
-                if (any_v16) {
-                    v16_parse_sb_headers_kernel<<<dim3(max_ns, height), 32, 0, stream>>>(
-                        d_stripes, d_counts, d_groups, data, d_v16_sbs, d_error);
-                    if ((e = cudaGetLastError()) != cudaSuccess) return e;
-                    if (Affine || any_v18) {
-                        decode_models_kernel<HighControls, Affine><<<dim3(2u * max_ns, height), 256, 0, stream>>>(
-                            d_v16_sbs, d_counts, d_groups, d_tables, data, out_buf, d_seqs, d_error);
-                    } else {
-                        decode_models_kernel<BalancedControls, false><<<dim3(2u * max_ns, height), 256, 0, stream>>>(
-                            d_v16_sbs, d_counts, d_groups, d_tables, data, out_buf, d_seqs, d_error);
-                    }
-                    if ((e = cudaGetLastError()) != cudaSuccess) return e;
-                    v16_expand_tiles_kernel<Affine><<<dim3(max_ns * (v16::sb_tiles / expand_warps), height),
-                                              32u * expand_warps, 0, stream>>>(
-                        d_v16_sbs, d_counts, data, out_buf, d_seqs, d_edges, d_error);
-                    if ((e = cudaGetLastError()) != cudaSuccess) return e;
-                } else if (!any_v12) {
-                    entropy_v64_kernel<<<dim3((max_ns + 31u) / 32u, height), 32, 0, stream>>>(
-                        d_stripes, d_counts, d_tables, data, d_groups, d_edges, d_error);
-                    if ((e = cudaGetLastError()) != cudaSuccess) return e;
+            if (max_ns && any_sb) {
+                v16_parse_sb_headers_kernel<<<dim3(max_ns, height), 32, 0, stream>>>(
+                    d_stripes, d_counts, d_groups, data, d_v16_sbs, d_error);
+                if ((e = cudaGetLastError()) != cudaSuccess) return e;
+                if (Affine || any_v19) {
+                    decode_models_kernel<HighControls, Affine><<<dim3(2u * max_ns, height), 256, 0, stream>>>(
+                        d_v16_sbs, d_counts, d_groups, d_tables, data, out_buf, d_seqs, d_error);
                 } else {
-                    entropy_v12_serial_kernel<<<height, 1, 0, stream>>>(
-                        d_stripes, d_counts, d_tables, data, d_groups, d_edges, d_error);
-                    if ((e = cudaGetLastError()) != cudaSuccess) return e;
+                    decode_models_kernel<BalancedControls, false><<<dim3(2u * max_ns, height), 256, 0, stream>>>(
+                        d_v16_sbs, d_counts, d_groups, d_tables, data, out_buf, d_seqs, d_error);
                 }
+                if ((e = cudaGetLastError()) != cudaSuccess) return e;
+                v16_expand_tiles_kernel<Affine><<<dim3(max_ns * (v16::sb_tiles / expand_warps), height),
+                                          32u * expand_warps, 0, stream>>>(
+                    d_v16_sbs, d_counts, data, out_buf, d_seqs, d_edges, d_error);
+                if ((e = cudaGetLastError()) != cudaSuccess) return e;
             }
             if (any_dep) {
                 // Tile expansion finishes reading sequences before dependency
@@ -5025,7 +4788,7 @@ public:
                     if ((e = cudaGetLastError()) != cudaSuccess) return e;
                 }
             }
-            if (any_v16 && max_ns) {
+            if (any_sb && max_ns) {
                 v17_bcj_inverse_kernel<<<dim3(max_ns, height), 64, 0, stream>>>(
                     d_v16_sbs, d_counts, d_raw, d_v7, d_direct, d_struct, out_buf, d_error);
                 if ((e = cudaGetLastError()) != cudaSuccess) return e;
@@ -5046,18 +4809,18 @@ public:
         cudaError_t launch_kernels(const byte *data, unsigned height, unsigned max_ns, unsigned max_ng,
                                    unsigned max_nv7, unsigned max_nraw, unsigned max_ndir,
                                    unsigned max_nstr, unsigned max_nver, unsigned max_raw_bytes,
-                                   bool any_indep, bool any_dep, bool any_v12, bool any_v16,
-                                   bool any_v7_entropy, bool any_v18, bool any_sub,
+                                   bool any_indep, bool any_dep, bool any_sb,
+                                   bool any_v7_entropy, bool any_v19, bool any_sub,
                                    byte *custom_output = nullptr) {
             // Only waves that actually carry sb_flag_sub_rep0 need the affine
             // edge codec; non-SUB v19 waves keep the faster 1-bit-tag codec.
             if (any_sub)
                 return launch_kernels_impl<true>(data, height, max_ns, max_ng, max_nv7, max_nraw,
-                    max_ndir, max_nstr, max_nver, max_raw_bytes, any_indep, any_dep, any_v12,
-                    any_v16, any_v7_entropy, any_v18, custom_output);
+                    max_ndir, max_nstr, max_nver, max_raw_bytes, any_indep, any_dep,
+                    any_sb, any_v7_entropy, any_v19, custom_output);
             return launch_kernels_impl<false>(data, height, max_ns, max_ng, max_nv7, max_nraw,
-                max_ndir, max_nstr, max_nver, max_raw_bytes, any_indep, any_dep, any_v12,
-                any_v16, any_v7_entropy, any_v18, custom_output);
+                max_ndir, max_nstr, max_nver, max_raw_bytes, any_indep, any_dep,
+                any_sb, any_v7_entropy, any_v19, custom_output);
         }
 
         fg_status submit_host(const std::vector<IndexedBatch> &batches, const size_t *batch_indices,
@@ -5079,7 +4842,7 @@ public:
             active_height = height;
             unsigned max_ns = 0, max_ng = 0, max_nv7 = 0, max_nraw = 0;
             unsigned max_ndir = 0, max_nstr = 0, max_nver = 0, max_raw_bytes = 0;
-            bool any_indep = false, any_dep = false, any_v12 = false, any_v16 = false, any_v18 = false, any_sub = false, any_v7_ent = false;
+            bool any_indep = false, any_dep = false, any_sb = false, any_v19 = false, any_sub = false, any_v7_ent = false;
 
             const bool use_direct_src = allow_direct_src && !(h_payload_pinned || h_payload_registered);
             // Stage compressed payloads into pinned h_data in parallel across CPU threads.
@@ -5131,13 +4894,11 @@ public:
                 const unsigned vc = unsigned(b.verify.size());
 
                 h_counts[y] = {sc, gc, v7c, rc, dc, stc, vc, b.raw_bytes,
-                               b.independent_only ? 1u : 0u, b.legacy_v12 ? 1u : 0u,
-                               b.is_v16 ? 1u : 0u, b.is_v17 ? 1u : 0u, b.is_v18 ? 1u : 0u,
-                               b.is_v19 ? 1u : 0u, size_t(y) * data_stride};
+                               b.independent_only ? 1u : 0u,
+                               b.is_sb ? 1u : 0u, b.is_v19 ? 1u : 0u, size_t(y) * data_stride};
                 if (b.independent_only) any_indep = true; else any_dep = true;
-                if (b.legacy_v12 && sc) any_v12 = true;
-                if (b.is_v16 && sc) any_v16 = true;
-                if (b.is_v18 && sc) any_v18 = true;
+                if (b.is_sb && sc) any_sb = true;
+                if (b.is_v19 && sc) any_v19 = true;
                 if (b.has_sub) any_sub = true;
                 if (b.has_v7_entropy) any_v7_ent = true;
 
@@ -5204,8 +4965,8 @@ public:
                 return from_cuda(e);
 
             if ((e = launch_kernels(d_data, height, max_ns, max_ng, max_nv7, max_nraw, max_ndir,
-                                    max_nstr, max_nver, max_raw_bytes, any_indep, any_dep, any_v12, any_v16,
-                                    any_v7_ent, any_v18, any_sub)) != cudaSuccess)
+                                    max_nstr, max_nver, max_raw_bytes, any_indep, any_dep, any_sb,
+                                    any_v7_ent, any_v19, any_sub)) != cudaSuccess)
                 return from_cuda(e);
             if ((e = cudaMemcpyAsync(h_error, d_error, sizeof(unsigned), cudaMemcpyDeviceToHost, stream)) != cudaSuccess)
                 return from_cuda(e);
@@ -5372,12 +5133,12 @@ public:
     }
 
     fg_status decode_host(const byte *src, size_t size, byte *dst, size_t capacity,
-                          size_t *written, bool &used_gpu, bool allow_v12_serial = false) {
+                          size_t *written, bool &used_gpu) {
         used_gpu = false;
         *written = 0;
         IndexedArchive idx;
         try {
-            const auto res = index_archive(src, size, capacity, idx, allow_v12_serial);
+            const auto res = index_archive(src, size, capacity, idx);
             if (res == IndexResult::BadData) return FG_BAD_DATA;
             if (res == IndexResult::NoSpace) return FG_NO_SPACE;
             if (res == IndexResult::Unsupported) return FG_UNSUPPORTED;
@@ -5390,8 +5151,8 @@ public:
             *written = 0;
             return FG_OK;
         }
-        // Small payloads (< 512 KiB) are faster on CPU unless caller explicitly tests GPU.
-        if (idx.total_raw < (512u << 10) && !allow_v12_serial) return FG_UNSUPPORTED;
+        // Small payloads (< 512 KiB) are faster on CPU.
+        if (idx.total_raw < (512u << 10)) return FG_UNSUPPORTED;
 
         // Partition into GPU-decoded batches and pure verbatim RAW batches.
         // Pure-RAW batches bypass PCIe completely: verified via SSE2 Adler-32 and
@@ -5691,7 +5452,7 @@ public:
                                              plan.max_nraw, plan.max_ndir, plan.max_nstr,
                                              plan.max_nver, plan.max_raw_bytes,
                                              plan.any_indep != 0u, plan.any_dep != 0u,
-                                             false, plan.any_v16 != 0u,
+                                             plan.any_v16 != 0u,
                                              plan.any_v7_entropy != 0u, plan.any_v18 != 0u, plan.any_sub != 0u)) != cudaSuccess)
                     { err_status = from_cuda(e); break; }
                 if (has_prev_copy && prev_copy_slot != si) {
@@ -5886,7 +5647,13 @@ public:
                                           static_cast<byte *>(h_dsts[i]), h_dst_caps[i],
                                           d_batch_res, caller_stream);
             if (st == FG_GPU_ERROR || st == FG_NO_MEMORY) return st;
-            if (st != FG_OK && caller_stream) return st;
+            if (st != FG_OK && caller_stream) {
+                // Isolate per-chunk non-fatal submission errors consistently with NULL-stream mode.
+                store_batch_status_kernel<<<1, 1, 0, caller_stream>>>(
+                    d_written, d_statuses, i, 0u, int32_t(st));
+                if ((e = cudaGetLastError()) != cudaSuccess) return from_cuda(e);
+                continue;
+            }
             store_batch_result_kernel<<<1, 1, 0, caller_stream>>>(d_batch_res, d_written, d_statuses, i);
             if ((e = cudaGetLastError()) != cudaSuccess) return from_cuda(e);
         }
@@ -5945,7 +5712,7 @@ public:
             }
             unsigned max_ns = 0, max_ng = 0, max_nv7 = 0, max_nraw = 0;
             unsigned max_ndir = 0, max_nstr = 0, max_nver = 0, max_raw_bytes = 0;
-            bool any_indep = false, any_dep = false, any_v12 = false, any_v16 = false, any_v18 = false, any_sub = false, any_v7_ent = false;
+            bool any_indep = false, any_dep = false, any_sb = false, any_v19 = false, any_sub = false, any_v7_ent = false;
             bool contiguous_out = (height > 1u);
             size_t total_out = 0u;
             const size_t base_out = idx.batches[start].out_offset;
@@ -5963,13 +5730,11 @@ public:
                 const unsigned stc = unsigned(b.struct_recs.size());
                 const unsigned vc = unsigned(b.verify.size());
                 slot.h_counts[y] = {sc, gc, v7c, rc, dc, stc, vc, b.raw_bytes,
-                                    b.independent_only ? 1u : 0u, b.legacy_v12 ? 1u : 0u,
-                                    b.is_v16 ? 1u : 0u, b.is_v17 ? 1u : 0u, b.is_v18 ? 1u : 0u,
-                                    b.is_v19 ? 1u : 0u, size_t(b.data_base - h_src_base)};
+                                    b.independent_only ? 1u : 0u,
+                                    b.is_sb ? 1u : 0u, b.is_v19 ? 1u : 0u, size_t(b.data_base - h_src_base)};
                 if (b.independent_only) any_indep = true; else any_dep = true;
-                if (b.legacy_v12 && sc) any_v12 = true;
-                if (b.is_v16 && sc) any_v16 = true;
-                if (b.is_v18 && sc) any_v18 = true;
+                if (b.is_sb && sc) any_sb = true;
+                if (b.is_v19 && sc) any_v19 = true;
                 if (b.has_sub) any_sub = true;
                 if (b.has_v7_entropy) any_v7_ent = true;
                 if (sc) {
@@ -6028,8 +5793,8 @@ public:
                                      cudaMemcpyHostToDevice, slot.stream)) != cudaSuccess)
                 { result = from_cuda(e); break; }
             if ((e = slot.launch_kernels(d_src_base, height, max_ns, max_ng, max_nv7, max_nraw, max_ndir,
-                                         max_nstr, max_nver, max_raw_bytes, any_indep, any_dep, any_v12, any_v16,
-                                         any_v7_ent, any_v18, any_sub)) != cudaSuccess)
+                                         max_nstr, max_nver, max_raw_bytes, any_indep, any_dep, any_sb,
+                                         any_v7_ent, any_v19, any_sub)) != cudaSuccess)
                 { result = from_cuda(e); break; }
             if (contiguous_out && total_out) {
                 copy_if_ok_kernel<<<256, 256, 0, slot.stream>>>(

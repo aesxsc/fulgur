@@ -55,14 +55,6 @@ _fulgur_complete() {
                 COMPREPLY=($(compgen -P "$eq_prefix" -W "$devices" -- "$cur"))
                 return
                 ;;
-            -T|--threads)
-                COMPREPLY=($(compgen -P "$eq_prefix" -W "0 1 2 4 8 16 32" -- "$cur"))
-                return
-                ;;
-            --memlimit|--vram-limit)
-                COMPREPLY=($(compgen -P "$eq_prefix" -W "0 256M 512M 1G 2G 4G 8G" -- "$cur"))
-                return
-                ;;
             --idle|--trim)
                 COMPREPLY=($(compgen -P "$eq_prefix" -W "15 30 60 120 300" -- "$cur"))
                 return
@@ -93,16 +85,8 @@ _fulgur_complete() {
                 COMPREPLY=($(compgen -P "$eq_prefix" -W "$devices" -- "$cur"))
                 return
                 ;;
-            -T|--threads)
-                COMPREPLY=($(compgen -P "$eq_prefix" -W "0 1 2 4 8 16 32" -- "$cur"))
-                return
-                ;;
-            --memlimit|--vram-limit)
-                COMPREPLY=($(compgen -P "$eq_prefix" -W "0 256M 512M 1G 2G 4G 8G" -- "$cur"))
-                return
-                ;;
             --compare)
-                COMPREPLY=($(compgen -P "$eq_prefix" -W "zstd lz4 xz all" -- "$cur"))
+                COMPREPLY=($(compgen -P "$eq_prefix" -W "zstd lz4 xz gzip all" -- "$cur"))
                 return
                 ;;
             --runs)

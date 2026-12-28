@@ -11,9 +11,9 @@
 
 namespace fg::extreme {
 using Bytes = std::vector<byte>;
-constexpr unsigned lzp55 = 35, arm = 36, planes16 = 37, planes32 = 38, pcm = 39, striped = 43, delta = 44;
+constexpr unsigned arm = 36, planes16 = 37, planes32 = 38, pcm = 39, striped = 43, delta = 44;
 constexpr unsigned short_striped = 76;
-constexpr unsigned region = 2 << 20, stripe = 8 << 20, slots = 1 << 17;
+constexpr unsigned stripe = 8 << 20, slots = 1 << 17;
 
 inline unsigned context5(const byte *p) {
     unsigned h = p[-5];
@@ -508,27 +508,5 @@ inline unsigned run_predict_stripes(const byte *src, unsigned n, byte esc, Bytes
     data.assign(1, esc);
     for (auto &part : parts) data.insert(data.end(), part.begin(), part.end());
     return dense ? short_striped : striped;
-}
-
-inline unsigned predict_stripes(const byte *src, unsigned n, byte esc, Bytes &data) {
-    const unsigned window = std::min(32768u, n / 5);
-    Bytes probe;
-    bool ok32 = true;
-    bool dense = true;
-    for (unsigned k = 0; k < 5; ++k) {
-        const auto *p = src + uint64_t(n - window) * (2 * k + 1) / 10;
-        if (ok32) {
-            pack_lzp_window(p, window, esc, probe, 32);
-            if (probe.size() * 100 > 93 * window) ok32 = false;
-        }
-        if (dense) {
-            pack_lzp_window(p, window, esc, probe, 16);
-            dense = ok32 ? (probe.size() * 2 < window)
-                         : (probe.size() * 100 <= 65 * window);
-        }
-        if (!ok32 && !dense) return 0;
-    }
-    if (!ok32 && !dense) return 0;
-    return run_predict_stripes(src, n, esc, data, dense);
 }
 }

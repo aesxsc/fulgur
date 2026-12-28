@@ -12,23 +12,16 @@ namespace fg::v16 {
 #define FG_HD inline
 #endif
 
-// Wire-format constants (frozen for FULG v16; v17 adds WPPE + 4K BCJ;
-// v18 adds ML=3 and conditional sequence entropy models: 2 ML, 4 Dist, 1 Align4;
-// v19 adds optional rep0-predicted literal residuals).
-constexpr unsigned version = 16u;
+// Wire-format constants for warp-parallel superblock FULG streams:
+//   v17 (CUDA/Hybrid Fast): 7-model superblocks, WPPE, 4 KiB BCJ, interleaved direct rANS
+//   v19 (CUDA/Hybrid High): 12-model conditional sequence entropy, ML=3, optional SUB-rep0
 constexpr unsigned version_v17 = 17u;
-constexpr unsigned version_v18 = 18u;
 constexpr unsigned version_v19 = 19u;
-constexpr byte magic_v16[] = {'F', 'U', 'L', 'G', version, 0, 0, 0};
 constexpr byte magic_v17[] = {'F', 'U', 'L', 'G', version_v17, 0, 0, 0};
-constexpr byte magic_v18[] = {'F', 'U', 'L', 'G', version_v18, 0, 0, 0};
 constexpr byte magic_v19[] = {'F', 'U', 'L', 'G', version_v19, 0, 0, 0};
 
 FG_HD bool is_v19(unsigned v) { return v == version_v19; }
-FG_HD bool is_v18(unsigned v) { return v == version_v18 || is_v19(v); }
-FG_HD bool is_v17_like(unsigned v) { return v == version_v17 || is_v18(v); }
-FG_HD bool is_v17(unsigned v) { return is_v17_like(v); }
-FG_HD bool is_v16_like(unsigned v) { return v == version || is_v17_like(v); }
+FG_HD bool is_superblock(unsigned v) { return v == version_v17 || v == version_v19; }
 
 // FULG v17/v18/v19 extension flags (in SB header reserved byte p[15]):
 constexpr unsigned sb_flag_bcj_x86 = 1u << 0; // 4 KiB-parallel exact XZ x86 BCJ

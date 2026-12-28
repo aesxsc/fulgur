@@ -12,7 +12,7 @@ namespace fg_worker::detail {
 
 constexpr uint32_t kReqMagic = 0x31574746u;  // "FGW1"
 constexpr uint32_t kRespMagic = 0x31524746u; // "FGR1"
-constexpr uint16_t kProtoVersion = 2u;
+constexpr uint16_t kProtoVersion = 3u;
 
 constexpr uint16_t kOpStatus = 1u;
 constexpr uint16_t kOpStop = 2u;

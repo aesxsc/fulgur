@@ -396,7 +396,11 @@ if(WIN32 AND FULGUR_CUDA AND FULGUR_CUDA_RUNTIME_DLL)
     install(FILES "${FULGUR_CUDA_RUNTIME_DLL}" DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT Runtime)
 endif()
 include(CTest)
-add_executable(fulgur-rescue EXCLUDE_FROM_ALL rescue/fulgur_rescue.cpp)
+if(BUILD_TESTING)
+    add_executable(fulgur-rescue rescue/fulgur_rescue.cpp)
+else()
+    add_executable(fulgur-rescue EXCLUDE_FROM_ALL rescue/fulgur_rescue.cpp)
+endif()
 target_compile_features(fulgur-rescue PRIVATE cxx_std_20)
 target_link_libraries(fulgur-rescue PRIVATE Threads::Threads)
 
@@ -411,19 +415,24 @@ if(BUILD_TESTING)
         target_compile_definitions(fg_test PRIVATE FG_CUDA FG_TEST_HYBRID_INTERNAL)
     endif()
     add_test(NAME decoder COMMAND fg_test)
-    add_test(NAME cpu_roundtrip COMMAND fg_test --cpu)
+    add_test(NAME cpu_fast COMMAND fg_test --cpu-fast)
+    add_test(NAME cpu_extended COMMAND fg_test --cpu-extended)
+    set_tests_properties(decoder cpu_fast PROPERTIES LABELS "fast;extended;release;cpu")
+    set_tests_properties(cpu_extended PROPERTIES LABELS "extended;release;cpu")
     add_executable(fg_v16_reparse_test tests/v16_reparse.cpp)
     target_compile_features(fg_v16_reparse_test PRIVATE cxx_std_17)
     target_include_directories(fg_v16_reparse_test PRIVATE src include)
     add_test(NAME v16_reparse_arithmetic COMMAND fg_v16_reparse_test)
+    set_tests_properties(v16_reparse_arithmetic PROPERTIES LABELS "fast;extended;release;cpu")
     add_executable(fg_c_api_test tests/c_api.c)
     target_compile_features(fg_c_api_test PRIVATE c_std_11)
     target_compile_definitions(fg_c_api_test PRIVATE FG_TEST_VERSION="${FULGUR_VERSION}"
         FG_TEST_CUDA=$<BOOL:${FULGUR_CUDA}>
         FG_TEST_CUDA_DEVICE=$<BOOL:${FULGUR_CUDA_DEVICE_API}>
-        FG_TEST_CUDA_MAX_RATIO=$<BOOL:${FULGUR_BWT}>)
+        FG_TEST_CUDA_EXTREME=$<BOOL:${FULGUR_BWT}>)
     target_link_libraries(fg_c_api_test PRIVATE libfulgur)
     add_test(NAME c_api COMMAND fg_c_api_test)
+    set_tests_properties(c_api PROPERTIES LABELS "fast;extended;release;cpu")
     # Check target generation without rebuilding the codec in every test run.
     if(NOT CMAKE_CROSSCOMPILING)
         add_test(NAME embed_configure COMMAND "${CMAKE_COMMAND}"
@@ -432,11 +441,13 @@ if(BUILD_TESTING)
                  -G "${CMAKE_GENERATOR}"
                  "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
                  "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}")
+        set_tests_properties(embed_configure PROPERTIES LABELS "fast;extended;release;cpu")
         if(BUILD_SHARED_LIBS)
             add_test(NAME installed_shared_sdk COMMAND "${CMAKE_COMMAND}"
                      "-DCONFIG=$<CONFIG>" "-DGENERATOR=${CMAKE_GENERATOR}"
                      "-DC_COMPILER=${CMAKE_C_COMPILER}"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/installed_shared_sdk.cmake")
+            set_tests_properties(installed_shared_sdk PROPERTIES LABELS "extended;release;cpu")
         endif()
     endif()
     find_package(Python3 COMPONENTS Interpreter QUIET)
@@ -448,12 +459,19 @@ if(BUILD_TESTING)
             target_link_libraries(fg_bench_fault PRIVATE psapi)
         endif()
         add_test(NAME benchmark_faults COMMAND fg_bench_fault)
-        set_tests_properties(benchmark_faults PROPERTIES FAIL_REGULAR_EXPRESSION "schema")
+        set_tests_properties(benchmark_faults PROPERTIES
+            FAIL_REGULAR_EXPRESSION "schema"
+            LABELS "fast;extended;release;cpu")
     endif()
     if(FULGUR_BUILD_CLI AND Python3_Interpreter_FOUND)
         add_test(NAME rescue_compat COMMAND ${Python3_EXECUTABLE}
                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/rescue_compat.py
+                 $<TARGET_FILE:fulgur> --rescue-bin $<TARGET_FILE:fulgur-rescue>)
+        set_tests_properties(rescue_compat PROPERTIES LABELS "fast;extended;release;cpu")
+        add_test(NAME rescue_standalone COMMAND ${Python3_EXECUTABLE}
+                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/rescue_compat.py
                  $<TARGET_FILE:fulgur> "${CMAKE_CXX_COMPILER}")
+        set_tests_properties(rescue_standalone PROPERTIES LABELS "release;cpu")
         add_test(NAME cli_help COMMAND ${Python3_EXECUTABLE}
                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_help.py $<TARGET_FILE:fulgur>
                  "$<BOOL:${FULGUR_CUDA}>" "$<BOOL:${FULGUR_CUDA_DEVICE_API}>" "$<BOOL:${FULGUR_BWT}>")
@@ -463,12 +481,16 @@ if(BUILD_TESTING)
                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_benchmark.py $<TARGET_FILE:fulgur>)
         add_test(NAME cli_workflow COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_workflow.py
                  $<TARGET_FILE:fulgur> "$<BOOL:${FULGUR_CUDA}>")
+        set_tests_properties(cli_help cli_completions PROPERTIES LABELS "fast;extended;release;cpu")
+        set_tests_properties(cli_benchmark cli_workflow PROPERTIES LABELS "extended;release;cpu")
         if(UNIX)
             add_test(NAME cli_terminal COMMAND ${Python3_EXECUTABLE}
                      ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_terminal.py $<TARGET_FILE:fulgur>)
+            set_tests_properties(cli_terminal PROPERTIES LABELS "fast;extended;release;cpu")
         elseif(WIN32)
             add_test(NAME cli_windows COMMAND ${Python3_EXECUTABLE}
                      ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_windows.py $<TARGET_FILE:fulgur> "$<BOOL:${FULGUR_CUDA}>")
+            set_tests_properties(cli_windows PROPERTIES LABELS "extended;release;cpu")
             if(FULGUR_CUDA)
                 set_tests_properties(cli_windows PROPERTIES RESOURCE_LOCK gpu)
             endif()
@@ -488,17 +510,23 @@ if(BUILD_TESTING)
         add_test(NAME shared_exports COMMAND ${Python3_EXECUTABLE}
                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/shared_exports.py
                  "${CMAKE_NM}" $<TARGET_FILE:libfulgur> ${fulgur_api_headers})
+        set_tests_properties(shared_exports PROPERTIES LABELS "fast;extended;release;cpu")
     endif()
     if(FULGUR_CUDA)
-        add_test(NAME cuda_roundtrip COMMAND fg_test --cuda)
+        add_test(NAME cuda_fast COMMAND fg_test --cuda-fast)
+        add_test(NAME cuda_extended COMMAND fg_test --cuda-extended)
         add_test(NAME cuda_c_api COMMAND fg_c_api_test --cuda)
-        set_tests_properties(cuda_roundtrip cuda_c_api PROPERTIES SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu)
+        set_tests_properties(cuda_fast cuda_c_api PROPERTIES
+            SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu LABELS "fast;extended;release;cuda")
+        set_tests_properties(cuda_extended PROPERTIES
+            SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu LABELS "extended;release;cuda")
         if(FULGUR_BUILD_CLI AND Python3_Interpreter_FOUND)
             add_test(NAME cli_backend COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_backend.py
                      $<TARGET_FILE:fulgur> $<BOOL:${FULGUR_CUDA_DEVICE_API}>)
             add_test(NAME cli_hybrid COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_hybrid.py
                      $<TARGET_FILE:fulgur> $<BOOL:${FULGUR_CUDA_DEVICE_API}>)
-            set_tests_properties(cli_backend cli_hybrid PROPERTIES RESOURCE_LOCK gpu)
+            set_tests_properties(cli_backend cli_hybrid PROPERTIES
+                RESOURCE_LOCK gpu LABELS "fast;extended;release;cuda")
             if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR WIN32)
                 add_executable(fg_cuda_availability_test tests/cuda_availability.c)
                 target_compile_features(fg_cuda_availability_test PRIVATE c_std_11)
@@ -510,7 +538,8 @@ if(BUILD_TESTING)
                 target_link_libraries(fg_cuda_availability_test PRIVATE ${retry_cudart})
                 add_test(NAME cli_daemon COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_daemon.py
                          $<TARGET_FILE:fulgur> $<TARGET_FILE:fg_cuda_availability_test>)
-                set_tests_properties(cli_daemon PROPERTIES SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu)
+                set_tests_properties(cli_daemon PROPERTIES
+                    SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu LABELS "extended;release;cuda")
             endif()
             if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 # Force partial CUDA failures through the real CLI's automatic
@@ -536,7 +565,8 @@ if(BUILD_TESTING)
                 add_test(NAME cli_resource_retry COMMAND ${Python3_EXECUTABLE}
                          ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_resource_retry.py
                          $<TARGET_FILE:fulgur_retry_test> $<TARGET_FILE:fg_cuda_availability_test> ${retry_test_args})
-                set_tests_properties(cli_resource_retry PROPERTIES SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu)
+                set_tests_properties(cli_resource_retry PROPERTIES
+                    SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu LABELS "extended;release;cuda")
             endif()
         endif()
     endif()
@@ -549,7 +579,8 @@ if(BUILD_TESTING)
             target_link_libraries(fg_cuda_sdk_test PRIVATE CUDA::cudart_static)
         endif()
         add_test(NAME cuda_sdk COMMAND fg_cuda_sdk_test)
-        set_tests_properties(cuda_sdk PROPERTIES SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu)
+        set_tests_properties(cuda_sdk PROPERTIES
+            SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu LABELS "extended;release;cuda")
     endif()
     if(FULGUR_ARCHIVE AND Python3_Interpreter_FOUND)
         set(archive_test_options --backend cpu -l high)
@@ -563,6 +594,7 @@ if(BUILD_TESTING)
                                  "LC_ALL=C;PYTHONUTF8=1")
         endif()
         set_property(TEST archive_cli APPEND PROPERTY ENVIRONMENT "FG_TEST_ARCHIVE_VERSION=10")
+        set_tests_properties(archive_cli PROPERTIES LABELS "extended;release;cpu")
     endif()
 endif()
 if(FULGUR_FUZZ)

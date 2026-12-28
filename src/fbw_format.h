@@ -30,7 +30,6 @@ constexpr unsigned adler_mod = 65521;
 constexpr unsigned lz_member = ~0u;
 constexpr unsigned periodic_member = ~1u, max_period = 64 << 10;
 constexpr unsigned verbatim_member = ~2u;
-constexpr Byte magic[] = {'F', 'B', 'W', 53, bwt::tile_log, block_log};
 
 void append_word(Buffer &archive, unsigned value) {
     for (unsigned i = 0; i < 32; i += 8) archive.push_back(Byte(value >> i));

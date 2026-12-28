@@ -73,8 +73,7 @@ assert doc["schema"] == doc["corpus_version"] == 1 and doc["verified"]
 assert run("--version").stdout.decode().strip() == f"fulgur {doc['version']}"
 if args.expect_build:
     cuda = args.expect_build == "cuda"
-    expected = dict(cpu=True, cpu_v10=True, cuda=cuda, cuda_v12=cuda, cuda_v19=cuda,
-                    device_api=cuda, cuda_extreme=cuda)
+    expected = dict(cpu=True, cuda=cuda, device_api=cuda, cuda_extreme=cuda)
     for feature, enabled in expected.items():
         assert doc["build"][feature] is enabled, (feature, doc["build"])
 if require_gpu:

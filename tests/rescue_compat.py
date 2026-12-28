@@ -1,4 +1,4 @@
-"""Build from an isolated recovery kit and exercise immutable wire examples."""
+"""Verify the standalone recovery decoder against immutable 0.1.0 wire fixtures."""
 import hashlib
 import io
 import json
@@ -46,6 +46,125 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def unwrap_payload(a, row):
+    start = 8 * (int(row["checked"]) + int(row["is_tar"]))
+    end = len(a) - (16 if row["checked"] else 0)
+    return a[start:end]
+
+
+def _skip_sb_tables(payload, is_v19):
+    hdr_bytes = 5 if is_v19 else 3
+    if len(payload) < hdr_bytes:
+        return None
+    present = struct.unpack_from("<H", payload, 1)[0] if is_v19 else payload[1]
+    bitmap = struct.unpack_from("<H", payload, 3)[0] if is_v19 else payload[2]
+    nmodels = 12 if is_v19 else 7
+    off = hdr_bytes
+    for m in range(nmodels):
+        if not (present & (1 << m)):
+            continue
+        if is_v19:
+            alpha = 256 if m < 4 else (40 if m < 7 else (176 if m < 11 else 16))
+        else:
+            alpha = 256 if m < 4 else (176 if m == 6 else 40)
+        dense = bool(bitmap & (1 << m))
+        if dense:
+            bmp_bytes = (alpha + 7) // 8
+            bmp = payload[off:off + bmp_bytes]
+            off += bmp_bytes
+            count = sum(bin(b).count("1") for b in bmp)
+        else:
+            count = payload[off] + 1
+            off += 1
+        for _ in range(count):
+            if not dense:
+                off += 1
+            f = payload[off]
+            off += 1
+            if f >= 128:
+                off += 1
+    return off
+
+
+def scan_fulg_features(inner):
+    assert inner[:4] == b"FULG"
+    version = struct.unpack_from("<I", inner, 4)[0]
+    features = set()
+    pos = 8
+    while pos + 12 <= len(inner):
+        raw, packed, _ = struct.unpack_from("<III", inner, pos)
+        if raw == 0 and packed == 0:
+            break
+        size = packed & ((1 << 20) - 1)
+        payload = inner[pos + 12:pos + 12 + size]
+        if version == 10 and (packed & (1 << 21)):
+            features.add("context_group")
+        if version in (10, 17, 19) and (packed & (1 << 22)):
+            features.add("sppe")
+        if version in (17, 19) and (packed & (1 << 23)):
+            if payload and (payload[0] & 0x80):
+                features.add("wppe")
+            elif payload and (payload[0] & 0x20):
+                features.add("direct_rans_interleaved")
+        if version in (17, 19) and (packed & (1 << 21)):
+            features.add("superblock")
+            off = _skip_sb_tables(payload, version == 19) if (packed & (1 << 20)) else 0
+            if off is not None and off + 16 <= len(payload):
+                sb_flags = payload[off + 15]
+                if sb_flags & 0x01:
+                    features.add("bcj")
+                if sb_flags & 0x02:
+                    features.add("ml3")
+                if sb_flags & 0x04:
+                    features.add("v19_seq")
+                if sb_flags & 0x08:
+                    features.add("sub_rep0")
+        pos += 12 + size
+    return features
+
+
+def scan_fbw_features(inner):
+    assert inner[:4] == b"FBW8"
+    features = set()
+    pos = 6
+    while pos + 4 <= len(inner):
+        raw = struct.unpack_from("<I", inner, pos)[0]
+        pos += 4
+        if raw == 0:
+            break
+        _, filt, size, primary = struct.unpack_from("<4I", inner, pos)
+        pos += 16
+        if filt == 76:
+            features.add("fbw_filter_76")
+        elif filt == 77:
+            features.add("fbw_filter_77")
+        if primary == 0xFFFFFFFD:
+            features.add("fbw_verbatim")
+            pos += 4 + size
+        elif primary == 0xFFFFFFFE:
+            features.add("fbw_periodic")
+            _, packed, _ = struct.unpack_from("<3I", inner, pos)
+            pos += 12 + packed
+        elif primary == 0xFFFFFFFF:
+            packed = struct.unpack_from("<I", inner, pos)[0]
+            pos += 4
+            nested = inner[pos:pos + packed]
+            if nested[:4] == b"FULG":
+                nver = struct.unpack_from("<I", nested, 4)[0]
+                features.add(f"fbw_nested_v{nver}")
+            pos += packed
+        else:
+            features.add("fbw_bwt")
+            stride = 1 << 18
+            ckpts = (size - 1) // stride if primary else 0
+            pos += 4 * ckpts
+            tiles = (size + (2 << 20) - 1) // (2 << 20)
+            for _ in range(tiles):
+                tpacked = struct.unpack_from("<I", inner, pos)[0]
+                pos += 8 + tpacked
+    return features
+
+
 def mutations(a, row):
     for end in (0, 1, 8, len(a) // 2, len(a) - 1):
         yield a[:end]
@@ -54,6 +173,13 @@ def mutations(a, row):
     for offset in (0, base + (20 if row["magic"] == "FULG" else 10), len(a) - 1):
         yield a[:offset] + bytes([a[offset] ^ 1]) + a[offset + 1:]
     yield a + a
+    # Also mutate the bare inner frame directly so parser checks (not just FGIC) run.
+    if row["checked"] and not row["is_tar"]:
+        inner = unwrap_payload(a, row)
+        if len(inner) > 20:
+            mid = len(inner) // 2
+            yield inner[:mid] + bytes([inner[mid] ^ 1]) + inner[mid + 1:]
+            yield inner[:-1]
 
 
 def verify(exe, cli, tmp, row):
@@ -77,6 +203,11 @@ def verify(exe, cli, tmp, row):
     # The normal CLI treats FGAR as an extraction request. Compare the compressed
     # inner stream with -d, preserving all tar metadata and padding.
     assert run(cli, "-dc", "-", data=a[8:] if row["is_tar"] else a) == raw, source
+    required = set(row.get("features", []))
+    if required:
+        inner = unwrap_payload(a, row)
+        observed = scan_fulg_features(inner) if row["magic"] == "FULG" else scan_fbw_features(inner)
+        assert required.issubset(observed), (source.name, required, observed)
     if row["is_tar"]:
         with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tar:
             assert sorted(tar.getnames()) == ["one", "two"]
@@ -94,7 +225,6 @@ def generated_checks(exe, cli, backend, rounds):
     tile = 16384
     for case in range(rounds):
         rng = random.Random(0xF0180000 + case)
-        # Rotate independently through alignment, match length and entropy.
         tail = (case + 4) % 16
         prefix = (case // 16 % 2) * 4 * tile
         block = bytes(rng.getrandbits(8) for _ in range(tile))
@@ -105,7 +235,6 @@ def generated_checks(exe, cli, backend, rounds):
         raw.extend(anchor)
         raw[-len(anchor)] ^= 1
         if case % 3 == 2:
-            # Include both sides of the tile boundary and low-entropy columns.
             size = rng.choice((8192, tile, 65536, 262144)) + tail - 8
             widths = [rng.randrange(1, 9) for _ in range(rng.randrange(1, 10))]
             raw = bytes(rng.getrandbits(widths[i % len(widths)]) for i in range(size))
@@ -133,9 +262,9 @@ def generated_checks(exe, cli, backend, rounds):
 
 
 def stored_members(exe, cli):
-    """Generate FBW v54 records independently of both Fulgur writers."""
-    rng = random.Random(0xFB54)
-    frame = bytearray(b"FBW6\x12\x1a")
+    """Generate FBW v56 byte-plane records independently of both Fulgur writers."""
+    rng = random.Random(0xFB56)
+    frame = bytearray(b"FBW8\x15\x1e")
     expected = bytearray()
     for stride in (0, 2, 0, 3, 7, 16, 32, 0):
         size = rng.choice((4095, 16385, 65537))
@@ -160,9 +289,9 @@ def stored_members(exe, cli):
 
 
 def sprint_members(exe, cli):
-    """Check both stripe sizes, the v56 minimum and each member limit."""
-    for log, kind, stripe in ((26, 35, 2 << 20), (28, 43, 8 << 20), (30, 76, 8 << 20)):
-        tail = 22 if kind == 76 else 77
+    """Check active FBW v56 striped filters (43 and 76) and member limits."""
+    header = b"FBW8\x15\x1e"
+    for kind, stripe, tail in ((43, 8 << 20, 77), (76, 8 << 20, 22)):
         raw = b"a" * stripe + b"b" * tail
         payload = bytearray([0])
         for value, length in ((b"a", stripe), (b"b", tail)):
@@ -172,39 +301,38 @@ def sprint_members(exe, cli):
                 span = min(left, 65534)
                 payload.extend(struct.pack("<BH", 0, span))
                 left -= span
-        header = (b"FBW8" if kind == 76 else b"FBW7") + bytes([21, log])
         frame = header + struct.pack("<6I", len(raw), zlib.adler32(raw), kind, len(payload),
                                      0xfffffffd, zlib.adler32(payload)) + payload + bytes(4)
         assert run(exe, "-", "-", data=frame) == raw
         assert run(cli, "--backend", "cpu", "-dc", "-", data=frame) == raw
-        for length in ((1 << log) + 1, 0xffffffff):
+        for length in ((1 << 30) + 1, 0xffffffff):
             run(exe, "--test", "-", data=header + struct.pack("<I", length) + frame[10:], reject=True)
         # A checkpoint beyond the member cannot be a valid suffix row.
-        length = 1 << log
+        length = 1 << 30
         bad = header + struct.pack("<6I", length, 0, 0, length, 1, length + 1)
         run(exe, "--test", "-", data=bad, reject=True)
 
 
 def extra_checks(exe, tmp):
-    # Bare records exercise validation even without an outer checksum.
-    for version in (1, 2, 3, 4, 5, 6, 35, 36, 49, 50):
+    # Active FULG versions accept bare records; retired pre-release versions must be rejected.
+    for version in (7, 10, 17, 19, 49):
         frame = b"FULG" + struct.pack("<4I", version, 1, 1, zlib.adler32(b"x")) + b"x" + bytes(12)
         assert run(exe, "-", "-", data=frame) == b"x"
+    for retired_fulg in (1, 2, 3, 4, 5, 6, 12, 16, 18, 35, 36, 50, 64, 999):
+        frame = b"FULG" + struct.pack("<I", retired_fulg) + bytes(12)
+        run(exe, "--test", "-", data=frame, reject=True)
+    for retired_fbw in (b"FBW3\x12\x1a", b"FBW5\x12\x1a", b"FBW6\x12\x1a", b"FBW7\x15\x1a"):
+        run(exe, "--test", "-", data=retired_fbw + bytes(4), reject=True)
     for bad in (b"FULG" + struct.pack("<4I", 7, 0xffffffff, 1, 0),
-                b"FBW6\x12\x1a" + struct.pack("<I", 1 << 31),
-                b"FULG" + struct.pack("<I", 999) + bytes(12)):
+                b"FBW8\x15\x1e" + struct.pack("<I", 1 << 31)):
         run(exe, "--test", "-", data=bad, reject=True)
-    sppe = (FIXTURES / "cpu-high-sppe.fg").read_bytes()[8:-16]
+    sppe = (FIXTURES / "cpu-high-sppe-v10.fg").read_bytes()[8:-16]
     assert sppe[14] & 64 and sppe[20:22] == b"\xd8\x07"
     for offset, value in ((20, 0xfc), (22, 0xff), (26, 4), (27, 0x11)):
-        run(exe, "--test", "-", data=sppe[:offset] + bytes([value]) + sppe[offset+1:], reject=True)
-    wppe = (FIXTURES / "cuda-wppe.fg").read_bytes()[8:-16]
+        run(exe, "--test", "-", data=sppe[:offset] + bytes([value]) + sppe[offset + 1:], reject=True)
+    wppe = (FIXTURES / "cuda-wppe-v19.fg").read_bytes()[8:-16]
     assert wppe[14] & 128 and wppe[20] & 128
     run(exe, "--test", "-", data=wppe[:4] + b"\x10" + wppe[5:], reject=True)
-    # Incomplete shared table span and invalid literal-model mask.
-    group = (FIXTURES / "shared-12.fg").read_bytes()
-    for header in (b"\x03\x71", b"\x02\x80"):
-        run(exe, "--test", "-", data=group[:20] + header + group[22:], reject=True)
     target = tmp / "existing"
     target.write_bytes(b"keep")
     proc = subprocess.run([exe, FIXTURES / "one.fg", target], capture_output=True)
@@ -214,20 +342,48 @@ def extra_checks(exe, tmp):
 if __name__ == "__main__":
     if not __debug__:
         sys.exit("Run compatibility checks without Python optimization")
+    cli = sys.argv[1]
+    rest = sys.argv[2:]
+    rescue_bin = None
+    compiler = None
+    sanitize = False
+    use_cuda = False
+    i = 0
+    while i < len(rest):
+        if rest[i] == "--rescue-bin":
+            rescue_bin = Path(rest[i + 1])
+            i += 2
+        elif rest[i] == "--sanitize":
+            sanitize = True
+            i += 1
+        elif rest[i] == "--cuda":
+            use_cuda = True
+            i += 1
+        elif compiler is None:
+            compiler = rest[i]
+            i += 1
+        else:
+            sys.exit(f"Unexpected argument: {rest[i]}")
+    if rescue_bin is None and compiler is None:
+        sys.exit("Pass either --rescue-bin PATH or a C++ compiler path")
     rows = json.loads((FIXTURES / "manifest.json").read_text(encoding="utf8"))["fixtures"]
     assert sorted(r["file"] for r in rows) == sorted(p.name for p in FIXTURES.glob("*.fg"))
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory)
-        exe = build(tmp, sys.argv[2], "--sanitize" in sys.argv)
+        if rescue_bin is not None:
+            subprocess.run([sys.executable, ROOT / "rescue/refresh.py", "--check"], check=True)
+            exe = rescue_bin
+        else:
+            exe = build(tmp, compiler, sanitize)
         for row in rows:
-            verify(exe, sys.argv[1], tmp, row)
+            verify(exe, cli, tmp, row)
         extra_checks(exe, tmp)
-        stored_members(exe, sys.argv[1])
-        sprint_members(exe, sys.argv[1])
+        stored_members(exe, cli)
+        sprint_members(exe, cli)
         rounds = int(os.environ.get("FULGUR_RESCUE_ROUNDS", "4"))
         if rounds < 1:
             sys.exit("FULGUR_RESCUE_ROUNDS must be positive")
-        generated_checks(exe, sys.argv[1], "cpu", rounds)
-        if "--cuda" in sys.argv:
-            generated_checks(exe, sys.argv[1], "cuda", rounds)
+        generated_checks(exe, cli, "cpu", rounds)
+        if use_cuda:
+            generated_checks(exe, cli, "cuda", rounds)
         print(len(rows), "fixtures verified")

@@ -33,20 +33,10 @@ fg_status run(Compress compress, fg_encoder *encoder,
 }
 
 extern "C" fg_status injected_stream(fg_encoder *encoder, fg_read_fn read,
-                                       fg_write_fn write, void *user) {
-    return run(fg_compress_stream, encoder, read, write, user);
-}
-
-extern "C" fg_status injected_pipelined(fg_encoder *encoder, fg_read_fn read,
-                                          fg_write_fn write, void *user) {
-    return run(fg_compress_stream_pipelined, encoder, read, write, user);
-}
-
-extern "C" fg_status injected_checked(fg_encoder *encoder, fg_read_fn read,
-                                        fg_write_fn write, void *user, int pipelined) {
-    const auto compress = [pipelined](fg_encoder *context, fg_read_fn reader,
-                                       fg_write_fn writer, void *opaque) {
-        return fg_compress_stream_checked(context, reader, writer, opaque, pipelined);
+                                       fg_write_fn write, void *user, uint32_t flags) {
+    const auto compress = [flags](fg_encoder *context, fg_read_fn reader,
+                                  fg_write_fn writer, void *opaque) {
+        return fg_compress_stream(context, reader, writer, opaque, flags);
     };
     return run(compress, encoder, read, write, user);
 }
@@ -80,7 +70,7 @@ extern "C" fg_status injected_cuda_decompress_stream(fg_cuda_decoder *decoder, f
             state.remaining -= bytes;
             return state.remaining ? FG_OK : state.failure;
         };
-        return fg_decompress_stream(source, target, &state);
+        return fg_decompress_stream(source, target, &state, 0);
     }
     char input[64];
     // Consume past the CLI's saved prefix so a retry must reset both the

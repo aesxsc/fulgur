@@ -16,10 +16,11 @@ For an application, choose the boundary where your data lives:
 ## Reading the results
 
 - **Machine and binaries.** Linux x86-64, Ryzen 9 5900XT (16 cores / 32
-  threads), RTX 4070 Ti SUPER, CUDA 13.5. CLI measurements used native `0.1.0`
-  CUDA and CPU-shared release builds. [Raw JSON](../bench/public/) records the
-  exact executable SHA-256 hashes for the everyday CLI, Wikipedia, Silesia,
-  supplementary archival, and SDK suites (and tool version strings in
+  threads), RTX 4070 Ti SUPER, CUDA 13.5. Suites were captured across final
+  `0.1.0` native CUDA and CPU-shared release validation builds on the same
+  machine. [Raw JSON](../bench/public/) records the exact executable SHA-256
+  hashes for the everyday CLI, Wikipedia, Silesia, supplementary archival, and
+  warm-host/resident SDK suites (and tool version strings in
   `v010-bwt-compare.json`).
 - **Integrity.** Each timed comparison verified every restored byte outside the
   timers (direct byte comparison/`cmp` in the everyday CLI, SDK, and Wikipedia
@@ -100,8 +101,11 @@ warm GPU session (`v010-daemonless.json`), High encoded `enwik9` in **0.284 s
 
 CUDA Extreme cut `enwik9` to **164.0 MB** against **210.6 MB** for `7z -mx=9`,
 **213.7 MB** for `zstd --ultra -22`, **214.2 MB** for `xz -9e`, and **233.4 MB**
-for `xz -6` (in `v010-bwt-compare.json`, Extreme finishes `enwik9` in **6.20 s**
-encode, **4.81 s** CPU restore, and **4.54 s** GPU restore). Including the
+for `xz -6`. The `enwik9` and frontier charts above plot the matched
+`v010-bwt-compare.json` run (where Extreme finishes `enwik9` in **6.20 s**
+encode, **4.81 s** CPU restore, and **4.54 s** GPU restore alongside `7z`,
+`xz -9e`, `bzip3`, and `bsc`), whereas the single-observation table reflects
+the separate `v010-ltcb.json` capture (**6.950 s / 5.464 s**). Including the
 standalone 3-file C++20 rescue decoder (`115,472 B` source `.tar.xz`;
 `240,472 B` stripped binary), the self-contained LTCB footprint is
 **164.15 MB** source / **164.28 MB** binary. `xz` and `zstd` still restore much
@@ -398,7 +402,7 @@ call across three rotated runs ([raw trials](../bench/public/v010-warm-host.json
 High and Fast stored fewer bytes and ran faster **in both directions** than
 all four tested `nvCOMP 6.1` configurations. Across the High host
 observations, Fulgur tracked **496 MiB peak explicit device allocations** with
-**131 ms** median initialization. The SDK used CPU fallback for
+**128 ms** median initialization (`127.6 ms` across 45 `fulgur-high` trials). The SDK used CPU fallback for
 `luxembourg-261210.osm.pbf` on all three Fulgur presets.
 
 <picture>

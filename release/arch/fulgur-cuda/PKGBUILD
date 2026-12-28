@@ -6,7 +6,7 @@ pkgrel=1
 pkgdesc='Lossless compression CLI and C/CUDA library built from source with NVIDIA GPU support'
 arch=('x86_64')
 url='https://github.com/aesxsc/fulgur'
-license=('BSD-3-Clause' 'BSD-2-Clause' 'Apache-2.0' 'LicenseRef-NVIDIA-CUDA')
+license=('BSD-3-Clause' 'BSD-2-Clause' 'Apache-2.0' 'Apache-2.0 WITH LLVM-exception' 'LicenseRef-NVIDIA-CUDA')
 depends=('glibc' 'libarchive>=3.8' 'libgcc' 'libstdc++')
 makedepends=('cmake>=3.26' 'ninja' 'cuda')
 optdepends=('nvidia-utils: NVIDIA GPU compression and decoding (SM 7.5+)')

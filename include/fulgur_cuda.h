@@ -27,18 +27,17 @@ FG_API void fg_cuda_decoder_destroy(fg_cuda_decoder *decoder);
 FG_API fg_status fg_cuda_decoder_trim(fg_cuda_decoder *decoder);
 
 /* Same nonoverlapping host buffers and failure semantics as fg_decompress.
-   Accelerates eligible FULG v7, v16, v17, v18, v19, v64 and FBW (inverse BWT
-   on members >= 8 MiB) archives on GPU. Other archives use portable CPU
-   decoding. Optional backend reports CUDA when GPU work contributed, CPU for
-   portable execution and NONE on failure. Recreate after FG_GPU_ERROR or
-   FG_NO_MEMORY. */
+   Accelerates eligible FULG v7, v17, v19 and FBW v56 (inverse BWT on members
+   >= 8 MiB) archives on GPU. Other archives use portable CPU decoding.
+   Optional backend reports CUDA when GPU work contributed, CPU for portable
+   execution and NONE on failure. Recreate after FG_GPU_ERROR or FG_NO_MEMORY. */
 FG_API fg_status fg_cuda_decompress_host(fg_cuda_decoder *decoder, const void *src,
                                          size_t size, void *dst, size_t capacity,
                                          size_t *written, fg_backend *backend);
 
 /* Same callback contract and checked-stream validation as
-   fg_decompress_stream_pipelined. Accelerates FULG v7, v16, v17, v18, v19, v64
-   ranges and FBW inverse BWT (members >= 8 MiB) on GPU with bounded memory.
+   fg_decompress_stream(..., FG_STREAM_PIPELINED). Accelerates FULG v7, v17, v19
+   ranges and FBW v56 inverse BWT (members >= 8 MiB) on GPU with bounded memory.
    Keep the decoder device current during callbacks. Verbatim ranges are copied
    and checked on the CPU. CUDA indicates at least one range or FBW member used
    the GPU. On failure, discard all output, including bytes already delivered
@@ -52,7 +51,7 @@ typedef struct fg_cuda_decode_result {
     uint32_t reserved;  /* always 0 */
 } fg_cuda_decode_result;
 
-/* Decompress a complete FULG (v7, v16, v17, v18, v19 or v64) archive directly between device
+/* Decompress a complete FULG (v7, v17 or v19) archive directly between device
    allocations with zero host payload transfer. Input, output and result must
    be disjoint allocations on the decoder's CUDA device, which must be current.
    Output must be 4-byte aligned and result naturally aligned. Input and output
@@ -154,8 +153,8 @@ FG_API fg_status fg_cuda_compress_batch(
    For FULG v7 (FG_LZ) batches, decodes all chunks in parallel directly into
    d_dsts[i] with per-chunk Adler-32 verification and zero host payload transfer.
    With FG_CUDA_BATCH_LZ_ONLY and a non-NULL stream, executes with zero host
-   synchronization. Without FG_CUDA_BATCH_LZ_ONLY, any Fast/High (v16-v19
-   or v64) chunks fall back seamlessly to the GPU High decoder. */
+   synchronization. Without FG_CUDA_BATCH_LZ_ONLY, any Fast/High (v17 or v19)
+   chunks fall back seamlessly to the GPU High decoder. */
 FG_API fg_status fg_cuda_decompress_batch(
     fg_cuda_decoder *decoder,
     const void *const *d_srcs,

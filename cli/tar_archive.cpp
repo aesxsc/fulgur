@@ -981,6 +981,14 @@ void decode_tar(Pipe &pipe, Action action, const fs::path &staging,
     }
     std::unordered_map<std::string, std::string> raw_symlinks;
     std::unordered_map<std::string, std::string> selected_symlinks;
+#ifdef _WIN32
+    struct DeferredSymlink {
+        fs::path target;
+        std::string link_target;
+        std::string member;
+    };
+    std::vector<DeferredSymlink> deferred_win_symlinks;
+#endif
     for (;;) {
         archive_entry *entry = nullptr;
         const int next = archive_read_next_header(tar.get(), &entry);
@@ -1109,9 +1117,9 @@ void decode_tar(Pipe &pipe, Action action, const fs::path &staging,
                     throw ArchiveWriteError("cannot prepare parent of symbolic link " + member +
                                             (error ? ": " + error.message() : ""));
 #ifdef _WIN32
-                fs::create_symlink(fs::u8path(link_target), target, error);
-                if (error)
-                    throw ArchiveWriteError("cannot create symbolic link " + member + ": " + error.message());
+                // Defer Windows symlink creation until all directories exist so
+                // directory targets get proper directory symlinks (CreateSymbolicLinkW).
+                deferred_win_symlinks.push_back({target, link_target, member});
 #else
                 if (::symlink(link_target.c_str(), target.c_str()) != 0)
                     throw ArchiveWriteError("cannot create symbolic link " + member + ": " +
@@ -1170,6 +1178,40 @@ void decode_tar(Pipe &pipe, Action action, const fs::path &staging,
         verify_symlink_chains(raw_symlinks);
     if (action != Action::test)
         verify_symlink_chains(selected_symlinks);
+#ifdef _WIN32
+    if (disk) {
+        for (const auto &s : deferred_win_symlinks) {
+            std::error_code error;
+            const auto existing = fs::symlink_status(s.target, error);
+            if (error && error != std::errc::no_such_file_or_directory)
+                throw ArchiveWriteError("cannot inspect archive member " + s.member + ": " + error.message());
+            if (fs::exists(existing))
+                throw std::runtime_error("archive member conflicts with a previous path: " + s.member);
+            // Follow any forward-referenced intra-archive symlink chain so
+            // link1 -> link2 -> dir gets created as a directory symlink too.
+            fs::path cur = s.target.lexically_relative(staging);
+            fs::path resolved = (s.target.parent_path() / fs::u8path(s.link_target)).lexically_normal();
+            for (unsigned hop = 0; hop < 32; ++hop) {
+                const auto rel_target = resolved.lexically_relative(staging).lexically_normal();
+                if (rel_target.empty()) break;
+                const auto key = archive_name(rel_target);
+                const auto it = selected_symlinks.find(key);
+                if (it == selected_symlinks.end()) break;
+                resolved = (resolved.parent_path() / fs::u8path(it->second)).lexically_normal();
+            }
+            (void)cur;
+            const auto target_st = fs::status(resolved, error);
+            const bool is_dir_target = !error && fs::is_directory(target_st);
+            error.clear();
+            if (is_dir_target)
+                fs::create_directory_symlink(fs::u8path(s.link_target), s.target, error);
+            else
+                fs::create_symlink(fs::u8path(s.link_target), s.target, error);
+            if (error)
+                throw ArchiveWriteError("cannot create symbolic link " + s.member + ": " + error.message());
+        }
+    }
+#endif
     // libarchive accepts absent end markers and may read past them into this buffer.
     const auto marker = archive_read_header_position(tar.get());
     const auto end = archive_filter_bytes(tar.get(), 0);

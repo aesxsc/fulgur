@@ -76,45 +76,27 @@ def main():
     parallel = members[0][:8] + b"".join(member[8:-12] for member in members) + bytes(12)
     verify_seed(writer, args.directory / "fulg-v7-ranges.fg", parallel, b"".join(segments))
 
-    # A shared rANS table followed by a record that reuses it.
+    # The FBW v56 decoder has separate paths for verbatim, periodic and nested members.
     raw = b"a" * 64
-    stripes = struct.pack("<3H4I", 4, 4, 4, *([1 << 23] * 4))
-    table = b"\x02\x71\x00" + b"".join(bytes((0, symbol, 0x80, 0x20)) for symbol in (97, 1, 59, 3))
     checksum = zlib.adler32(raw)
-    install = struct.pack("<III", len(raw), (1 << 21) | (1 << 20) | (len(table) + len(stripes)), checksum)
-    reuse = struct.pack("<III", len(raw), (1 << 30) | (1 << 21) | len(stripes), checksum)
-    v12 = b"FULG" + struct.pack("<I", 12) + install + table + stripes + reuse + stripes + bytes(12)
-    verify_seed(writer, args.directory / "fulg-v12.fg", v12, raw * 2)
-
-    # The FBW decoder has separate paths for verbatim, periodic and nested members.
-    verbatim = struct.pack("<III", len(raw), 0xFFFFFFFD, checksum) + raw
+    verbatim = struct.pack("<6I", len(raw), checksum, 0, len(raw), 0xFFFFFFFD, checksum) + raw
     period = b"test"
     repeated = period * 32
-    periodic = struct.pack("<5I", len(repeated), 0xFFFFFFFE, len(period), len(period),
-                           zlib.adler32(repeated)) + period
-    fbw51 = b"FBW" + bytes((51, 18, 26)) + verbatim + periodic + bytes(4)
-    verify_seed(writer, args.directory / "fbw-v51.fg", fbw51, raw + repeated)
-    nested_lz = struct.pack("<III", len(source), 0xFFFFFFFF, len(nested)) + nested
-    fbw53 = b"FBW" + bytes((53, 18, 26)) + nested_lz + bytes(4)
-    verify_seed(writer, args.directory / "fbw-v53.fg", fbw53, source)
+    rep_sum = zlib.adler32(repeated)
+    periodic = struct.pack("<8I", len(repeated), rep_sum, 0, len(repeated), 0xFFFFFFFE,
+                           len(period), len(period), rep_sum) + period
+    nested_lz = struct.pack("<6I", len(source), zlib.adler32(source), 0, len(source),
+                            0xFFFFFFFF, len(nested)) + nested
+    fbw_members = b"FBW" + bytes((56, 21, 30)) + verbatim + periodic + nested_lz + bytes(4)
+    verify_seed(writer, args.directory / "fbw-v56-members.fg", fbw_members, raw + repeated + source)
 
-    # Exercise implicit predictor boundaries even when the encoded input
-    # is tiny. Five literal bytes establish an overlapping distance-one
-    # prediction. The last dictionary contains only a partial chunk.
-    payload = bytearray()
-    original = bytearray()
-    for symbol in (0, 242, 255, 17, 42):
-        literal = bytes([symbol])
-        original += literal * (1 << 20)
-        payload += (b"\xf2\0\0" if symbol == 242 else literal) * 5
-        payload += struct.pack("<BH", 242, 4096) * 255
-        payload += struct.pack("<BH", 242, 4096 - 5)
-    original += b"z" * 77 + b"\xf2"
-    payload += b"zzzzz" + struct.pack("<BH", 242, 72) + b"\xf2\0\0"
-    header = struct.pack("<6I", len(original), zlib.adler32(original), 1, len(payload),
-                         0xFFFFFFFD, zlib.adler32(payload))
-    fbw54 = b"FBW" + bytes((54, 18, 26)) + header + payload + bytes(4)
-    verify_seed(writer, args.directory / "fbw-v54-predictions.fg", fbw54, original)
+    # Exercise striped LZP filter 76 in FBW v56.
+    striped_raw = b"a" * 22
+    striped_payload = bytes([255]) + b"a" * 6 + bytes([255, 16, 0])
+    striped_hdr = struct.pack("<6I", len(striped_raw), zlib.adler32(striped_raw), 76,
+                              len(striped_payload), 0xFFFFFFFD, zlib.adler32(striped_payload))
+    fbw_striped = b"FBW" + bytes((56, 21, 30)) + striped_hdr + striped_payload + bytes(4)
+    verify_seed(writer, args.directory / "fbw-v56-striped.fg", fbw_striped, striped_raw)
 
 
 if __name__ == "__main__":

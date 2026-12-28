@@ -156,7 +156,7 @@ struct LiteralStats {
 
 bool probe_literal_models(const char *name, const std::vector<byte> &input) {
     fg_encoder *encoder = nullptr;
-    if (fg_encoder_create(&encoder, FG_HIGH, 0) != FG_OK) return false;
+    if (fg_encoder_create(&encoder, FG_HIGH, FG_BACKEND_CUDA, 0) != FG_OK) return false;
     const std::unique_ptr<fg_encoder, decltype(&fg_encoder_destroy)> ctx(encoder, fg_encoder_destroy);
     std::vector<byte> packed(fg_compress_bound(input.size())), restored(input.size());
     size_t packed_size = 0, restored_size = 0;

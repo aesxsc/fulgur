@@ -286,21 +286,20 @@ with tempfile.TemporaryDirectory() as temporary:
     plain_hint = run(["-f", "--backend", "cpu", "-o", root / "copied2.fg", compressed])
     assert b"already a Fulgur archive" not in plain_hint.stderr
 
-    for header in (b"FBW7\x15\x1c", b"FBW8\x15\x1e"):
+    for header in (b"FBW8\x15\x1e",):
         bare = root / "bare.bin"
         bare.write_bytes(header + bytes(4))
         result = run_pty(["-f", "--backend", "cpu", "-o", copied, bare], tty_err=True, tty_out=False)
         assert result.returncode == 0 and b"hint: already a Fulgur archive" in result.stderr
 
-    # Retired pre-release preset names fail with crisp migration hints.
-    retired_mr = run(["--backend", "cpu", "-l", "max-ratio", small], status=2)
-    assert retired_mr.stdout == b"" and b"use -l extreme" in retired_mr.stderr
-    retired_bal = run(["--backend", "cpu", "-l", "balanced", small], status=2)
-    assert retired_bal.stdout == b"" and b"promoted to fast" in retired_bal.stderr
+    # Unknown preset names fail cleanly.
+    for unknown in ("max-ratio", "balanced"):
+        res = run(["--backend", "cpu", "-l", unknown, small], status=2)
+        assert res.stdout == b"" and b"unknown preset" in res.stderr
 
-    fixture = ROOT / "tests" / "fixtures" / "cpu-max-ratio.fg"
+    fixture = ROOT / "tests" / "fixtures" / "extreme-cpu-v56.fg"
     fixture_info = json.loads(run(["--info", "--json", fixture]).stdout)
-    assert fixture_info["format"] == "FBW" and fixture_info["version"] == 53
+    assert fixture_info["format"] == "FBW" and fixture_info["version"] == 56
     assert run(["--test", fixture]).stdout == b""
 
     # Suggestions and error shape.

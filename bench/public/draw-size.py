@@ -524,8 +524,8 @@ def draw_cli_hero(work_count, raw_bytes, a, b):
         ("Fulgur Fast", "warm GPU session", b["auto-fast"], True),
         ("Fulgur High", "warm GPU · default", b[HIGH], True),
         ("Fulgur High (cold)", "no session", a[HIGH], True),
-        ("lz4 -1", "32 threads", a[LZ4], False),
-        ("zstd -3", "32 threads", a[ZSTD], False),
+        ("lz4 -1 -T0", "32 threads", a[LZ4], False),
+        ("zstd -3 -T0", "32 threads", a[ZSTD], False),
     ]
     z3_bytes = a[ZSTD].size
 
@@ -824,6 +824,7 @@ def draw_silesia(silesia):
     selected = [
         ("fulgur-extreme-cuda", "Fulgur Extreme (CUDA, cold)"),
         ("bzip3-b64-mt", "bzip3 -b 64 -j 32"),
+        ("bsc-b64-e2-cpu", "bsc -b64 -e2 (CPU)"),
         ("bsc-b64-e2-gpu", "bsc -b64 -e2 -G (GPU)"),
         ("xz-9e-mt", "xz -9e -T0"),
         ("7z-mx9-lzma2", "7z -mx=9 LZMA2"),

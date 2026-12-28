@@ -78,61 +78,27 @@ def check_info_interrupt(frame):
                 proc.kill()
 
 
-def check_historical_streams(root):
-    # Frozen output from the original CUDA CLI writers on Ada.
-    phrase = b"Fulgur historical archive compatibility.\x00\xff\n"
-    symbols = hashlib.shake_128(b"Fulgur legacy fixture").digest(768)
-    cases = (
-        # cf3db6e5440812c9c0afc84c84b4ce1145ab661a, Balanced, LZ record.
-        ("v1", phrase * 64, bytes.fromhex(
-            "46554c4701000000c00a00002f000000bd26cee92b46756c6775722068697374"
-            "6f726963616c206172636869766520636f6d7061746962696c6974792e00ff0a"
-            "91152b000000000000000000000000"
-        )),
-        # da96992d4773ac5654101db3fd29ae2861b2a29c, Balanced, rANS record.
-        ("v2", bytes(symbol & 15 for symbol in symbols), bytes.fromhex(
-            "46554c470200000000030000d9020080b41675220003403c393e38455539434f"
-            "3934384545410000000000000000000000000000000000000000000000000000"
-            "0000000000000000000000000000000000000000000000000000000000000000"
-            "0000000000000000000000000000000000000000000000000000000000000000"
-            "0000000000000000000000000000000000000000000000000000000000000000"
-            "0000000000000000000000000000000000000000000000000000000000000000"
-            "0000000000000000000000000000000000000000000000000000000000000000"
-            "0000000000000000000000000000000000000000000000000000000000000000"
-            "000000000000000000000000000000000000000000001b001b001b001c001b00"
-            "1b001c001c001b001b001c001c001b001b001c001c000036a73ae64fdd3365bc"
-            "f7e5b5db6b6fe9ad2e66329037a34b84c41294c30a354f7118e42470c668519e"
-            "bc340c53188a002e42f8a66adf313127c643ed65808b81beee59119edbf8df02"
-            "f699de72b4079587348c00e2ca998be66a7ec92c3b7855d6bac5a7772fb158b3"
-            "4be42df8cd9a2fe673634f02e77d10657a29c37b4bc6e092bc19b79627dec0ca"
-            "8629b674609514700224161fef9f3be90db67723d934222d1db47f5b01d45be5"
-            "6a84e13ebc0586d15548f7d6536ad9cbe1e3fc30ecbbdf88004b2e4ad5c22d3a"
-            "a7bd3b74f735afeff5907359be2054ac469956d92ad3ae2976eabf8da1976d31"
-            "a116b89cbb3365907c62a0e2b045de39873ed43c5cd8e9d84fb8c092182e2f06"
-            "7ba940ea8cdda9114ee200b46f057b9b4b24e192842ae4d90dc63428a4b57c01"
-            "aa42e51928090132ba06a19bec05c74ccb70e6b080ce25830982f96804e9f854"
-            "005d4865d19e7dcdf9f897e3989d9ec1de9f70fa5f22ee628cf8d4ab055297b3"
-            "8883845dabd03a8f251aeb3b592521229bf96578de50e28a00265a70603e8f2d"
-            "4b229f6df8d8b4f486e3ed4ff5ff9d023756437a01faa68769c20125d4af2d45"
-            "f52ab8da0ab929c16e087300bd000000000000000000000000"
-        )),
-        # a281a0b71db9a442fb7a9586f1fb5d45fbc2ad4c, High, linked second record.
-        ("v3", (phrase * 384)[:16416], bytes.fromhex(
-            "46554c47030000000040000085000000e1b6ecd4800146756c67757220686973"
-            "746f726963616c206172636869766520636f6d7061746962696c6974792e00ff"
-            "0a46756c67757220686973746f726963616c206172636869766520636f6d7061"
-            "746962696c6974792e00ff0a46756c67757220686973746f726963616c206172"
-            "636869766520636f6d7061746962696c6974792e00fffc7e2b20000000030000"
-            "40910c95d0001c2b000000000000000000000000"
-        )),
+def check_retired_formats(root):
+    # Pre-release development format versions must be rejected cleanly.
+    end = bytes(12)
+    retired = (
+        ("fulg-v1", b"FULG" + struct.pack("<I", 1) + end),
+        ("fulg-v6", b"FULG" + struct.pack("<I", 6) + end),
+        ("fulg-v12", b"FULG" + struct.pack("<I", 12) + end),
+        ("fulg-v16", b"FULG" + struct.pack("<I", 16) + end),
+        ("fulg-v18", b"FULG" + struct.pack("<I", 18) + end),
+        ("fulg-v64", b"FULG" + struct.pack("<I", 64) + end),
+        ("fbw-v51", b"FBW3\x12\x1a" + bytes(4)),
+        ("fbw-v53", b"FBW5\x12\x1a" + bytes(4)),
+        ("fbw-v54", b"FBW6\x12\x1a" + bytes(4)),
+        ("fbw-v55", b"FBW7\x15\x1a" + bytes(4)),
     )
-    for name, original, compressed in cases:
-        archive = root / f"historical-{name}.fg"
-        archive.write_bytes(compressed)
-        assert run("--test", archive).stdout == b""
-        run("-q", "-d", archive)
-        assert archive.with_suffix("").read_bytes() == original, name
-        assert run("-q", "-d", "-c", "-", input_data=compressed).stdout == original, name
+    for name, frame in retired:
+        archive = root / f"retired-{name}.fg"
+        archive.write_bytes(frame)
+        run("--test", archive, expected=1)
+        run("--info", archive, expected=1)
+        run("-q", "-d", "-c", "-", input_data=frame, expected=1)
 
 
 def check_forced_publication(root, shim, payload, compressed):
@@ -253,6 +219,9 @@ def check_source_removal_sync(root, shim, payload):
         ):
             failed = invoke(fault, "--rm")
             assert failed.returncode == status and message in failed.stderr, failed
+            assert source.read_bytes() == payload
+            assert run("-d", "-c", target).stdout == payload
+            assert not list(root.glob(".fulgur-*.tmp"))
 
         # Archive extraction with --sync must fsync extracted files, staged dirs,
         # and the destination parent directory.
@@ -283,9 +252,6 @@ def check_source_removal_sync(root, shim, payload):
             ext_ok = root / "sync-ext-ok"
             run("-q", "-x", "--sync", "-o", ext_ok, sync_arc)
             assert (ext_ok / "sync-tree" / "sub" / "member.bin").read_bytes() == payload
-            assert source.read_bytes() == payload
-            assert run("-d", "-c", target).stdout == payload
-            assert not list(root.glob(".fulgur-*.tmp"))
 
         for fault in ("file", "directory"):
             kept = invoke(fault)
@@ -419,7 +385,7 @@ with tempfile.TemporaryDirectory() as temporary:
         assert b"numeric levels" in error.stderr and b"--level" in error.stderr and b"fast" in error.stderr
     assert b"--device requires CUDA" in run("--backend=cpu", "--device=0", "-", expected=2).stderr
 
-    check_historical_streams(root)
+    check_retired_formats(root)
 
     # Exercise both prefix replay paths in the small regular-file window.
     sample = bytes(b & 15 for b in hashlib.shake_128(b"partial restart").digest((1 << 20) + 73))
@@ -637,9 +603,10 @@ with tempfile.TemporaryDirectory() as temporary:
         failure = run("--test", "-", input_data=invalid_stream, expected=1)
         assert failure.stdout == b"" and failure.stderr
 
-    # FBW streams have a shorter header and a distinct end marker.
-    stored = struct.pack("<III", len(payload), 0xFFFFFFFD, zlib.adler32(payload))
-    fbw = b"FBW\x33\x12\x1a" + stored + payload + bytes(4)
+    # FBW v56 streams have a 6-byte header and a 4-byte zero terminator.
+    checksum = zlib.adler32(payload)
+    stored = struct.pack("<6I", len(payload), checksum, 0, len(payload), 0xFFFFFFFD, checksum)
+    fbw = b"FBW8\x15\x1e" + stored + payload + bytes(4)
     assert run("--test", "-", input_data=fbw).stdout == b""
     run("--test", "-", input_data=fbw[:-1], expected=1)
     fbw_path = root / "stored.fg"
@@ -1107,7 +1074,7 @@ with tempfile.TemporaryDirectory() as temporary:
     # the decoder limit, even with all 32 linked continuations present.
     install = struct.pack("<III", 64, (1 << 21) | (1 << 20) | 16, 0)
     continuation = struct.pack("<III", 64, (1 << 30) | (1 << 21) | 16, 0) + bytes(16)
-    for version in (16, 17, 18):
+    for version in (17, 19):
         header = b"FULG" + struct.pack("<I", version)
         group = install + bytes([33, 1]) + bytes(14) + continuation * 32
         run("--info", "-", input_data=header + group + end, expected=1)

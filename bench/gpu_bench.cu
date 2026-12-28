@@ -89,7 +89,7 @@ static void test_fulgur(const char *name, const Bytes &input, const char *codec,
     const auto begin = Clock::now();
     auto start = begin;
     fg_encoder *ctx;
-    fg_check(fg_encoder_create(&ctx, preset, 0));
+    fg_check(fg_encoder_create(&ctx, preset, FG_BACKEND_CUDA, 0));
     const std::unique_ptr<fg_encoder, decltype(&fg_encoder_destroy)> encoder(ctx, fg_encoder_destroy);
 #ifdef FG_CUDA_DEVICE_API
     fg_cuda_decoder *decoder = nullptr;

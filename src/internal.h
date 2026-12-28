@@ -38,15 +38,14 @@ constexpr unsigned min_tile = 8192;
 constexpr unsigned max_tile = 16384;
 constexpr unsigned batch = 8 << 20;
 constexpr unsigned record = 12;
-constexpr unsigned legacy_group_size = 1 << 20;
 constexpr unsigned largest_record = 1u << 18;
 constexpr unsigned adaptive_history_size = 64 << 20;
 constexpr unsigned group_size = batch;
 constexpr byte magic[] = {'F', 'U', 'L', 'G', 7, 0, 0, 0};
-constexpr byte fbw_magic[] = {'F', 'B', 'W', 53, 18, 26};
 constexpr byte extreme_magic[] = {'F', 'B', 'W', 56, 21, 30};
+constexpr size_t fbw_header_size = sizeof(extreme_magic);
 constexpr bool is_fbw(fg_preset preset) { return preset == FG_EXTREME; }
-constexpr unsigned fbw_block_size = 1u << fbw_magic[5];
+constexpr unsigned fbw_block_size = 1u << 26;
 constexpr byte end[record] = {};
 
 // Consume through the FBW terminator. The enclosing frame owns the EOF check.
@@ -65,8 +64,6 @@ constexpr unsigned adaptive_flag = 1u << 25;
 constexpr unsigned rep0_literal_flag = 1u << 24;
 constexpr unsigned contextual_group_version = 10;
 constexpr byte magic_v10[] = {'F', 'U', 'L', 'G', contextual_group_version, 0, 0, 0};
-constexpr unsigned striped_rans_version = 12;
-constexpr unsigned run_version = 64;
 constexpr unsigned superblock_tiles = largest_record / max_tile;
 constexpr unsigned superblock_size = superblock_tiles * max_tile;
 constexpr unsigned direct_rans_flag = 1u << 23;
@@ -74,11 +71,8 @@ constexpr unsigned structured_entropy_flag = 1u << 22;
 constexpr unsigned shared_rans_flag = 1u << 21;
 constexpr unsigned shared_rans_install_flag = 1u << 20;
 constexpr unsigned shared_rans_models = 7;
-constexpr unsigned shared_rans_stripes = 4;
 constexpr unsigned shared_rans_group_records = 32;
 constexpr unsigned shared_rans_group_header = 3;
-constexpr unsigned shared_rans_max_tables = shared_rans_group_header +
-                                           shared_rans_models * (1u + 3u * 256u);
 constexpr unsigned sppe_max_period = 256;
 constexpr unsigned sppe_max_models = 7;
 constexpr unsigned sppe_max_code_bits = 11;
@@ -97,7 +91,6 @@ constexpr unsigned ans12_bits = 12;
 constexpr unsigned ans12_scale = 1u << ans12_bits;
 constexpr unsigned ans12_lower = 1u << 23;
 constexpr unsigned ans16_lower = 1u << 16;
-constexpr unsigned direct_rans_max_lanes = 32;
 constexpr unsigned direct_rans_interleaved_flag = 1u << 5;
 constexpr unsigned direct_rans_warp_lanes = 32;
 constexpr unsigned direct_rans_max_groups = 8;

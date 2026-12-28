@@ -66,13 +66,13 @@ static int retry_stream(fg_encoder *encoder, const void *input, size_t size) {
     rejected.input = compressed.input = input;
     rejected.size = compressed.size = size;
     rejected.reject_payload = 1;
-    if (fg_compress_stream_pipelined(encoder, read_fragment, collect, &rejected) != FG_NO_SPACE ||
+    if (fg_compress_stream(encoder, read_fragment, collect, &rejected, FG_STREAM_PIPELINED) != FG_NO_SPACE ||
         rejected.writes != 2 || rejected.read != size) return 0;
-    if (fg_compress_stream_pipelined(encoder, read_fragment, collect, &compressed) != FG_OK) return 0;
+    if (fg_compress_stream(encoder, read_fragment, collect, &compressed, FG_STREAM_PIPELINED) != FG_OK) return 0;
 
     restored.input = compressed.output;
     restored.size = compressed.written;
-    return fg_decompress_stream(read_fragment, collect, &restored) == FG_OK &&
+    return fg_decompress_stream(read_fragment, collect, &restored, 0) == FG_OK &&
            restored.written == size && memcmp(input, restored.output, size) == 0;
 }
 
@@ -80,12 +80,13 @@ static int checked_stream(fg_encoder *encoder, const void *input, size_t size) {
     struct stream_io compressed = {0}, restored = {0};
     compressed.input = input;
     compressed.size = size;
-    if (fg_compress_stream_checked(encoder, read_fragment, collect, &compressed, 1) != FG_OK ||
+    if (fg_compress_stream(encoder, read_fragment, collect, &compressed,
+                           FG_STREAM_CHECKED | FG_STREAM_PIPELINED) != FG_OK ||
         compressed.written <= 24 || memcmp(compressed.output, "FGIC", 4) != 0) return 0;
 
     restored.input = compressed.output;
     restored.size = compressed.written;
-    if (fg_decompress_stream(read_fragment, collect, &restored) != FG_OK ||
+    if (fg_decompress_stream(read_fragment, collect, &restored, 0) != FG_OK ||
         restored.written != size || memcmp(restored.output, input, size) != 0) return 0;
     if (fg_decompress(compressed.output, compressed.written, restored.output,
                       sizeof(restored.output), &restored.written) != FG_OK ||
@@ -93,11 +94,11 @@ static int checked_stream(fg_encoder *encoder, const void *input, size_t size) {
 
     restored.read = restored.written = 0;
     restored.size = compressed.written - 1;
-    if (fg_decompress_stream(read_fragment, collect, &restored) != FG_BAD_DATA) return 0;
+    if (fg_decompress_stream(read_fragment, collect, &restored, 0) != FG_BAD_DATA) return 0;
     restored.read = restored.written = 0;
     restored.size = compressed.written;
     compressed.output[compressed.written - 1] ^= 1;
-    if (fg_decompress_stream(read_fragment, collect, &restored) != FG_BAD_DATA) return 0;
+    if (fg_decompress_stream(read_fragment, collect, &restored, 0) != FG_BAD_DATA) return 0;
     memset(restored.output, 0x5a, sizeof(restored.output));
     return fg_decompress(compressed.output, compressed.written, restored.output,
                          sizeof(restored.output), &restored.written) == FG_BAD_DATA &&
@@ -124,7 +125,7 @@ static int checked_buffer(fg_encoder *encoder, const void *input, size_t size) {
         !(info.flags & FG_FRAME_CHECKED) || info.decoded_size != size) return 0;
     restored.input = archive + 1;
     restored.size = packed;
-    if (fg_decompress_stream(read_fragment, collect, &restored) != FG_OK ||
+    if (fg_decompress_stream(read_fragment, collect, &restored, 0) != FG_OK ||
         restored.written != size || memcmp(input, restored.output, size) != 0) return 0;
 
     const size_t empty_capacity = fg_compress_checked_bound(0);
@@ -190,7 +191,8 @@ static int fragmented_checked_stream(fg_encoder *encoder) {
         input[i] = (unsigned char)(rng >> 24);
     }
     struct large_stream encode = {input, sizeof input, 0, archive, sizeof archive, 0, 0, 0};
-    if (fg_compress_stream_checked(encoder, read_large, write_large, &encode, 1) != FG_OK)
+    if (fg_compress_stream(encoder, read_large, write_large, &encode,
+                           FG_STREAM_CHECKED | FG_STREAM_PIPELINED) != FG_OK)
         return 0;
     const size_t limits[] = {0, 1, 15, 16, 17, 239, 240, 241, 255, 256, 257, 4093, 4096, 4111, 4112, 4113, 8192};
     for (size_t i = 0; i < sizeof limits / sizeof limits[0]; ++i) {
@@ -198,7 +200,7 @@ static int fragmented_checked_stream(fg_encoder *encoder) {
             {archive, encode.written, 0, output, sizeof output, 0, 0, 0}, limits[i], 0
         };
         memset(output, 0, sizeof output);
-        fg_status status = fg_decompress_stream_pipelined(split_read, write_large, &stream);
+        fg_status status = fg_decompress_stream(split_read, write_large, &stream, FG_STREAM_PIPELINED);
         if (!stream.large_request || status != (limits[i] ? FG_OK : FG_IO_ERROR)) return 0;
         if (limits[i] && (stream.io.written != sizeof input || memcmp(output, input, sizeof input)))
             return 0;
@@ -207,7 +209,7 @@ static int fragmented_checked_stream(fg_encoder *encoder) {
         struct fragmented_stream stream = {
             {archive, encode.written - cut, 0, output, sizeof output, 0, 0, 0}, 257, 0
         };
-        if (fg_decompress_stream(split_read, write_large, &stream) != FG_BAD_DATA) return 0;
+        if (fg_decompress_stream(split_read, write_large, &stream, 0) != FG_BAD_DATA) return 0;
     }
     return 1;
 }
@@ -217,7 +219,7 @@ static int retry_large_checked_stream(fg_backend backend) {
     const size_t size = 4 * batch + 333;
     const size_t capacity = fg_compress_checked_bound(size);
     fg_encoder *encoder = NULL;
-    const fg_status created = fg_encoder_create_with_backend(&encoder, FG_HIGH, backend, -1);
+    const fg_status created = fg_encoder_create(&encoder, FG_HIGH, backend, -1);
     if (created != FG_OK) {
         fprintf(stderr, "Cannot create a High encoder: %s\n", fg_status_string(created));
         return 13;
@@ -234,31 +236,33 @@ static int retry_large_checked_stream(fg_backend backend) {
     // Accept the checked header, inner header, and one encoded batch.
     struct large_stream io = {input, size, 0, archive, capacity, 0, 0, 4};
     calling_thread = 1;
-    if (fg_compress_stream_checked(encoder, read_large, write_large, &io, 1) != FG_NO_SPACE ||
+    if (fg_compress_stream(encoder, read_large, write_large, &io,
+                           FG_STREAM_CHECKED | FG_STREAM_PIPELINED) != FG_NO_SPACE ||
         io.writes != 4 || io.written <= 16 || io.read < 2 * batch) goto cleanup;
 
     // Discard the partial stream and retry immediately with the same context.
     io.read = io.written = io.writes = io.reject_write = 0;
-    if (fg_compress_stream_checked(encoder, read_large, write_large, &io, 1) != FG_OK ||
+    if (fg_compress_stream(encoder, read_large, write_large, &io,
+                           FG_STREAM_CHECKED | FG_STREAM_PIPELINED) != FG_OK ||
         io.read != size) goto cleanup;
     struct large_stream decode = {archive, io.written, 0, restored, size, 0, 0, 2};
-    if (fg_decompress_stream(read_large, write_large, &decode) != FG_NO_SPACE ||
+    if (fg_decompress_stream(read_large, write_large, &decode, 0) != FG_NO_SPACE ||
         decode.writes != 2 || decode.written == 0) goto cleanup;
     decode.read = decode.written = decode.writes = decode.reject_write = 0;
-    if (fg_decompress_stream(read_large, write_large, &decode) != FG_OK ||
+    if (fg_decompress_stream(read_large, write_large, &decode, 0) != FG_OK ||
         decode.written != size || memcmp(restored, input, size) != 0) goto cleanup;
     // Reuse the same checked archive. Both callbacks must stay on the caller.
     decode.read = decode.written = decode.writes = 0;
     decode.reject_write = 2;
-    if (fg_decompress_stream_pipelined(read_large, write_large, &decode) != FG_NO_SPACE ||
+    if (fg_decompress_stream(read_large, write_large, &decode, FG_STREAM_PIPELINED) != FG_NO_SPACE ||
         decode.writes != 2 || !decode.written) goto cleanup;
     decode.read = decode.written = decode.writes = decode.reject_write = 0;
     memset(restored, 0, size);
-    if (fg_decompress_stream_pipelined(read_large, write_large, &decode) != FG_OK ||
+    if (fg_decompress_stream(read_large, write_large, &decode, FG_STREAM_PIPELINED) != FG_OK ||
         decode.written != size || memcmp(restored, input, size) != 0) goto cleanup;
     archive[io.written - 1] ^= 1;
     decode.read = decode.written = decode.writes = 0;
-    if (fg_decompress_stream_pipelined(read_large, write_large, &decode) != FG_BAD_DATA)
+    if (fg_decompress_stream(read_large, write_large, &decode, FG_STREAM_PIPELINED) != FG_BAD_DATA)
         goto cleanup;
     result = 0;
 
@@ -308,7 +312,7 @@ static int inspect_formats(const unsigned char *fulg, size_t fulg_size, size_t r
     struct stream_io checked = {0};
     checked.input = input;
     checked.size = raw_size;
-    if (fg_compress_stream_checked(encoder, read_fragment, collect, &checked, 0) != FG_OK) return 0;
+    if (fg_compress_stream(encoder, read_fragment, collect, &checked, FG_STREAM_CHECKED) != FG_OK) return 0;
     info.struct_size = sizeof(info);
     if (fg_inspect(checked.output, checked.written, &info) != FG_OK) return 0;
     if (info.format != FG_FORMAT_FULG ||
@@ -362,30 +366,35 @@ static int inspect_formats(const unsigned char *fulg, size_t fulg_size, size_t r
         fg_inspect_stream(NULL, NULL, &info, NULL) != FG_INVALID_ARGUMENT ||
         fg_inspect_stream(unused_read, NULL, &info, &info) != FG_INVALID_ARGUMENT) return 0;
 
-    /* FBW format */
-    static const unsigned char fbw[10] = {'F', 'B', 'W', 0x33, 0x12, 0x1a, 0, 0, 0, 0};
+    /* FBW v56 format & retired pre-release FBW rejection */
+    static const unsigned char fbw[10] = {'F', 'B', 'W', 56, 21, 30, 0, 0, 0, 0};
     info.struct_size = sizeof(info);
     if (fg_inspect(fbw, sizeof(fbw), &info) != FG_OK) return 0;
-    if (info.format != FG_FORMAT_FBW || info.version != 0x33 ||
+    if (info.format != FG_FORMAT_FBW || info.version != 56 ||
         (info.flags & FG_FRAME_SIZE_KNOWN) != 0 || info.decoded_size != 0) return 0;
 
     if (fg_inspect(fbw, 6, &info) != FG_BAD_DATA ||
         fg_inspect(fbw, 9, &info) != FG_BAD_DATA) return 0;
     memcpy(buf, fbw, sizeof(fbw));
-    buf[3] = 53;
-    if (fg_inspect(buf, sizeof(fbw), &info) != FG_OK || info.version != 53) return 0;
+    for (unsigned retired = 51; retired <= 55; ++retired) {
+        buf[3] = (unsigned char)retired;
+        if (fg_inspect(buf, sizeof(fbw), &info) != FG_UNSUPPORTED) return 0;
+    }
+    buf[3] = 56;
     buf[10] = 0;
     if (fg_inspect(buf, 11, &info) != FG_BAD_DATA) return 0;
-    buf[4] = 17;
+    buf[4] = 20;
     if (fg_inspect(buf, 10, &info) != FG_UNSUPPORTED) return 0;
-    buf[4] = 18;
-    buf[5] = 25;
+    buf[4] = 21;
+    buf[5] = 29;
     if (fg_inspect(buf, 10, &info) != FG_UNSUPPORTED) return 0;
-    buf[5] = 26;
-    buf[6] = 1;
-    memset(buf + 10, 0, 9);
-    buf[10] = 1; /* Tiny transformed blocks require primary zero. */
-    if (fg_inspect(buf, 19, &info) != FG_BAD_DATA) return 0;
+    buf[5] = 30;
+    /* Tiny transformed v56 block (raw=1, integrity=0, filter=0, size=1, primary=1) must fail. */
+    memset(buf + 6, 0, 29);
+    buf[6] = 1;  /* raw = 1 */
+    buf[18] = 1; /* size = 1 */
+    buf[22] = 1; /* primary = 1 (forbidden for raw < 16) */
+    if (fg_inspect(buf, 35, &info) != FG_BAD_DATA) return 0;
     return 1;
 }
 
@@ -400,7 +409,7 @@ static int check_batches(fg_backend backend, fg_preset preset) {
     int result = 1;
     if (fg_compress_batch(NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 0) != FG_OK ||
         fg_decompress_batch(NULL, NULL, NULL, NULL, NULL, NULL, 0) != FG_OK ||
-        fg_encoder_create_with_backend(&encoder, preset, backend, -1) != FG_OK) goto done;
+        fg_encoder_create(&encoder, preset, backend, -1) != FG_OK) goto done;
     for (size_t i = 0; i < count; ++i) {
         sizes[i] = lengths[i % (sizeof(lengths) / sizeof(lengths[0]))];
         capacities[i] = fg_compress_checked_bound(sizes[i]);
@@ -501,7 +510,7 @@ int main(int argc, char **argv) {
 #ifdef FG_TEST_VERSION
     const uint32_t expected_features = (FG_TEST_CUDA ? FG_FEATURE_CUDA : 0u) |
         (FG_TEST_CUDA_DEVICE ? FG_FEATURE_CUDA_DEVICE_API : 0u) |
-        (FG_TEST_CUDA_MAX_RATIO ? FG_FEATURE_CUDA_EXTREME : 0u);
+        (FG_TEST_CUDA_EXTREME ? FG_FEATURE_CUDA_EXTREME : 0u);
     if (strcmp(fg_version_string(), FG_TEST_VERSION) != 0 ||
         fg_build_features() != expected_features) {
         fprintf(stderr, "Incorrect library metadata: '%s', features 0x%lx\n",
@@ -509,9 +518,26 @@ int main(int argc, char **argv) {
         return 1;
     }
 #endif
+    if (FG_LZ != 1 || FG_FAST != 2 || FG_HIGH != 3 || FG_EXTREME != 4) return 1;
     if (argc == 2 && strcmp(argv[1], "--cuda") == 0) {
         fg_encoder *probe = NULL;
-        if (fg_encoder_create(&probe, FG_LZ, -1) != FG_OK) return 77;
+        const fg_status probe_status = fg_encoder_create(&probe, FG_LZ, FG_BACKEND_CUDA, -1);
+        if (probe_status != FG_OK) {
+            fg_error_info err_info;
+            memset(&err_info, 0, sizeof(err_info));
+            err_info.struct_size = (uint32_t)sizeof(err_info);
+            (void)fg_get_last_error(&err_info);
+            const char *req = getenv("FULGUR_REQUIRE_CUDA");
+            const int require_cuda = req && req[0] && strcmp(req, "0") != 0;
+            if (!require_cuda && probe_status == FG_GPU_ERROR &&
+                (err_info.gpu_error == 100 || err_info.gpu_error == 35 ||
+                 strstr(err_info.message, "compute capability") != NULL ||
+                 strstr(err_info.message, "found 0 devices") != NULL))
+                return 77;
+            fprintf(stderr, "CUDA encoder probe failed (%s): %s\n",
+                    fg_status_string(probe_status), err_info.message);
+            return 1;
+        }
         fg_encoder_destroy(probe);
         if (check_batches(FG_BACKEND_CUDA, FG_LZ) ||
             check_batches(FG_BACKEND_CUDA, FG_FAST) ||
@@ -540,23 +566,26 @@ int main(int argc, char **argv) {
     }
     if (fg_compress_checked_bound(low) != 0) return 5;
 
-    if (fg_encoder_create_with_backend(&encoder, FG_FAST, FG_BACKEND_CPU, -1) != FG_OK ||
+    if (fg_encoder_create(&encoder, FG_FAST, FG_BACKEND_CPU, -1) != FG_OK ||
         encoder == NULL) {
         return 1;
     }
-    if (fg_compress_stream(NULL, unused_read, unused_write, NULL) != FG_INVALID_ARGUMENT ||
-        fg_compress_stream(encoder, NULL, unused_write, NULL) != FG_INVALID_ARGUMENT ||
-        fg_compress_stream(encoder, unused_read, NULL, NULL) != FG_INVALID_ARGUMENT ||
-        fg_compress_stream_pipelined(NULL, unused_read, unused_write, NULL) != FG_INVALID_ARGUMENT ||
-        fg_compress_stream_pipelined(encoder, NULL, unused_write, NULL) != FG_INVALID_ARGUMENT ||
-        fg_compress_stream_pipelined(encoder, unused_read, NULL, NULL) != FG_INVALID_ARGUMENT ||
-        fg_decompress_stream(NULL, unused_write, NULL) != FG_INVALID_ARGUMENT ||
-        fg_decompress_stream(unused_read, NULL, NULL) != FG_INVALID_ARGUMENT) {
+    if (fg_compress_stream(NULL, unused_read, unused_write, NULL, 0) != FG_INVALID_ARGUMENT ||
+        fg_compress_stream(encoder, NULL, unused_write, NULL, 0) != FG_INVALID_ARGUMENT ||
+        fg_compress_stream(encoder, unused_read, NULL, NULL, 0) != FG_INVALID_ARGUMENT ||
+        fg_compress_stream(encoder, unused_read, unused_write, NULL, ~0u) != FG_INVALID_ARGUMENT ||
+        fg_compress_stream(NULL, unused_read, unused_write, NULL, FG_STREAM_PIPELINED) != FG_INVALID_ARGUMENT ||
+        fg_compress_stream(encoder, NULL, unused_write, NULL, FG_STREAM_PIPELINED) != FG_INVALID_ARGUMENT ||
+        fg_compress_stream(encoder, unused_read, NULL, NULL, FG_STREAM_PIPELINED) != FG_INVALID_ARGUMENT ||
+        fg_decompress_stream(NULL, unused_write, NULL, 0) != FG_INVALID_ARGUMENT ||
+        fg_decompress_stream(unused_read, NULL, NULL, 0) != FG_INVALID_ARGUMENT ||
+        fg_decompress_stream(unused_read, unused_write, NULL, FG_STREAM_CHECKED) != FG_INVALID_ARGUMENT ||
+        fg_decompress_stream(unused_read, unused_write, NULL, ~0u) != FG_INVALID_ARGUMENT) {
         fg_encoder_destroy(encoder);
         return 6;
     }
-    if (fg_compress_stream(encoder, overread, unused_write, NULL) != FG_IO_ERROR ||
-        fg_decompress_stream(overread, unused_write, NULL) != FG_IO_ERROR) {
+    if (fg_compress_stream(encoder, overread, unused_write, NULL, 0) != FG_IO_ERROR ||
+        fg_decompress_stream(overread, unused_write, NULL, 0) != FG_IO_ERROR) {
         fg_encoder_destroy(encoder);
         return 8;
     }
@@ -626,7 +655,7 @@ int main(int argc, char **argv) {
         /* A subsequent public API call must not inherit stale diagnostics from an earlier call. */
         fg_encoder *tmp_enc = NULL;
         size_t tmp_w = 99;
-        if (fg_encoder_create_with_backend(&tmp_enc, FG_FAST, FG_BACKEND_CPU, -1) != FG_OK) return 17;
+        if (fg_encoder_create(&tmp_enc, FG_FAST, FG_BACKEND_CPU, -1) != FG_OK) return 17;
         if (fg_set_thread_limit(257) != FG_INVALID_ARGUMENT || !fg_last_error()[0]) {
             fg_encoder_destroy(tmp_enc);
             return 17;
@@ -661,7 +690,7 @@ int main(int argc, char **argv) {
         size_t ext_len = 0, ext_out_len = 0;
         if (!ext_raw || !ext_arc || !ext_out) return 29;
         for (size_t i = 0; i < 65536; ++i) ext_raw[i] = (unsigned char)((i * 31 + (i >> 8)) & 0xff);
-        if (fg_encoder_create_with_backend(&ext_enc, FG_EXTREME, FG_BACKEND_CPU, -1) != FG_OK ||
+        if (fg_encoder_create(&ext_enc, FG_EXTREME, FG_BACKEND_CPU, -1) != FG_OK ||
             fg_compress(ext_enc, ext_raw, 65536, ext_arc, ext_cap, &ext_len) != FG_OK ||
             ext_len < 6 || memcmp(ext_arc, fbw_hdr, 3) != 0) return 29;
         fg_encoder_destroy(ext_enc);

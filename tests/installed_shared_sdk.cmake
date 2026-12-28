@@ -32,7 +32,7 @@ int main(void) {
     size_t archive_size = 0, restored_size = 0;
     fg_encoder *encoder = NULL;
     if (!archive) return 1;
-    fg_status status = fg_encoder_create_with_backend(&encoder, FG_FAST, FG_BACKEND_CPU, -1);
+    fg_status status = fg_encoder_create(&encoder, FG_FAST, FG_BACKEND_CPU, -1);
     if (status == FG_OK)
         status = fg_compress_checked(encoder, input, sizeof input, archive, capacity, &archive_size);
     fg_encoder_destroy(encoder);

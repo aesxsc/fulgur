@@ -5,9 +5,9 @@ uses an NVIDIA GPU automatically when present and runs on plain CPUs with zero
 NVIDIA driver or CUDA Toolkit dependencies. A zero-dependency static CPU binary
 (`fulgur-linux-x86_64-static`) is also provided for Alpine/musl, older glibc
 systems, and CUDA-free environments. All builds share the same `.fg` archive
-format and verify against the single aggregate
+format. Linux x86-64 release downloads verify against the single aggregate
 [`SHA256SUMS`](https://github.com/aesxsc/fulgur/releases/download/v0.1.0/SHA256SUMS)
-manifest.
+manifest; Windows x64 packages ship matching per-file `.sha256` checksums.
 
 ## Universal Linux installer
 

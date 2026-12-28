@@ -519,7 +519,7 @@ inline void execute_full(FullReport &r, const std::string &self_exe, const std::
         auto measure_threads = [&](unsigned limit, TimeStats &enc_s, TimeStats &dec_s) -> size_t {
             ThreadLimitGuard guard(limit);
             fg_encoder *ptr = nullptr;
-            check(fg_encoder_create_with_backend(&ptr, FG_HIGH, FG_BACKEND_CPU, -1));
+            check(fg_encoder_create(&ptr, FG_HIGH, FG_BACKEND_CPU, -1));
             std::unique_ptr<fg_encoder, decltype(&fg_encoder_destroy)> enc(ptr, fg_encoder_destroy);
             std::vector<double> et, dt;
             size_t out_n = 0;
@@ -564,8 +564,8 @@ inline void execute_full(FullReport &r, const std::string &self_exe, const std::
                 poll(stop);
                 fg_encoder *ptr = nullptr;
                 auto t0 = Clock::now();
-                check(fg_encoder_create_with_backend(&ptr, FG_HIGH, backend,
-                                                     backend == FG_BACKEND_CPU ? -1 : r.gpu.device));
+                check(fg_encoder_create(&ptr, FG_HIGH, backend,
+                                        backend == FG_BACKEND_CPU ? -1 : r.gpu.device));
                 const double c_s = since(t0);
                 std::unique_ptr<fg_encoder, decltype(&fg_encoder_destroy)> enc(ptr, fg_encoder_destroy);
                 size_t out_n = 0;

@@ -316,7 +316,7 @@ endif()
 add_library(binding SHARED c_api.c)
 target_compile_features(binding PRIVATE c_std_11)
 target_compile_definitions(binding PRIVATE main=run_consumer FG_TEST_VERSION="${EXPECT_VERSION}"
-    FG_TEST_CUDA=${EXPECT_CUDA} FG_TEST_CUDA_DEVICE=${EXPECT_CUDA} FG_TEST_CUDA_MAX_RATIO=${EXPECT_CUDA})
+    FG_TEST_CUDA=${EXPECT_CUDA} FG_TEST_CUDA_DEVICE=${EXPECT_CUDA} FG_TEST_CUDA_EXTREME=${EXPECT_CUDA})
 target_link_libraries(binding PRIVATE Fulgur::fulgur)
 target_link_options(binding PRIVATE LINKER:-z,defs)
 add_executable(consumer driver.c)

@@ -109,10 +109,10 @@ def build_sbom(version: str, assets_dir: Path | None, include_cuda: bool, libc_m
             {
                 "type": "library",
                 "bom-ref": cuda_ref,
-                "name": "NVIDIA CUDA Runtime (cudart_static)",
+                "name": "NVIDIA CUDA Runtime",
                 "version": cuda_version,
                 "licenses": [{"license": {"name": "NVIDIA CUDA EULA (redistributable)"}}],
-                "description": "Statically linked CUDA runtime library in GPU-capable Linux binaries and CUDA SDK",
+                "description": "Redistributable NVIDIA CUDA runtime in GPU-capable binaries and CUDA SDK",
             },
         ])
 

@@ -422,6 +422,25 @@ record. The decoder calls the writer in archive order. Applications that need
 to minimize buffering can use `fg_decompress_stream` to process one member at a
 time.
 
+### Resource limits and durability
+
+Fulgur supports explicit resource caps for shared servers, containers, and
+batch schedulers, plus explicit disk durability:
+
+- **`-T N`, `--threads N`** (or `FULGUR_THREADS=N`): Cap internal CPU worker
+  pools to `1..256` threads. `0` (default) uses automatic detection, honoring
+  CPU affinity masks (`sched_getaffinity` on Linux, `GetProcessAffinityMask` on
+  Windows) and Linux cgroup v2/v1 CPU quotas.
+- **`--memlimit SIZE`** (or `FULGUR_MEMLIMIT=SIZE`): Cap host decode RAM for
+  large `FBW`/Extreme blocks and pipelined stream decoders (accepts `K`, `M`,
+  `G`, `KiB`, `MiB`, `GiB` suffixes; `0` = unlimited).
+- **`--vram-limit SIZE`** (or `FULGUR_MAX_VRAM_MIB=N`): Cap GPU workspace
+  allocations for CUDA encoders and decoders (`0` = automatic device budget).
+- **`--sync`**: Flush staged output files (`fsync` / `FlushFileBuffers`) and
+  parent directories (including extracted archive files and directories under
+  `-x`) to durable storage before publication, without removing source files
+  (`--rm` implies `--sync`).
+
 ### Transparent GPU session (Linux and Windows)
 
 Linux and Windows CUDA builds reuse a per-user GPU session across invocations.

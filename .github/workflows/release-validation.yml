@@ -250,7 +250,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-x86-64-cpu
-          path: packages/Fulgur-*-linux-x86_64-cpu*.tar.gz*
+          path: |
+            packages/Fulgur-*-linux-x86_64-cpu*.tar.gz*
+            packages/SHA256SUMS
           retention-days: 7
           compression-level: 0
           if-no-files-found: error
@@ -331,8 +333,16 @@ jobs:
           Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64' | Out-Host
           & "$env:CUDA_PATH/bin/nvcc.exe" --version
           $cubwt = (Resolve-Path deps/libbsc/libbsc/bwt/libcubwt).Path
+          $cudartDll = Get-ChildItem "$env:CUDA_PATH/bin" -Recurse -File -Filter 'cudart64_*.dll' | Select-Object -First 1
+          $cudartLib = Get-ChildItem "$env:CUDA_PATH/lib" -Recurse -File -Filter 'cudart_static.lib' | Select-Object -First 1
+          $cudaRtArgs = if ($cudartLib) {
+              @('-DCMAKE_CUDA_RUNTIME_LIBRARY=Static')
+          } else {
+              if (-not $cudartDll) { throw 'Missing cudart64_*.dll in pinned CUDA 13.3 toolkit.' }
+              @('-DCMAKE_CUDA_RUNTIME_LIBRARY=Shared', "-DFULGUR_CUDA_RUNTIME_DLL=$($cudartDll.FullName)")
+          }
           cmake -S . -B cuda-build -G Ninja -C deps/fulgur-libarchive.cmake -DCMAKE_BUILD_TYPE=Release `
-              -DBUILD_SHARED_LIBS=OFF -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DCMAKE_CUDA_RUNTIME_LIBRARY=Static `
+              -DBUILD_SHARED_LIBS=OFF -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded @cudaRtArgs `
               -DFULGUR_CUDA=ON -DFULGUR_CUDA_DEVICE_API=ON `
               -DFULGUR_BWT=ON "-DFULGUR_LIBCUBWT_SOURCE_DIR=$cubwt" `
               "-DFULGUR_CUDA_NOTICE=$env:CUDA_PATH/LICENSE" "-DCMAKE_CUDA_COMPILER=$env:CUDA_PATH/bin/nvcc.exe"

@@ -206,14 +206,14 @@ class CpuGroup {
         return total == fg::ans12_scale;
     }
 
-    fg_status install(const byte *&p, const byte *end, bool is_v18) {
-        const unsigned hdr_bytes = is_v18 ? v18_group_header_bytes : fg::shared_rans_group_header;
+    fg_status install(const byte *&p, const byte *end, bool is_v19) {
+        const unsigned hdr_bytes = is_v19 ? v18_group_header_bytes : fg::shared_rans_group_header;
         if (size_t(end - p) < hdr_bytes) return FG_BAD_DATA;
         const unsigned span = p[0];
-        const unsigned present = is_v18 ? rd16(p + 1) : unsigned(p[1]);
-        const unsigned bitmap = is_v18 ? rd16(p + 3) : unsigned(p[2]);
+        const unsigned present = is_v19 ? rd16(p + 1) : unsigned(p[1]);
+        const unsigned bitmap = is_v19 ? rd16(p + 3) : unsigned(p[2]);
         p += hdr_bytes;
-        const unsigned nmodels = is_v18 ? v18_num_models : num_models;
+        const unsigned nmodels = is_v19 ? v18_num_models : num_models;
         const unsigned allowed = (1u << nmodels) - 1u;
         if (!span || span > fg::shared_rans_group_records || !present ||
             (present & ~allowed) || (bitmap & ~present))
@@ -224,19 +224,19 @@ class CpuGroup {
         }
         for (unsigned m = 0u; m < nmodels; ++m) {
             const unsigned bit = 1u << m;
-            const unsigned alpha = is_v18 ? v18_model_alphabet(m) : model_alphabet(m);
+            const unsigned alpha = is_v19 ? v18_model_alphabet(m) : model_alphabet(m);
             if ((present & bit) && !read_model_table(p, end, (bitmap & bit) != 0u,
                                                      alpha, tables_->entry[m]))
                 return FG_BAD_DATA;
         }
         remaining_ = span;
         present_ = present;
-        installed_v18_ = is_v18;
+        installed_v18_ = is_v19;
         return FG_OK;
     }
 
     fg_status parse_sb(const byte *p, const byte *end, unsigned raw,
-                       bool is_v17, bool is_v18, bool supports_sub, ParsedSb &sb) const {
+                       bool is_v19, ParsedSb &sb) const {
         if (!tables_ || size_t(end - p) < sb_header_bytes) return FG_BAD_DATA;
         sb.num_lits = rd32(p);
         sb.num_seqs = rd32(p + 4);
@@ -247,9 +247,9 @@ class CpuGroup {
         const unsigned reserved = p[15];
         p += sb_header_bytes;
 
-        const unsigned allowed_flags = (is_v18
-            ? (sb_flag_bcj_x86 | sb_flag_ml3 | sb_flag_v18_seq)
-            : (is_v17 ? sb_flag_bcj_x86 : 0u)) | (supports_sub ? sb_flag_sub_rep0 : 0u);
+        const unsigned allowed_flags = is_v19
+            ? (sb_flag_bcj_x86 | sb_flag_ml3 | sb_flag_v18_seq | sb_flag_sub_rep0)
+            : sb_flag_bcj_x86;
         sb.has_bcj = (reserved & sb_flag_bcj_x86) != 0u;
         const bool has_ml3 = (reserved & sb_flag_ml3) != 0u;
         sb.has_v18_seq = (reserved & sb_flag_v18_seq) != 0u;
@@ -258,6 +258,7 @@ class CpuGroup {
 
         const unsigned expected_tiles = (raw + fg::max_tile - 1u) / fg::max_tile;
         if ((reserved & ~allowed_flags) != 0u || (sb.has_v18_seq && !installed_v18_) ||
+            (sb.sub && !sb.has_v18_seq) ||
             sb.tile_count != expected_tiles || sb.tile_count == 0u ||
             sb.tile_count > sb_tiles ||
             sb.num_lits > raw || sb.num_seqs > raw / sb.min_ml ||
@@ -841,11 +842,8 @@ class CpuGroup {
     static fg_status replay_sb(const ParsedSb &sb, const byte *lits_ptr, const uint32_t *seq_ptr,
                                const byte *extra_base, byte *dst, unsigned raw,
                                unsigned history, unsigned checksum) {
-        if (sb.sub) {
-            return sb.has_v18_seq
-                ? replay_sb_impl<true, true>(sb, lits_ptr, seq_ptr, extra_base, dst, raw, history, checksum)
-                : replay_sb_impl<true, false>(sb, lits_ptr, seq_ptr, extra_base, dst, raw, history, checksum);
-        }
+        if (sb.sub)
+            return replay_sb_impl<true, true>(sb, lits_ptr, seq_ptr, extra_base, dst, raw, history, checksum);
         return sb.has_v18_seq
             ? replay_sb_impl<false, true>(sb, lits_ptr, seq_ptr, extra_base, dst, raw, history, checksum)
             : replay_sb_impl<false, false>(sb, lits_ptr, seq_ptr, extra_base, dst, raw, history, checksum);
@@ -865,17 +863,16 @@ public:
 
     fg_status decode(const byte *src, unsigned packed, byte *dst, unsigned raw,
                      unsigned history, unsigned checksum, bool install_tables,
-                     bool is_v17 = false, bool *out_bcj = nullptr, bool is_v18 = false,
-                     bool supports_sub = false) {
+                     bool is_v19, bool *out_bcj = nullptr) {
         if (out_bcj) *out_bcj = false;
         const byte *p = src;
         const byte *const end = src + packed;
         if (install_tables) {
-            const auto st = install(p, end, is_v18);
+            const auto st = install(p, end, is_v19);
             if (st != FG_OK) return st;
         }
         ParsedSb sb;
-        auto st = parse_sb(p, end, raw, is_v17, is_v18, supports_sub, sb);
+        auto st = parse_sb(p, end, raw, is_v19, sb);
         if (st != FG_OK) return st;
         if (out_bcj) *out_bcj = sb.has_bcj;
 
@@ -902,12 +899,12 @@ public:
     }
 
     // Parallel entropy + overlapped sequential LZ replay across a contiguous
-    // run of v16-v19 shared_rans records (up to max_sbs_per_batch = 32).
+    // run of v17/v19 shared_rans records (up to max_sbs_per_batch = 32).
     // Each shared-table group's rANS plane decode is 100% independent; workers
     // decode groups concurrently in ascending order while the caller replays LZ
     // sequentially as each super-block finishes entropy decoding.
     static fg_status decode_batch_parallel(const BatchRecord *recs, unsigned count, byte *out_base,
-                                           bool is_v17, bool is_v18, bool supports_sub,
+                                           bool is_v19,
                                            unsigned sub_workers, std::atomic<size_t> *ready,
                                            int &batch_bcj, size_t *written_out) {
         if (count == 0u || count > max_sbs_per_batch || !recs[0].shared_tables)
@@ -945,7 +942,7 @@ public:
 
             const byte *p0 = recs[first].src;
             const byte *const e0 = p0 + recs[first].packed;
-            group_err = local.install(p0, e0, is_v18);
+            group_err = local.install(p0, e0, is_v19);
             if (group_err == FG_OK && local.remaining_ != expected_span)
                 group_err = FG_BAD_DATA;
 
@@ -956,7 +953,7 @@ public:
                 } else {
                     const byte *p = (i == first) ? p0 : recs[i].src;
                     const byte *const e = recs[i].src + recs[i].packed;
-                    auto st = local.parse_sb(p, e, recs[i].raw, is_v17, is_v18, supports_sub, slot.sb);
+                    auto st = local.parse_sb(p, e, recs[i].raw, is_v19, slot.sb);
                     if (st == FG_OK && slot.sb.lit_groups > 0u) {
                         slot.lit_buf.reset(new (std::nothrow) byte[slot.sb.num_lits ? slot.sb.num_lits : 1u]);
                         if (!slot.lit_buf) st = FG_NO_MEMORY;
@@ -1001,15 +998,13 @@ public:
                     st = slot.status;
                     break;
                 }
-                if (is_v17) {
-                    const int flag = slot.sb.has_bcj ? 1 : 0;
-                    if (batch_bcj == -1) batch_bcj = flag;
-                    else if (batch_bcj != flag) {
-                        st = FG_BAD_DATA;
-                        break;
-                    }
-                    if (slot.sb.has_bcj) has_bcj_out = true;
+                const int flag = slot.sb.has_bcj ? 1 : 0;
+                if (batch_bcj == -1) batch_bcj = flag;
+                else if (batch_bcj != flag) {
+                    st = FG_BAD_DATA;
+                    break;
                 }
+                if (slot.sb.has_bcj) has_bcj_out = true;
                 st = replay_sb(slot.sb, slot.lits_ptr, slot.seq_buf.get(),
                                slot.extra_base, out_base + recs[i].out_off,
                                recs[i].raw, recs[i].history, recs[i].checksum);

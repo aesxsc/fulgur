@@ -91,7 +91,7 @@ int main(void) {
     size_t capacity = fg_compress_bound(sizeof input);
     void *archive = malloc(capacity);
     fg_encoder *encoder = NULL;
-    fg_status status = fg_encoder_create_with_backend(&encoder, FG_FAST, FG_BACKEND_CPU, -1);
+    fg_status status = fg_encoder_create(&encoder, FG_FAST, FG_BACKEND_CPU, -1);
     if (status == FG_OK && archive)
         status = fg_compress(encoder, input, sizeof input, archive, capacity, &written);
     if (status == FG_OK && archive)

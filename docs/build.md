@@ -404,7 +404,7 @@ context.
 
 ## CUDA device consumer
 
-CUDA builds enable the experimental device-buffer SDK by default. Set
+CUDA builds enable the CUDA device-buffer SDK (`fulgur_cuda.h`) by default. Set
 `-DFULGUR_CUDA_DEVICE_API=OFF` to omit it and the GPU decoder. In a CMake
 consumer, use `find_package(Fulgur CONFIG REQUIRED COMPONENTS CUDADevice)`
 to require the device API, or request `CUDA` for GPU encoding alone.
@@ -619,7 +619,7 @@ alongside it. Run the check on the oldest supported distribution. Use
 bash tests/linux_package_install.sh \
     "$native/packages/Fulgur-<version>-linux-x86_64-cpu.tar.gz" --max-glibc 2.34
 bash tests/linux_package_install.sh \
-    "$native/packages/Fulgur-<version>-linux-x86_64-cuda.tar.gz" --max-glibc 2.34 --portable-cuda --require-gpu
+    "$native/packages/Fulgur-<version>-linux-x86_64.tar.gz" --max-glibc 2.34 --portable-cuda --require-gpu
 ```
 
 Use `--require-gpu` on the release GPU host to verify CUDA compression

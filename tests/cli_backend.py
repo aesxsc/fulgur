@@ -182,6 +182,14 @@ with tempfile.TemporaryDirectory() as directory:
                 test_res = call("-v", "-t", "--backend", "cuda", gpu_fg)
                 assert b" [cuda]:" in test_res.stderr, test_res.stderr
 
+        # Forced CUDA with an over-tight VRAM cap on a >=1 MiB file exercises
+        # overlap_init on a worker thread and must preserve the thread-local
+        # VRAM-limit diagnostic instead of falling back to generic "allocation failed".
+        vram_fail = call("--no-gpu-session", "--vram-limit", "256M", "--backend", "cuda",
+                         "-l", "fast", "-o", root / "vram-fail.fg", gpu_src, check=False)
+        assert vram_fail.returncode == 1 and b"VRAM limit of 256 MiB" in vram_fail.stderr, vram_fail.stderr
+        assert not (root / "vram-fail.fg").exists()
+
     if sys.platform in ("linux", "win32"):
         # Automatic mode must keep working when a CUDA build runs without an
         # available device. Match its software stream against an explicit CPU run.

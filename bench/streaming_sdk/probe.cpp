@@ -74,7 +74,7 @@ int main(int argc, char **argv) {
     if (argc < 4) return 2;
     const auto start = Clock::now();
     fg_encoder *raw = nullptr;
-    if (fg_encoder_create_with_backend(&raw, FG_HIGH, FG_BACKEND_CUDA, 0) != FG_OK) return 1;
+    if (fg_encoder_create(&raw, FG_HIGH, FG_BACKEND_CUDA, 0) != FG_OK) return 1;
     const std::unique_ptr<fg_encoder, decltype(&fg_encoder_destroy)> encoder(raw, fg_encoder_destroy);
     std::printf("%.3f\n", std::chrono::duration<double, std::milli>(Clock::now() - start).count());
     std::fflush(stdout);
@@ -87,7 +87,8 @@ int main(int argc, char **argv) {
         size_t free = 0, total = 0;
         if (sample && cudaMemGetInfo(&free, &total) != cudaSuccess) return 1;
         stream.sample = sample;
-        const auto status = fg_compress_stream_checked(encoder.get(), read_input, write_archive, &stream, 1);
+        const auto status = fg_compress_stream(encoder.get(), read_input, write_archive, &stream,
+                                               FG_STREAM_CHECKED | FG_STREAM_PIPELINED);
         if (std::fclose(archive.release()) || status != FG_OK) return 1;
         const auto elapsed = std::chrono::duration<double, std::milli>(Clock::now() - stream.start).count();
         size_t host_bytes = 0;

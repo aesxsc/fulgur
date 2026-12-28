@@ -24,7 +24,7 @@ struct UnifiedStreamAccel : fg::StreamAccelerator {
     void set_version(unsigned v) override { version = v; }
 
     fg::byte *finished_input(unsigned index) override {
-        if (!fg::v16::is_v16_like(version)) return nullptr;
+        if (!fg::v16::is_superblock(version)) return nullptr;
         return dec.high.finished_stream_input(index);
     }
 
@@ -111,10 +111,10 @@ fg_status fg_cuda_decompress_host(fg_cuda_decoder *decoder, const void *src, siz
         return status;
     }
 
-    // Try production High GPU decoder (v64 parallel shared rANS, v12/v64 direct rANS,
-    // SPPE structured entropy, verbatim, and v7 linked/plain records).
+    // Try production High GPU decoder (v17/v19 superblocks, interleaved direct rANS,
+    // WPPE, SPPE, verbatim, and v7 linked/plain records).
     bool used_high = false;
-    const auto high_status = decoder->high.decode_host(in, size, out, capacity, written, used_high, false);
+    const auto high_status = decoder->high.decode_host(in, size, out, capacity, written, used_high);
     if (high_status == FG_OK) {
         if (backend) *backend = used_high ? FG_BACKEND_CUDA : FG_BACKEND_CPU;
         return FG_OK;
@@ -126,13 +126,13 @@ fg_status fg_cuda_decompress_host(fg_cuda_decoder *decoder, const void *src, siz
     {
         const fg::byte *fbw_in = in;
         size_t fbw_size = size;
-        bool is_fbw = (fbw_size >= 3 && std::memcmp(fbw_in, fg::fbw_magic, 3) == 0);
+        bool is_fbw = (fbw_size >= 3 && std::memcmp(fbw_in, fg::extreme_magic, 3) == 0);
         if (!is_fbw && fg_checksum::has_magic(in, size)) {
             constexpr size_t hdr_sz = sizeof(fg_checksum::header);
             if (size >= hdr_sz + fg_checksum::footer_size &&
                 std::memcmp(in, fg_checksum::header, hdr_sz) == 0 &&
                 size - hdr_sz - fg_checksum::footer_size >= 3 &&
-                std::memcmp(in + hdr_sz, fg::fbw_magic, 3) == 0) {
+                std::memcmp(in + hdr_sz, fg::extreme_magic, 3) == 0) {
                 const size_t covered = size - fg_checksum::footer_size;
                 const auto footer = fg_checksum::canonical(XXH3_128bits(in, covered));
                 if (std::memcmp(in + covered, footer.digest, fg_checksum::footer_size) != 0)
@@ -150,7 +150,7 @@ fg_status fg_cuda_decompress_host(fg_cuda_decoder *decoder, const void *src, siz
         }
     }
 
-    // Seamless portable CPU fallback for small/legacy/atypical archives (v10, v12 serial, etc.).
+    // Seamless portable CPU fallback for small/CPU-only archives (v10, small v7/v17/v19, etc.).
     const auto cpu_status = fg_decompress(src, size, dst, capacity, written);
     if (cpu_status == FG_OK && backend) *backend = FG_BACKEND_CPU;
     return cpu_status;

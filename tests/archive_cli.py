@@ -767,11 +767,12 @@ else:
     with tempfile.TemporaryDirectory() as workspace:
         main(Path(workspace))
 
-# Independently authored FBW members cross the stream buffer growth threshold.
-fbw = b"FBW\x33\x12\x1a"
+# Independently authored FBW v56 members cross the stream buffer growth threshold.
+fbw = b"FBW8\x15\x1e"
 raw = bytes(range(256)) * 1300
-member = struct.pack("<III", len(raw), 0xFFFFFFFD, zlib.adler32(raw)) + raw
+raw_sum = zlib.adler32(raw)
+member = struct.pack("<6I", len(raw), raw_sum, 0, len(raw), 0xFFFFFFFD, raw_sum) + raw
 assert call("-d", "-c", "-", exe=DECODER, data=fbw + member + bytes(4)) == raw
-for header in (struct.pack("<III", 1 << 26, 0xFFFFFFFD, 0),
-               struct.pack("<III", (1 << 18) + 1, 1, (1 << 18) + 2)):
+for header in (struct.pack("<6I", 1 << 30, 0, 0, 1 << 30, 0xFFFFFFFD, 0),
+               struct.pack("<6I", (1 << 18) + 1, 0, 0, (1 << 18) + 1, 1, (1 << 18) + 2)):
     call("-d", "-c", "-", exe=DECODER, data=fbw + header, ok=False)

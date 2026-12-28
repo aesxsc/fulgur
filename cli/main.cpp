@@ -598,10 +598,10 @@ fg_status read_file(void *user, void *dst, size_t capacity, size_t *count) {
     return read_input(io, dst, capacity, count);
 }
 
-auto stream_decoder(FileIO &io) {
+uint32_t stream_decode_flags(FileIO &io) {
     if (io.total_input_bytes == 0 || io.total_input_bytes >= (2u << 20))
-        return fg_decompress_stream_pipelined;
-    if (io.total_input_bytes < (256u << 10)) return fg_decompress_stream;
+        return FG_STREAM_PIPELINED;
+    if (io.total_input_bytes < (256u << 10)) return 0u;
 
     // Only v10 has sufficiently short restart ranges to justify early
     // worker allocation. Extend any archive probe without seeking. The
@@ -609,18 +609,18 @@ auto stream_decoder(FileIO &io) {
     size_t got;
     if (read_input(io, io.prefix.data() + io.prefix_size,
                    io.prefix.size() - io.prefix_size, &got) != FG_OK)
-        return fg_decompress_stream;
+        return 0u;
     io.prefix_size += got;
     const auto *p = io.prefix.data();
     const size_t offset = io.prefix_size >= 4 && !std::memcmp(p, "FGIC", 4) ? 8 : 0;
     if (io.prefix_size < offset + 12 || std::memcmp(p + offset, "FULG", 4) ||
-        p[offset + 4] != 10) return fg_decompress_stream;
+        p[offset + 4] != 10) return 0u;
 
     // A large first record signals grouped coding. Small literal tiles
     // usually cost less to restore serially than to stage for workers.
     const auto *raw = p + offset + 8;
     const bool grouped = raw[2] || raw[3]; // little-endian length >= 64 KiB
-    return grouped ? fg_decompress_stream_pipelined : fg_decompress_stream;
+    return grouped ? FG_STREAM_PIPELINED : 0u;
 }
 
 fg_status write_file(void *user, const void *src, size_t size) {
@@ -725,7 +725,6 @@ fg_worker::DaemonPolicy worker_policy(const Options &opt) {
         return *opt.daemon ? fg_worker::DaemonPolicy::Auto
                            : fg_worker::DaemonPolicy::Disabled;
     const char *env = std::getenv("FULGUR_GPU_SESSION");
-    if (!env || !*env) env = std::getenv("FULGUR_DAEMON");
     if (env && *env) {
         if (!std::strcmp(env, "0") || !std::strcmp(env, "false") || !std::strcmp(env, "off"))
             return fg_worker::DaemonPolicy::Disabled;
@@ -1199,14 +1198,6 @@ int unknown_option_error(const std::string &argument) {
 }
 
 int unknown_preset_error(const std::string &value) {
-    if (value == "balanced")
-        return usage_error_hint(
-            "unknown preset 'balanced'",
-            "balanced was promoted to fast; use -l fast (or -l lz for raw LZ)");
-    if (value == "max-ratio")
-        return usage_error_hint(
-            "unknown preset 'max-ratio'",
-            "max-ratio was retired; use -l extreme");
     const std::string match = closest_match(value, cli_presets);
     std::string hint;
     if (!match.empty())
@@ -1380,15 +1371,17 @@ std::error_code merge_sfx(const fs::path &from, const fs::path &to, bool force, 
         return ec ? ec : std::make_error_code(std::errc::not_a_directory);
     for (const auto &entry : fs::directory_iterator(from)) {
         if (interrupted) return std::make_error_code(std::errc::interrupted);
+        const auto src_status = entry.symlink_status(ec);
+        if (ec) return ec;
         const auto target = to / entry.path().filename();
         const auto status = fs::symlink_status(target, ec);
         if (ec && ec != std::errc::no_such_file_or_directory) return ec;
-        if (fs::is_directory(status) && entry.is_directory()) {
+        if (fs::is_directory(status) && fs::is_directory(src_status)) {
             ec = merge_sfx(entry.path(), target, force, publish, write_through);
             if (ec) return ec;
             continue;
         }
-        const bool replace = force && fs::is_regular_file(status) && entry.is_regular_file();
+        const bool replace = force && fs::is_regular_file(status) && fs::is_regular_file(src_status);
         if (replace && fs::equivalent(target, executable_path()))
             return std::make_error_code(std::errc::text_file_busy);
         if (fs::exists(status) && !replace) return std::make_error_code(std::errc::file_exists);
@@ -1397,6 +1390,11 @@ std::error_code merge_sfx(const fs::path &from, const fs::path &to, bool force, 
             if (ec) return ec;
         }
     }
+#ifndef _WIN32
+    if (publish && write_through) {
+        if (auto sync_ec = sync_output_directory(to / ".")) return sync_ec;
+    }
+#endif
     return {};
 }
 
@@ -1423,10 +1421,10 @@ struct DecodeContext {
 #endif
     fg_backend used_backend = FG_BACKEND_CPU;
     fg_status init_status = FG_OK;
-    decltype(&fg_decompress_stream) cpu_fn = fg_decompress_stream;
+    uint32_t cpu_flags = 0u;
 
     void prepare(bool is_fbw = false) {
-        cpu_fn = stream_decoder(io);
+        cpu_flags = stream_decode_flags(io);
 #ifdef FG_CUDA_DEVICE_API
         const bool want_cuda = (opt.backend == FG_BACKEND_CUDA || opt.device >= 0);
         // Cold restores pay CUDA startup and host transfers. The portable
@@ -1470,7 +1468,7 @@ struct DecodeContext {
         }
 #endif
         used_backend = FG_BACKEND_CPU;
-        return cpu_fn(reader, writer, user);
+        return fg_decompress_stream(reader, writer, user, cpu_flags);
     }
 };
 
@@ -2063,7 +2061,7 @@ struct HybridRuntime {
     fg_status ensure_cpu_encoder(fg_preset preset) {
         if (cpu_encoder) return FG_OK;
         fg_encoder *raw_cpu = nullptr;
-        const auto cs = fg_encoder_create_with_backend(&raw_cpu, preset, FG_BACKEND_CPU, -1);
+        const auto cs = fg_encoder_create(&raw_cpu, preset, FG_BACKEND_CPU, -1);
         if (cs != FG_OK) return cs;
         cpu_encoder.reset(raw_cpu);
         return FG_OK;
@@ -2103,7 +2101,7 @@ fg_status initialize_encoder(const Options &opt, Encoder &encoder, bool small_ar
     if (backend != FG_BACKEND_CPU) prefer_short_cuda_queue();
 #endif
     fg_encoder *raw = nullptr;
-    const auto status = fg_encoder_create_with_backend(&raw, opt.preset, backend, opt.device);
+    const auto status = fg_encoder_create(&raw, opt.preset, backend, opt.device);
     if (status != FG_OK) return status;
     encoder.reset(raw);
 #ifdef FG_CUDA
@@ -2652,9 +2650,12 @@ bool publish_chunk(SmallBatch &batch, const Options &opt,
             return r.fail("cannot publish destination", ec);
         r.published = true;
     };
-    // Forced flat names can alias on case-insensitive filesystems. Commit
-    // those renames in order so each identity is visible to the next check.
-    const bool ordered = flat && opt.force;
+    // Forced multi-file publishes can collide across inputs (including
+    // case-insensitive filesystems or distinct extensions mapping to the same
+    // output). Commit forced renames in order so each identity is visible to
+    // the next collision check.
+    (void)flat;
+    const bool ordered = opt.force;
     for (size_t i = 0; i < batch.count && !interrupted; ++i) {
         auto &file = batch.files[i];
         auto &r = results[i];
@@ -2675,17 +2676,7 @@ bool publish_chunk(SmallBatch &batch, const Options &opt,
             }
         }
     }
-    if (!ordered) {
-        chunk_io(batch.count, publish);
-        if (opt.force && opt.inputs.size() > 1) {
-            for (size_t i = 0; i < batch.count; ++i) {
-                if (results[i].published) {
-                    if (auto id = file_identity(batch.files[i].target))
-                        flat_outputs.insert(*id);
-                }
-            }
-        }
-    }
+    if (!ordered) chunk_io(batch.count, publish);
     const auto elapsed = batch.per_file +
         (std::chrono::steady_clock::now() - start) / static_cast<int>(batch.count);
     const auto backend = !opt.decode && batch.backend == FG_BACKEND_CUDA ? "cuda" : "cpu";
@@ -2838,7 +2829,7 @@ bool verify_output(const fs::path &path, const fs::path &source, FileIO &io,
     const auto status = fg_decompress_stream(
         [](void *ctx, void *dst, size_t size, size_t *count) {
             return read_file(&static_cast<Verification *>(ctx)->encoded, dst, size, count);
-        }, Verification::compare, &v);
+        }, Verification::compare, &v, 0u);
     clear_progress(v.encoded);
     if (interrupted) v.failure = "interrupted";
     else if (!v.failure && status != FG_OK) v.failure = fg_status_string(status);
@@ -3091,10 +3082,9 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
             user = &stream;
         }
 #endif
-        if (opt.stream_checksum.value_or(true))
-            return fg_compress_stream_checked(input_encoder, reader, writer, user, read_ahead);
-        auto encode = read_ahead ? fg_compress_stream_pipelined : fg_compress_stream;
-        return encode(input_encoder, reader, writer, user);
+        const uint32_t flags = (read_ahead ? FG_STREAM_PIPELINED : 0u) |
+                               (opt.stream_checksum.value_or(true) ? FG_STREAM_CHECKED : 0u);
+        return fg_compress_stream(input_encoder, reader, writer, user, flags);
     };
     std::string detail;
     fg_status status = interrupted ? FG_IO_ERROR : FG_OK;
@@ -3234,8 +3224,13 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
         if (overlap_init) {
             prefer_short_cuda_queue();
             fg_status init_status = FG_OK;
+            std::string init_detail;
             std::thread init_thread([&]() {
                 init_status = initialize_encoder(opt, encoder);
+                if (init_status != FG_OK) {
+                    const char *msg = fg_last_error();
+                    if (msg && *msg) init_detail = msg;
+                }
             });
             const size_t want = static_cast<size_t>(std::min<uint64_t>(io.total_input_bytes, 8ULL << 20));
             prefetch_storage.reset(new (std::nothrow) unsigned char[want]);
@@ -3253,6 +3248,7 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
             }
             init_thread.join();
             status = init_status;
+            if (status != FG_OK && !init_detail.empty()) detail = std::move(init_detail);
             if (status == FG_OK && io.read_error) status = FG_IO_ERROR;
             backend_failed = init_status != FG_OK;
         } else
@@ -3412,7 +3408,7 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
             hybrid_used = false;
             encoder.reset();
             fg_encoder *cpu = nullptr;
-            status = fg_encoder_create_with_backend(&cpu, opt.preset, FG_BACKEND_CPU, -1);
+            status = fg_encoder_create(&cpu, opt.preset, FG_BACKEND_CPU, -1);
             if (status == FG_OK) {
                 encoder.reset(cpu);
                 archive_software_limit = 0;
@@ -3618,8 +3614,7 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
     bool fg_input = false;
     if (!opt.decode && !is_archive && !prepared && !opt.sfx && io.sniff_size >= 4) {
         const std::string_view sig(reinterpret_cast<const char *>(io.sniff.data()), 4);
-        fg_input = sig == "FGIC" || sig == "FULG" || sig == "FGAR" ||
-                   sig == "FBW3" || sig == "FBW5" || sig == "FBW6" || sig == "FBW7" || sig == "FBW8";
+        fg_input = sig == "FGIC" || sig == "FULG" || sig == "FGAR" || sig == "FBW8";
     }
 #ifdef FG_ARCHIVE
     report_success(opt, name, target, backend, input_bytes, io.output_bytes, seconds,
@@ -3879,7 +3874,7 @@ int run_sfx(const std::vector<std::string> &args, OpenFile input, Sfx &sfx) {
     const fg_write_fn discard = [](void *, const void *, size_t) {
         return interrupted ? FG_IO_ERROR : FG_OK;
     };
-    const auto status = fg_decompress_stream(read_file, opt.test ? discard : write_file, &io);
+    const auto status = fg_decompress_stream(read_file, opt.test ? discard : write_file, &io, 0u);
     const bool failed = out && std::fclose(out.release());
     if (status != FG_OK || failed || interrupted || io.input_bytes != sfx.size) {
         path_error(target, status == FG_OK ? "incomplete SFX extraction" : fg_status_string(status));

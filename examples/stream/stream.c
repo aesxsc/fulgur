@@ -45,14 +45,15 @@ int main(int argc, char **argv) {
     fg_status status;
     if (strcmp(argv[1], "encode") == 0) {
         fg_encoder *encoder = NULL;
-        status = fg_encoder_create_with_backend(&encoder, FG_FAST, FG_BACKEND_CPU, -1);
+        status = fg_encoder_create(&encoder, FG_FAST, FG_BACKEND_CPU, -1);
         if (status == FG_OK) {
-            status = fg_compress_stream_checked(encoder, read_input, write_output, &io, 1);
+            status = fg_compress_stream(encoder, read_input, write_output, &io,
+                                        FG_STREAM_CHECKED | FG_STREAM_PIPELINED);
             fg_encoder_destroy(encoder);
         }
     } else {
         /* Output is provisional until the decoder accepts the complete stream. */
-        status = fg_decompress_stream_pipelined(read_input, write_output, &io);
+        status = fg_decompress_stream(read_input, write_output, &io, FG_STREAM_PIPELINED);
     }
     fclose(io.input);
     if (status == FG_OK && fflush(io.output) == EOF) {

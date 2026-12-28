@@ -66,7 +66,6 @@ def main() -> int:
         env = dict(os.environ, XDG_RUNTIME_DIR=str(xdg))
         env.pop("FULGUR_GPU_SESSION_DIR", None)
         env.pop("FULGUR_GPU_SESSION", None)
-        env.pop("FULGUR_DAEMON", None)
         env.pop("FULGUR_AUTO_LIMIT_MIB", None)
 
         try:
@@ -325,7 +324,6 @@ def main() -> int:
             run(["gpu", "stop"], env=env)
             ci_env = dict(env)
             ci_env.pop("FULGUR_GPU_SESSION", None)
-            ci_env.pop("FULGUR_DAEMON", None)
             ci_env["CI"] = "true"
             run(["-q", "-l", "high", "-f", "-o", str(tmp / "ci.fg"), str(f2)], env=ci_env)
             assert run(["gpu", "status", "--json"], env=ci_env, check=False).returncode == 1

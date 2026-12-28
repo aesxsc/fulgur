@@ -28,8 +28,7 @@ typedef enum fg_preset {
     FG_LZ = 1,
     FG_FAST = 2,
     FG_HIGH = 3,
-    /* 4 reserved */
-    FG_EXTREME = 5
+    FG_EXTREME = 4
 } fg_preset;
 #define FG_DEFAULT FG_HIGH
 typedef enum fg_backend {
@@ -63,16 +62,15 @@ typedef struct fg_frame_info {
     uint64_t record_count;          /* number of data records scanned (FULG) */
 } fg_frame_info;
 
-/* Legacy CUDA-only constructor. Device -1 selects the default device. */
-FG_API fg_status fg_encoder_create(fg_encoder **encoder, fg_preset preset, int device);
 /* Use each context from one operation at a time. Independent encoder contexts
    can be used concurrently. CPU and AUTO require device -1. AUTO chooses CUDA
-   when initialization succeeds, otherwise CPU. The backend remains fixed for
-   the context. CUDA encoding uses the selected device's primary context and
+   when initialization succeeds, otherwise CPU. CUDA accepts device -1 for the
+   default device or a non-negative CUDA device index. The backend remains fixed
+   for the context. CUDA encoding uses the selected device's primary context and
    preserves the caller's current CUDA context, including across stream callbacks.
    A failed create sets *encoder to NULL. */
-FG_API fg_status fg_encoder_create_with_backend(fg_encoder **encoder, fg_preset preset,
-                                               fg_backend backend, int device);
+FG_API fg_status fg_encoder_create(fg_encoder **encoder, fg_preset preset,
+                                   fg_backend backend, int device);
 /* Returns FG_BACKEND_NONE for NULL. */
 FG_API fg_backend fg_encoder_backend(const fg_encoder *encoder);
 /* Release idle host and GPU staging/scratch workspaces without destroying the
@@ -141,31 +139,28 @@ typedef fg_status (*fg_write_fn)(void *user, const void *src, size_t size);
    and use distinct objects. Read errors propagate unchanged. */
 FG_API fg_status fg_inspect_stream(fg_read_fn read, void *user, fg_frame_info *info,
                                    fg_frame_info *inner);
+enum {
+    /* Allow bounded read-ahead and parallel stream workers. On compression,
+       permits up to two batches of read-ahead for ranked CUDA Fast/High or one
+       for CUDA LZ and CPU presets (falling back gracefully if optional staging
+       or workers are unavailable). On decompression, decodes independent ranges
+       concurrently while delivering writes in order on the caller's thread. */
+    FG_STREAM_PIPELINED = 1u << 0,
+    /* Wrap the compressed stream in an FGIC XXH3-128 integrity envelope.
+       Valid for fg_compress_stream only; decoders detect FGIC automatically. */
+    FG_STREAM_CHECKED   = 1u << 1
+};
 FG_API fg_status fg_compress_stream(fg_encoder *encoder, fg_read_fn read,
-                                   fg_write_fn write, void *user);
-/* Allows up to two batches of read-ahead for ranked CUDA Fast and High,
-   or one for CUDA LZ and CPU LZ, Fast, and High. The encoder can use
-   less read-ahead if optional buffers, CUDA contexts or workers are unavailable.
-   CUDA encoders may keep pinned staging until fg_encoder_destroy. This
-   uses up to 24 MiB plus 36 KiB for ranked Fast and High or
-   16 MiB plus 24 KiB for LZ, in addition to any separate buffer API allocations.
-   The callback threading, error behavior and output format are the same. */
-FG_API fg_status fg_compress_stream_pipelined(fg_encoder *encoder, fg_read_fn read,
-                                             fg_write_fn write, void *user);
-/* Writes a stream with a checksum covering the framing and encoded data.
-   A nonzero pipelined value enables the same read-ahead as the pipelined API. */
-FG_API fg_status fg_compress_stream_checked(fg_encoder *encoder, fg_read_fn read,
-                                           fg_write_fn write, void *user, int pipelined);
-/* Accepts both ordinary and checksummed streams. Until the call succeeds,
-   output callbacks may receive unverified data. */
-FG_API fg_status fg_decompress_stream(fg_read_fn read, fg_write_fn write, void *user);
-/* Enable bounded read-ahead and parallel decoding for regular-file sources.
-   Writes stay ordered, and both callbacks run on the caller's thread. */
-FG_API fg_status fg_decompress_stream_pipelined(fg_read_fn read, fg_write_fn write, void *user);
-/* Streaming decompression using a reusable decoder context. Nonzero pipelined
-   enables bounded read-ahead and parallel decoding. */
+                                    fg_write_fn write, void *user, uint32_t flags);
+/* Accepts both ordinary and FGIC-checked streams. Until the call succeeds,
+   output callbacks may receive unverified data. Only 0 or FG_STREAM_PIPELINED
+   are valid flags. */
+FG_API fg_status fg_decompress_stream(fg_read_fn read, fg_write_fn write,
+                                      void *user, uint32_t flags);
+/* Streaming decompression using a reusable decoder context. Only 0 or
+   FG_STREAM_PIPELINED are valid flags. */
 FG_API fg_status fg_decoder_decompress_stream(fg_decoder *decoder, fg_read_fn read,
-                                              fg_write_fn write, void *user, int pipelined);
+                                              fg_write_fn write, void *user, uint32_t flags);
 FG_API const char *fg_status_string(fg_status status);
 /* Structured diagnostic detail from the most recent Fulgur failure on the
    calling thread. Caller must initialize info->struct_size = sizeof(fg_error_info).

@@ -27,8 +27,8 @@ function Assert-CacheBool([string]$Key, [string]$Expected) {
 }
 
 if ($cache -notcontains 'CMAKE_BUILD_TYPE:STRING=Release' -or
-    $cache -notcontains 'CMAKE_MSVC_RUNTIME_LIBRARY:UNINITIALIZED=MultiThreaded' -and
-    $cache -notcontains 'CMAKE_MSVC_RUNTIME_LIBRARY:STRING=MultiThreaded') {
+    ($cache -notcontains 'CMAKE_MSVC_RUNTIME_LIBRARY:UNINITIALIZED=MultiThreaded' -and
+     $cache -notcontains 'CMAKE_MSVC_RUNTIME_LIBRARY:STRING=MultiThreaded')) {
     throw 'Use a single-config Release build with static MSVC runtime.'
 }
 $isCuda = (Get-CacheBool FULGUR_CUDA) -eq 'ON'

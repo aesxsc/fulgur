@@ -51,7 +51,7 @@ using Clock = std::chrono::steady_clock;
 using Time = Clock::time_point;
 double since(Time t) { return std::chrono::duration<double>(Clock::now() - t).count(); }
 constexpr size_t MiB = 1u << 20;
-constexpr const char *levels[] = {"", "lz", "fast", "high", "", "extreme"};
+constexpr const char *levels[] = {"", "lz", "fast", "high", "extreme"};
 fg_term::Caps bench_out_caps, bench_err_caps;
 fg_term::Style bench_out_style, bench_err_style;
 fg_term::Glyphs bench_out_glyphs, bench_err_glyphs;
@@ -174,10 +174,6 @@ Options parse(const std::vector<std::string> &args) {
             else if (name == "fast") opt.level = FG_FAST;
             else if (name == "high") opt.level = FG_HIGH;
             else if (name == "extreme") opt.level = FG_EXTREME;
-            else if (name == "balanced")
-                throw std::invalid_argument("unknown preset 'balanced' (balanced was promoted to fast; use -l fast or -l lz)");
-            else if (name == "max-ratio")
-                throw std::invalid_argument("unknown preset 'max-ratio' (max-ratio was retired; use -l extreme)");
             else
                 throw std::invalid_argument("unknown preset '" + name +
                                             "'. Presets: fast, high (default), extreme, lz");
@@ -465,8 +461,8 @@ struct Runner {
 #endif
         fg_encoder *ptr = nullptr;
         auto t = Clock::now();
-        check(fg_encoder_create_with_backend(&ptr, job.level, job.backend,
-                                             job.backend == FG_BACKEND_CPU ? -1 : gpu.device));
+        check(fg_encoder_create(&ptr, job.level, job.backend,
+                                job.backend == FG_BACKEND_CPU ? -1 : gpu.device));
         double elapsed = since(t);
         encoder.reset(ptr);
         if (fg_encoder_backend(ptr) != job.backend) throw std::runtime_error("incorrect backend");
@@ -479,7 +475,8 @@ struct Runner {
         auto t = Clock::now();
         if (path == Checked) {
             Stream io{input.data(), input.size(), archive, stop};
-            check(fg_compress_stream_checked(encoder.get(), Stream::read, Stream::write, &io, 1));
+            check(fg_compress_stream(encoder.get(), Stream::read, Stream::write, &io,
+                                     FG_STREAM_CHECKED | FG_STREAM_PIPELINED));
             if (io.remaining) throw std::runtime_error("short stream read");
             s.bytes = io.written;
 #ifdef FG_CUDA_DEVICE_API
@@ -510,7 +507,7 @@ struct Runner {
         t = Clock::now();
         if (path == Checked) {
             Stream io{archive.data(), s.bytes, restored, stop};
-            check(fg_decompress_stream_pipelined(Stream::read, Stream::write, &io));
+            check(fg_decompress_stream(Stream::read, Stream::write, &io, FG_STREAM_PIPELINED));
             if (io.remaining) throw std::runtime_error("trailing stream input");
             written = io.written;
         } else {
@@ -1740,15 +1737,9 @@ void write_build_features_json(std::ostream &out) {
         << ",\"device_api\":false"
 #endif
 #ifdef FG_BWT
-        << ",\"cuda_extreme\":true"
+        << ",\"cuda_extreme\":true}"
 #else
-        << ",\"cuda_extreme\":false"
-#endif
-        << ",\"cpu_v10\":true"
-#ifdef FG_CUDA
-        << ",\"cuda_v12\":true,\"cuda_v19\":true}"
-#else
-        << ",\"cuda_v12\":false,\"cuda_v19\":false}"
+        << ",\"cuda_extreme\":false}"
 #endif
         ;
 }

@@ -1,5 +1,7 @@
 #include "fulgur.h"
 #include "../src/adler32.h"
+#include "../src/bwt_range.h"
+#include "../src/joint.h"
 #include "../src/filters55.h"
 #include "../src/extreme.h"
 #include "../src/extreme_sort.h"
@@ -93,7 +95,7 @@ static void v10_context_group() {
     const size_t side_start = with_side.size() - 12;
     with_side.insert(with_side.begin() + side_start, {0x40, 0});
     IO side_input{with_side, {}};
-    CHECK(fg_decompress_stream(read_some, write_some, &side_input) == FG_OK);
+    CHECK(fg_decompress_stream(read_some, write_some, &side_input, 0) == FG_OK);
     CHECK(side_input.output == Bytes(266, 'a'));
 
     // Eleven distance-one matches of length 132 consume 66 side bits.
@@ -109,12 +111,12 @@ static void v10_context_group() {
     wide[side_start] = 0;
     wide.insert(wide.begin() + side_start, 7, 0);
     IO wide_input{wide, {}};
-    CHECK(fg_decompress_stream(read_some, write_some, &wide_input) == FG_OK);
+    CHECK(fg_decompress_stream(read_some, write_some, &wide_input, 0) == FG_OK);
     CHECK(wide_input.output == Bytes(1453, 'a'));
     for (unsigned bits : {65u, 67u}) {
         wide[first_lane - 1] = uint8_t(bits);
         IO malformed_side{wide, {}};
-        CHECK(fg_decompress_stream(read_some, write_some, &malformed_side) == FG_BAD_DATA);
+        CHECK(fg_decompress_stream(read_some, write_some, &malformed_side, 0) == FG_BAD_DATA);
         CHECK(malformed_side.output == Bytes(1, 'a'));
     }
 
@@ -124,7 +126,7 @@ static void v10_context_group() {
     CHECK(fg_decompress(packed.data(), packed.size(), decoded.data(), decoded.size(), &written) == FG_OK);
     CHECK(written == expected.size() && decoded == expected);
     IO io{packed, {}};
-    CHECK(fg_decompress_stream(read_some, write_some, &io) == FG_OK && io.output == expected);
+    CHECK(fg_decompress_stream(read_some, write_some, &io, 0) == FG_OK && io.output == expected);
 
     const auto reject = [&](Bytes malformed) {
         written = expected.size();
@@ -132,21 +134,20 @@ static void v10_context_group() {
                             &written) == FG_BAD_DATA);
         CHECK(written == 0);
         IO input{std::move(malformed), {}};
-        CHECK(fg_decompress_stream(read_some, write_some, &input) == FG_BAD_DATA);
+        CHECK(fg_decompress_stream(read_some, write_some, &input, 0) == FG_BAD_DATA);
     };
     Bytes malformed = packed;
     malformed.erase(malformed.begin() + 8, malformed.begin() + group);
     reject(malformed);
     for (const auto &change : {
-            std::pair<size_t, unsigned>{4, 12}, // Bit 21 selects a different v12 record.
-            {group + 2, 3},                    // Raw bytes exceed the group bound.
-            {group + 6, 0x23},                 // Stored bytes exceed the group bound.
-            {group + 7, 0x40},                 // Linked flag is implicit in v10 groups.
-            {group + 8, 0},                    // Wrong checksum.
-            {payload, 0}, {payload, 9},         // No members or too many members.
-            {payload + 1, 5},                  // Member lengths must sum to raw size.
-            {first_lane, 3},                   // Lane too short for its state.
-            {first_lane + 3, 0},               // Invalid initial state.
+            std::pair<size_t, unsigned>{group + 2, 3}, // Raw bytes exceed the group bound.
+            {group + 6, 0x23},                         // Stored bytes exceed the group bound.
+            {group + 7, 0x40},                         // Linked flag is implicit in v10 groups.
+            {group + 8, 0},                            // Wrong checksum.
+            {payload, 0}, {payload, 9},                // No members or too many members.
+            {payload + 1, 5},                          // Member lengths must sum to raw size.
+            {first_lane, 3},                           // Lane too short for its state.
+            {first_lane + 3, 0},                       // Invalid initial state.
         }) {
         malformed = packed;
         malformed[change.first] = uint8_t(change.second);
@@ -179,12 +180,12 @@ static void v10_context_group() {
         malformed[first_lane - 1] = uint8_t(invalid_size);
         // The shared payload has a valid raw prefix and a larger group.
         IO invalid_side{std::move(malformed), {}};
-        CHECK(fg_decompress_stream(read_some, write_some, &invalid_side) == FG_BAD_DATA);
+        CHECK(fg_decompress_stream(read_some, write_some, &invalid_side, 0) == FG_BAD_DATA);
         CHECK(invalid_side.output == Bytes(1, 'a'));
     }
     with_side[side_start + 1] = 0x80;
     IO bad_padding{std::move(with_side), {}};
-    CHECK(fg_decompress_stream(read_some, write_some, &bad_padding) == FG_BAD_DATA);
+    CHECK(fg_decompress_stream(read_some, write_some, &bad_padding, 0) == FG_BAD_DATA);
     CHECK(bad_padding.output == Bytes(1, 'a'));
     malformed = packed;
     malformed.push_back(0);
@@ -216,7 +217,7 @@ static void v10_decode_ranges() {
     // A v10 context group just past the scheduling threshold still needs
     // history from the preceding records.
     IO pipeline{packed, {}};
-    CHECK(fg_decompress_stream_pipelined(read_some, write_some, &pipeline) == FG_OK);
+    CHECK(fg_decompress_stream(read_some, write_some, &pipeline, FG_STREAM_PIPELINED) == FG_OK);
     CHECK(pipeline.output.size() == total);
     CHECK(std::equal(pipeline.output.begin(), pipeline.output.end(), output.begin()));
 
@@ -232,7 +233,7 @@ static void v10_decode_ranges() {
         pipeline.input[next + 7] |= 0x40;
         pipeline.output.clear();
         pipeline.offset = pipeline.writes = 0;
-        CHECK(fg_decompress_stream_pipelined(read_some, write_some, &pipeline) == FG_OK);
+        CHECK(fg_decompress_stream(read_some, write_some, &pipeline, FG_STREAM_PIPELINED) == FG_OK);
         CHECK(pipeline.output.size() == total);
         CHECK(std::equal(pipeline.output.begin(), pipeline.output.end(), output.begin()));
     }
@@ -278,299 +279,73 @@ static void v10_decode_windows() {
     CHECK(written == 0 && output.back() == 0x7f);
 }
 
-static void v12_entropy_spans() {
-    // Four streams cover 87 three-byte rows with one-bit symbols.
-    Bytes rows{'F', 'U', 'L', 'G', 12, 0, 0, 0,
-               5, 1, 0, 0, 58, 0, 64, 0, 0x83, 0, 0x28, 0x43,
-               0x40, 2, 3, 1, 0, 1, 0x11,
-               8, 0, 0, 0, 9, 0, 0, 0, 9, 0, 0, 0, 9, 0, 0, 0};
-    Bytes expected;
-    for (unsigned n : {63u, 66u, 66u, 66u}) {
-        rows.insert(rows.end(), 8, 0xaa);
-        if (n == 63) rows.back() = 0x2a;
-        else rows.push_back(2);
-        for (unsigned i = 0; i < n; ++i) expected.push_back(uint8_t(i & 1));
-    }
-    rows.insert(rows.end(), 12, 0);
-    Bytes out(512);
+static void retired_formats() {
+    Bytes out(256);
     size_t written = 0;
-    CHECK(fg_decompress(rows.data(), rows.size(), out.data(), out.size(), &written) == FG_OK);
-    CHECK(written == expected.size() && std::equal(expected.begin(), expected.end(), out.begin()));
-    rows[43 + 7] |= 0x80; // Nonzero padding in the first stream.
-    CHECK(fg_decompress(rows.data(), rows.size(), out.data(), out.size(), &written) == FG_BAD_DATA);
-    CHECK(written == 0);
-
-    // Two equally likely symbols, 32 lanes, exactly one refill per lane.
-    Bytes direct{'F', 'U', 'L', 'G', 12, 0, 0, 0,
-                 0, 2, 0, 0, 232, 0, 128, 0, 1, 0, 0, 2, 0x20, 2, 3};
-    direct.insert(direct.end(), 31, 0);
-    direct.insert(direct.end(), {0x80, 16, 0x80, 16, 32, 0});
-    for (unsigned i = 0; i < 32; ++i) direct.insert(direct.end(), {0, 0, 1, 0});
-    direct.insert(direct.end(), 64 + 12, 0);
-    CHECK(fg_decompress(direct.data(), direct.size(), out.data(), out.size(), &written) == FG_OK);
-    CHECK(written == out.size() && out == Bytes(512, 0));
-    direct[12] -= 2;
-    direct[58] = 31;
-    direct.resize(direct.size() - 2);
-    CHECK(fg_decompress(direct.data(), direct.size(), out.data(), out.size(), &written) == FG_BAD_DATA);
-    CHECK(written == 0);
-}
-
-static size_t append_v12_shared_group(Bytes &packed) {
-    // Two 64-byte records share four one-symbol models. Each record emits one
-    // literal and a distance-one match, leaving all four rANS states unchanged.
-    const Bytes stripes{4, 0, 4, 0, 4, 0,
-                        0, 0, 128, 0, 0, 0, 128, 0, 0, 0, 128, 0, 0, 0, 128, 0};
-    packed.insert(packed.end(), {64, 0, 0, 0, 41, 0, 48, 0, 0x41, 0x18, 0x8d, 0x14});
-    packed.insert(packed.end(), {2, 0x71, 0});
-    for (uint8_t symbol : {'a', '\x01', '\x3b', '\x03'})
-        packed.insert(packed.end(), {0, symbol, 0x80, 0x20});
-    packed.insert(packed.end(), stripes.begin(), stripes.end());
-    const size_t second = packed.size();
-    packed.insert(packed.end(), {64, 0, 0, 0, 22, 0, 32, 64, 0x41, 0x18, 0x8d, 0x14});
-    packed.insert(packed.end(), stripes.begin(), stripes.end());
-    return second;
-}
-
-static void v12_shared_group() {
-    Bytes packed{'F', 'U', 'L', 'G', 12, 0, 0, 0};
-    const size_t span = packed.size() + 12;
-    const size_t second = append_v12_shared_group(packed);
-    packed.insert(packed.end(), 12, 0);
-
-    const Bytes expected(128, 'a');
-    Bytes decoded(expected.size());
-    size_t written = 0;
-    CHECK(fg_decompress(packed.data(), packed.size(), decoded.data(), decoded.size(), &written) == FG_OK);
-    CHECK(written == expected.size() && decoded == expected);
-    IO io{packed, {}};
-    CHECK(fg_decompress_stream(read_some, write_some, &io) == FG_OK);
-    CHECK(io.output == expected);
-
-    const auto reject = [&](Bytes malformed) {
-        written = expected.size();
-        CHECK(fg_decompress(malformed.data(), malformed.size(), decoded.data(), decoded.size(),
-                            &written) == FG_BAD_DATA);
+    // Retired FULG versions must fail cleanly with FG_UNSUPPORTED on both
+    // buffer and stream paths (as well as fg_inspect).
+    for (uint8_t version : {1u, 2u, 3u, 4u, 5u, 6u, 12u, 16u, 18u, 35u, 36u, 50u, 64u}) {
+        Bytes frame{'F', 'U', 'L', 'G', version, 0, 0, 0};
+        frame.resize(20);
+        fg_frame_info info{};
+        info.struct_size = sizeof(info);
+        CHECK(fg_inspect(frame.data(), frame.size(), &info) == FG_UNSUPPORTED);
+        CHECK(fg_decompress(frame.data(), frame.size(), out.data(), out.size(), &written) == FG_UNSUPPORTED);
         CHECK(written == 0);
-        IO input{std::move(malformed), {}};
-        CHECK(fg_decompress_stream(read_some, write_some, &input) == FG_BAD_DATA);
-    };
-    // Single-symbol models reproduce the right bytes even if a stripe
-    // ends in the wrong state. Check each terminal state independently.
-    for (size_t lane = 0; lane < 4; ++lane) {
-        auto wrong_state = packed;
-        wrong_state[second - 16 + 4 * lane] = 1;
-        reject(std::move(wrong_state));
+        IO io{frame, {}};
+        CHECK(fg_decompress_stream(read_some, write_some, &io, 0) == FG_UNSUPPORTED);
+        IO pio{frame, {}};
+        CHECK(fg_decompress_stream(read_some, write_some, &pio, FG_STREAM_PIPELINED) == FG_UNSUPPORTED);
     }
-    // The first literal uses model 2 in v64. A v12 decoder expects model 0.
-    auto runs = packed;
-    runs[4] = 64;
-    reject(runs);
-    runs[span + 1] = 0x74;
-    CHECK(fg_decompress(runs.data(), runs.size(), decoded.data(), decoded.size(), &written) == FG_OK);
-    CHECK(written == expected.size() && decoded == expected);
-    IO stream{runs, {}};
-    CHECK(fg_decompress_stream(read_some, write_some, &stream) == FG_OK);
-    CHECK(stream.output == expected);
-    runs[4] = 12;
-    reject(runs);
-    runs = packed;
-    runs[span] |= 128;
-    reject(runs);
-    runs[4] = 64;
-    reject(runs);
-    Bytes malformed(packed.begin(), packed.begin() + second);
-    malformed.insert(malformed.end(), 12, 0);
-    reject(malformed);
-    malformed = packed;
-    malformed[span] = 1; // The second record has no group to reuse.
-    reject(malformed);
-    malformed = packed;
-    malformed[span + 5] = 0x81; // The first table's frequency exceeds 4096.
-    reject(malformed);
-}
-
-static void v12_stripe_refill() {
-    // Five 'a' literals and a distance-one match. In both literal models
-    // 'a' has frequency 1/4096. Stripe 1 consumes two bytes then one.
-    Bytes packed{'F', 'U', 'L', 'G', 12, 0, 0, 0,
-                 64, 0, 0, 0, 55, 0, 48, 0, 0x41, 0x18, 0x8d, 0x14,
-                 1, 0x73, 0,
-                 1, 'a', 1, 'b', 0xff, 0x1f, 1, 'a', 1, 'b', 0xff, 0x1f,
-                 0, 5, 0x80, 0x20, 0, 55, 0x80, 0x20, 0, 3, 0x80, 0x20,
-                 5, 0, 7, 0, 5, 0,
-                 0, 0, 0, 8, 0,
-                 0, 0, 128, 0, 0, 0, 0,
-                 0, 0, 0, 8, 0,
-                 0, 0, 0, 8, 0};
-    packed.insert(packed.end(), 12, 0);
-    Bytes decoded(64);
-    size_t written = 0;
-    CHECK(fg_decompress(packed.data(), packed.size(), decoded.data(), decoded.size(), &written) == FG_OK);
-    CHECK(written == 64 && decoded == Bytes(64, 'a'));
-    for (unsigned missing = 1; missing <= 3; ++missing) {
-        Bytes truncated = packed;
-        truncated[12] -= missing;
-        truncated[49] -= missing;
-        truncated.erase(truncated.begin() + 65 - missing, truncated.begin() + 65);
-        CHECK(fg_decompress(truncated.data(), truncated.size(), decoded.data(), decoded.size(),
-                            &written) == FG_BAD_DATA);
+    // Retired FBW versions (51, 53, 54, 55) must fail with FG_UNSUPPORTED.
+    for (const auto &hdr : {
+             std::array<uint8_t, 3>{51, 18, 26},
+             std::array<uint8_t, 3>{53, 18, 26},
+             std::array<uint8_t, 3>{54, 18, 26},
+             std::array<uint8_t, 3>{55, 21, 26},
+         }) {
+        Bytes frame{'F', 'B', 'W', hdr[0], hdr[1], hdr[2], 0, 0, 0, 0};
+        fg_frame_info info{};
+        info.struct_size = sizeof(info);
+        CHECK(fg_inspect(frame.data(), frame.size(), &info) == FG_UNSUPPORTED);
+        CHECK(fg_decompress(frame.data(), frame.size(), out.data(), out.size(), &written) == FG_UNSUPPORTED);
         CHECK(written == 0);
-        IO io{std::move(truncated), {}};
-        CHECK(fg_decompress_stream(read_some, write_some, &io) == FG_BAD_DATA);
+        IO io{frame, {}};
+        CHECK(fg_decompress_stream(read_some, write_some, &io, 0) == FG_UNSUPPORTED);
     }
-}
-
-static void v12_decode_ranges() {
-    constexpr unsigned range = 4u << 20;
-    constexpr unsigned max_verbatim = 256u << 10;
-    constexpr unsigned shared_bytes = 128;
-    constexpr size_t total = 2 * range + shared_bytes;
-    Bytes packed{'F', 'U', 'L', 'G', 12, 0, 0, 0}, expected;
-    const auto word = [&](unsigned value) {
-        for (unsigned shift = 0; shift < 32; shift += 8)
-            packed.push_back(uint8_t(value >> shift));
-    };
-    const auto verbatim = [&](uint8_t value, unsigned length, unsigned flags = 0) {
-        const unsigned a = (1u + length * value) % 65521u;
-        const unsigned b = unsigned((length + uint64_t(length) * (length + 1u) / 2 * value) % 65521u);
-        word(length);
-        word(length | flags);
-        word(b << 16 | a);
-        packed.insert(packed.end(), length, value);
-        expected.insert(expected.end(), length, value);
-    };
-    size_t first_span = 0;
-    for (uint8_t value : {'b', 'c'}) {
-        for (unsigned remaining = range - shared_bytes; remaining != 0;) {
-            const unsigned length = std::min(remaining, max_verbatim);
-            verbatim(value, length);
-            remaining -= length;
-        }
-        if (first_span == 0) first_span = packed.size() + 12;
-        append_v12_shared_group(packed);
-        expected.insert(expected.end(), shared_bytes, 'a');
+    // Retired FULG internal record modes:
+    // 1) Non-slot split (split_flag = 1<<31 without slots_flag = 1<<28) on v7/v10.
+    for (uint8_t version : {7u, 10u}) {
+        Bytes bad{'F', 'U', 'L', 'G', version, 0, 0, 0,
+                  4, 0, 0, 0, 4, 0, 0, 0x80, 0x8b, 1, 0xd8, 3, 'a', 'b', 'c', 'd'};
+        bad.resize(bad.size() + 12);
+        CHECK(fg_decompress(bad.data(), bad.size(), out.data(), out.size(), &written) == FG_BAD_DATA);
+        IO io{bad, {}};
+        CHECK(fg_decompress_stream(read_some, write_some, &io, 0) == FG_BAD_DATA);
     }
-    const size_t last_span = packed.size() + 12;
-    append_v12_shared_group(packed);
-    expected.insert(expected.end(), shared_bytes, 'a');
-    packed.insert(packed.end(), 12, 0);
-
-    Bytes output(total + 1, 0x7f);
-    size_t written = 0;
-    CHECK(fg_decompress(packed.data(), packed.size(), output.data(), output.size(), &written) == FG_OK);
-    CHECK(written == total && std::equal(expected.begin(), expected.end(), output.begin()));
-    CHECK(output.back() == 0x7f);
-
-    // Concurrent calls may share an immutable archive but each has its own output.
-    std::promise<void> start;
-    const auto ready = start.get_future().share();
-    const auto decode = [&] {
-        Bytes restored(total);
-        ready.wait();
-        size_t count = 0;
-        CHECK(fg_decompress(packed.data(), packed.size(), restored.data(), restored.size(), &count) == FG_OK);
-        CHECK(count == total && restored == expected);
-    };
-    auto first = std::async(std::launch::async, decode);
-    auto second = std::async(std::launch::async, decode);
-    start.set_value();
-    first.get();
-    second.get();
-
-    const auto compare_streams = [&](size_t input_size, fg_status status, size_t read_failure = 0) {
-        IO serial{Bytes(packed.begin(), packed.begin() + input_size), {}};
-        IO parallel{serial.input, {}};
-        serial.fail_on_read = parallel.fail_on_read = read_failure;
-        CHECK(fg_decompress_stream(read_some, write_some, &serial) == status);
-        CHECK(fg_decompress_stream_pipelined(read_some, write_some, &parallel) == status);
-        CHECK(parallel.output == serial.output);
-        if (status == FG_OK) CHECK(parallel.output == expected);
-    };
-    compare_streams(packed.size(), FG_OK);
-    compare_streams(packed.size() - 1, FG_BAD_DATA);
-    compare_streams(last_span - 3, FG_BAD_DATA);
-    compare_streams(packed.size(), FG_IO_ERROR, 8 + 12 + 512);
-    compare_streams(packed.size(), FG_IO_ERROR, last_span + 6);
-    compare_streams(packed.size(), FG_IO_ERROR, packed.size());
+    // 2) direct_rans (1<<23) on v10, and non-interleaved direct_rans on v17/v19.
     {
-        IO failed_write{packed, {}};
-        failed_write.fail_on_write = 2;
-        CHECK(fg_decompress_stream_pipelined(read_some, write_some, &failed_write) == FG_IO_ERROR);
-        CHECK(!failed_write.output.empty() && failed_write.output.size() < expected.size());
-        CHECK(std::equal(failed_write.output.begin(), failed_write.output.end(), expected.begin()));
+        Bytes direct_v10{'F', 'U', 'L', 'G', 10, 0, 0, 0,
+                         16, 0, 0, 0, 4, 0, 0x80, 0, 1, 0, 16, 0, 0x20, 1, 1, 0};
+        direct_v10.resize(direct_v10.size() + 12);
+        CHECK(fg_decompress(direct_v10.data(), direct_v10.size(), out.data(), out.size(), &written) == FG_BAD_DATA);
+        for (uint8_t version : {17u, 19u}) {
+            Bytes non_interleaved = direct_v10;
+            non_interleaved[4] = version;
+            CHECK(fg_decompress(non_interleaved.data(), non_interleaved.size(),
+                                out.data(), out.size(), &written) == FG_BAD_DATA);
+            IO io{non_interleaved, {}};
+            CHECK(fg_decompress_stream(read_some, write_some, &io, 0) == FG_BAD_DATA);
+        }
     }
-
-    const auto expect_error = [&](size_t input_size, size_t capacity, fg_status status) {
-        written = total;
-        output[capacity] = 0x7f;
-        CHECK(fg_decompress(packed.data(), input_size, output.data(), capacity, &written) == status);
-        CHECK(written == 0 && output[capacity] == 0x7f);
-    };
-    expect_error(packed.size(), total - 1, FG_NO_SPACE);
-    expect_error(packed.size() - 1, total, FG_BAD_DATA);
-    packed.push_back(1);
-    expect_error(packed.size(), total, FG_BAD_DATA);
-    packed.pop_back();
-    packed[first_span] = 3; // The next range starts before this group ends.
-    expect_error(packed.size(), total, FG_BAD_DATA);
-    expect_error(packed.size(), total - 1, FG_BAD_DATA);
-    compare_streams(packed.size(), FG_BAD_DATA);
-    packed[first_span] = 2;
-    packed[last_span] = 3; // The terminal follows an incomplete group.
-    expect_error(packed.size(), total, FG_BAD_DATA);
-    compare_streams(packed.size(), FG_BAD_DATA);
-    packed[last_span] = 2;
-    // A failure after several publishable records must expose precisely
-    // the serial prefix, even when a later range has already finished.
-    const size_t late_checksum = 8 + 11 * (12 + max_verbatim) + 8;
-    packed[late_checksum] ^= 1;
-    compare_streams(packed.size(), FG_BAD_DATA);
-    packed[late_checksum] ^= 1;
-    packed[8 + 8] ^= 1; // The first worker must suppress later verified ranges.
-    compare_streams(packed.size(), FG_BAD_DATA);
-    packed[8 + 8] ^= 1;
-    packed.push_back(1);
-    compare_streams(packed.size(), FG_BAD_DATA);
-
-    // The linked group begins before the staged range reaches its target,
-    // then crosses the total output limit while still linked.
-    packed.resize(8);
-    expected.clear();
-    for (unsigned i = 0; i < 15; ++i) verbatim('a', max_verbatim);
-    constexpr unsigned tile = 16u << 10;
-    verbatim('b', tile);
-    for (unsigned i = 1; i < (8u << 20) / tile; ++i) verbatim('c', tile, 1u << 30);
-    verbatim('d', max_verbatim);
-    packed.insert(packed.end(), 12, 0);
-    compare_streams(packed.size(), FG_OK);
-
-    // Many one-byte linked records reach the packed limit while the raw
-    // history is well below its own limit.
-    packed.resize(8);
-    expected.clear();
-    verbatim('a', 1);
-    for (unsigned i = 0; i < (9u << 20) / 13; ++i) verbatim('b', 1, 1u << 30);
-    packed.insert(packed.end(), 12, 0);
-    compare_streams(packed.size(), FG_OK);
-
-    // More than four ranges force a slot to be recycled. A failure in that
-    // slot must take precedence over a later read failure.
-    packed.resize(8);
-    expected.clear();
-    size_t recycled_checksum = 0;
-    for (uint8_t value : {'a', 'b', 'c', 'd', 'e'}) {
-        if (value == 'e') recycled_checksum = packed.size() + 8;
-        for (unsigned remaining = range; remaining != 0; remaining -= max_verbatim)
-            verbatim(value, max_verbatim);
+    // 3) Retired SPPE model tags 2 & 3 in v10 structured entropy (1<<22).
+    for (uint8_t tag : {2u, 3u}) {
+        Bytes sppe{'F', 'U', 'L', 'G', 10, 0, 0, 0,
+                   16, 0, 0, 0, 12, 0, 0x40, 0, 1, 0, 16, 0,
+                   0x0c, 0, 0, 0, 0, 0, 0, 0, uint8_t(tag << 5), 0, 0, 0};
+        sppe.resize(sppe.size() + 12);
+        CHECK(fg_decompress(sppe.data(), sppe.size(), out.data(), out.size(), &written) == FG_BAD_DATA);
     }
-    const size_t last_group = append_v12_shared_group(packed);
-    expected.insert(expected.end(), shared_bytes, 'a');
-    packed.insert(packed.end(), 12, 0);
-    compare_streams(packed.size(), FG_OK);
-    compare_streams(packed.size() - 20, FG_BAD_DATA);
-    packed[recycled_checksum] ^= 1;
-    compare_streams(packed.size(), FG_BAD_DATA, last_group + 12);
 }
 
 static void v7_decode_ranges() {
@@ -606,6 +381,48 @@ static void v7_decode_ranges() {
         decoded += group;
     }
 
+    // Concurrent calls may share an immutable archive while writing to distinct outputs.
+    {
+        std::promise<void> start;
+        const auto ready = start.get_future().share();
+        const auto run = [&] {
+            Bytes restored(total);
+            ready.wait();
+            size_t count = 0;
+            CHECK(fg_decompress(packed.data(), packed.size(), restored.data(), restored.size(), &count) == FG_OK);
+            CHECK(count == total && std::equal(restored.begin(), restored.end(), output.begin()));
+        };
+        auto first = std::async(std::launch::async, run);
+        auto second = std::async(std::launch::async, run);
+        start.set_value();
+        first.get();
+        second.get();
+    }
+
+    // Serial vs pipelined stream parity on success, truncation, read/write error, and late corruption.
+    const auto compare_streams = [&](const Bytes &frame, size_t input_size, fg_status status,
+                                     size_t read_failure = 0) {
+        IO serial{Bytes(frame.begin(), frame.begin() + input_size), {}};
+        IO parallel{serial.input, {}};
+        serial.fail_on_read = parallel.fail_on_read = read_failure;
+        CHECK(fg_decompress_stream(read_some, write_some, &serial, 0) == status);
+        CHECK(fg_decompress_stream(read_some, write_some, &parallel, FG_STREAM_PIPELINED) == status);
+        CHECK(parallel.output == serial.output);
+        if (status == FG_OK) CHECK(parallel.output.size() == total &&
+                                   std::equal(parallel.output.begin(), parallel.output.end(), output.begin()));
+    };
+    compare_streams(packed, packed.size(), FG_OK);
+    compare_streams(packed, packed.size() - 1, FG_BAD_DATA);
+    compare_streams(packed, packed.size(), FG_IO_ERROR, 8 + 12 + 512);
+    compare_streams(packed, packed.size(), FG_IO_ERROR, packed.size());
+    {
+        IO failed_write{packed, {}};
+        failed_write.fail_on_write = 2;
+        CHECK(fg_decompress_stream(read_some, write_some, &failed_write, FG_STREAM_PIPELINED) == FG_IO_ERROR);
+        CHECK(!failed_write.output.empty() && failed_write.output.size() < total);
+        CHECK(std::equal(failed_write.output.begin(), failed_write.output.end(), output.begin()));
+    }
+
     const auto expect_error = [&](size_t input_size, size_t capacity, fg_status status) {
         written = total;
         CHECK(fg_decompress(packed.data(), input_size, output.data(), capacity, &written) == status);
@@ -615,40 +432,47 @@ static void v7_decode_ranges() {
     expect_error(packed.size() - 1, total, FG_BAD_DATA);
     packed.push_back(1);
     expect_error(packed.size(), total, FG_BAD_DATA);
+    compare_streams(packed, packed.size(), FG_BAD_DATA);
     packed.pop_back();
     packed[middle_checksum] ^= 1;
     expect_error(packed.size(), total, FG_BAD_DATA);
     expect_error(packed.size(), total - 1, FG_BAD_DATA);
+    compare_streams(packed, packed.size(), FG_BAD_DATA);
+    packed[middle_checksum] ^= 1;
+    packed[8 + 8] ^= 1; // Early range failure must suppress later verified ranges.
+    compare_streams(packed, packed.size(), FG_BAD_DATA);
 }
 
 static void decoder() {
 #ifndef FG_TEST_BWT
     fg_encoder *unavailable = nullptr;
-    CHECK(fg_encoder_create(&unavailable, FG_EXTREME, -1) == FG_UNSUPPORTED);
+    CHECK(fg_encoder_create(&unavailable, FG_EXTREME, FG_BACKEND_CUDA, -1) == FG_UNSUPPORTED);
     CHECK(unavailable == nullptr);
-    CHECK(fg_encoder_create_with_backend(&unavailable, FG_EXTREME, FG_BACKEND_AUTO, -1) == FG_OK);
+    CHECK(fg_encoder_create(&unavailable, FG_EXTREME, FG_BACKEND_AUTO, -1) == FG_OK);
     CHECK(fg_encoder_backend(unavailable) == FG_BACKEND_CPU);
     fg_encoder_destroy(unavailable);
 #endif
-    Bytes empty_frame{'F', 'U', 'L', 'G', 12, 0, 0, 0};
-    empty_frame.resize(20);
     const auto read_fragment = [](void *user, void *dst, size_t capacity, size_t *got) {
         return read_some(user, dst, std::min(capacity, size_t(3)), got);
     };
-    IO empty{empty_frame, {}};
-    CHECK(fg_decompress_stream(read_fragment, write_some, &empty) == FG_OK);
-    CHECK(empty.writes == 0);
-    empty = {empty_frame, {}};
-    empty.fail_on_read = empty_frame.size();
-    CHECK(fg_decompress_stream(read_some, write_some, &empty) == FG_IO_ERROR);
-    CHECK(empty.writes == 0);
-    empty_frame.push_back(1);
-    empty = {empty_frame, {}};
-    CHECK(fg_decompress_stream(read_some, write_some, &empty) == FG_BAD_DATA);
-    CHECK(empty.writes == 0);
+    for (uint8_t ver : {7u, 10u, 17u, 19u}) {
+        Bytes empty_frame{'F', 'U', 'L', 'G', ver, 0, 0, 0};
+        empty_frame.resize(20);
+        IO empty{empty_frame, {}};
+        CHECK(fg_decompress_stream(read_fragment, write_some, &empty, 0) == FG_OK);
+        CHECK(empty.writes == 0);
+        empty = {empty_frame, {}};
+        empty.fail_on_read = empty_frame.size();
+        CHECK(fg_decompress_stream(read_some, write_some, &empty, 0) == FG_IO_ERROR);
+        CHECK(empty.writes == 0);
+        empty_frame.push_back(1);
+        empty = {empty_frame, {}};
+        CHECK(fg_decompress_stream(read_some, write_some, &empty, 0) == FG_BAD_DATA);
+        CHECK(empty.writes == 0);
+    }
 
-    // Independent handwritten block containing literal 'a' then a length-7 copy at distance one.
-    const Bytes valid = {'F','U','L','G',1,0,0,0, 8,0,0,0, 4,0,0,0,
+    // Independent handwritten v7 block: literal 'a' then a length-7 copy at distance one.
+    const Bytes valid = {'F','U','L','G',7,0,0,0, 8,0,0,0, 4,0,0,0,
                          9,3,0xac,0x0d, 1,'a',3,1, 0,0,0,0,0,0,0,0,0,0,0,0};
     Bytes out(8);
     size_t size = 0;
@@ -663,18 +487,18 @@ static void decoder() {
         CHECK(fg_decompress(invalid.data(), invalid.size(), out.data(), out.size(), &size) != FG_OK);
     }
     IO io{valid, {}};
-    CHECK(fg_decompress_stream(read_fragment, write_some, &io) == FG_OK);
+    CHECK(fg_decompress_stream(read_fragment, write_some, &io, 0) == FG_OK);
     CHECK(io.output == Bytes(8, 'a'));
     IO missing_payload{Bytes(valid.begin(), valid.begin() + 20), {}};
-    CHECK(fg_decompress_stream(read_fragment, write_some, &missing_payload) == FG_BAD_DATA);
+    CHECK(fg_decompress_stream(read_fragment, write_some, &missing_payload, 0) == FG_BAD_DATA);
     CHECK(missing_payload.writes == 0);
     missing_payload = {valid, {}};
     missing_payload.fail_on_read = 20;
-    CHECK(fg_decompress_stream(read_fragment, write_some, &missing_payload) == FG_IO_ERROR);
+    CHECK(fg_decompress_stream(read_fragment, write_some, &missing_payload, 0) == FG_IO_ERROR);
     CHECK(missing_payload.writes == 0);
     io.input.push_back(0);
     io.offset = 0;
-    CHECK(fg_decompress_stream(read_some, write_some, &io) == FG_BAD_DATA);
+    CHECK(fg_decompress_stream(read_some, write_some, &io, 0) == FG_BAD_DATA);
     CHECK(fg_compress_bound(std::numeric_limits<size_t>::max()) == 0);
 
     std::mt19937 random(38);
@@ -687,40 +511,18 @@ static void decoder() {
         CHECK(status != FG_OK || (size == 8 && out == Bytes(8, 'a')));
     }
 
-    // Second record is entirely a copy from the first record.
-    Bytes linked = {'F','U','L','G',3,0,0,0, 4,0,0,0, 4,0,0,0,
+    // Second v7 record is entirely a copy from the first record.
+    Bytes linked = {'F','U','L','G',7,0,0,0, 4,0,0,0, 4,0,0,0,
                     0x8b,1,0xd8,3, 'a','b','c','d', 4,0,0,0, 3,0,0,64,
                     0x8b,1,0xd8,3, 0,0,4, 0,0,0,0,0,0,0,0,0,0,0,0};
     const Bytes twice = {'a','b','c','d','a','b','c','d'};
     CHECK(fg_decompress(linked.data(), linked.size(), out.data(), out.size(), &size) == FG_OK);
     CHECK(size == twice.size() && out == twice);
     IO linked_io{linked, {}};
-    CHECK(fg_decompress_stream(read_some, write_some, &linked_io) == FG_OK);
+    CHECK(fg_decompress_stream(read_some, write_some, &linked_io, 0) == FG_OK);
     CHECK(linked_io.output == twice);
     linked[38] = 5;
     CHECK(fg_decompress(linked.data(), linked.size(), out.data(), out.size(), &size) == FG_BAD_DATA);
-
-    Bytes repeated = {'F','U','L','G',4,0,0,0, 12,0,0,0, 7,0,0,32,
-                      0x8d,0x04,0x9a,0x1d, 1,'a',0,1,0,3,0,
-                      0,0,0,0,0,0,0,0,0,0,0,0};
-    out.resize(12);
-    CHECK(fg_decompress(repeated.data(), repeated.size(), out.data(), out.size(), &size) == FG_OK);
-    CHECK(size == 12 && out == Bytes(12, 'a'));
-    repeated[23] = 0;
-    CHECK(fg_decompress(repeated.data(), repeated.size(), out.data(), out.size(), &size) == FG_BAD_DATA);
-
-    Bytes list = {'F','U','L','G',6,0,0,0, 31,0,0,0, 25,0,0,32,
-                  243,11,222,191, 7,'a','b','c','d','e','f','g',0,9,
-                  0,0,7, 0,0,5, 0,0,2, 0,0,1, 0,0,0,
-                  0,0,0,0,0,0,0,0,0,0,0,0};
-    const char expected[] = "abcdefgabcdgabcabcaabcabcabcabc";
-    out.resize(sizeof(expected) - 1);
-    CHECK(fg_decompress(list.data(), list.size(), out.data(), out.size(), &size) == FG_OK);
-    CHECK(size == out.size() && std::memcmp(out.data(), expected, size) == 0);
-    for (auto code : {0, 1, 2}) {
-        list[29] = uint8_t(code);
-        CHECK(fg_decompress(list.data(), list.size(), out.data(), out.size(), &size) == FG_BAD_DATA);
-    }
 
     // One literal and a 299-byte distance-one copy. Each rANS model has one symbol.
     Bytes slots = {'F','U','L','G',7,0,0,0, 44,1,0,0, 169,0,0,0xb8,
@@ -751,12 +553,14 @@ static void decoder() {
         CHECK(fg_decompress(slots.data(), slots.size(), out.data(), out.size(), &size) == FG_BAD_DATA);
     }
 
-    // FBW v51: verbatim "ab", then a raw two-byte period expanded to "ababab".
-    const Bytes fbw = {'F','B','W',51,18,26,
-                       2,0,0,0, 0xfd,0xff,0xff,0xff, 0xc4,0,0x26,1, 'a','b',
-                       6,0,0,0, 0xfe,0xff,0xff,0xff, 2,0,0,0, 2,0,0,0,
-                       0x4a,2,0x04,8, 'a','b', 0,0,0,0};
-    const Bytes fbw_expected = {'a','b','a','b','a','b','a','b'};
+    // FBW v56: verbatim "ab", then a raw two-byte period expanded to "ababababab".
+    const Bytes fbw = {'F','B','W',56,21,30,
+                       2,0,0,0, 0xc4,0,0x26,1, 0,0,0,0, 2,0,0,0,
+                       0xfd,0xff,0xff,0xff, 0xc4,0,0x26,1, 'a','b',
+                       10,0,0,0, 0xd0,0x03,0xfa,0x14, 0,0,0,0, 10,0,0,0,
+                       0xfe,0xff,0xff,0xff, 2,0,0,0, 2,0,0,0,
+                       0xd0,0x03,0xfa,0x14, 'a','b', 0,0,0,0};
+    const Bytes fbw_expected = {'a','b','a','b','a','b','a','b','a','b','a','b'};
     out.resize(fbw_expected.size());
     CHECK(fg_decompress(fbw.data(), fbw.size(), out.data(), out.size(), &size) == FG_OK);
     CHECK(size == fbw_expected.size() && out == fbw_expected);
@@ -764,106 +568,113 @@ static void decoder() {
     for (size_t i = 0; i < fbw.size(); ++i)
         CHECK(fg_decompress(fbw.data(), i, out.data(), out.size(), &size) != FG_OK);
     auto bad_fbw = fbw;
-    bad_fbw[18] ^= 1;
+    bad_fbw[30] ^= 1;
     CHECK(fg_decompress(bad_fbw.data(), bad_fbw.size(), out.data(), out.size(), &size) == FG_BAD_DATA);
     bad_fbw = fbw;
-    bad_fbw[36] ^= 1;
+    bad_fbw[60] ^= 1;
     CHECK(fg_decompress(bad_fbw.data(), bad_fbw.size(), out.data(), out.size(), &size) == FG_BAD_DATA);
     bad_fbw = fbw;
     bad_fbw.push_back(0);
     CHECK(fg_decompress(bad_fbw.data(), bad_fbw.size(), out.data(), out.size(), &size) == FG_BAD_DATA);
     IO fbw_io{fbw, {}};
-    CHECK(fg_decompress_stream(read_some, write_some, &fbw_io) == FG_OK);
+    CHECK(fg_decompress_stream(read_some, write_some, &fbw_io, 0) == FG_OK);
     CHECK(fbw_io.output == fbw_expected);
-    // Unfiltered v54 stored members have two checksums over the same bytes.
-    const Bytes stored54 = {'F','B','W',54,18,26, 2,0,0,0, 0xc4,0,0x26,1,
+    // Unfiltered v56 stored members have two checksums over the same bytes.
+    const Bytes stored56 = {'F','B','W',56,21,30, 2,0,0,0, 0xc4,0,0x26,1,
                             0,0,0,0, 2,0,0,0, 0xfd,0xff,0xff,0xff,
                             0xc4,0,0x26,1, 'a','b', 0,0,0,0};
-    IO plain{stored54, {}};
-    CHECK(fg_decompress_stream(read_some, write_some, &plain) == FG_OK);
+    IO plain{stored56, {}};
+    CHECK(fg_decompress_stream(read_some, write_some, &plain, 0) == FG_OK);
     CHECK(plain.output == Bytes({'a','b'}) && plain.writes == 1);
     for (unsigned at : {10u, 26u, 30u}) {
-        IO damaged{stored54, {}};
+        IO damaged{stored56, {}};
         damaged.input[at] ^= 1;
-        CHECK(fg_decompress_stream(read_some, write_some, &damaged) == FG_BAD_DATA);
+        CHECK(fg_decompress_stream(read_some, write_some, &damaged, 0) == FG_BAD_DATA);
         CHECK(!damaged.writes);
     }
     IO failed_verbatim_io{fbw, {}};
     failed_verbatim_io.fail_on_write = 1;
-    CHECK(fg_decompress_stream(read_some, write_some, &failed_verbatim_io) == FG_IO_ERROR);
-    CHECK(failed_verbatim_io.offset == 20 && failed_verbatim_io.writes == 1);
+    CHECK(fg_decompress_stream(read_some, write_some, &failed_verbatim_io, 0) == FG_IO_ERROR);
+    CHECK(failed_verbatim_io.offset == 32 && failed_verbatim_io.writes == 1);
     auto corrupt_verbatim = fbw;
-    corrupt_verbatim[18] ^= 1;
+    corrupt_verbatim[30] ^= 1;
     IO corrupt_verbatim_io{corrupt_verbatim, {}};
-    CHECK(fg_decompress_stream(read_some, write_some, &corrupt_verbatim_io) == FG_BAD_DATA);
+    CHECK(fg_decompress_stream(read_some, write_some, &corrupt_verbatim_io, 0) == FG_BAD_DATA);
     CHECK(corrupt_verbatim_io.output.empty());
-    corrupt_verbatim.resize(19);
+    corrupt_verbatim.resize(31);
     IO truncated_verbatim_io{corrupt_verbatim, {}};
-    CHECK(fg_decompress_stream(read_some, write_some, &truncated_verbatim_io) == FG_BAD_DATA);
+    CHECK(fg_decompress_stream(read_some, write_some, &truncated_verbatim_io, 0) == FG_BAD_DATA);
     CHECK(truncated_verbatim_io.output.empty());
     truncated_verbatim_io = {corrupt_verbatim, {}};
     truncated_verbatim_io.input[6] = 0;
     truncated_verbatim_io.input[9] = 4; // Advertise a full 64 MiB member before EOF.
-    CHECK(fg_decompress_stream(read_some, write_some, &truncated_verbatim_io) == FG_BAD_DATA);
+    CHECK(fg_decompress_stream(read_some, write_some, &truncated_verbatim_io, 0) == FG_BAD_DATA);
     CHECK(truncated_verbatim_io.writes == 0);
     fbw_io.input.push_back(0);
     fbw_io.offset = 0;
     fbw_io.output.clear();
-    CHECK(fg_decompress_stream(read_some, write_some, &fbw_io) == FG_BAD_DATA);
+    CHECK(fg_decompress_stream(read_some, write_some, &fbw_io, 0) == FG_BAD_DATA);
     bad_fbw = fbw;
-    bad_fbw[4] = 17;
+    bad_fbw[4] = 20;
     CHECK(fg_decompress(bad_fbw.data(), bad_fbw.size(), out.data(), out.size(), &size) == FG_UNSUPPORTED);
     bad_fbw = fbw;
-    bad_fbw[5] = 25;
+    bad_fbw[5] = 29;
     CHECK(fg_decompress(bad_fbw.data(), bad_fbw.size(), out.data(), out.size(), &size) == FG_UNSUPPORTED);
     IO bad_params{bad_fbw, {}};
-    CHECK(fg_decompress_stream(read_some, write_some, &bad_params) == FG_UNSUPPORTED);
+    CHECK(fg_decompress_stream(read_some, write_some, &bad_params, 0) == FG_UNSUPPORTED);
 }
 
-// Independent nested chains. Corrupt a member in the middle of a
+// Independent nested chains in FBW v56. Corrupt a member in the middle of a
 // parallel batch and require exactly the same prefix as serial decode.
 static void fbw_nested_chains() {
     constexpr unsigned tile = 1u << 14, raw = 16 * tile;
-    Bytes frame{'F','B','W',53,18,26}, expected;
+    Bytes frame{'F','B','W',56,21,30}, expected;
     const auto word = [&](unsigned v) {
         for (unsigned shift = 0; shift < 32; shift += 8) frame.push_back(uint8_t(v >> shift));
     };
     size_t damage[6]{};
     for (unsigned part = 0; part < 6; ++part) {
+        const auto value = uint8_t('a' + part);
+        const Bytes block(raw, value);
+        word(raw);
+        word(fg::adler32(block.data(), block.size()));
+        word(0u);
         word(raw);
         word(0xffffffffu);
-        word(8 + raw + 16 * 12 + 12);
+        // First tile verbatim (16 KiB) so read_some's 3001-byte chunks stay inside
+        // each member; remaining 15 tiles compressed (5 B each) so packed << raw.
+        word(8 + (12 + tile) + 15 * (12 + 5) + 12);
         frame.insert(frame.end(), {'F','U','L','G',7,0,0,0});
-        const auto value = uint8_t('a' + part);
         for (unsigned i = 0; i < 16; ++i) {
             word(tile);
-            word(tile);
+            word(i == 0 ? tile : 5u);
             if (!i) damage[part] = frame.size();
             const unsigned a = (1 + tile * value) % 65521;
             const unsigned b = unsigned((tile + 1ull * value * tile * (tile + 1) / 2) % 65521);
             word(a | (b << 16));
-            frame.insert(frame.end(), tile, value);
+            if (i == 0) frame.insert(frame.end(), tile, value);
+            else frame.insert(frame.end(), {1, value, 0xfb, 0x7f, 1});
         }
         frame.insert(frame.end(), 12, 0);
         expected.insert(expected.end(), raw, value);
     }
     word(0);
-    for (auto decode : {fg_decompress_stream, fg_decompress_stream_pipelined}) {
+    for (uint32_t flags : {0u, uint32_t(FG_STREAM_PIPELINED)}) {
         IO valid{frame, {}};
-        CHECK(decode(read_some, write_some, &valid) == FG_OK && valid.output == expected);
+        CHECK(fg_decompress_stream(read_some, write_some, &valid, flags) == FG_OK && valid.output == expected);
         IO broken{frame, {}};
         broken.input[damage[2]] ^= 1;
-        CHECK(decode(read_some, write_some, &broken) == FG_BAD_DATA);
+        CHECK(fg_decompress_stream(read_some, write_some, &broken, flags) == FG_BAD_DATA);
         CHECK(broken.output == Bytes(expected.begin(), expected.begin() + 2 * raw));
         // A read error in the fourth record follows any pending
         // corruption in the third, even with speculative input.
         IO interrupted{broken.input, {}};
         interrupted.fail_on_read = damage[3];
-        CHECK(decode(read_some, write_some, &interrupted) == FG_BAD_DATA);
+        CHECK(fg_decompress_stream(read_some, write_some, &interrupted, flags) == FG_BAD_DATA);
         CHECK(interrupted.output == broken.output);
         IO failed{broken.input, {}};
         failed.fail_on_write = 2;
-        CHECK(decode(read_some, write_some, &failed) == FG_IO_ERROR);
+        CHECK(fg_decompress_stream(read_some, write_some, &failed, flags) == FG_IO_ERROR);
         CHECK(failed.output.size() == raw);
 
         // Exercise reuse of all three slots and the final partial batch.
@@ -872,78 +683,23 @@ static void fbw_nested_chains() {
             const Bytes prefix(expected.begin(), expected.begin() + part * raw);
             IO corrupt{frame, {}};
             corrupt.input[damage[part]] ^= 1;
-            CHECK(decode(read_some, write_some, &corrupt) == FG_BAD_DATA);
+            CHECK(fg_decompress_stream(read_some, write_some, &corrupt, flags) == FG_BAD_DATA);
             CHECK(corrupt.output == prefix);
             IO stopped{frame, {}};
             stopped.fail_on_write = part + 1;
-            CHECK(decode(read_some, write_some, &stopped) == FG_IO_ERROR);
+            CHECK(fg_decompress_stream(read_some, write_some, &stopped, flags) == FG_IO_ERROR);
             CHECK(stopped.output == prefix);
             IO short_read{frame, {}};
             short_read.fail_on_read = damage[part];
-            CHECK(decode(read_some, write_some, &short_read) == FG_IO_ERROR);
+            CHECK(fg_decompress_stream(read_some, write_some, &short_read, flags) == FG_IO_ERROR);
             CHECK(short_read.output == prefix);
         }
     }
 }
 
-// A stored FBW54 predictor stream, built without the encoder. Each MiB
-// starts a new dictionary. The first match copies from one byte behind.
-static void fbw_predictions() {
-    const auto checksum = [](const Bytes &data) {
-        unsigned a = 1, b = 0;
-        for (auto value : data) {
-            a = (a + value) % 65521;
-            b = (b + a) % 65521;
-        }
-        return a | (b << 16);
-    };
-    Bytes original, encoded;
-    for (uint8_t value = 'a'; value <= 'e'; ++value) {
-        original.insert(original.end(), 1u << 20, value);
-        encoded.insert(encoded.end(), 5, value);
-        for (unsigned i = 0; i < 255; ++i) encoded.insert(encoded.end(), {242, 0, 16});
-        encoded.insert(encoded.end(), {242, 251, 15});
-    }
-    original.push_back(242);
-    encoded.insert(encoded.end(), {242, 0, 0});
-    const unsigned integrity = checksum(original);
-    const auto test = [&](const Bytes &payload, fg_status expected) {
-        Bytes frame{'F', 'B', 'W', 54, 18, 26};
-        const auto word = [&](unsigned v) {
-            for (unsigned shift = 0; shift < 32; shift += 8) frame.push_back(uint8_t(v >> shift));
-        };
-        word(unsigned(original.size()));
-        word(integrity);
-        word(1);
-        word(unsigned(payload.size()));
-        word(0xfffffffdu);
-        word(checksum(payload));
-        frame.insert(frame.end(), payload.begin(), payload.end());
-        word(0);
-        Bytes out(original.size());
-        size_t size = 0;
-        CHECK(fg_decompress(frame.data(), frame.size(), out.data(), out.size(), &size) == expected);
-        if (expected == FG_OK) CHECK(size == original.size() && out == original);
-        IO stream{frame, {}};
-        CHECK(fg_decompress_stream(read_some, write_some, &stream) == expected);
-        if (expected == FG_OK) CHECK(stream.output == original);
-        else CHECK(!stream.writes);
-    };
-    test(encoded, FG_OK);
-    auto bad = encoded;
-    ++bad[5 + 255 * 3 + 1]; // Cross the first dictionary reset by one byte.
-    test(bad, FG_BAD_DATA);
-    bad = encoded;
-    bad.push_back(0);
-    test(bad, FG_BAD_DATA);
-    encoded.pop_back();
-    test(encoded, FG_BAD_DATA);
-    encoded.resize(7); // Truncated escape during boundary discovery.
-    test(encoded, FG_BAD_DATA);
-}
-
 static void fbw_sampled(unsigned size) {
-    constexpr unsigned tile = 1u << 18, split = tile / 2 - 2;
+    constexpr unsigned stride = 1u << 18, split = stride / 2 - 2;
+    constexpr unsigned joint_width = bwt::joint_tile;
     Bytes original(size, 'b'), transformed(size, 'b'), output(size);
     std::fill_n(original.begin(), split, 'a');
     // Suffixes starting with 'a' are ordered longest first, then the 'b'
@@ -954,120 +710,112 @@ static void fbw_sampled(unsigned size) {
         for (unsigned shift = 0; shift < 32; shift += 8)
             frame.push_back(uint8_t(value >> shift));
     };
-    for (uint8_t version : {51, 53}) {
-        Bytes archive{'F','B','W',version,18,26};
-        archive.reserve(size);
-        word(archive, size);
-        word(archive, 1);
-        const size_t checkpoint = archive.size();
-        for (unsigned begin = tile; begin < size; begin += tile)
-            word(archive, split + size - begin);
-        for (unsigned begin = 0; begin < size; begin += tile) {
-            const unsigned count = std::min(tile, size - begin);
-            unsigned a = 1, b = 0;
-            for (unsigned i = begin; i < begin + count; ++i) {
-                a = (a + transformed[i]) % 65521;
-                b = (b + a) % 65521;
-            }
-            word(archive, count);
-            word(archive, ((b << 16) | a) ^ 1u);
+    Bytes archive{'F','B','W',56,21,30};
+    word(archive, size);
+    word(archive, fg::adler32(original.data(), original.size()));
+    word(archive, 0u);
+    word(archive, size);
+    word(archive, 1u);
+    const size_t checkpoint = archive.size();
+    for (unsigned begin = stride; begin < size; begin += stride)
+        word(archive, split + size - begin);
+    auto model = std::make_unique<bwt::Joint>();
+    Bytes packed_tile(joint_width), ranks(joint_width);
+    for (unsigned begin = 0; begin < size; begin += joint_width) {
+        const unsigned count = std::min(joint_width, size - begin);
+        const unsigned packed = bwt::encode_joint(transformed.data() + begin, count,
+                                                  packed_tile.data(), ranks.data(), *model);
+        CHECK(packed <= count);
+        word(archive, packed);
+        word(archive, fg::adler32(transformed.data() + begin, count) ^ 1u);
+        if (packed == count)
             archive.insert(archive.end(), transformed.begin() + begin, transformed.begin() + begin + count);
-        }
-        word(archive, 0);
-        size_t written = 0;
-        CHECK(fg_decompress(archive.data(), archive.size(), output.data(), size, &written) == FG_OK);
-        CHECK(written == size && output == original);
-        IO stream{archive, {}};
-        CHECK(fg_decompress_stream(read_some, write_some, &stream) == FG_OK);
-        CHECK(stream.output == original);
-
-        // Decode a smaller inverse member on both sides of the larger one.
-        // For repeated bytes, the full suffix sorts last, so primary == size.
-        constexpr unsigned short_size = 32;
-        constexpr unsigned short_adler =
-            ((short_size + 'a' * short_size * (short_size + 1) / 2) << 16) |
-            (1 + 'a' * short_size);
-        Bytes multiple(archive.begin(), archive.begin() + 6);
-        const auto append_short = [&] {
-            for (unsigned value : {short_size, short_size, short_size, short_adler ^ short_size})
-                word(multiple, value);
-            multiple.insert(multiple.end(), short_size, 'a');
-        };
-        append_short();
-        multiple.insert(multiple.end(), archive.begin() + 6, archive.end() - 4);
-        append_short();
-        word(multiple, 0);
-        Bytes expected(short_size, 'a'), restored(size + 2 * short_size);
-        expected.insert(expected.end(), original.begin(), original.end());
-        expected.insert(expected.end(), short_size, 'a');
-        CHECK(fg_decompress(multiple.data(), multiple.size(), restored.data(), restored.size(),
-                            &written) == FG_OK);
-        CHECK(written == expected.size() && restored == expected);
-        IO multiple_stream{std::move(multiple), {}};
-        CHECK(fg_decompress_stream(read_some, write_some, &multiple_stream) == FG_OK);
-        CHECK(multiple_stream.output == expected);
-
-        if (size == tile + 3) {
-            // Cross a full read-ahead window, then flush before a short member.
-            Bytes batch(archive.begin(), archive.begin() + 6), plain;
-            const size_t member = archive.size() - 10;
-            for (unsigned i = 0; i < 11; ++i) {
-                batch.insert(batch.end(), archive.begin() + 6, archive.end() - 4);
-                plain.insert(plain.end(), original.begin(), original.end());
-            }
-            batch.insert(batch.end(), multiple_stream.input.end() - short_size - 20,
-                         multiple_stream.input.end());
-            plain.insert(plain.end(), short_size, 'a');
-            for (unsigned limit : {1u, 2u, 8u, 16u}) {
-                CHECK(fg_set_thread_limit(limit) == FG_OK);
-                IO parallel{batch, {}};
-                CHECK(fg_decompress_stream_pipelined(read_some, write_some, &parallel) == FG_OK);
-                CHECK(parallel.output == plain && parallel.writes == 12);
-                CHECK(parallel.first_payload_after == 6 + (1 + std::min(8u, limit)) * member);
-            }
-            CHECK(fg_set_thread_limit(0) == FG_OK);
-
-            IO stopped{batch, {}};
-            stopped.fail_on_write = 1;
-            CHECK(fg_decompress_stream_pipelined(read_some, write_some, &stopped) == FG_IO_ERROR);
-            CHECK(stopped.offset == 6 + member && stopped.writes == 1);
-            IO failed_read{batch, {}};
-            failed_read.fail_on_read = 6 + 3 * member;
-            CHECK(fg_decompress_stream_pipelined(read_some, write_some, &failed_read) == FG_IO_ERROR);
-            CHECK(failed_read.writes == 3);
-
-            ++batch[checkpoint + 3 * member];
-            IO damaged{batch, {}};
-            CHECK(fg_decompress_stream_pipelined(read_some, write_some, &damaged) == FG_BAD_DATA);
-            CHECK(damaged.writes == 3 && damaged.output.size() == 3 * size);
-            IO failed_write{batch, {}};
-            failed_write.fail_on_write = 2;
-            CHECK(fg_decompress_stream_pipelined(read_some, write_some, &failed_write) == FG_IO_ERROR);
-            CHECK(failed_write.writes == 2);
-        }
-
-        if (version == 53) {
-            Bytes v54{'F','B','W',54,18,26};
-            unsigned a = 1, b = 0;
-            for (auto v : original) {
-                a = (a + v) % 65521;
-                b = (b + a) % 65521;
-            }
-            for (unsigned value : {size, a | (b << 16), 0u, size}) word(v54, value);
-            v54.insert(v54.end(), archive.begin() + 10, archive.end());
-            CHECK(fg_decompress(v54.data(), v54.size(), output.data(), size, &written) == FG_OK);
-            CHECK(output == original);
-            ++v54[checkpoint + 12];
-            CHECK(fg_decompress(v54.data(), v54.size(), output.data(), size, &written) == FG_BAD_DATA);
-        }
-
-        // An in-range but incorrect checkpoint must fail after tile verification.
-        ++archive[checkpoint];
-        CHECK(fg_decompress(archive.data(), archive.size(), output.data(), size, &written) == FG_BAD_DATA);
-        stream = {archive, {}};
-        CHECK(fg_decompress_stream(read_some, write_some, &stream) == FG_BAD_DATA);
-        CHECK(stream.output.empty());
+        else
+            archive.insert(archive.end(), packed_tile.begin(), packed_tile.begin() + packed);
     }
+    word(archive, 0);
+    size_t written = 0;
+    CHECK(fg_decompress(archive.data(), archive.size(), output.data(), size, &written) == FG_OK);
+    CHECK(written == size && output == original);
+    IO stream{archive, {}};
+    CHECK(fg_decompress_stream(read_some, write_some, &stream, 0) == FG_OK);
+    CHECK(stream.output == original);
+
+    // Decode a smaller inverse member on both sides of the larger one.
+    // For repeated bytes, the full suffix sorts last, so primary == size.
+    constexpr unsigned short_size = 32;
+    const Bytes short_raw(short_size, 'a');
+    const unsigned short_adler = fg::adler32(short_raw.data(), short_raw.size());
+    const unsigned short_packed = bwt::encode_joint(short_raw.data(), short_size,
+                                                    packed_tile.data(), ranks.data(), *model);
+    CHECK(short_packed < short_size);
+    Bytes multiple(archive.begin(), archive.begin() + 6);
+    const auto append_short = [&] {
+        for (unsigned value : {short_size, short_adler, 0u, short_size, short_size,
+                               short_packed, short_adler ^ short_size})
+            word(multiple, value);
+        multiple.insert(multiple.end(), packed_tile.begin(), packed_tile.begin() + short_packed);
+    };
+    append_short();
+    multiple.insert(multiple.end(), archive.begin() + 6, archive.end() - 4);
+    append_short();
+    word(multiple, 0);
+    Bytes expected(short_size, 'a'), restored(size + 2 * short_size);
+    expected.insert(expected.end(), original.begin(), original.end());
+    expected.insert(expected.end(), short_size, 'a');
+    CHECK(fg_decompress(multiple.data(), multiple.size(), restored.data(), restored.size(),
+                        &written) == FG_OK);
+    CHECK(written == expected.size() && restored == expected);
+    IO multiple_stream{std::move(multiple), {}};
+    CHECK(fg_decompress_stream(read_some, write_some, &multiple_stream, 0) == FG_OK);
+    CHECK(multiple_stream.output == expected);
+
+    if (size == stride + 3) {
+        // Cross a full read-ahead window, then flush before a short member.
+        Bytes batch(archive.begin(), archive.begin() + 6), plain;
+        const size_t member = archive.size() - 10;
+        for (unsigned i = 0; i < 11; ++i) {
+            batch.insert(batch.end(), archive.begin() + 6, archive.end() - 4);
+            plain.insert(plain.end(), original.begin(), original.end());
+        }
+        const size_t short_tail = 28 + short_packed + 4;
+        batch.insert(batch.end(), multiple_stream.input.end() - short_tail,
+                     multiple_stream.input.end());
+        plain.insert(plain.end(), short_size, 'a');
+        for (unsigned limit : {1u, 2u, 8u, 16u}) {
+            CHECK(fg_set_thread_limit(limit) == FG_OK);
+            IO parallel{batch, {}};
+            CHECK(fg_decompress_stream(read_some, write_some, &parallel, FG_STREAM_PIPELINED) == FG_OK);
+            CHECK(parallel.output == plain && parallel.writes == 12);
+            CHECK(parallel.first_payload_after == 6 + (1 + std::min(8u, limit)) * member);
+        }
+        CHECK(fg_set_thread_limit(0) == FG_OK);
+
+        IO stopped{batch, {}};
+        stopped.fail_on_write = 1;
+        CHECK(fg_decompress_stream(read_some, write_some, &stopped, FG_STREAM_PIPELINED) == FG_IO_ERROR);
+        CHECK(stopped.offset == 6 + member && stopped.writes == 1);
+        IO failed_read{batch, {}};
+        failed_read.fail_on_read = 6 + 3 * member;
+        CHECK(fg_decompress_stream(read_some, write_some, &failed_read, FG_STREAM_PIPELINED) == FG_IO_ERROR);
+        CHECK(failed_read.writes == 3);
+
+        ++batch[checkpoint + 3 * member];
+        IO damaged{batch, {}};
+        CHECK(fg_decompress_stream(read_some, write_some, &damaged, FG_STREAM_PIPELINED) == FG_BAD_DATA);
+        CHECK(damaged.writes == 3 && damaged.output.size() == 3 * size);
+        IO failed_write{batch, {}};
+        failed_write.fail_on_write = 2;
+        CHECK(fg_decompress_stream(read_some, write_some, &failed_write, FG_STREAM_PIPELINED) == FG_IO_ERROR);
+        CHECK(failed_write.writes == 2);
+    }
+
+    // An in-range but incorrect checkpoint must fail after tile verification.
+    ++archive[checkpoint];
+    CHECK(fg_decompress(archive.data(), archive.size(), output.data(), size, &written) == FG_BAD_DATA);
+    stream = {archive, {}};
+    CHECK(fg_decompress_stream(read_some, write_some, &stream, 0) == FG_BAD_DATA);
+    CHECK(stream.output.empty());
 }
 
 // Check suffix order directly. A round trip alone might exercise a stored
@@ -1089,7 +837,7 @@ static void extreme_suffix_order() {
 
 static void extreme(fg_backend backend) {
     fg_encoder *encoder = nullptr;
-    CHECK(fg_encoder_create_with_backend(&encoder, FG_EXTREME, backend, -1) == FG_OK);
+    CHECK(fg_encoder_create(&encoder, FG_EXTREME, backend, -1) == FG_OK);
     CHECK(fg_encoder_backend(encoder) == backend);
     const auto roundtrip = [&](const Bytes &input, bool checked) {
         const auto compress = checked ? fg_compress_checked : fg_compress;
@@ -1120,11 +868,11 @@ static void extreme(fg_backend backend) {
             CHECK(count == 0);
         }
         IO stream{input, {}};
-        CHECK((checked ? fg_compress_stream_checked(encoder, read_some, write_some, &stream, 1)
-                       : fg_compress_stream(encoder, read_some, write_some, &stream)) == FG_OK);
+        CHECK(fg_compress_stream(encoder, read_some, write_some, &stream,
+                                 checked ? (FG_STREAM_CHECKED | FG_STREAM_PIPELINED) : 0u) == FG_OK);
         CHECK(stream.output == frame);
         IO restore{std::move(stream.output), {}};
-        CHECK(fg_decompress_stream(read_some, write_some, &restore) == FG_OK);
+        CHECK(fg_decompress_stream(read_some, write_some, &restore, 0) == FG_OK);
         CHECK(restore.output == input);
         return frame;
     };
@@ -1134,8 +882,8 @@ static void extreme(fg_backend backend) {
         // Independent stored records exercise inverse filters even when a
         // different candidate would win on these small inputs.
         const auto check_member = [](unsigned filter, const Bytes &payload, const Bytes &expected,
-                                     bool good, bool joint = false, uint8_t version = 55) {
-            Bytes frame{'F', 'B', 'W', version, 21, uint8_t(version == 55 ? 26 : 30)}, output(expected.size());
+                                     bool good, bool joint = false) {
+            Bytes frame{'F', 'B', 'W', 56, 21, 30}, output(expected.size());
             const auto sum = [](const Bytes &data) {
                 unsigned a = 1, b = 0;
                 for (auto v : data) {
@@ -1161,7 +909,7 @@ static void extreme(fg_backend backend) {
             CHECK(status == (good ? FG_OK : FG_BAD_DATA));
             CHECK(good ? output == expected && size == output.size() : !size);
             IO io{frame, {}};
-            CHECK(fg_decompress_stream(read_some, write_some, &io) == status);
+            CHECK(fg_decompress_stream(read_some, write_some, &io, 0) == status);
             CHECK(good ? io.output == expected : io.output.empty());
         };
         Bytes run(15, 0), coded(7, 0);
@@ -1173,38 +921,35 @@ static void extreme(fg_backend backend) {
         coded.resize(6);
         check_member(0, coded, run, false, true);
         // A complete stored tile with valid contents would be larger
-        // than a verbatim record. The v55 member budget forbids it.
+        // than a verbatim record. The FBW v56 member budget forbids it.
         check_member(0, run, run, false, true);
         Bytes prediction{255, 'a','a','a','a','a','a', 255, 71, 0};
-        check_member(lzp55, prediction, Bytes(77, 'a'), true);
+        // Retired pre-release filters 1 (v54 LZP) and 35 (v55 LZP) must be rejected.
+        check_member(1, prediction, Bytes(77, 'a'), false);
+        check_member(35, prediction, Bytes(77, 'a'), false);
         check_member(striped, prediction, Bytes(77, 'a'), true);
-        // Version 56 alone allows filter 76 and its shorter matches.
-        // Supply a correct inner checksum even for damaged predictions.
         Bytes brief = prediction;
         brief[8] = 16;
         const Bytes short_run(22, 'a');
-        check_member(short_striped, brief, short_run, false);
-        check_member(short_striped, brief, short_run, true, false, 56);
-        check_member(striped, brief, short_run, false, false, 56);
-        check_member(word_table + 1, brief, short_run, false, false, 56);
-        check_member(short_striped, brief, Bytes(21, 'a'), false, false, 56);
+        check_member(short_striped, brief, short_run, true);
+        check_member(striped, brief, short_run, false);
+        check_member(word_table + 1, brief, short_run, false);
+        check_member(short_striped, brief, Bytes(21, 'a'), false);
         brief[8] = 15;
-        check_member(short_striped, brief, Bytes(21, 'a'), false, false, 56);
+        check_member(short_striped, brief, Bytes(21, 'a'), false);
         brief[8] = 16;
         brief.push_back(0);
-        check_member(short_striped, brief, short_run, false, false, 56);
+        check_member(short_striped, brief, short_run, false);
         brief[1] = 'b'; // No prior position for the five-byte context.
         brief.pop_back();
-        check_member(short_striped, brief, short_run, false, false, 56);
-        check_member(0, run, run, false, true, 56);
+        check_member(short_striped, brief, short_run, false);
         const Bytes expanded(18, 'q');
         Bytes tokens{1, 0, 6, 'q', 'q', 'q', 'q', 'q', 'q', 128, 128, 128};
-        check_member(word_table, tokens, expanded, true, false, 56);
-        check_member(word_table, tokens, expanded, false);
-        check_member(word_table, tokens, Bytes(17, 'q'), false, false, 56);
-        check_member(word_table, tokens, Bytes(19, 'q'), false, false, 56);
+        check_member(word_table, tokens, expanded, true);
+        check_member(word_table, tokens, Bytes(17, 'q'), false);
+        check_member(word_table, tokens, Bytes(19, 'q'), false);
         const auto bad_words = [&](Bytes bytes) {
-            check_member(word_table, bytes, expanded, false, false, 56);
+            check_member(word_table, bytes, expanded, false);
         };
         for (unsigned count : {0u, 4u, word_limit + 1, 65535u}) {
             auto bad = tokens;
@@ -1225,22 +970,22 @@ static void extreme(fg_backend backend) {
         // Valid and invalid case modifiers (253 = title, 254 = upper).
         Bytes cased{1, 0, 6, 'q', 'u', 'a', 'r', 't', 'z', 128, 253, 128, 254, 128};
         Bytes cased_out{'q','u','a','r','t','z','Q','u','a','r','t','z','Q','U','A','R','T','Z'};
-        check_member(word_table, cased, cased_out, true, false, 56);
+        check_member(word_table, cased, cased_out, true);
         {
             Bytes bad_mod{1, 0, 6, 'Q', 'u', 'a', 'r', 't', 'z', 253, 128};
-            check_member(word_table, bad_mod, Bytes{'Q','u','a','r','t','z'}, false, false, 56);
+            check_member(word_table, bad_mod, Bytes{'Q','u','a','r','t','z'}, false);
             Bytes bad_lit{1, 0, 6, 'q', 'u', 'a', 'r', 't', 'z', 253, 'a', 128};
-            check_member(word_table, bad_lit, Bytes{'a','q','u','a','r','t','z'}, false, false, 56);
+            check_member(word_table, bad_lit, Bytes{'a','q','u','a','r','t','z'}, false);
             Bytes bad_dbl{1, 0, 6, 'q', 'u', 'a', 'r', 't', 'z', 253, 254, 128};
-            check_member(word_table, bad_dbl, Bytes{'Q','U','A','R','T','Z'}, false, false, 56);
+            check_member(word_table, bad_dbl, Bytes{'Q','U','A','R','T','Z'}, false);
         }
         tokens.insert(tokens.end(), {255, 255, 0});
         Bytes escaped = expanded;
         escaped.insert(escaped.end(), {255, 0});
-        check_member(word_table, tokens, escaped, true, false, 56);
+        check_member(word_table, tokens, escaped, true);
         tokens[tokens.size() - 2] = 1;
         escaped[18] = 1;
-        check_member(word_table, tokens, escaped, false, false, 56);
+        check_member(word_table, tokens, escaped, false);
 
         // Even with a full payload present, a nested record shorter
         // than a FULG header must fail before allocating either buffer.
@@ -1259,7 +1004,7 @@ static void extreme(fg_backend backend) {
             info.struct_size = sizeof(info);
             CHECK(fg_inspect(bad.data(), bad.size(), &info) == FG_BAD_DATA);
             IO io{bad, {}};
-            CHECK(fg_decompress_stream(read_some, write_some, &io) == FG_BAD_DATA);
+            CHECK(fg_decompress_stream(read_some, write_some, &io, 0) == FG_BAD_DATA);
             CHECK(io.output.empty());
         }
 
@@ -1273,7 +1018,7 @@ static void extreme(fg_backend backend) {
         source.push_back(0);
         CHECK(encode_words(source.data(), unsigned(source.size()), dictionary));
         CHECK(dictionary[0] + 256u * dictionary[1] > single_codes);
-        check_member(word_table, dictionary, source, true, false, 56);
+        check_member(word_table, dictionary, source, true);
 
         // Exercise the parallel restore_words() path (> 2 MiB encoded body),
         // including 2-byte codes, title/upper modifiers, high literals, and
@@ -1309,26 +1054,6 @@ static void extreme(fg_backend backend) {
                 CHECK(fg::adler32_combine(a1, a2, big_src.size() - split) == full);
             }
         }
-        prediction[8]++;
-        check_member(lzp55, prediction, Bytes(77, 'a'), false);
-        prediction.pop_back();
-        check_member(lzp55, prediction, Bytes(77, 'a'), false);
-        // Restore overlapping runs across four LZP resets. A distance
-        // from the previous chunk may never seed the next one.
-        Bytes predictions{0}, repeated;
-        for (unsigned chunk = 0; chunk < 4; ++chunk) {
-            uint8_t literal = uint8_t(chunk + 1);
-            repeated.insert(repeated.end(), region, literal);
-            predictions.insert(predictions.end(), 6, literal);
-            for (unsigned left = region - 6; left;) {
-                unsigned count = std::min(left, 65534u);
-                predictions.insert(predictions.end(), {0, uint8_t(count), uint8_t(count >> 8)});
-                left -= count;
-            }
-        }
-        check_member(lzp55, predictions, repeated, true);
-        predictions.erase(predictions.begin() + 1, predictions.begin() + 7);
-        check_member(lzp55, predictions, repeated, false);
 
         check_member(34, prediction, Bytes(77, 'a'), false);
         Bytes samples((1 << 18) + 37), transformed(samples.size());
@@ -1358,36 +1083,6 @@ static void extreme(fg_backend backend) {
             check_member(id, transformed, samples, true);
         }
         check_member(delta + 32, samples, samples, false);
-        // Wrap literal LZP tokens in a stored member with a valid inner
-        // checksum so mutations reach the filter parser.
-        const auto check_tokens = [](Bytes tokens, bool good) {
-            Bytes frame{'F','B','W',54,18,26}, expected(77, 'a'), output(expected.size());
-            const auto sum = [](const Bytes &data) {
-                unsigned a = 1, b = 0;
-                for (auto v : data) {
-                    a = (a + v) % 65521;
-                    b = (b + a) % 65521;
-                }
-                return a | (b << 16);
-            };
-            for (unsigned v : {77u, sum(expected), 1u, unsigned(tokens.size()), ~2u, sum(tokens)})
-                for (unsigned i = 0; i < 32; i += 8) frame.push_back(uint8_t(v >> i));
-            frame.insert(frame.end(), tokens.begin(), tokens.end());
-            frame.resize(frame.size() + 4);
-            size_t n = 0;
-            const auto status = fg_decompress(frame.data(), frame.size(), output.data(), output.size(), &n);
-            CHECK(status == (good ? FG_OK : FG_BAD_DATA));
-            CHECK(good ? n == expected.size() && output == expected : n == 0);
-            IO stream{frame, {}};
-            CHECK(fg_decompress_stream(read_some, write_some, &stream) == status);
-            CHECK(good ? stream.output == expected : stream.output.empty());
-        };
-        check_tokens({'a','a','a','a','a',242,72,0}, true);
-        check_tokens({'a','a','a','a',242,73,0}, false);
-        check_tokens({'a','a','a','a','a',242,71,0}, false);
-        check_tokens({'a','a','a','a','a',242,73,0}, false);
-        check_tokens({'a','a','a','a','a',242,72}, false);
-        check_tokens({'a','a','a','a','a',242,72,0,0}, false);
     }
 
     std::mt19937 random(55201);
@@ -1407,7 +1102,7 @@ static void extreme(fg_backend backend) {
             CHECK(fg_decompress(bad.data(), bad.size(), output.data(), length, &n) != FG_OK);
             CHECK(n == 0);
             IO io{bad, {}};
-            CHECK(fg_decompress_stream(read_some, write_some, &io) != FG_OK);
+            CHECK(fg_decompress_stream(read_some, write_some, &io, 0) != FG_OK);
         };
         // Reject mismatched header pairs before reading any member.
         for (auto log : {26, 28, 29, 32, 255}) {
@@ -1475,7 +1170,7 @@ static void extreme(fg_backend backend) {
     // Cross the CPU and low-memory GPU limits with a distinct short tail.
     IO large{Bytes((64u << 20) + 17, 'x'), {}};
     large.input.back() = 'y';
-    CHECK(fg_compress_stream_pipelined(encoder, read_some, write_some, &large) == FG_OK);
+    CHECK(fg_compress_stream(encoder, read_some, write_some, &large, FG_STREAM_PIPELINED) == FG_OK);
     CHECK(large.output.size() >= 10);
     CHECK(large.output[3] == 56 && large.output[4] == 21 && large.output[5] == 30);
     unsigned first = 0;
@@ -1483,7 +1178,7 @@ static void extreme(fg_backend backend) {
     if (backend == FG_BACKEND_CPU) CHECK(first == (64u << 20));
     else CHECK(first == (64u << 20) || first == large.input.size());
     IO restore{std::move(large.output), {}};
-    CHECK(fg_decompress_stream_pipelined(read_some, write_some, &restore) == FG_OK);
+    CHECK(fg_decompress_stream(read_some, write_some, &restore, FG_STREAM_PIPELINED) == FG_OK);
     CHECK(restore.output == large.input);
     fg_encoder_destroy(encoder);
 }
@@ -1492,7 +1187,7 @@ static void gpu() {
     std::mt19937 random(778);
     for (auto preset : {FG_LZ, FG_FAST, FG_HIGH}) {
         fg_encoder *encoder = nullptr;
-        CHECK(fg_encoder_create(&encoder, preset, -1) == FG_OK);
+        CHECK(fg_encoder_create(&encoder, preset, FG_BACKEND_CUDA, -1) == FG_OK);
         const unsigned sizes[] = {0, 1, 2, 3, 4, 5, 6, 7, 127, 128, 8191, 8192, 8193, 16383, 16384,
                                   16385, 131133, (16u << 20) + 333};
         for (unsigned n : sizes) {
@@ -1508,13 +1203,13 @@ static void gpu() {
                     IO stream{input, {}};
                     if (preset == FG_HIGH) {
                         stream.fail_on_write = 2;
-                        CHECK(fg_compress_stream(encoder, read_some, write_some, &stream) == FG_IO_ERROR);
+                        CHECK(fg_compress_stream(encoder, read_some, write_some, &stream, 0) == FG_IO_ERROR);
                         stream = {input, {}};
                     }
-                    CHECK(fg_compress_stream(encoder, read_some, write_some, &stream) == FG_OK);
+                    CHECK(fg_compress_stream(encoder, read_some, write_some, &stream, 0) == FG_OK);
                     CHECK(stream.output == Bytes(packed.begin(), packed.begin() + bytes));
                     IO result{std::move(stream.output), {}};
-                    CHECK(fg_decompress_stream(read_some, write_some, &result) == FG_OK);
+                    CHECK(fg_decompress_stream(read_some, write_some, &result, 0) == FG_OK);
                     CHECK(result.output == input);
                 }
                 if (bytes > 20) {
@@ -1615,26 +1310,26 @@ static void gpu() {
                               repeated.data(), repeated.size(), &repeated_bytes) == FG_OK);
             CHECK(queued_bytes == repeated_bytes && std::equal(repeated.begin(), repeated.end(), queued.begin()));
             pipelined.fail_on_read = 3 * stream_batch;
-            CHECK(fg_compress_stream_pipelined(encoder, read_some, write_some, &pipelined) == FG_IO_ERROR);
+            CHECK(fg_compress_stream(encoder, read_some, write_some, &pipelined, FG_STREAM_PIPELINED) == FG_IO_ERROR);
             pipelined.fail_on_read = pipelined.offset = pipelined.writes = 0;
             pipelined.output.clear();
             // The second and third slots can be active when the first write fails.
             pipelined.fail_on_write = 2;
-            CHECK(fg_compress_stream_pipelined(encoder, read_some, write_some, &pipelined) == FG_IO_ERROR);
+            CHECK(fg_compress_stream(encoder, read_some, write_some, &pipelined, FG_STREAM_PIPELINED) == FG_IO_ERROR);
             pipelined.fail_on_write = pipelined.offset = pipelined.writes = 0;
             pipelined.output.clear();
-            CHECK(fg_compress_stream_pipelined(encoder, read_some, write_some, &pipelined) == FG_OK);
+            CHECK(fg_compress_stream(encoder, read_some, write_some, &pipelined, FG_STREAM_PIPELINED) == FG_OK);
             CHECK(pipelined.first_payload_after == ((preset == FG_HIGH || preset == FG_FAST) ? 3 : 2) * stream_batch);
             IO ordinary{std::move(pipelined.input), {}};
             ordinary.fail_on_read = 2 * stream_batch;
-            CHECK(fg_compress_stream(encoder, read_some, write_some, &ordinary) == FG_IO_ERROR);
+            CHECK(fg_compress_stream(encoder, read_some, write_some, &ordinary, 0) == FG_IO_ERROR);
             ordinary.fail_on_read = ordinary.offset = ordinary.writes = 0;
             ordinary.output.clear();
-            CHECK(fg_compress_stream(encoder, read_some, write_some, &ordinary) == FG_OK);
+            CHECK(fg_compress_stream(encoder, read_some, write_some, &ordinary, 0) == FG_OK);
             CHECK(ordinary.first_payload_after == 2 * stream_batch);
             CHECK(ordinary.output == pipelined.output);
             IO reconstructed{std::move(pipelined.output), {}};
-            CHECK(fg_decompress_stream(read_some, write_some, &reconstructed) == FG_OK);
+            CHECK(fg_decompress_stream(read_some, write_some, &reconstructed, 0) == FG_OK);
             CHECK(reconstructed.output == ordinary.input);
         }
         if (preset == FG_HIGH) {
@@ -1772,28 +1467,28 @@ static void gpu() {
             for (auto &b : input) b = uint8_t(random());
             std::copy_n(input.begin(), tile, input.begin() + 3 * tile);
             IO stream{input, {}};
-            CHECK(fg_compress_stream(encoder, read_some, write_some, &stream) == FG_OK);
+            CHECK(fg_compress_stream(encoder, read_some, write_some, &stream, 0) == FG_OK);
             CHECK(stream.output.size() < input.size() - 10000);
             CHECK((stream.output[15] & 64) == 0);
             IO restored{stream.output, {}};
-            CHECK(fg_decompress_stream(read_some, write_some, &restored) == FG_OK);
+            CHECK(fg_decompress_stream(read_some, write_some, &restored, 0) == FG_OK);
             CHECK(restored.output == input);
             stream.output[15] |= 64;
             restored = {stream.output, {}};
-            CHECK(fg_decompress_stream(read_some, write_some, &restored) == FG_BAD_DATA);
+            CHECK(fg_decompress_stream(read_some, write_some, &restored, 0) == FG_BAD_DATA);
 
             Bytes wide((3u << 20) + tile);
             for (auto &b : wide) b = uint8_t(random());
             std::copy_n(wide.begin(), tile, wide.end() - tile);
             IO wide_stream{wide, {}};
-            CHECK(fg_compress_stream(encoder, read_some, write_some, &wide_stream) == FG_OK);
+            CHECK(fg_compress_stream(encoder, read_some, write_some, &wide_stream, 0) == FG_OK);
             CHECK(wide_stream.output.size() < wide.size() - 10000);
             restored = {wide_stream.output, {}};
-            CHECK(fg_decompress_stream(read_some, write_some, &restored) == FG_OK);
+            CHECK(fg_decompress_stream(read_some, write_some, &restored, 0) == FG_OK);
             CHECK(restored.output == wide);
             wide_stream.output[4] = 4;
             restored = {wide_stream.output, {}};
-            CHECK(fg_decompress_stream(read_some, write_some, &restored) == FG_BAD_DATA);
+            CHECK(fg_decompress_stream(read_some, write_some, &restored, 0) == FG_UNSUPPORTED);
 
             // Mixed segment boundaries: alternating repeats, a >1 KiB cross-segment match,
             // an incompressible gap (>64 B literals across a 512 B boundary), and an unaligned
@@ -1833,15 +1528,15 @@ static void gpu() {
                                 restored_buf.data(), restored_buf.size(), &dec_len) == FG_OK);
             CHECK(dec_len == frontier.size() && restored_buf == frontier);
             IO frontier_stream{frontier, {}};
-            CHECK(fg_compress_stream(encoder, read_some, write_some, &frontier_stream) == FG_OK);
+            CHECK(fg_compress_stream(encoder, read_some, write_some, &frontier_stream, 0) == FG_OK);
             CHECK(frontier_stream.output.size() == len_a &&
                   std::memcmp(frontier_stream.output.data(), packed_a.data(), len_a) == 0);
             restored = {frontier_stream.output, {}};
-            CHECK(fg_decompress_stream(read_some, write_some, &restored) == FG_OK);
+            CHECK(fg_decompress_stream(read_some, write_some, &restored, 0) == FG_OK);
             CHECK(restored.output == frontier);
 
-            // v16 malformed tile-directory rejection: corrupt t_extra_off[0] or impossible tile counts.
-            if (len_a > 40 && (packed_a[4] == 16 || packed_a[4] == 17 || packed_a[4] == 18 || packed_a[4] == 19) &&
+            // Superblock malformed tile-directory rejection: corrupt t_extra_off[0] or impossible tile counts.
+            if (len_a > 40 && (packed_a[4] == 17 || packed_a[4] == 19) &&
                 (packed_a[15] & 0x20u) != 0 &&
                 (packed_a[14] & 0xe0u) == 0) {
                 const uint32_t raw_hdr = uint32_t(packed_a[8]) | (uint32_t(packed_a[9]) << 8) |
@@ -1922,13 +1617,13 @@ static void gpu() {
                     CHECK(fg_decompress(p_arc.data(), p_sz, p_dec.data(), n, &p_out) == FG_OK);
                     CHECK(p_out == n && p_dec == per);
                     IO ps{Bytes(p_arc.begin(), p_arc.begin() + p_sz), {}};
-                    CHECK(fg_decompress_stream(read_some, write_some, &ps) == FG_OK);
+                    CHECK(fg_decompress_stream(read_some, write_some, &ps, 0) == FG_OK);
                     CHECK(ps.output == per);
-                    // Reject WPPE mode byte if version downgraded to v16.
+                    // Reject WPPE forbidden transform mode tr == 3 and retired v16 header.
                     if ((p_arc[15] & 0x80u) == 0 && (p_arc[14] & 0x80u) != 0 && (p_arc[20] & 0x80u) != 0) {
                         Bytes bad(p_arc.begin(), p_arc.begin() + p_sz);
                         bad[4] = 16;
-                        CHECK(fg_decompress(bad.data(), bad.size(), p_dec.data(), n, &p_out) == FG_BAD_DATA);
+                        CHECK(fg_decompress(bad.data(), bad.size(), p_dec.data(), n, &p_out) == FG_UNSUPPORTED);
                         bad[4] = 17;
                         bad[20] |= 0x03u; // tr == 3 forbidden
                         CHECK(fg_decompress(bad.data(), bad.size(), p_dec.data(), n, &p_out) == FG_BAD_DATA);
@@ -1970,15 +1665,15 @@ static void gpu() {
                     CHECK(fg_decompress(c_arc.data(), c_sz, c_dec.data(), n, &c_out) == FG_OK);
                     CHECK(c_out == n && c_dec == code);
                     IO cs{Bytes(c_arc.begin(), c_arc.begin() + c_sz), {}};
-                    CHECK(fg_decompress_stream(read_some, write_some, &cs) == FG_OK);
+                    CHECK(fg_decompress_stream(read_some, write_some, &cs, 0) == FG_OK);
                     CHECK(cs.output == code);
                     IO cp{Bytes(c_arc.begin(), c_arc.begin() + c_sz), {}};
-                    CHECK(fg_decompress_stream_pipelined(read_some, write_some, &cp) == FG_OK);
+                    CHECK(fg_decompress_stream(read_some, write_some, &cp, FG_STREAM_PIPELINED) == FG_OK);
                     CHECK(cp.output == code);
-                    // Downgrading a BCJ v17 archive to v16 must fail (reserved byte p[15] != 0).
+                    // Downgrading a BCJ v19 archive to retired v16 must fail cleanly.
                     Bytes bad(c_arc.begin(), c_arc.begin() + c_sz);
                     bad[4] = 16;
-                    CHECK(fg_decompress(bad.data(), bad.size(), c_dec.data(), n, &c_out) == FG_BAD_DATA);
+                    CHECK(fg_decompress(bad.data(), bad.size(), c_dec.data(), n, &c_out) == FG_UNSUPPORTED);
                 }
             }
         }
@@ -1986,7 +1681,7 @@ static void gpu() {
     }
 #ifdef FG_TEST_BWT
     fg_encoder *encoder = nullptr;
-    CHECK(fg_encoder_create(&encoder, FG_EXTREME, -1) == FG_OK);
+    CHECK(fg_encoder_create(&encoder, FG_EXTREME, FG_BACKEND_CUDA, -1) == FG_OK);
     for (unsigned count : {0u, 1u, (1u << 18) - 1, (1u << 18) + 1}) {
         Bytes input(count);
         for (auto &byte : input) byte = uint8_t(random() % 8);
@@ -1997,10 +1692,10 @@ static void gpu() {
         CHECK(stored >= 10 && archive[0] == 'F' && archive[1] == 'B' && archive[2] == 'W' &&
               archive[3] == 56 && archive[4] == 21 && archive[5] == 30);
         IO stream{input, {}};
-        CHECK(fg_compress_stream(encoder, read_some, write_some, &stream) == FG_OK);
+        CHECK(fg_compress_stream(encoder, read_some, write_some, &stream, 0) == FG_OK);
         CHECK(stream.output == archive);
         IO restored{archive, {}};
-        CHECK(fg_decompress_stream(read_some, write_some, &restored) == FG_OK);
+        CHECK(fg_decompress_stream(read_some, write_some, &restored, 0) == FG_OK);
         CHECK(restored.output == input);
     }
     fg_encoder_destroy(encoder);
@@ -2010,7 +1705,7 @@ static void gpu() {
 static void v10_cpu_boundary() {
     constexpr size_t batch = 8u << 20;
     fg_encoder *encoder = nullptr;
-    CHECK(fg_encoder_create_with_backend(&encoder, FG_HIGH, FG_BACKEND_CPU, -1) == FG_OK);
+    CHECK(fg_encoder_create(&encoder, FG_HIGH, FG_BACKEND_CPU, -1) == FG_OK);
     const size_t multi_batch = 2 * batch + 32768;
     Bytes input(multi_batch);
     std::mt19937 random(972112);
@@ -2031,42 +1726,42 @@ static void v10_cpu_boundary() {
         Bytes decoded(length);
         CHECK(fg_decompress(archive.data(), archive.size(), decoded.data(), length, &stored) == FG_OK);
         CHECK(stored == length && decoded == expected);
-        for (auto compress : {fg_compress_stream, fg_compress_stream_pipelined}) {
+        for (uint32_t flags : {0u, uint32_t(FG_STREAM_PIPELINED)}) {
             IO stream{expected, {}};
-            CHECK(compress(encoder, read_some, write_some, &stream) == FG_OK);
+            CHECK(fg_compress_stream(encoder, read_some, write_some, &stream, flags) == FG_OK);
             CHECK(stream.output == archive);
             const size_t ordinary = std::min(length, batch);
             const size_t ahead = std::min(length, 2 * batch);
             CHECK(stream.first_payload_after == ordinary ||
-                  (compress == fg_compress_stream_pipelined && stream.first_payload_after == ahead));
+                  ((flags & FG_STREAM_PIPELINED) != 0 && stream.first_payload_after == ahead));
         }
         IO restored{archive, {}};
-        CHECK(fg_decompress_stream(read_some, write_some, &restored) == FG_OK);
+        CHECK(fg_decompress_stream(read_some, write_some, &restored, 0) == FG_OK);
         CHECK(restored.output == expected);
         IO parallel{archive, {}};
-        CHECK(fg_decompress_stream_pipelined(read_some, write_some, &parallel) == FG_OK);
+        CHECK(fg_decompress_stream(read_some, write_some, &parallel, FG_STREAM_PIPELINED) == FG_OK);
         CHECK(parallel.output == expected);
         if (length == multi_batch) reference = std::move(archive);
     }
     IO broken{std::move(input), {}};
     broken.fail_on_read = batch;
-    CHECK(fg_compress_stream(encoder, read_some, write_some, &broken) == FG_IO_ERROR);
+    CHECK(fg_compress_stream(encoder, read_some, write_some, &broken, 0) == FG_IO_ERROR);
     CHECK(broken.writes == 2 && broken.output.size() > 8 && broken.output[4] == 10);
     IO truncated{std::move(broken.output), {}};
-    CHECK(fg_decompress_stream(read_some, write_some, &truncated) == FG_BAD_DATA);
+    CHECK(fg_decompress_stream(read_some, write_some, &truncated, 0) == FG_BAD_DATA);
 
     IO failed_read{std::move(broken.input), {}};
     failed_read.fail_on_read = batch;
-    CHECK(fg_compress_stream_pipelined(encoder, read_some, write_some, &failed_read) == FG_IO_ERROR);
+    CHECK(fg_compress_stream(encoder, read_some, write_some, &failed_read, FG_STREAM_PIPELINED) == FG_IO_ERROR);
     CHECK(failed_read.writes == 1 && failed_read.output.size() == 8);
 
     IO failed_write{std::move(failed_read.input), {}};
     failed_write.fail_on_write = 2;
-    CHECK(fg_compress_stream_pipelined(encoder, read_some, write_some, &failed_write) == FG_IO_ERROR);
+    CHECK(fg_compress_stream(encoder, read_some, write_some, &failed_write, FG_STREAM_PIPELINED) == FG_IO_ERROR);
     CHECK(failed_write.writes == 2 && failed_write.offset == 2 * batch);
 
     IO retry{std::move(failed_write.input), {}};
-    CHECK(fg_compress_stream_pipelined(encoder, read_some, write_some, &retry) == FG_OK);
+    CHECK(fg_compress_stream(encoder, read_some, write_some, &retry, FG_STREAM_PIPELINED) == FG_OK);
     CHECK(retry.output == reference);
     fg_encoder_destroy(encoder);
 }
@@ -2089,7 +1784,7 @@ static void v10_cpu_columns() {
     for (size_t i = batch; i < input.size(); ++i) input[i] = uint8_t(i % 29);
 
     fg_encoder *encoder = nullptr;
-    CHECK(fg_encoder_create_with_backend(&encoder, FG_HIGH, FG_BACKEND_CPU, -1) == FG_OK);
+    CHECK(fg_encoder_create(&encoder, FG_HIGH, FG_BACKEND_CPU, -1) == FG_OK);
     Bytes archive(fg_compress_bound(input.size()));
     size_t written;
     CHECK(fg_compress(encoder, input.data(), input.size(), archive.data(), archive.size(), &written) == FG_OK);
@@ -2102,10 +1797,10 @@ static void v10_cpu_columns() {
     CHECK(fg_decompress(archive.data(), archive.size(), restored.data(), restored.size(), &written) == FG_OK);
     CHECK(written == input.size() && restored == input);
     IO streaming{input, {}};
-    CHECK(fg_compress_stream_pipelined(encoder, read_some, write_some, &streaming) == FG_OK);
+    CHECK(fg_compress_stream(encoder, read_some, write_some, &streaming, FG_STREAM_PIPELINED) == FG_OK);
     CHECK(streaming.output == archive);
     IO decoded{archive, {}};
-    CHECK(fg_decompress_stream(read_some, write_some, &decoded) == FG_OK);
+    CHECK(fg_decompress_stream(read_some, write_some, &decoded, 0) == FG_OK);
     CHECK(decoded.output == input);
 
     // Smooth float32 / multi-stride delta-P structured inputs must trigger
@@ -2252,7 +1947,7 @@ static void linked_lz_runs() {
         size_t size = 1;
         CHECK(fg_decompress(archive.data(), archive.size(), output.data(), output.size(), &size) == status);
         IO stream{std::move(archive), {}};
-        CHECK(fg_decompress_stream(read_some, write_some, &stream) == status);
+        CHECK(fg_decompress_stream(read_some, write_some, &stream, 0) == status);
         if (status == FG_OK) {
             CHECK(size == output.size() && output == Bytes(size) && stream.output == output);
         } else CHECK(size == 0);
@@ -2273,11 +1968,11 @@ static void cpu() {
     plain_lz_runs();
     CHECK(fg_encoder_backend(nullptr) == FG_BACKEND_NONE);
     fg_encoder *invalid = nullptr;
-    CHECK(fg_encoder_create_with_backend(&invalid, FG_FAST, FG_BACKEND_CPU, 0) == FG_INVALID_ARGUMENT);
+    CHECK(fg_encoder_create(&invalid, FG_FAST, FG_BACKEND_CPU, 0) == FG_INVALID_ARGUMENT);
     std::mt19937 random(972111);
     for (auto preset : {FG_LZ, FG_FAST, FG_HIGH, FG_EXTREME}) {
         fg_encoder *encoder = nullptr;
-        CHECK(fg_encoder_create_with_backend(&encoder, preset, FG_BACKEND_CPU, -1) == FG_OK);
+        CHECK(fg_encoder_create(&encoder, preset, FG_BACKEND_CPU, -1) == FG_OK);
         CHECK(fg_encoder_backend(encoder) == FG_BACKEND_CPU);
         for (unsigned length : {0u, 1u, 8191u, 8192u, 8193u, 16384u, 16387u, 262147u, 1048579u}) {
             Bytes input(length);
@@ -2296,10 +1991,10 @@ static void cpu() {
             CHECK(fg_decompress(compressed.data(), size, restored.data(), restored.size(), &decoded) == FG_OK);
             CHECK(decoded == length && restored == input);
             IO streaming{input, {}};
-            CHECK(fg_compress_stream(encoder, read_some, write_some, &streaming) == FG_OK);
+            CHECK(fg_compress_stream(encoder, read_some, write_some, &streaming, 0) == FG_OK);
             CHECK(streaming.output == compressed);
             IO decode{compressed, {}};
-            CHECK(fg_decompress_stream(read_some, write_some, &decode) == FG_OK);
+            CHECK(fg_decompress_stream(read_some, write_some, &decode, 0) == FG_OK);
             CHECK(decode.output == input);
             compressed.pop_back();
             CHECK(fg_decompress(compressed.data(), compressed.size(), restored.data(), restored.size(), &decoded) == FG_BAD_DATA);
@@ -2315,10 +2010,10 @@ static void cpu() {
             std::copy_n(mixed.begin(), tile, mixed.begin() + tile);
             for (size_t i = 2 * tile; i < mixed.size(); ++i) mixed[i] = uint8_t(gen() % 4);
             IO encoded{mixed, {}};
-            CHECK(fg_compress_stream(encoder, read_some, write_some, &encoded) == FG_OK);
+            CHECK(fg_compress_stream(encoder, read_some, write_some, &encoded, 0) == FG_OK);
             CHECK(encoded.output.size() < 2 * tile);
             IO decoded{std::move(encoded.output), {}};
-            CHECK(fg_decompress_stream(read_some, write_some, &decoded) == FG_OK);
+            CHECK(fg_decompress_stream(read_some, write_some, &decoded, 0) == FG_OK);
             CHECK(decoded.output == mixed);
         }
         if (preset == FG_LZ || preset == FG_FAST || preset == FG_HIGH) {
@@ -2334,20 +2029,20 @@ static void cpu() {
             }
             // Fail with the second slot in flight on overlapping High streams.
             stream.fail_on_read = preset == FG_HIGH ? 2 * batch : batch;
-            CHECK(fg_compress_stream_pipelined(encoder, read_some, write_some, &stream) == FG_IO_ERROR);
+            CHECK(fg_compress_stream(encoder, read_some, write_some, &stream, FG_STREAM_PIPELINED) == FG_IO_ERROR);
             stream.fail_on_read = stream.offset = stream.writes = 0;
             stream.output.clear();
             stream.fail_on_write = preset == FG_HIGH ? 3 : 2;
-            CHECK(fg_compress_stream_pipelined(encoder, read_some, write_some, &stream) == FG_IO_ERROR);
+            CHECK(fg_compress_stream(encoder, read_some, write_some, &stream, FG_STREAM_PIPELINED) == FG_IO_ERROR);
             stream.fail_on_write = stream.offset = stream.writes = 0;
             stream.output.clear();
-            CHECK(fg_compress_stream_pipelined(encoder, read_some, write_some, &stream) == FG_OK);
+            CHECK(fg_compress_stream(encoder, read_some, write_some, &stream, FG_STREAM_PIPELINED) == FG_OK);
             CHECK(stream.first_payload_after == 2 * batch);
             IO serial{std::move(stream.input), {}};
-            CHECK(fg_compress_stream(encoder, read_some, write_some, &serial) == FG_OK);
+            CHECK(fg_compress_stream(encoder, read_some, write_some, &serial, 0) == FG_OK);
             CHECK(serial.first_payload_after == batch && serial.output == stream.output);
             IO restore{std::move(stream.output), {}};
-            CHECK(fg_decompress_stream_pipelined(read_some, write_some, &restore) == FG_OK);
+            CHECK(fg_decompress_stream(read_some, write_some, &restore, FG_STREAM_PIPELINED) == FG_OK);
             CHECK(restore.output == serial.input);
         }
         fg_encoder_destroy(encoder);
@@ -2364,29 +2059,28 @@ static void concurrent_encoders(fg_backend backend) {
         ready.wait();
 
         fg_encoder *encoder = nullptr;
-        CHECK(fg_encoder_create_with_backend(&encoder, FG_HIGH, backend, -1) == FG_OK);
+        CHECK(fg_encoder_create(&encoder, FG_HIGH, backend, -1) == FG_OK);
         IO stream{input, {}};
-        CHECK(fg_compress_stream(encoder, read_some, write_some, &stream) == FG_OK);
+        CHECK(fg_compress_stream(encoder, read_some, write_some, &stream, 0) == FG_OK);
         Bytes archive(fg_compress_bound(input.size()));
         size_t written = 0;
         CHECK(fg_compress(encoder, input.data(), input.size(), archive.data(), archive.size(), &written) == FG_OK);
         archive.resize(written);
         if (backend == FG_BACKEND_CUDA) {
             CHECK(stream.output.at(4) == 19 && archive == stream.output);
-            IO legacy{std::move(stream.output), {}};
-            CHECK(fg_decompress_stream(read_some, write_some, &legacy) == FG_OK);
-            CHECK(legacy.output == input);
+            IO checked_stream{std::move(stream.output), {}};
+            CHECK(fg_decompress_stream(read_some, write_some, &checked_stream, 0) == FG_OK);
+            CHECK(checked_stream.output == input);
             Bytes restored(input.size());
             CHECK(fg_decompress(archive.data(), archive.size(), restored.data(), restored.size(), &written) == FG_OK);
             CHECK(written == input.size() && restored == input);
-        } else
-        {
+        } else {
             CHECK(archive == stream.output);
         }
         fg_encoder_destroy(encoder);
 
         IO decoded{std::move(archive), {}};
-        CHECK(fg_decompress_stream(read_some, write_some, &decoded) == FG_OK);
+        CHECK(fg_decompress_stream(read_some, write_some, &decoded, 0) == FG_OK);
         CHECK(decoded.output == input);
     };
     auto first = std::async(std::launch::async, roundtrip, 1u);
@@ -2476,38 +2170,61 @@ static void fbw_byte_planes_and_limits() {
     }
 }
 
+static int probe_cuda_or_skip() {
+    fg_encoder *probe = nullptr;
+    const fg_status st = fg_encoder_create(&probe, FG_FAST, FG_BACKEND_CUDA, -1);
+    if (st == FG_OK) {
+        CHECK(fg_encoder_backend(probe) == FG_BACKEND_CUDA);
+        fg_encoder_destroy(probe);
+        return 0;
+    }
+    fg_error_info err{};
+    err.struct_size = uint32_t(sizeof(err));
+    (void)fg_get_last_error(&err);
+    const char *req = std::getenv("FULGUR_REQUIRE_CUDA");
+    const bool require_cuda = req && req[0] && std::strcmp(req, "0") != 0;
+    if (!require_cuda && st == FG_GPU_ERROR &&
+        (err.gpu_error == 100 || err.gpu_error == 35 ||
+         std::strstr(err.message, "compute capability") != nullptr ||
+         std::strstr(err.message, "found 0 devices") != nullptr))
+        return 77;
+    std::fprintf(stderr, "CUDA encoder probe failed (%s): %s\n",
+                 fg_status_string(st), err.message);
+    return 1;
+}
+
 int main(int argc, char **argv) {
     if (argc == 1) {
         decoder();
+        retired_formats();
         v10_context_group();
         v10_decode_ranges<512u << 10>();
         v10_decode_ranges<4u << 20>();
         v10_decode_windows();
-        v12_entropy_spans();
-        v12_shared_group();
-        v12_stripe_refill();
-        v12_decode_ranges();
         v7_decode_ranges();
-        fbw_predictions();
         fbw_nested_chains();
         fbw_sampled((1u << 18) + 3);
         fbw_sampled((8u << 18) - 3);
         fbw_sampled((8u << 18) + 3);
         fbw_byte_planes_and_limits();
-    }
-    else if (std::string_view(argv[1]) == "--cpu") {
+    } else if (argc == 2 && std::string_view(argv[1]) == "--cpu") {
         cpu();
         extreme_suffix_order();
         extreme(FG_BACKEND_CPU);
         concurrent_encoders(FG_BACKEND_CPU);
         v10_cpu_boundary();
         v10_cpu_columns();
-    }
-    else if (std::string_view(argv[1]) == "--cuda") {
-        fg_encoder *probe = nullptr;
-        if (fg_encoder_create(&probe, FG_FAST, -1) != FG_OK) return 77;
-        CHECK(fg_encoder_backend(probe) == FG_BACKEND_CUDA);
-        fg_encoder_destroy(probe);
+    } else if (argc == 2 && std::string_view(argv[1]) == "--cpu-fast") {
+        cpu();
+        extreme_suffix_order();
+        concurrent_encoders(FG_BACKEND_CPU);
+    } else if (argc == 2 && std::string_view(argv[1]) == "--cpu-extended") {
+        extreme(FG_BACKEND_CPU);
+        v10_cpu_boundary();
+        v10_cpu_columns();
+    } else if (argc == 2 && std::string_view(argv[1]) == "--cuda") {
+        const int rc = probe_cuda_or_skip();
+        if (rc) return rc;
         gpu();
 #ifdef FG_TEST_HYBRID_INTERNAL
         hybrid_routing_model();
@@ -2516,5 +2233,19 @@ int main(int argc, char **argv) {
         extreme(FG_BACKEND_CUDA);
 #endif
         concurrent_encoders(FG_BACKEND_CUDA);
+    } else if (argc == 2 && std::string_view(argv[1]) == "--cuda-fast") {
+        const int rc = probe_cuda_or_skip();
+        if (rc) return rc;
+#ifdef FG_TEST_HYBRID_INTERNAL
+        hybrid_routing_model();
+#endif
+        concurrent_encoders(FG_BACKEND_CUDA);
+    } else if (argc == 2 && std::string_view(argv[1]) == "--cuda-extended") {
+        const int rc = probe_cuda_or_skip();
+        if (rc) return rc;
+        gpu();
+#ifdef FG_TEST_BWT
+        extreme(FG_BACKEND_CUDA);
+#endif
     } else return 2;
 }

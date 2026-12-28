@@ -416,12 +416,6 @@ class FulgurFile(_io.RawIOBase):
         if self._mode != "rb":
             if not isinstance(level, str):
                 raise TypeError("level must be a str")
-            if level == "balanced":
-                raise ValueError(
-                    "balanced was promoted to 'fast'; use level='fast' (or level='lz' for raw LZ)"
-                )
-            if level == "max-ratio":
-                raise ValueError("max-ratio was retired; use level='extreme'")
             if level not in ("lz", "fast", "high", "extreme"):
                 raise ValueError(f"unknown level: {level!r}")
             if not isinstance(backend, str):

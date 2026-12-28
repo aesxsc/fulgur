@@ -190,7 +190,7 @@ struct Encoder {
     }
 
     bool compress_blocks(const Byte *original, std::size_t original_size, Buffer &output) {
-        output.assign(std::begin(magic), std::end(magic));
+        output.clear();
         for (std::size_t at = 0; at < original_size;) {
             const unsigned raw = unsigned(std::min<std::size_t>(block_size, original_size - at));
             const Byte *bytes = original + at;
@@ -305,7 +305,6 @@ struct Encoder {
             }
             at += raw;
         }
-        append_word(output, 0);
         return true;
     }
 
@@ -334,9 +333,9 @@ struct Encoder {
             return FG_INVALID_ARGUMENT;
         const auto status = encode(input, size, archive);
         if (status != FG_OK) return status;
-        const size_t count = archive.size() - sizeof(magic) - sizeof(unsigned);
+        const size_t count = archive.size();
         if (count > capacity) return FG_NO_SPACE;
-        if (count) std::memcpy(output, archive.data() + sizeof(magic), count);
+        if (count) std::memcpy(output, archive.data(), count);
         *written = unsigned(count);
         return FG_OK;
     }
