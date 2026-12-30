@@ -1408,13 +1408,14 @@ static void gpu() {
                 CHECK(fg_decompress(shared_encoded.data(), shared_count, shared_decoded.data(),
                                     shared_len, &shared_written) == FG_OK);
                 CHECK(shared_written == shared_len && shared_decoded == patterned);
-                // v18 group header: span byte, 16-bit present mask, 16-bit dense bitmap.
+                // v19 group header: span byte, 16-bit present mask, 16-bit dense bitmap.
+                // Flipping present or bitmap bits must invalidate the group header.
                 Bytes bad(shared_encoded.begin(), shared_encoded.begin() + shared_count);
-                bad[22] |= 0x80u;
+                bad[21] ^= 0x01u;
                 CHECK(fg_decompress(bad.data(), bad.size(), shared_decoded.data(), shared_len,
                                     &shared_written) == FG_BAD_DATA);
                 bad = Bytes(shared_encoded.begin(), shared_encoded.begin() + shared_count);
-                bad[24] |= 0x10u;
+                bad[23] ^= 0x01u;
                 CHECK(fg_decompress(bad.data(), bad.size(), shared_decoded.data(), shared_len,
                                     &shared_written) == FG_BAD_DATA);
                 bad = Bytes(shared_encoded.begin(), shared_encoded.begin() + shared_count);
@@ -1461,6 +1462,30 @@ static void gpu() {
                 CHECK(fg_decompress(sub_enc_a.data(), sub_cnt_a - 1, sub_dec.data(),
                                     sub_len, &sub_dec_len) == FG_BAD_DATA);
                 (void)saw_sub;
+
+                // v19 adaptive 8-class literal context (sb_flag_lit8) prose/mixed test.
+                constexpr size_t lit8_len = 512u << 10;
+                Bytes lit8_in(lit8_len);
+                static const char kSentence[] =
+                    "Fulgur 0.1.0: GPU-native compression (2026) — Alpha, Beta, 1234567890! "
+                    "Checking vowels/consonants, UPPERCASE, punctuation [a:b;c=d], and UTF-8 \xc3\xa9.\n";
+                for (size_t i = 0; i < lit8_len; ++i) {
+                    const size_t k = i % (sizeof(kSentence) - 1);
+                    char c = kSentence[k];
+                    if ((i / (sizeof(kSentence) - 1)) % 5 == 0 && c >= 'a' && c <= 'z')
+                        c = char('a' + ((c - 'a' + (i / 97)) % 26));
+                    lit8_in[i] = uint8_t(c);
+                }
+                Bytes lit8_enc(fg_compress_bound(lit8_len)), lit8_dec(lit8_len);
+                size_t lit8_cnt = 0, lit8_written = 0;
+                CHECK(fg_compress(encoder, lit8_in.data(), lit8_len, lit8_enc.data(),
+                                  lit8_enc.size(), &lit8_cnt) == FG_OK);
+                CHECK(lit8_enc[4] == 19);
+                CHECK(fg_decompress(lit8_enc.data(), lit8_cnt, lit8_dec.data(),
+                                    lit8_len, &lit8_written) == FG_OK);
+                CHECK(lit8_written == lit8_len && lit8_dec == lit8_in);
+                CHECK(fg_decompress(lit8_enc.data(), lit8_cnt - 1, lit8_dec.data(),
+                                    lit8_len, &lit8_written) == FG_BAD_DATA);
             }
 
             Bytes input(4 * tile);

@@ -16,39 +16,39 @@
 <rect x="28.00" y="123.00" width="944.00" height="1.00" class="rule"/>
 <text x="28.0" y="154.0" class="lbl-hi">Fulgur High (warm session, zero flags)</text>
 <rect x="378.00" y="144.00" width="148.00" height="9.00" rx="2.5" class="track"/>
-<rect x="378.00" y="144.00" width="43.75" height="9.00" rx="2.5" class="bar-fg"/>
-<text x="620.0" y="154.0" class="val-hi" text-anchor="end">170 ms</text>
-<text x="620.0" y="170.0" class="note" text-anchor="end">170–173 ms</text>
-<text x="810.0" y="154.0" class="val" text-anchor="end">3,103 MB/s</text>
-<text x="972.0" y="154.0" class="val-hi" text-anchor="end">28.23%</text>
+<rect x="378.00" y="144.00" width="51.86" height="9.00" rx="2.5" class="bar-fg"/>
+<text x="620.0" y="154.0" class="val-hi" text-anchor="end">214 ms</text>
+<text x="620.0" y="170.0" class="note" text-anchor="end">212–216 ms</text>
+<text x="810.0" y="154.0" class="val" text-anchor="end">2,466 MB/s</text>
+<text x="972.0" y="154.0" class="val-hi" text-anchor="end">28.07%</text>
 <text x="28.0" y="200.0" class="lbl-hi">Fulgur High (cold → warm, zero flags)</text>
 <rect x="378.00" y="190.00" width="148.00" height="9.00" rx="2.5" class="track"/>
-<rect x="378.00" y="190.00" width="101.22" height="9.00" rx="2.5" class="bar-fg"/>
-<text x="620.0" y="200.0" class="val-hi" text-anchor="end">394 ms</text>
-<text x="620.0" y="216.0" class="note" text-anchor="end">333–395 ms</text>
-<text x="810.0" y="200.0" class="val" text-anchor="end">1,341 MB/s</text>
-<text x="972.0" y="200.0" class="val-hi" text-anchor="end">28.79%</text>
+<rect x="378.00" y="190.00" width="102.00" height="9.00" rx="2.5" class="bar-fg"/>
+<text x="620.0" y="200.0" class="val-hi" text-anchor="end">422 ms</text>
+<text x="620.0" y="216.0" class="note" text-anchor="end">384–427 ms</text>
+<text x="810.0" y="200.0" class="val" text-anchor="end">1,254 MB/s</text>
+<text x="972.0" y="200.0" class="val-hi" text-anchor="end">28.56%</text>
 <text x="28.0" y="246.0" class="lbl">lz4 -1</text>
 <rect x="378.00" y="236.00" width="148.00" height="9.00" rx="2.5" class="track"/>
-<rect x="378.00" y="236.00" width="77.55" height="9.00" rx="2.5" class="bar-peer"/>
-<text x="620.0" y="246.0" class="val" text-anchor="end">302 ms</text>
-<text x="620.0" y="262.0" class="note" text-anchor="end">301–304 ms</text>
-<text x="810.0" y="246.0" class="val" text-anchor="end">1,751 MB/s</text>
+<rect x="378.00" y="236.00" width="74.70" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="620.0" y="246.0" class="val" text-anchor="end">309 ms</text>
+<text x="620.0" y="262.0" class="note" text-anchor="end">308–312 ms</text>
+<text x="810.0" y="246.0" class="val" text-anchor="end">1,712 MB/s</text>
 <text x="972.0" y="246.0" class="lbl" text-anchor="end">55.46%</text>
 <text x="28.0" y="292.0" class="lbl">zstd -3 -T0</text>
 <rect x="378.00" y="282.00" width="148.00" height="9.00" rx="2.5" class="track"/>
-<rect x="378.00" y="282.00" width="137.62" height="9.00" rx="2.5" class="bar-peer"/>
-<text x="620.0" y="292.0" class="val" text-anchor="end">536 ms</text>
-<text x="620.0" y="308.0" class="note" text-anchor="end">535–536 ms</text>
-<text x="810.0" y="292.0" class="val" text-anchor="end">987 MB/s</text>
+<rect x="378.00" y="282.00" width="134.23" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="620.0" y="292.0" class="val" text-anchor="end">555 ms</text>
+<text x="620.0" y="308.0" class="note" text-anchor="end">555–562 ms</text>
+<text x="810.0" y="292.0" class="val" text-anchor="end">953 MB/s</text>
 <text x="972.0" y="292.0" class="lbl" text-anchor="end">35.44%</text>
 <text x="28.0" y="338.0" class="lbl-hi">Fulgur High (--no-gpu-session)</text>
 <rect x="378.00" y="328.00" width="148.00" height="9.00" rx="2.5" class="track"/>
 <rect x="378.00" y="328.00" width="148.00" height="9.00" rx="2.5" class="bar-fg"/>
-<text x="620.0" y="338.0" class="val-hi" text-anchor="end">576 ms</text>
-<text x="620.0" y="354.0" class="note" text-anchor="end">572–607 ms</text>
-<text x="810.0" y="338.0" class="val" text-anchor="end">917 MB/s</text>
-<text x="972.0" y="338.0" class="val-hi" text-anchor="end">29.51%</text>
+<text x="620.0" y="338.0" class="val-hi" text-anchor="end">612 ms</text>
+<text x="620.0" y="354.0" class="note" text-anchor="end">610–645 ms</text>
+<text x="810.0" y="338.0" class="val" text-anchor="end">864 MB/s</text>
+<text x="972.0" y="338.0" class="val-hi" text-anchor="end">29.43%</text>
 <rect x="28.00" y="380.00" width="944.00" height="1.00" class="rule"/>
 <text x="28.0" y="398.0" class="note">Sequence: go-8MB, go-217MB, go-40MB, whisper-151MB, cpython-110MB, go-2MB. Session trims at 5 s, exits at 60 s.</text>
 <text x="972.0" y="398.0" class="note" text-anchor="end">v010-daemonless.json</text>

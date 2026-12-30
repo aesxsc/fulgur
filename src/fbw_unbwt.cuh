@@ -7,16 +7,22 @@
 // auxiliary FBW checkpoint for 100% validation parity with CPU restore.
 
 #include "internal.h"
+#include "parallelism.h"
 #include <cuda_runtime.h>
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <vector>
 
 namespace fg::fbw_decode {
 
 constexpr uint32_t kBlockElems = 32768u;
 constexpr uint32_t kWarpElems = 4096u; // 8 warps * 4096 = 32768
-constexpr uint32_t kNumSegments = 16384u;
+constexpr uint32_t kMaxSegments = 262144u;
+constexpr uint32_t kHintEntries = 4096u;
 
 __global__ void hist_blocks_kernel(const uint8_t *__restrict__ d_L,
                                    uint32_t total,
@@ -138,41 +144,28 @@ __global__ void build_lf_kernel(const uint8_t *__restrict__ d_L,
     }
 }
 
-__global__ void mark_segments_kernel(uint32_t *__restrict__ d_LF,
-                                     uint32_t step,
-                                     uint32_t num_segments) {
-    const uint32_t seg = blockIdx.x * blockDim.x + threadIdx.x;
-    if (seg < num_segments) {
-        d_LF[seg * step] |= 0x80000000u;
-    }
-}
-
 __global__ void survey_segments_kernel(const uint32_t *__restrict__ d_LF,
                                        uint32_t total,
-                                       uint32_t step,
+                                       uint32_t step_log,
+                                       uint32_t step_mask,
                                        uint32_t num_segments,
                                        uint32_t max_steps,
                                        uint2 *__restrict__ d_surveys,
                                        uint32_t *__restrict__ d_abort) {
     const uint32_t seg = blockIdx.x * blockDim.x + threadIdx.x;
     if (seg >= num_segments) return;
-    uint32_t cur = seg * step;
+    uint32_t cur = seg << step_log;
     uint32_t count = 0u;
     while (count < max_steps) {
-        if (cur >= total) {
-            atomicOr(d_abort, 1u);
-            return;
-        }
-        cur = __ldcg(d_LF + cur) & 0x7fffffffu;
+        cur = __ldcg(d_LF + cur);
         if (cur >= total) {
             atomicOr(d_abort, 1u);
             return;
         }
         ++count;
-        const uint32_t nxt = __ldcg(d_LF + cur);
-        if (nxt & 0x80000000u) {
-            const uint32_t next_seg = cur / step;
-            if (next_seg >= num_segments || next_seg * step != cur) {
+        if ((cur & step_mask) == 0u) {
+            const uint32_t next_seg = cur >> step_log;
+            if (next_seg >= num_segments) {
                 atomicOr(d_abort, 1u);
                 return;
             }
@@ -183,15 +176,14 @@ __global__ void survey_segments_kernel(const uint32_t *__restrict__ d_LF,
     atomicOr(d_abort, 1u);
 }
 
-__device__ __forceinline__ uint8_t find_symbol_smem(const uint32_t *__restrict__ C, uint32_t row) {
-    uint32_t sym = (row >= C[128]) ? 128u : 0u;
-    if (row >= C[sym + 64u]) sym += 64u;
-    if (row >= C[sym + 32u]) sym += 32u;
-    if (row >= C[sym + 16u]) sym += 16u;
-    if (row >= C[sym + 8u]) sym += 8u;
-    if (row >= C[sym + 4u]) sym += 4u;
-    if (row >= C[sym + 2u]) sym += 2u;
-    if (row >= C[sym + 1u]) sym += 1u;
+__device__ __forceinline__ uint8_t find_symbol_hint(const uint32_t *__restrict__ C,
+                                                    const uint16_t *__restrict__ hints,
+                                                    uint32_t shift, uint32_t row) {
+    const uint32_t h = hints[row >> shift];
+    uint32_t sym = h & 255u;
+    if (h >= 256u) {
+        while (row >= C[sym + 1u]) ++sym;
+    }
     return uint8_t(sym);
 }
 
@@ -207,14 +199,33 @@ __global__ void decode_segments_kernel(const uint32_t *__restrict__ d_LF,
                                        uint32_t total,
                                        uint32_t out_size,
                                        uint32_t num_cp,
-                                       uint32_t step,
+                                       uint32_t step_log,
                                        uint32_t num_segments,
                                        uint32_t stride_mask,
                                        uint32_t stride_log,
+                                       uint32_t hint_shift,
                                        uint8_t *__restrict__ d_out,
                                        uint32_t *__restrict__ d_bad_ckpt) {
-    __shared__ uint32_t smem_C[256];
-    for (uint32_t i = threadIdx.x; i < 256u; i += blockDim.x) smem_C[i] = d_C[i];
+    __shared__ uint32_t smem_C[257];
+    __shared__ uint16_t smem_hints[kHintEntries + 1u];
+    for (uint32_t i = threadIdx.x; i < 257u; i += blockDim.x) smem_C[i] = d_C[i];
+    __syncthreads();
+    const uint32_t max_h = total >> hint_shift;
+    for (uint32_t i = threadIdx.x; i <= max_h; i += blockDim.x) {
+        const uint32_t start = i << hint_shift;
+        const uint32_t first = start > 1u ? start : 1u;
+        const uint32_t last_raw = start + ((1u << hint_shift) - 1u);
+        const uint32_t last = last_raw < out_size ? last_raw : out_size;
+        uint32_t sym = (first >= smem_C[128]) ? 128u : 0u;
+        if (first >= smem_C[sym + 64u]) sym += 64u;
+        if (first >= smem_C[sym + 32u]) sym += 32u;
+        if (first >= smem_C[sym + 16u]) sym += 16u;
+        if (first >= smem_C[sym + 8u]) sym += 8u;
+        if (first >= smem_C[sym + 4u]) sym += 4u;
+        if (first >= smem_C[sym + 2u]) sym += 2u;
+        if (first >= smem_C[sym + 1u]) sym += 1u;
+        smem_hints[i] = uint16_t(sym | (last >= smem_C[sym + 1u] ? 256u : 0u));
+    }
     __syncthreads();
 
     const uint32_t seg = blockIdx.x * blockDim.x + threadIdx.x;
@@ -227,17 +238,13 @@ __global__ void decode_segments_kernel(const uint32_t *__restrict__ d_LF,
     }
     uint32_t out_idx = plan.x - 1u; // counts down; 0 before sentinel step
     const uint32_t steps = plan.y;
-    uint32_t cur = seg * step;
+    uint32_t cur = seg << step_log;
 
     // Buffer 16-byte aligned runs in registers for coalesced uint4 stores.
     uint8_t buf[16];
     uint32_t buffered = 0u;
     for (uint32_t s = 0u; s < steps; ++s) {
-        if (cur >= total) {
-            atomicOr(d_bad_ckpt, 1u);
-            return;
-        }
-        cur = __ldcg(d_LF + cur) & 0x7fffffffu;
+        cur = __ldcg(d_LF + cur);
         if (cur >= total) {
             atomicOr(d_bad_ckpt, 1u);
             return;
@@ -248,7 +255,7 @@ __global__ void decode_segments_kernel(const uint32_t *__restrict__ d_LF,
                 atomicOr(d_bad_ckpt, 1u);
                 return;
             }
-            const uint8_t sym = find_symbol_smem(smem_C, cur);
+            const uint8_t sym = find_symbol_hint(smem_C, smem_hints, hint_shift, cur);
             if ((out_idx & stride_mask) == 0u) {
                 const uint32_t cp_idx = out_idx >> stride_log;
                 if (cp_idx >= num_cp || cur != d_indexes[cp_idx])
@@ -281,9 +288,8 @@ __global__ void decode_segments_kernel(const uint32_t *__restrict__ d_LF,
 
 struct UnbwtDecoder {
     cudaStream_t stream = nullptr;
-    uint8_t *d_L = nullptr;
+    uint8_t *d_L = nullptr; // also reused as d_out after build_lf_kernel completes
     uint32_t *d_LF = nullptr;
-    uint8_t *d_out = nullptr;
     uint32_t *d_block_hist = nullptr;
     uint32_t *d_C = nullptr;
     uint2 *d_surveys = nullptr;
@@ -306,7 +312,6 @@ struct UnbwtDecoder {
         if (stream) (void)cudaStreamSynchronize(stream);
         if (d_L) { cudaFree(d_L); d_L = nullptr; }
         if (d_LF) { cudaFree(d_LF); d_LF = nullptr; }
-        if (d_out) { cudaFree(d_out); d_out = nullptr; }
         if (d_block_hist) { cudaFree(d_block_hist); d_block_hist = nullptr; }
         if (d_C) { cudaFree(d_C); d_C = nullptr; }
         if (d_surveys) { cudaFree(d_surveys); d_surveys = nullptr; }
@@ -345,12 +350,13 @@ struct UnbwtDecoder {
     bool ensure(size_t n, size_t other_vram_bytes) {
         const size_t total = n + 1u;
         const size_t aligned_out = (n + 15u) & ~size_t(15u);
+        const size_t io_bytes = std::max(total, aligned_out);
         const size_t blocks = (total + kBlockElems - 1u) / kBlockElems;
         const size_t meta_vram = 257u * sizeof(uint32_t) +
-                                 2u * kNumSegments * sizeof(uint2) +
+                                 2u * kMaxSegments * sizeof(uint2) +
                                  256u * sizeof(uint32_t) + 2u * sizeof(uint32_t);
-        const uint64_t need_vram = uint64_t(total) + uint64_t(total) * 4ULL +
-                                   uint64_t(aligned_out) + uint64_t(blocks) * 256ULL * 4ULL +
+        const uint64_t need_vram = uint64_t(io_bytes) + uint64_t(total) * 4ULL +
+                                   uint64_t(blocks) * 256ULL * 4ULL +
                                    uint64_t(meta_vram);
         const uint64_t lim = fg_get_vram_limit();
         // If caller lowered fg_set_vram_limit() below an oversized retained
@@ -376,12 +382,12 @@ struct UnbwtDecoder {
         }
         if (!meta_ready) {
             if (cudaMalloc(&d_C, 257u * sizeof(uint32_t)) != cudaSuccess ||
-                cudaMalloc(&d_surveys, kNumSegments * sizeof(uint2)) != cudaSuccess ||
-                cudaMalloc(&d_plan, kNumSegments * sizeof(uint2)) != cudaSuccess ||
+                cudaMalloc(&d_surveys, kMaxSegments * sizeof(uint2)) != cudaSuccess ||
+                cudaMalloc(&d_plan, kMaxSegments * sizeof(uint2)) != cudaSuccess ||
                 cudaMalloc(&d_indexes, 256u * sizeof(uint32_t)) != cudaSuccess ||
                 cudaMalloc(&d_flags, 2u * sizeof(uint32_t)) != cudaSuccess ||
-                cudaMallocHost(&h_surveys, kNumSegments * sizeof(uint2)) != cudaSuccess ||
-                cudaMallocHost(&h_plan, kNumSegments * sizeof(uint2)) != cudaSuccess ||
+                cudaMallocHost(&h_surveys, kMaxSegments * sizeof(uint2)) != cudaSuccess ||
+                cudaMallocHost(&h_plan, kMaxSegments * sizeof(uint2)) != cudaSuccess ||
                 cudaMallocHost(&h_flags, 2u * sizeof(uint32_t)) != cudaSuccess) {
                 cudaGetLastError();
                 release();
@@ -393,14 +399,12 @@ struct UnbwtDecoder {
         if (n > cap_n) {
             if (d_L) { cudaFree(d_L); d_L = nullptr; }
             if (d_LF) { cudaFree(d_LF); d_LF = nullptr; }
-            if (d_out) { cudaFree(d_out); d_out = nullptr; }
             if (d_block_hist) { cudaFree(d_block_hist); d_block_hist = nullptr; }
             cap_n = 0;
             cap_blocks = 0;
             retained_vram = meta_vram;
-            if (cudaMalloc(&d_L, total) != cudaSuccess ||
+            if (cudaMalloc(&d_L, io_bytes) != cudaSuccess ||
                 cudaMalloc(&d_LF, total * sizeof(uint32_t)) != cudaSuccess ||
-                cudaMalloc(&d_out, aligned_out) != cudaSuccess ||
                 cudaMalloc(&d_block_hist, blocks * 256u * sizeof(uint32_t)) != cudaSuccess) {
                 cudaGetLastError();
                 release();
@@ -426,13 +430,18 @@ struct UnbwtDecoder {
         for (unsigned i = 0; i < count; ++i)
             if (indexes[i] == 0u || indexes[i] > size) return FG_BAD_DATA;
         const uint32_t primary = indexes[0];
+        const bool prof = std::getenv("FG_UNBWT_PROFILE") != nullptr;
+        const auto t_start = std::chrono::steady_clock::now();
         if (!ensure(size, other_vram_bytes)) return FG_UNSUPPORTED;
+        const auto t_ens = std::chrono::steady_clock::now();
 
         const uint32_t total = size + 1u;
         const uint32_t num_blocks = (total + kBlockElems - 1u) / kBlockElems;
-        const uint32_t num_seg = kNumSegments;
-        const uint32_t step = total / num_seg;
-        if (step < 64u) return FG_UNSUPPORTED;
+        uint32_t step_log = 6u;
+        while ((((total - 1u) >> step_log) + 1u) > kMaxSegments) ++step_log;
+        const uint32_t step = 1u << step_log;
+        const uint32_t step_mask = step - 1u;
+        const uint32_t num_seg = ((total - 1u) >> step_log) + 1u;
 
         // 1. Upload T split around sentinel at primary + zero flags + upload checkpoints.
         cudaError_t err = cudaMemcpyAsync(d_L, transformed, primary, cudaMemcpyHostToDevice, stream);
@@ -447,6 +456,8 @@ struct UnbwtDecoder {
             err = cudaMemcpyAsync(d_indexes, indexes, count * sizeof(uint32_t),
                                   cudaMemcpyHostToDevice, stream);
         if (err != cudaSuccess) return fail_after_async(false);
+        std::chrono::steady_clock::time_point t_h2d{}, t_lf{}, t_surv{}, t_rank{}, t_dec{};
+        if (prof) { cudaStreamSynchronize(stream); t_h2d = std::chrono::steady_clock::now(); }
 
         // 2. Build exact LF mapping in VRAM.
         hist_blocks_kernel<<<num_blocks, 256, 0, stream>>>(d_L, total, primary, d_block_hist);
@@ -455,13 +466,12 @@ struct UnbwtDecoder {
         if (cudaGetLastError() != cudaSuccess) return fail_after_async(false);
         build_lf_kernel<<<num_blocks, 256, 0, stream>>>(d_L, total, primary, d_block_hist, d_LF);
         if (cudaGetLastError() != cudaSuccess) return fail_after_async(false);
+        if (prof) { cudaStreamSynchronize(stream); t_lf = std::chrono::steady_clock::now(); }
 
-        // 3. Mark segments and run cycle-bounded survey.
-        const uint32_t max_steps = std::min(total, 16u * step + 65536u);
-        mark_segments_kernel<<<(num_seg + 255u) / 256u, 256, 0, stream>>>(d_LF, step, num_seg);
-        if (cudaGetLastError() != cudaSuccess) return fail_after_async(false);
-        survey_segments_kernel<<<(num_seg + 127u) / 128u, 128, 0, stream>>>(
-            d_LF, total, step, num_seg, max_steps, d_surveys, d_flags);
+        // 3. Cycle-bounded survey using power-of-two segment boundaries.
+        const uint32_t max_steps = std::min(total, 64u * step + 65536u);
+        survey_segments_kernel<<<(num_seg + 255u) / 256u, 256, 0, stream>>>(
+            d_LF, total, step_log, step_mask, num_seg, max_steps, d_surveys, d_flags);
         if (cudaGetLastError() != cudaSuccess) return fail_after_async(false);
 
         err = cudaMemcpyAsync(h_surveys, d_surveys, num_seg * sizeof(uint2),
@@ -471,6 +481,7 @@ struct UnbwtDecoder {
                                   cudaMemcpyDeviceToHost, stream);
         if (err == cudaSuccess) err = cudaStreamSynchronize(stream);
         if (err != cudaSuccess) return fail_after_async(false);
+        if (prof) t_surv = std::chrono::steady_clock::now();
         if (h_flags[0] != 0u) {
             // Bounded walk exceeded max_steps (disconnected cycle or rare long gap).
             // Fall back to CPU which cleanly resolves valid gaps or returns FG_BAD_DATA.
@@ -494,24 +505,40 @@ struct UnbwtDecoder {
             seg = next_seg;
         }
         if (seg != 0u || rem != 0u) return FG_BAD_DATA;
+        if (prof) t_rank = std::chrono::steady_clock::now();
 
-        // 5. Decode all segments in parallel with exact checkpoint verification.
+        // 5. Decode all segments in parallel directly into d_L (reused as d_out)
+        //    with exact checkpoint verification.
         uint32_t stride_log = 0u;
         while ((1u << stride_log) < stride) ++stride_log;
+        uint32_t hint_shift = 0u;
+        while ((total >> hint_shift) >= kHintEntries) ++hint_shift;
         err = cudaMemcpyAsync(d_plan, h_plan, num_seg * sizeof(uint2),
                               cudaMemcpyHostToDevice, stream);
         if (err != cudaSuccess) return fail_after_async(false);
-        decode_segments_kernel<<<(num_seg + 127u) / 128u, 128, 0, stream>>>(
-            d_LF, d_C, d_plan, d_indexes, total, size, count, step, num_seg,
-            stride - 1u, stride_log, d_out, d_flags + 1);
+        decode_segments_kernel<<<(num_seg + 255u) / 256u, 256, 0, stream>>>(
+            d_LF, d_C, d_plan, d_indexes, total, size, count, step_log, num_seg,
+            stride - 1u, stride_log, hint_shift, d_L, d_flags + 1);
         if (cudaGetLastError() != cudaSuccess) return fail_after_async(false);
-        err = cudaMemcpyAsync(output, d_out, size, cudaMemcpyDeviceToHost, stream);
-        if (err != cudaSuccess) return fail_after_async(false);
-        err = cudaMemcpyAsync(h_flags + 1, d_flags + 1, sizeof(uint32_t),
-                              cudaMemcpyDeviceToHost, stream);
+        if (prof) { cudaStreamSynchronize(stream); t_dec = std::chrono::steady_clock::now(); }
+        err = cudaMemcpyAsync(output, d_L, size, cudaMemcpyDeviceToHost, stream);
+        if (err == cudaSuccess)
+            err = cudaMemcpyAsync(h_flags + 1, d_flags + 1, sizeof(uint32_t),
+                                  cudaMemcpyDeviceToHost, stream);
         if (err != cudaSuccess) return fail_after_async(true);
         err = cudaStreamSynchronize(stream);
         if (err != cudaSuccess) return fail_after_async(true);
+        if (prof) {
+            const auto t_d2h = std::chrono::steady_clock::now();
+            const auto ms = [](auto a, auto b) {
+                return std::chrono::duration<double, std::milli>(b - a).count();
+            };
+            std::fprintf(stderr,
+                "[unbwt] n=%u seg=%u ensure=%.1f h2d=%.1f lf=%.1f survey=%.1f rank=%.1f dec=%.1f d2h=%.1f total=%.1f ms\n",
+                size, num_seg, ms(t_start, t_ens), ms(t_ens, t_h2d), ms(t_h2d, t_lf),
+                ms(t_lf, t_surv), ms(t_surv, t_rank), ms(t_rank, t_dec), ms(t_dec, t_d2h),
+                ms(t_start, t_d2h));
+        }
         return h_flags[1] == 0u ? FG_OK : FG_BAD_DATA;
     }
 };

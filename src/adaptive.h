@@ -28,21 +28,27 @@ struct AdaptiveModel {
         adaptive_literal_match_contexts * adaptive_literal_nodes;
     static constexpr unsigned literal_count = literal_plain_count + literal_match_count;
     static constexpr unsigned slot_base = literal_count;
-    static constexpr unsigned control_base = slot_base + adaptive_value_kinds * adaptive_slot_nodes;
+    static constexpr unsigned slot_contexts = 4;
+    static constexpr unsigned control_base =
+        slot_base + adaptive_value_kinds * slot_contexts * adaptive_slot_nodes;
     static constexpr unsigned control_stride = (adaptive_max_msb + 1) * (adaptive_max_msb + 1);
     static constexpr unsigned rep0_exact_base =
         control_base + adaptive_value_kinds * control_stride;
-    static constexpr unsigned count = rep0_exact_base + adaptive_rep0_exact_contexts;
+    static constexpr unsigned is_rep_base = rep0_exact_base + adaptive_rep0_exact_contexts;
+    static constexpr unsigned rep_idx_base = is_rep_base + 8;
+    static constexpr unsigned align_base = rep_idx_base + 8;
+    static constexpr unsigned count = align_base + 15;
 
     uint16_t probability[count];
 
     FG_ADAPTIVE_HD static uint16_t initial_probability(unsigned index) {
-        return index >= rep0_exact_base ? adaptive_rep0_exact_initial : adaptive_prob_initial;
+        return (index >= rep0_exact_base && index < is_rep_base)
+            ? adaptive_rep0_exact_initial : adaptive_prob_initial;
     }
 
     // Plain contexts pack the previous byte's top three bits with the position's
     // low three bits. Match contexts pack the same class with the expected bit.
-    // Value kinds: 0 = literals, 1 = normal match length, 2 = distance code, 3 = repeat length.
+    // Value kinds: 0 = literals, 1 = normal match length, 2 = distance code-3, 3 = repeat length.
     FG_ADAPTIVE_HD uint16_t &literal_plain(unsigned context, unsigned node) {
         return probability[context * adaptive_literal_nodes + node];
     }
@@ -57,11 +63,11 @@ struct AdaptiveModel {
         return probability[literal_plain_count +
                            (context * 2 + expected) * adaptive_literal_nodes + node];
     }
-    FG_ADAPTIVE_HD uint16_t &slot(unsigned kind, unsigned node) {
-        return probability[slot_base + kind * adaptive_slot_nodes + node];
+    FG_ADAPTIVE_HD uint16_t &slot(unsigned kind, unsigned ctx, unsigned node) {
+        return probability[slot_base + (kind * slot_contexts + ctx) * adaptive_slot_nodes + node];
     }
-    FG_ADAPTIVE_HD uint16_t slot(unsigned kind, unsigned node) const {
-        return probability[slot_base + kind * adaptive_slot_nodes + node];
+    FG_ADAPTIVE_HD uint16_t slot(unsigned kind, unsigned ctx, unsigned node) const {
+        return probability[slot_base + (kind * slot_contexts + ctx) * adaptive_slot_nodes + node];
     }
     FG_ADAPTIVE_HD uint16_t &control(unsigned kind, unsigned msb, unsigned bit) {
         return probability[control_base + kind * control_stride +
@@ -76,6 +82,24 @@ struct AdaptiveModel {
     }
     FG_ADAPTIVE_HD uint16_t rep0_exact(unsigned context) const {
         return probability[rep0_exact_base + context];
+    }
+    FG_ADAPTIVE_HD uint16_t &is_rep_prob(unsigned context) {
+        return probability[is_rep_base + context];
+    }
+    FG_ADAPTIVE_HD uint16_t is_rep_prob(unsigned context) const {
+        return probability[is_rep_base + context];
+    }
+    FG_ADAPTIVE_HD uint16_t &rep_idx_prob(unsigned pos4, unsigned idx) {
+        return probability[rep_idx_base + pos4 * 2u + idx];
+    }
+    FG_ADAPTIVE_HD uint16_t rep_idx_prob(unsigned pos4, unsigned idx) const {
+        return probability[rep_idx_base + pos4 * 2u + idx];
+    }
+    FG_ADAPTIVE_HD uint16_t &align_prob(unsigned node) {
+        return probability[align_base + node];
+    }
+    FG_ADAPTIVE_HD uint16_t align_prob(unsigned node) const {
+        return probability[align_base + node];
     }
 };
 static_assert(sizeof(AdaptiveModel) <= 48 * 1024,
@@ -134,17 +158,21 @@ struct AdaptiveRangeDecoder {
 
 FG_ADAPTIVE_HD inline void adaptive_encode_bit(AdaptiveRangeEncoder &encoder,
                                                uint16_t &probability, unsigned bit) {
-    unsigned p = probability;
+    constexpr uint64_t shift_pack = 0x5555555555444333ULL;
+    const unsigned cell = probability;
+    const unsigned cnt = cell >> 12;
+    unsigned p = cell & 4095u;
+    const unsigned sh = unsigned((shift_pack >> (cnt << 2)) & 15u);
     const unsigned bound = (encoder.range >> adaptive_prob_bits) * p;
     if (bit) {
         encoder.low += bound;
         encoder.range -= bound;
-        p -= p >> 5;
+        p -= p >> sh;
     } else {
         encoder.range = bound;
-        p += (adaptive_prob_scale - p) >> 5;
+        p += (adaptive_prob_scale - p) >> sh;
     }
-    probability = uint16_t(p);
+    probability = uint16_t(((cnt + (cnt < 15u)) << 12) | p);
     while (encoder.range < adaptive_range_top) {
         encoder.range <<= 8;
         encoder.shift_low();
@@ -153,20 +181,24 @@ FG_ADAPTIVE_HD inline void adaptive_encode_bit(AdaptiveRangeEncoder &encoder,
 
 FG_ADAPTIVE_HD inline unsigned adaptive_decode_bit(AdaptiveRangeDecoder &decoder,
                                                    uint16_t &probability) {
-    unsigned p = probability;
+    constexpr uint64_t shift_pack = 0x5555555555444333ULL;
+    const unsigned cell = probability;
+    const unsigned cnt = cell >> 12;
+    unsigned p = cell & 4095u;
+    const unsigned sh = unsigned((shift_pack >> (cnt << 2)) & 15u);
     const unsigned bound = (decoder.range >> adaptive_prob_bits) * p;
     unsigned bit;
     if (decoder.code < bound) {
         decoder.range = bound;
         bit = 0;
-        p += (adaptive_prob_scale - p) >> 5;
+        p += (adaptive_prob_scale - p) >> sh;
     } else {
         decoder.code -= bound;
         decoder.range -= bound;
         bit = 1;
-        p -= p >> 5;
+        p -= p >> sh;
     }
-    probability = uint16_t(p);
+    probability = uint16_t(((cnt + (cnt < 15u)) << 12) | p);
     while (decoder.range < adaptive_range_top) {
         decoder.range <<= 8;
         decoder.code = (decoder.code << 8) | decoder.read();
@@ -183,17 +215,28 @@ FG_ADAPTIVE_HD inline unsigned adaptive_slot(unsigned value) {
 
 FG_ADAPTIVE_HD inline void adaptive_encode_value(AdaptiveRangeEncoder &encoder,
                                                  AdaptiveModel &model, unsigned kind,
-                                                 unsigned value) {
+                                                 unsigned ctx, unsigned value) {
     const unsigned slot = adaptive_slot(value);
     unsigned node = 0;
     for (unsigned depth = 0; depth < 6; ++depth) {
         const unsigned bit = (slot >> (5 - depth)) & 1;
-        adaptive_encode_bit(encoder, model.slot(kind, node), bit);
+        adaptive_encode_bit(encoder, model.slot(kind, ctx, node), bit);
         node = 2 * node + 1 + bit;
     }
     if (slot < 16) return;
     const unsigned msb = 4 + (slot - 16) / 2;
     const unsigned tail = msb - 1;
+    if (kind == 2u && tail >= 4u) {
+        for (unsigned bit = tail; bit-- > 4u;)
+            adaptive_encode_bit(encoder, model.control(kind, msb, bit), (value >> bit) & 1u);
+        unsigned anode = 0u;
+        for (unsigned b = 0u; b < 4u; ++b) {
+            const unsigned bit = (value >> b) & 1u;
+            adaptive_encode_bit(encoder, model.align_prob(anode), bit);
+            anode = 2u * anode + 1u + bit;
+        }
+        return;
+    }
     for (unsigned bit = tail; bit--;) {
         adaptive_encode_bit(encoder, model.control(kind, msb, bit), (value >> bit) & 1);
     }
@@ -201,10 +244,10 @@ FG_ADAPTIVE_HD inline void adaptive_encode_value(AdaptiveRangeEncoder &encoder,
 
 FG_ADAPTIVE_HD inline bool adaptive_decode_value(AdaptiveRangeDecoder &decoder,
                                                  AdaptiveModel &model, unsigned kind,
-                                                 unsigned &value) {
+                                                 unsigned ctx, unsigned &value) {
     unsigned node = 0;
     for (unsigned depth = 0; depth < 6; ++depth)
-        node = 2 * node + 1 + adaptive_decode_bit(decoder, model.slot(kind, node));
+        node = 2 * node + 1 + adaptive_decode_bit(decoder, model.slot(kind, ctx, node));
     const unsigned slot = node - 63;
     if (slot > adaptive_max_slot) return false;
     value = slot;
@@ -212,6 +255,17 @@ FG_ADAPTIVE_HD inline bool adaptive_decode_value(AdaptiveRangeDecoder &decoder,
     const unsigned msb = 4 + (slot - 16) / 2;
     const unsigned tail = msb - 1;
     value = (2 + (slot & 1)) << tail;
+    if (kind == 2u && tail >= 4u) {
+        for (unsigned bit = tail; bit-- > 4u;)
+            value |= adaptive_decode_bit(decoder, model.control(kind, msb, bit)) << bit;
+        unsigned anode = 0u;
+        for (unsigned b = 0u; b < 4u; ++b) {
+            const unsigned bit = adaptive_decode_bit(decoder, model.align_prob(anode));
+            value |= bit << b;
+            anode = 2u * anode + 1u + bit;
+        }
+        return true;
+    }
     for (unsigned bit = tail; bit--;) {
         value |= adaptive_decode_bit(decoder, model.control(kind, msb, bit)) << bit;
     }

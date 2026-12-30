@@ -264,6 +264,8 @@ struct StreamAccelerator {
     // Optional GPU inverse BWT acceleration for large FBW members.
     // Return FG_OK if handled, FG_BAD_DATA if checkpoint validation failed,
     // or FG_UNSUPPORTED to fall back cleanly to portable CPU inverse BWT.
+    // Optional async pre-allocation hook called while CPU range decoding runs.
+    virtual void fbw_prewarm(unsigned) {}
     virtual fg_status fbw_inverse_bwt(const byte *, byte *, unsigned,
                                       const unsigned *, unsigned) {
         return FG_UNSUPPORTED;
@@ -1096,21 +1098,27 @@ struct AdaptiveModel {
         adaptive_literal_match_contexts * adaptive_literal_nodes;
     static constexpr unsigned literal_count = literal_plain_count + literal_match_count;
     static constexpr unsigned slot_base = literal_count;
-    static constexpr unsigned control_base = slot_base + adaptive_value_kinds * adaptive_slot_nodes;
+    static constexpr unsigned slot_contexts = 4;
+    static constexpr unsigned control_base =
+        slot_base + adaptive_value_kinds * slot_contexts * adaptive_slot_nodes;
     static constexpr unsigned control_stride = (adaptive_max_msb + 1) * (adaptive_max_msb + 1);
     static constexpr unsigned rep0_exact_base =
         control_base + adaptive_value_kinds * control_stride;
-    static constexpr unsigned count = rep0_exact_base + adaptive_rep0_exact_contexts;
+    static constexpr unsigned is_rep_base = rep0_exact_base + adaptive_rep0_exact_contexts;
+    static constexpr unsigned rep_idx_base = is_rep_base + 8;
+    static constexpr unsigned align_base = rep_idx_base + 8;
+    static constexpr unsigned count = align_base + 15;
 
     uint16_t probability[count];
 
     FG_ADAPTIVE_HD static uint16_t initial_probability(unsigned index) {
-        return index >= rep0_exact_base ? adaptive_rep0_exact_initial : adaptive_prob_initial;
+        return (index >= rep0_exact_base && index < is_rep_base)
+            ? adaptive_rep0_exact_initial : adaptive_prob_initial;
     }
 
     // Plain contexts pack the previous byte's top three bits with the position's
     // low three bits. Match contexts pack the same class with the expected bit.
-    // Value kinds: 0 = literals, 1 = normal match length, 2 = distance code, 3 = repeat length.
+    // Value kinds: 0 = literals, 1 = normal match length, 2 = distance code-3, 3 = repeat length.
     FG_ADAPTIVE_HD uint16_t &literal_plain(unsigned context, unsigned node) {
         return probability[context * adaptive_literal_nodes + node];
     }
@@ -1125,11 +1133,11 @@ struct AdaptiveModel {
         return probability[literal_plain_count +
                            (context * 2 + expected) * adaptive_literal_nodes + node];
     }
-    FG_ADAPTIVE_HD uint16_t &slot(unsigned kind, unsigned node) {
-        return probability[slot_base + kind * adaptive_slot_nodes + node];
+    FG_ADAPTIVE_HD uint16_t &slot(unsigned kind, unsigned ctx, unsigned node) {
+        return probability[slot_base + (kind * slot_contexts + ctx) * adaptive_slot_nodes + node];
     }
-    FG_ADAPTIVE_HD uint16_t slot(unsigned kind, unsigned node) const {
-        return probability[slot_base + kind * adaptive_slot_nodes + node];
+    FG_ADAPTIVE_HD uint16_t slot(unsigned kind, unsigned ctx, unsigned node) const {
+        return probability[slot_base + (kind * slot_contexts + ctx) * adaptive_slot_nodes + node];
     }
     FG_ADAPTIVE_HD uint16_t &control(unsigned kind, unsigned msb, unsigned bit) {
         return probability[control_base + kind * control_stride +
@@ -1144,6 +1152,24 @@ struct AdaptiveModel {
     }
     FG_ADAPTIVE_HD uint16_t rep0_exact(unsigned context) const {
         return probability[rep0_exact_base + context];
+    }
+    FG_ADAPTIVE_HD uint16_t &is_rep_prob(unsigned context) {
+        return probability[is_rep_base + context];
+    }
+    FG_ADAPTIVE_HD uint16_t is_rep_prob(unsigned context) const {
+        return probability[is_rep_base + context];
+    }
+    FG_ADAPTIVE_HD uint16_t &rep_idx_prob(unsigned pos4, unsigned idx) {
+        return probability[rep_idx_base + pos4 * 2u + idx];
+    }
+    FG_ADAPTIVE_HD uint16_t rep_idx_prob(unsigned pos4, unsigned idx) const {
+        return probability[rep_idx_base + pos4 * 2u + idx];
+    }
+    FG_ADAPTIVE_HD uint16_t &align_prob(unsigned node) {
+        return probability[align_base + node];
+    }
+    FG_ADAPTIVE_HD uint16_t align_prob(unsigned node) const {
+        return probability[align_base + node];
     }
 };
 static_assert(sizeof(AdaptiveModel) <= 48 * 1024,
@@ -1175,20 +1201,24 @@ struct AdaptiveRangeDecoder {
 
 FG_ADAPTIVE_HD inline unsigned adaptive_decode_bit(AdaptiveRangeDecoder &decoder,
                                                    uint16_t &probability) {
-    unsigned p = probability;
+    constexpr uint64_t shift_pack = 0x5555555555444333ULL;
+    const unsigned cell = probability;
+    const unsigned cnt = cell >> 12;
+    unsigned p = cell & 4095u;
+    const unsigned sh = unsigned((shift_pack >> (cnt << 2)) & 15u);
     const unsigned bound = (decoder.range >> adaptive_prob_bits) * p;
     unsigned bit;
     if (decoder.code < bound) {
         decoder.range = bound;
         bit = 0;
-        p += (adaptive_prob_scale - p) >> 5;
+        p += (adaptive_prob_scale - p) >> sh;
     } else {
         decoder.code -= bound;
         decoder.range -= bound;
         bit = 1;
-        p -= p >> 5;
+        p -= p >> sh;
     }
-    probability = uint16_t(p);
+    probability = uint16_t(((cnt + (cnt < 15u)) << 12) | p);
     while (decoder.range < adaptive_range_top) {
         decoder.range <<= 8;
         decoder.code = (decoder.code << 8) | decoder.read();
@@ -1198,10 +1228,10 @@ FG_ADAPTIVE_HD inline unsigned adaptive_decode_bit(AdaptiveRangeDecoder &decoder
 
 FG_ADAPTIVE_HD inline bool adaptive_decode_value(AdaptiveRangeDecoder &decoder,
                                                  AdaptiveModel &model, unsigned kind,
-                                                 unsigned &value) {
+                                                 unsigned ctx, unsigned &value) {
     unsigned node = 0;
     for (unsigned depth = 0; depth < 6; ++depth)
-        node = 2 * node + 1 + adaptive_decode_bit(decoder, model.slot(kind, node));
+        node = 2 * node + 1 + adaptive_decode_bit(decoder, model.slot(kind, ctx, node));
     const unsigned slot = node - 63;
     if (slot > adaptive_max_slot) return false;
     value = slot;
@@ -1209,6 +1239,17 @@ FG_ADAPTIVE_HD inline bool adaptive_decode_value(AdaptiveRangeDecoder &decoder,
     const unsigned msb = 4 + (slot - 16) / 2;
     const unsigned tail = msb - 1;
     value = (2 + (slot & 1)) << tail;
+    if (kind == 2u && tail >= 4u) {
+        for (unsigned bit = tail; bit-- > 4u;)
+            value |= adaptive_decode_bit(decoder, model.control(kind, msb, bit)) << bit;
+        unsigned anode = 0u;
+        for (unsigned b = 0u; b < 4u; ++b) {
+            const unsigned bit = adaptive_decode_bit(decoder, model.align_prob(anode));
+            value |= bit << b;
+            anode = 2u * anode + 1u + bit;
+        }
+        return true;
+    }
     for (unsigned bit = tail; bit--;) {
         value |= adaptive_decode_bit(decoder, model.control(kind, msb, bit)) << bit;
     }
@@ -1272,14 +1313,71 @@ FG_ADAPTIVE_HD inline byte adaptive_decode_literal(AdaptiveRangeDecoder &decoder
 
 // ----- src/adler32.h -----
 #include <algorithm>
-#if defined(__x86_64__) || defined(_M_X64)
+#if (defined(__x86_64__) || defined(_M_X64)) && !defined(__CUDACC__)
+#include <immintrin.h>
+#elif defined(__x86_64__) || defined(_M_X64)
 #include <emmintrin.h>
 #elif defined(__aarch64__) || defined(_M_ARM64)
 #include <arm_neon.h>
 #endif
 
 namespace fg {
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__)) && !defined(__CUDACC__)
+__attribute__((target("avx2")))
+inline unsigned adler32_hsum256(__m256i v) {
+    const __m128i lo = _mm256_castsi256_si128(v);
+    const __m128i hi = _mm256_extracti128_si256(v, 1);
+    __m128i s = _mm_add_epi32(lo, hi);
+    s = _mm_add_epi32(s, _mm_srli_si128(s, 8));
+    return unsigned(_mm_cvtsi128_si32(_mm_add_epi32(s, _mm_srli_si128(s, 4))));
+}
+
+__attribute__((target("avx2")))
+inline unsigned adler32_avx2(const byte *src, size_t size) {
+    unsigned a = 1, b = 0;
+    const __m256i zero = _mm256_setzero_si256();
+    const __m256i ones = _mm256_set1_epi16(1);
+    const __m256i weights = _mm256_setr_epi8(
+        32, 31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17,
+        16, 15, 14, 13, 12, 11, 10,  9,  8,  7,  6,  5,  4,  3,  2,  1);
+    while (size) {
+        unsigned count = unsigned(std::min<size_t>(size, 5552));
+        size -= count;
+        if (count >= 64) {
+            __m256i sums = zero, prefixes = zero, weighted = zero;
+            const unsigned vector_bytes = count & ~31u;
+            for (unsigned offset = 0; offset < vector_bytes; offset += 32) {
+                const __m256i bytes = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(src + offset));
+                prefixes = _mm256_add_epi32(prefixes, sums);
+                sums = _mm256_add_epi32(sums, _mm256_sad_epu8(bytes, zero));
+                const __m256i prod = _mm256_maddubs_epi16(bytes, weights);
+                weighted = _mm256_add_epi32(weighted, _mm256_madd_epi16(prod, ones));
+            }
+            b += vector_bytes * a + 32u * adler32_hsum256(prefixes) + adler32_hsum256(weighted);
+            a += adler32_hsum256(sums);
+            src += vector_bytes;
+            count -= vector_bytes;
+        }
+        for (; count >= 4; count -= 4, src += 4) {
+            b += 4 * a + 4 * src[0] + 3 * src[1] + 2 * src[2] + src[3];
+            a += src[0] + src[1] + src[2] + src[3];
+        }
+        while (count--) {
+            a += *src++;
+            b += a;
+        }
+        a %= 65521;
+        b %= 65521;
+    }
+    return b << 16 | a;
+}
+#endif
+
 inline unsigned adler32(const byte *src, size_t size) {
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__)) && !defined(__CUDACC__)
+    static const bool has_avx2 = [] { return __builtin_cpu_supports("avx2") != 0; }();
+    if (size >= 128 && has_avx2) return adler32_avx2(src, size);
+#endif
     unsigned a = 1, b = 0;
     while (size) {
         unsigned count = unsigned(std::min<size_t>(size, 5552));
@@ -1813,11 +1911,12 @@ constexpr byte magic_v19[] = {'F', 'U', 'L', 'G', version_v19, 0, 0, 0};
 FG_HD bool is_v19(unsigned v) { return v == version_v19; }
 FG_HD bool is_superblock(unsigned v) { return v == version_v17 || v == version_v19; }
 
-// FULG v17/v18/v19 extension flags (in SB header reserved byte p[15]):
+// FULG v17/v19 extension flags (in SB header reserved byte p[15]):
 constexpr unsigned sb_flag_bcj_x86 = 1u << 0; // 4 KiB-parallel exact XZ x86 BCJ
-constexpr unsigned sb_flag_ml3     = 1u << 1; // v18: min_match = 3 instead of 4
-constexpr unsigned sb_flag_v18_seq = 1u << 2; // v18: 12-model conditional sequence entropy
+constexpr unsigned sb_flag_ml3     = 1u << 1; // v19: min_match = 3 instead of 4
+constexpr unsigned sb_flag_v18_seq = 1u << 2; // v19: conditional sequence entropy
 constexpr unsigned sb_flag_sub_rep0 = 1u << 3; // v19: rep0-predicted literal residuals
+constexpr unsigned sb_flag_lit8    = 1u << 4; // v19: adaptive 8-class literal context
 constexpr unsigned bcj_chunk_bytes = 4096u;   // 4 KiB independent chunks (64 per 256 KiB SB)
 constexpr unsigned wppe_flag = 1u << 7;       // bit 7 of direct_rans mode byte
 constexpr unsigned wppe_max_period = 64u;
@@ -1828,8 +1927,47 @@ FG_HD unsigned sub_ctx(unsigned prev) {
     return unsigned(mag != 0u) + unsigned(mag > 8u) + unsigned(mag > 32u);
 }
 
+// Smart 4-class literal context (fully populates all 4 models on ASCII text/code/logs
+// while retaining 4-quadrant separation on binary):
+//   0: ctrl & whitespace (0..32)
+//   1: digits, punct, uppercase (33..96, 123..127)
+//   2: lowercase vowels (a,e,i,o,u) & mid-high binary (128..191)
+//   3: lowercase consonants & top binary (192..255)
+FG_HD constexpr unsigned raw_lit_ctx(unsigned prev) {
+    if (prev <= 32u) return 0u;
+    if (prev >= 128u) return 2u + unsigned(prev >= 192u);
+    if (prev <= 96u || prev >= 123u) return 1u;
+    return 3u - ((0x00104111u >> (prev - 97u)) & 1u);
+}
+
+// Smart 8-class literal context for High (16-model FULG v19), exact refinement of raw_lit_ctx:
+//   0: ctrl & whitespace (0..32)                        -> merges to lit4=0
+//   1: digits ('0'..'9')                                -> merges to lit4=1
+//   2: punctuation (33..47, 58..64, 91..96, 123..127)   -> merges to lit4=1
+//   3: uppercase ('A'..'Z')                             -> merges to lit4=1
+//   4: lowercase vowels (a,e,i,o,u)                     -> merges to lit4=2
+//   5: lowercase consonants (b..z)                      -> merges to lit4=3
+//   6: mid-high binary & UTF-8 continuation (128..191)  -> merges to lit4=2
+//   7: top binary & UTF-8 leading (192..255)            -> merges to lit4=3
+FG_HD constexpr unsigned raw_lit_ctx8(unsigned prev) {
+    if (prev <= 32u) return 0u;
+    if (prev >= 128u) return 6u + unsigned(prev >= 192u);
+    if (prev >= 97u && prev <= 122u) return 5u - ((0x00104111u >> (prev - 97u)) & 1u);
+    if (prev >= 65u && prev <= 90u) return 3u;
+    if (prev >= 48u && prev <= 57u) return 1u;
+    return 2u;
+}
+
+FG_HD constexpr unsigned lit8_to_lit4(unsigned c8) {
+    return c8 == 0u ? 0u : (c8 <= 3u ? 1u : (2u + (c8 & 1u)));
+}
+
 FG_HD unsigned lit_ctx(unsigned prev, bool sub) {
-    return sub ? sub_ctx(prev) : prev >> 6;
+    return sub ? sub_ctx(prev) : raw_lit_ctx(prev);
+}
+
+FG_HD unsigned lit_ctx_v18(unsigned prev, bool sub, bool use_lit8) {
+    return sub ? sub_ctx(prev) : (use_lit8 ? raw_lit_ctx8(prev) : raw_lit_ctx(prev));
 }
 
 // Exact 7-Zip/XZ prev_mask x86 E8/E9 BCJ bijection (bit-identical on CPU and GPU).
@@ -1924,16 +2062,18 @@ constexpr unsigned model_ml = 5u;
 constexpr unsigned model_dist = 6u;
 constexpr unsigned num_models = 7u;
 
-// FULG v18 12-model layout:
-//   0..3 : lit[0..3]       (alpha = 256)
-//   4    : ll              (alpha = 40)
-//   5..6 : ml_ll0, ml_llp  (alpha = 40, conditioned on ll_slot != 0)
-//   7..10: dist_ml[0..3]   (alpha = 176, conditioned on min(ml_slot, 3))
-//   11   : align4          (alpha = 16, low 4 bits of dist_tail when dist_slot >= 43)
-constexpr unsigned v18_model_ml0 = 5u;
-constexpr unsigned v18_model_dist0 = 7u;
-constexpr unsigned v18_model_align = 11u;
-constexpr unsigned v18_num_models = 12u;
+// FULG v19 16-model High layout (fits in existing 16-bit present/bitmap header):
+//   0..7  : lit[0..7]       (alpha = 256)
+//   8     : ll              (alpha = 40)
+//   9..10 : ml_ll0, ml_llp  (alpha = 40, conditioned on ll_slot != 0)
+//   11..14: dist_ml[0..3]   (alpha = 176, conditioned on min(ml_slot, 3))
+//   15    : align4          (alpha = 16, low 4 bits of dist_tail when dist_slot >= 43)
+constexpr unsigned v18_num_lit_models = 8u;
+constexpr unsigned v18_model_ll = 8u;
+constexpr unsigned v18_model_ml0 = 9u;
+constexpr unsigned v18_model_dist0 = 11u;
+constexpr unsigned v18_model_align = 15u;
+constexpr unsigned v18_num_models = 16u;
 constexpr unsigned v18_group_header_bytes = 5u; // span(1) + present(2) + bitmap(2)
 constexpr unsigned v18_align_slot_min = 43u;    // dist_slot >= 43 iff dist_nbits >= 4
 
@@ -1951,7 +2091,7 @@ constexpr unsigned tile_dir_bytes = 8u;
 constexpr unsigned max_table_bytes = 3u + num_lit_models * (32u + 2u * 256u) +
                                      2u * (5u + 2u * 40u) + (22u + 2u * 176u);
 constexpr unsigned v18_max_table_bytes = v18_group_header_bytes +
-                                         num_lit_models * (32u + 2u * 256u) +
+                                         v18_num_lit_models * (32u + 2u * 256u) +
                                          3u * (5u + 2u * 40u) +
                                          4u * (22u + 2u * 176u) + (2u + 2u * 16u);
 
@@ -1962,7 +2102,7 @@ FG_HD unsigned model_alphabet(unsigned m) {
 }
 
 FG_HD unsigned v18_model_alphabet(unsigned m) {
-    if (m < num_lit_models) return alpha_lit;
+    if (m < v18_num_lit_models) return alpha_lit;
     if (m < v18_model_dist0) return alpha_ll;
     if (m < v18_model_align) return alpha_dist;
     return alpha_align;
@@ -2147,6 +2287,18 @@ inline void copy_sub_literals(byte *dst, const byte *src, unsigned n, unsigned r
     for (; i < n; ++i) dst[i] = byte(src[i] + pred[i]);
 }
 
+inline constexpr std::array<uint8_t, 256> raw_ctx_lut = [] {
+    std::array<uint8_t, 256> t{};
+    for (unsigned i = 0u; i < 256u; ++i) t[i] = uint8_t(raw_lit_ctx(i));
+    return t;
+}();
+
+inline constexpr std::array<uint8_t, 256> raw_ctx8_lut = [] {
+    std::array<uint8_t, 256> t{};
+    for (unsigned i = 0u; i < 256u; ++i) t[i] = uint8_t(raw_lit_ctx8(i));
+    return t;
+}();
+
 inline constexpr uint8_t sub_ctx_lut[256] = {
     0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2,
     2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
@@ -2187,6 +2339,7 @@ struct ParsedSb {
     bool has_bcj = false;
     bool has_v18_seq = false;
     bool sub = false;
+    bool use_lit8 = false;
     uint16_t t_seqs[sb_tiles]{};
     uint16_t t_lits[sb_tiles]{};
     uint32_t t_extra_off[sb_tiles + 1u]{};
@@ -2348,17 +2501,18 @@ class CpuGroup {
         p += sb_header_bytes;
 
         const unsigned allowed_flags = is_v19
-            ? (sb_flag_bcj_x86 | sb_flag_ml3 | sb_flag_v18_seq | sb_flag_sub_rep0)
+            ? (sb_flag_bcj_x86 | sb_flag_ml3 | sb_flag_v18_seq | sb_flag_sub_rep0 | sb_flag_lit8)
             : sb_flag_bcj_x86;
         sb.has_bcj = (reserved & sb_flag_bcj_x86) != 0u;
         const bool has_ml3 = (reserved & sb_flag_ml3) != 0u;
         sb.has_v18_seq = (reserved & sb_flag_v18_seq) != 0u;
         sb.sub = (reserved & sb_flag_sub_rep0) != 0u;
+        sb.use_lit8 = (reserved & sb_flag_lit8) != 0u;
         sb.min_ml = has_ml3 ? 3u : 4u;
 
         const unsigned expected_tiles = (raw + fg::max_tile - 1u) / fg::max_tile;
         if ((reserved & ~allowed_flags) != 0u || (sb.has_v18_seq && !installed_v18_) ||
-            (sb.sub && !sb.has_v18_seq) ||
+            (sb.sub && !sb.has_v18_seq) || (sb.use_lit8 && (!sb.has_v18_seq || sb.sub)) ||
             sb.tile_count != expected_tiles || sb.tile_count == 0u ||
             sb.tile_count > sb_tiles ||
             sb.num_lits > raw || sb.num_seqs > raw / sb.min_ml ||
@@ -2415,7 +2569,11 @@ class CpuGroup {
                 p += 4;
             }
             byte *const lout = lit_dst;
-            const bool all_lit_models = (present_ & 0xfu) == 0xfu;
+            const bool use_ctx8 = sb.use_lit8;
+            const uint8_t init_ctx = use_ctx8 ? 4u : 2u;
+            const uint8_t *const ctx_lut = sub ? sub_ctx_lut : (use_ctx8 ? raw_ctx8_lut.data() : raw_ctx_lut.data());
+            const bool all_lit_models = use_ctx8 ? ((present_ & 0xffu) == 0xffu)
+                                                 : ((present_ & 0xfu) == 0xfu);
             for (unsigned g = 0u; g < lit_groups; ++g) {
                 const size_t remaining = size_t(end - p);
                 if (remaining < 128u || g_words[g] > (remaining - 128u) / 2u) return FG_BAD_DATA;
@@ -2441,26 +2599,16 @@ class CpuGroup {
                     const unsigned i1 = g0 + ((l + 1u) * gn) / 32u;
                     lane_off[l] = i0;
                     lane_len[l] = i1 - i0;
-                    ctx[l] = 2u;
+                    ctx[l] = init_ctx;
                 }
                 for (unsigned step = 0u; step < min_len; ++step) {
                     if (all_lit_models && size_t(g_end - q) >= 64u) {
-                        if (!sub) {
-                            for (unsigned l = 0u; l < 32u; ++l) {
-                                const uint32_t e = tables_->entry[ctx[l]][st[l] & 4095u];
-                                const unsigned s = e & 255u;
-                                st[l] = (((e >> 8) & 4095u) + 1u) * (st[l] >> 12) + (e >> 20);
-                                lout[lane_off[l] + step] = byte(s);
-                                ctx[l] = uint8_t(s >> 6);
-                            }
-                        } else {
-                            for (unsigned l = 0u; l < 32u; ++l) {
-                                const uint32_t e = tables_->entry[ctx[l]][st[l] & 4095u];
-                                const unsigned s = e & 255u;
-                                st[l] = (((e >> 8) & 4095u) + 1u) * (st[l] >> 12) + (e >> 20);
-                                lout[lane_off[l] + step] = byte(s);
-                                ctx[l] = sub_ctx_lut[s];
-                            }
+                        for (unsigned l = 0u; l < 32u; ++l) {
+                            const uint32_t e = tables_->entry[ctx[l]][st[l] & 4095u];
+                            const unsigned s = e & 255u;
+                            st[l] = (((e >> 8) & 4095u) + 1u) * (st[l] >> 12) + (e >> 20);
+                            lout[lane_off[l] + step] = byte(s);
+                            ctx[l] = ctx_lut[s];
                         }
                         refill(st, q);
                     } else {
@@ -2476,7 +2624,7 @@ class CpuGroup {
                                 q += 2;
                             }
                             lout[lane_off[l] + step] = byte(s);
-                            ctx[l] = uint8_t(lit_ctx(s, sub));
+                            ctx[l] = ctx_lut[s];
                         }
                     }
                 }
@@ -2494,7 +2642,7 @@ class CpuGroup {
                             q += 2;
                         }
                         lout[lane_off[l] + min_len] = byte(s);
-                        ctx[l] = uint8_t(lit_ctx(s, sub));
+                        ctx[l] = ctx_lut[s];
                     }
                 }
                 if (q != g_end) return FG_BAD_DATA;
@@ -2511,7 +2659,7 @@ class CpuGroup {
                     ((1u << model_ll) | (1u << model_ml) | (1u << model_dist)))
                     return FG_BAD_DATA;
             } else {
-                if (!(present_ & (1u << model_ll))) return FG_BAD_DATA;
+                if (!(present_ & (1u << v18_model_ll))) return FG_BAD_DATA;
             }
             if (size_t(end - p) < size_t(ctrl_groups) * 4u) return FG_BAD_DATA;
             unsigned g_words[max_groups_per_stream];
@@ -2520,10 +2668,10 @@ class CpuGroup {
                 p += 4;
             }
             uint32_t *const sout = seq_dst;
-            const uint32_t *const tab_ll = tables_->entry[model_ll];
+            const uint32_t *const tab_ll = tables_->entry[has_v18_seq ? v18_model_ll : model_ll];
             const uint32_t *const tab_ml = tables_->entry[model_ml];
             const uint32_t *const tab_ds = tables_->entry[model_dist];
-            const bool all_v18_ctrl = has_v18_seq && ((present_ & 0xff0u) == 0xff0u);
+            const bool all_v18_ctrl = has_v18_seq && ((present_ & 0xff00u) == 0xff00u);
 
             for (unsigned g = 0u; g < ctrl_groups; ++g) {
                 const size_t remaining = size_t(end - p);
@@ -3223,7 +3371,7 @@ static unsigned record_capacity(unsigned version, unsigned flags) {
             return largest_record;
         return max_tile;
     }
-    if (version == nested_adaptive_version && (flags & repeat_flag)) return 1u << 17;
+    if (version == nested_adaptive_version && (flags & repeat_flag)) return 1u << 20;
     return max_tile;
 }
 
@@ -3491,7 +3639,8 @@ static fg_status decode_adaptive(const byte *src, unsigned packed, byte *dst, un
     unsigned out = 0;
     while (out < raw) {
         unsigned literals;
-        if (!adaptive_decode_value(decoder, model, 0, literals) || literals > raw - out)
+        if (!adaptive_decode_value(decoder, model, 0, (history + out) & 3u, literals) ||
+            literals > raw - out)
             return FG_BAD_DATA;
         observer.control(0, literals);
         const unsigned literal_start = out;
@@ -3505,11 +3654,24 @@ static fg_status decode_adaptive(const byte *src, unsigned packed, byte *dst, un
         if (out == raw) break;
 
         if (!info.short_repeats) return FG_BAD_DATA;
-        unsigned length, code;
-        if (!adaptive_decode_value(decoder, model, 2, code)) return FG_BAD_DATA;
-        const bool is_rep = code < 3;
-        if (!adaptive_decode_value(decoder, model, is_rep ? 3 : 1, length)) return FG_BAD_DATA;
-        const unsigned min_length = is_rep ? 2u : 4u;
+        const unsigned pos4 = (history + out) & 3u;
+        const bool is_rep = adaptive_decode_bit(
+            decoder, model.is_rep_prob((pos4 << 1) | unsigned(literals != 0u))) != 0u;
+        unsigned length = 0u, code = 0u;
+        if (is_rep) {
+            if (adaptive_decode_bit(decoder, model.rep_idx_prob(pos4, 0u))) {
+                code = 1u + adaptive_decode_bit(decoder, model.rep_idx_prob(pos4, 1u));
+            }
+            if (!adaptive_decode_value(decoder, model, 3, pos4, length)) return FG_BAD_DATA;
+        } else {
+            if (!adaptive_decode_value(decoder, model, 1, pos4, length)) return FG_BAD_DATA;
+            unsigned dist_code = 0u;
+            if (!adaptive_decode_value(decoder, model, 2, std::min(length, 3u), dist_code))
+                return FG_BAD_DATA;
+            if (dist_code > ~0u - 3u) return FG_BAD_DATA;
+            code = dist_code + 3u;
+        }
+        const unsigned min_length = is_rep ? 2u : 3u;
         observer.control(1, length);
         observer.control(2, code);
         const unsigned distance = recent.resolve(code);
@@ -5384,6 +5546,60 @@ struct Joint {
         return x ^ (x >> 16);
     }
 
+    template <bool Run, unsigned FixedNode, class Coder>
+#if !defined(__CUDACC__) && (defined(__GNUC__) || defined(__clang__))
+    __attribute__((always_inline)) inline
+#elif defined(_MSC_VER) && !defined(__CUDACC__)
+    __forceinline
+#else
+    inline
+#endif
+    unsigned code_bit_fixed(Coder &coder, unsigned digit,
+                            Prob *local_row, unsigned rec_p, unsigned pat_p,
+                            unsigned nbr_p, unsigned pair_p, Mixer *weights,
+                            unsigned first_ctx_base, unsigned second_ctx_base) {
+        constexpr unsigned field = Run ? 256u : 0u;
+        constexpr unsigned id = field + FixedNode;
+        constexpr unsigned local_idx = FixedNode < 15u ? FixedNode : 15u;
+        constexpr unsigned mix_off = 4u * (FixedNode < 7u ? FixedNode : 7u);
+        constexpr unsigned f_off = 8u * (FixedNode < 15u ? FixedNode : 15u);
+        constexpr unsigned s_off = 64u * (FixedNode < 3u ? FixedNode : 3u);
+        auto &a = base[id];
+        auto &b = local_row[local_idx];
+        auto &c = recurrence[joint_perm14.node[id] ^ rec_p];
+        auto &d = pattern[joint_perm14.node[id] ^ pat_p];
+        auto &e = neighbor[joint_perm15.node[id] ^ nbr_p];
+        auto &f = joint[joint_perm16.node[id] ^ pair_p];
+#if defined(__x86_64__) || defined(_M_X64)
+        const auto input = _mm_setr_epi16(odds.stretch[a], odds.stretch[b], odds.stretch[c],
+                                          odds.stretch[d], odds.stretch[e], odds.stretch[f], 0, 0);
+#elif defined(__aarch64__) || defined(_M_ARM64)
+        const short tmp[8] = {odds.stretch[a], odds.stretch[b], odds.stretch[c],
+                              odds.stretch[d], odds.stretch[e], odds.stretch[f], 0, 0};
+        const int16x8_t input = vld1q_s16(tmp);
+#else
+        const short input[] = {odds.stretch[a], odds.stretch[b], odds.stretch[c],
+                               odds.stretch[d], odds.stretch[e], odds.stretch[f]};
+#endif
+        auto &mixer = weights[mix_off];
+        const unsigned p = mixer.predict(input);
+        auto *m = first[first_ctx_base + f_off];
+        const unsigned p1 = (3u * p + map(m, p) + 2u) >> 2;
+        auto *n = second[second_ctx_base + s_off];
+        const unsigned p2 = (3u * p1 + map(n, p1) + 2u) >> 2;
+        const unsigned v = transfer(coder, digit, p2);
+        mixer.learn(input, (v ? 0 : 4096) - int(p));
+        update(a, v, 6);
+        update(b, v, 4);
+        update(c, v, 5);
+        update(d, v, 5);
+        update(e, v, 5);
+        update(f, v, 5);
+        update(m[(p + 64u) >> 7], v, 6);
+        update(n[(p1 + 64u) >> 7], v, 7);
+        return v;
+    }
+
     template <bool Run, class Coder>
 #if !defined(__CUDACC__) && (defined(__GNUC__) || defined(__clang__))
     __attribute__((always_inline)) inline
@@ -5448,11 +5664,30 @@ struct Joint {
                                   weights, first_ctx_base, second_ctx_base);
     }
 
+    static inline void prefetch_ro(const void *p) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+        __builtin_prefetch(p, 0, 1);
+#elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+        _mm_prefetch(reinterpret_cast<const char *>(p), _MM_HINT_T1);
+#else
+        (void)p;
+#endif
+    }
+
+    static inline void prefetch_rw(const void *p) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+        __builtin_prefetch(p, 1, 1);
+#elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+        _mm_prefetch(reinterpret_cast<const char *>(p), _MM_HINT_T0);
+#else
+        (void)p;
+#endif
+    }
+
     template <bool Run, class Coder>
     unsigned integer(Coder &coder, unsigned value, unsigned limit, unsigned symbol, unsigned next,
-                     unsigned rank) {
+                     unsigned rank, unsigned age, unsigned nbr_p) {
         auto &h = history[symbol];
-        const unsigned age = cls(event - h.time);
         const unsigned cross = Run ? cls(rank) + unsigned(rank != 0) : h.run & 7u;
         auto *local_row = local + symbol * 32u + (Run ? 16u : 0u);
         const unsigned previous = (Run ? h.run : h.rank) & 511u;
@@ -5460,21 +5695,24 @@ struct Joint {
         // Apply bijective GF(2) cache-line permutation once per integer.
         const unsigned rec_p = joint_perm14.map(mix(0, previous, cross));
         const unsigned pat_p = joint_perm14.map(mix(0, recent & 63u, cross));
-        const unsigned nbr_p = joint_perm15.map(mix(0, next, symbol));
         const unsigned pair_p = joint_perm16.map(mix(0, symbol, cross * 8u + age));
         const unsigned first_ctx_base = (Run ? 128u : 0u) + ((recent >> 3) & 7u);
         const unsigned second_ctx_base = (Run ? 256u : 0u) + 8u * age + (h.run & 7u);
-        const auto bit_hot = [&](unsigned node, unsigned digit) {
-            return code_bit_impl<Run>(coder, node, digit, local_row, rec_p, pat_p, nbr_p, pair_p,
-                                      weights, first_ctx_base, second_ctx_base);
-        };
         const auto bit_slow = [&](unsigned node, unsigned digit) {
             return code_bit_slow<Run>(coder, node, digit, local_row, rec_p, pat_p, nbr_p, pair_p,
                                       weights, first_ctx_base, second_ctx_base);
         };
-        if (limit == 1 || !bit_hot(0u, value > 1)) return 1;
-        if (limit == 2 || !bit_hot(1u, value > 2)) return 2;
-        if (limit <= 4 || !bit_hot(2u, value > 4)) return 3 + (limit > 3 && bit_hot(3u, value == 4));
+        if (limit == 1 || !code_bit_fixed<Run, 0u>(coder, value > 1, local_row, rec_p, pat_p, nbr_p,
+                                                   pair_p, weights, first_ctx_base, second_ctx_base))
+            return 1;
+        if (limit == 2 || !code_bit_fixed<Run, 1u>(coder, value > 2, local_row, rec_p, pat_p, nbr_p,
+                                                   pair_p, weights, first_ctx_base, second_ctx_base))
+            return 2;
+        if (limit <= 4 || !code_bit_fixed<Run, 2u>(coder, value > 4, local_row, rec_p, pat_p, nbr_p,
+                                                   pair_p, weights, first_ctx_base, second_ctx_base))
+            return 3 + (limit > 3 && code_bit_fixed<Run, 3u>(coder, value == 4, local_row, rec_p, pat_p,
+                                                             nbr_p, pair_p, weights, first_ctx_base,
+                                                             second_ctx_base));
         // Encode floor(log2(value-3)) then a bounded suffix.
         unsigned x = value - 3, cap = limit - 3, k = 1;
         while ((2u << k) <= cap && bit_slow(3 + k, x >= (2u << k))) ++k;
@@ -5494,6 +5732,13 @@ struct Joint {
         unsigned at = 0;
         while (live > 1) {
             unsigned s = list[0], r = 0, length = 0;
+            const unsigned nxt = list[1];
+            const auto &hs = history[s];
+            const unsigned age = cls(event - hs.time);
+            const unsigned nbr_p = joint_perm15.map(mix(0, nxt, s));
+            // Prefetch this symbol's run-mode neighbor & local lines while decoding rank.
+            prefetch_rw(&neighbor[joint_perm15.node[256u] ^ nbr_p]);
+            prefetch_rw(&local[s * 32u + 16u]);
             if constexpr (std::is_same_v<Coder, RangeWriter>) {
                 if (coder.used >= coder.capacity) return false;
                 r = ranks[at];
@@ -5509,10 +5754,27 @@ struct Joint {
                 retire -= retire >> 8;
             else
                 retire += (4095 - retire + 255) >> 8;
-            if (!gone) r = integer<false>(coder, r, live - 1, s, list[1], 0);
+            if (!gone) r = integer<false>(coder, r, live - 1, s, nxt, 0, age, nbr_p);
             live -= gone;
             if (raw - at <= live) return false;
-            length = integer<true>(coder, length, raw - at - live, s, list[1], r);
+            // Now we already know the next event's (next_s, next_next)! Prefetch its
+            // rank-mode probability cache lines before running integer<true>.
+            if (live > 1) {
+                const unsigned pos_next = gone ? live : r;
+                const unsigned next_s = nxt;
+                const unsigned next_next = (pos_next == 1u) ? s : list[2];
+                const auto &hn = history[next_s];
+                const unsigned n_age = cls((event + 1u) - hn.time);
+                const unsigned n_cross = hn.run & 7u;
+                const unsigned n_rec = joint_perm14.map(mix(0, hn.rank & 511u, n_cross));
+                const unsigned n_nbr = joint_perm15.map(mix(0, next_next, next_s));
+                const unsigned n_pair = joint_perm16.map(mix(0, next_s, n_cross * 8u + n_age));
+                prefetch_rw(&recurrence[joint_perm14.node[0u] ^ n_rec]);
+                prefetch_rw(&neighbor[joint_perm15.node[0u] ^ n_nbr]);
+                prefetch_rw(&joint[joint_perm16.node[0u] ^ n_pair]);
+                prefetch_rw(&local[next_s * 32u]);
+            }
+            length = integer<true>(coder, length, raw - at - live, s, nxt, r, age, nbr_p);
             if (output) {
                 if (length == 1) output[at] = Byte(s);
                 else std::memset(output + at, s, length);
@@ -5858,6 +6120,7 @@ namespace fg::extreme {
 using Bytes = std::vector<byte>;
 constexpr unsigned arm = 36, planes16 = 37, planes32 = 38, pcm = 39, striped = 43, delta = 44;
 constexpr unsigned short_striped = 76;
+constexpr unsigned pcm_dlms = 78; // 78 = 1-ch 16-bit LE 8-tap differential LMS + zigzag + byte-plane, 79 = 2-ch
 constexpr unsigned stripe = 8 << 20, slots = 1 << 17;
 
 inline unsigned context5(const byte *p) {
@@ -5869,7 +6132,52 @@ inline unsigned context5(const byte *p) {
 // All bit positions are independent, including the sign and exponent.
 // BF16 and FP16 therefore use exactly the same permutation.
 inline void permute(const byte *src, byte *dst, unsigned n, unsigned kind, bool inverse) {
-    if (kind >= delta) {
+    if (kind >= pcm_dlms && kind < pcm_dlms + 2u) {
+        const unsigned channels = 1u << (kind - pcm_dlms);
+        const unsigned samples = n / 2u;
+        constexpr unsigned taps = 8u;
+        int prev[2]{};
+        int w[2][taps]{};
+        int dh[2][taps]{};
+        for (unsigned i = 0u; i < samples; ++i) {
+            const unsigned ch = i & (channels - 1u);
+            if ((i & ((1u << 17) - 1u)) < channels) {
+                prev[ch] = 0;
+                for (unsigned k = 0u; k < taps; ++k) { w[ch][k] = 0; dh[ch][k] = 0; }
+            }
+            std::int64_t acc = 0;
+            for (unsigned k = 0u; k < taps; ++k) acc += std::int64_t(w[ch][k]) * dh[ch][k];
+            int pred = prev[ch] + int(acc >> 10);
+            if (pred > 32767) pred = 32767;
+            else if (pred < -32768) pred = -32768;
+            int s_i = 0, e16 = 0;
+            if (inverse) {
+                const unsigned zz = unsigned(src[i]) | (unsigned(src[samples + i]) << 8);
+                e16 = int(std::int16_t((zz >> 1) ^ (0u - (zz & 1u))));
+                s_i = int(std::int16_t(std::uint16_t(pred) + std::uint16_t(e16)));
+                dst[2u * i] = byte(s_i);
+                dst[2u * i + 1u] = byte(unsigned(s_i) >> 8);
+            } else {
+                s_i = int(std::int16_t(unsigned(src[2u * i]) | (unsigned(src[2u * i + 1u]) << 8)));
+                e16 = int(std::int16_t(std::uint16_t(s_i) - std::uint16_t(pred)));
+                const unsigned zz = unsigned(std::uint16_t((std::uint16_t(e16) << 1) ^ std::uint16_t(e16 >> 15)));
+                dst[i] = byte(zz);
+                dst[samples + i] = byte(zz >> 8);
+            }
+            const int sg = e16 > 0 ? 12 : (e16 < 0 ? -12 : 0);
+            if (sg) {
+                for (unsigned k = 0u; k < taps; ++k) {
+                    if (dh[ch][k] > 0) w[ch][k] = std::min(4096, w[ch][k] + sg);
+                    else if (dh[ch][k] < 0) w[ch][k] = std::max(-4096, w[ch][k] - sg);
+                }
+            }
+            const int d_cur = s_i - prev[ch];
+            for (unsigned k = taps - 1u; k > 0u; --k) dh[ch][k] = dh[ch][k - 1u];
+            dh[ch][0] = d_cur;
+            prev[ch] = s_i;
+        }
+        if (n & 1u) dst[n - 1u] = src[n - 1u];
+    } else if (kind >= delta) {
         const unsigned step = kind - delta + 1;
         for (unsigned i = 0; i < n; ++i) {
             const byte prev = i < step ? 0 : (inverse ? dst : src)[i - step];
@@ -6106,6 +6414,7 @@ inline bool valid(unsigned n, unsigned filter, unsigned size) {
         return size >= 6 && size < n && size <= transform_limit && n <= 32ull * (size - 5);
     if (n > plain_limit) return false;
     if (filter == striped || filter == short_striped) return size >= 10 && size < n;
+    if (filter >= pcm_dlms && filter < pcm_dlms + 2u) return size == n;
     if (filter >= delta && filter < delta + 32) return size == n && n > filter - delta + 1;
     if (filter >= arm && filter < pcm + 4) return size == n;
     return size == n && (filter == 0 || filter == bcj || (filter >= 2 && filter <= 32 && filter <= n));
@@ -6216,6 +6525,8 @@ inline bool restore(const byte *src, unsigned size, byte *dst, unsigned n, unsig
 // ----- src/bwt.cpp -----
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -6280,15 +6591,63 @@ struct Tile {
 // All three decode stages fully initialize their output before use.
 // Avoid touching pages for a declared length before decoding its bytes.
 struct Scratch {
-    std::unique_ptr<byte[]> bytes;
+    byte *ptr = nullptr;
     unsigned capacity = 0;
+    bool aligned = false;
+
+    void reset() noexcept {
+        if (!ptr) return;
+        if (aligned) std::free(ptr);
+        else delete[] ptr;
+        ptr = nullptr;
+        capacity = 0;
+        aligned = false;
+    }
+
+    byte *get() const noexcept { return ptr; }
 
     byte *prepare(unsigned size) {
-        if (size > capacity) {
-            bytes.reset(new byte[size]);
-            capacity = size;
+        if (size <= capacity) return ptr;
+        reset();
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
+        if (size >= (32u << 20)) {
+            void *mem = nullptr;
+            const size_t rounded = (size_t(size) + (2u << 20) - 1u) & ~size_t((2u << 20) - 1u);
+            if (posix_memalign(&mem, 2u << 20, rounded) == 0 && mem) {
+                (void)madvise(mem, rounded, MADV_HUGEPAGE);
+                ptr = static_cast<byte *>(mem);
+                capacity = size;
+                aligned = true;
+                return ptr;
+            }
         }
-        return bytes.get();
+#endif
+        ptr = new byte[size];
+        capacity = size;
+        aligned = false;
+        return ptr;
+    }
+
+    ~Scratch() { reset(); }
+    Scratch() = default;
+    Scratch(const Scratch &) = delete;
+    Scratch &operator=(const Scratch &) = delete;
+    Scratch(Scratch &&o) noexcept : ptr(o.ptr), capacity(o.capacity), aligned(o.aligned) {
+        o.ptr = nullptr;
+        o.capacity = 0;
+        o.aligned = false;
+    }
+    Scratch &operator=(Scratch &&o) noexcept {
+        if (this != &o) {
+            reset();
+            ptr = o.ptr;
+            capacity = o.capacity;
+            aligned = o.aligned;
+            o.ptr = nullptr;
+            o.capacity = 0;
+            o.aligned = false;
+        }
+        return *this;
     }
 };
 
@@ -6479,6 +6838,31 @@ fg_status decode_record(const byte *&input, const byte *end, unsigned raw, unsig
     }
     bwt::TileQueue queue;
     std::atomic<bool> exhausted{false};
+    const bool prof = std::getenv("FG_PROFILE_EXTREME") != nullptr;
+    const auto t0 = std::chrono::steady_clock::now();
+    // Overlap GPU inverse-BWT VRAM allocation + output buffer page-faulting
+    // with CPU range decoding (hides cold cudaMalloc and Linux THP faults).
+    std::thread prewarm_thread;
+    byte *prewarm_out = nullptr;
+    bool prewarm_alloc_failed = false;
+    if (gpu && !serial && primary && raw >= (8u << 20)) {
+        try {
+            prewarm_out = target();
+            prewarm_thread = std::thread([gpu, raw, prewarm_out]() {
+                gpu->fbw_prewarm(raw);
+                for (size_t off = 0; off < raw; off += 4096u) prewarm_out[off] = 0;
+            });
+        } catch (const std::bad_alloc &) {
+            prewarm_alloc_failed = true;
+        } catch (...) {
+            // Thread spawn failure is non-fatal; inverse_bwt will initialize synchronously.
+        }
+    }
+    struct ThreadJoinGuard {
+        std::thread &t;
+        ~ThreadJoinGuard() { if (t.joinable()) t.join(); }
+    } join_guard{prewarm_thread};
+    if (prewarm_alloc_failed) return FG_NO_MEMORY;
     const bool decoded = bwt::parallel_ranges<64>(tiles, workers,
         [&](unsigned, unsigned) {
             std::unique_ptr<bwt::Joint> model;
@@ -6493,17 +6877,39 @@ fg_status decode_record(const byte *&input, const byte *end, unsigned raw, unsig
             }
             return true;
         });
+    if (prewarm_thread.joinable()) prewarm_thread.join();
     if (!decoded) return exhausted ? FG_NO_MEMORY : FG_BAD_DATA;
-    output = target();
+    const auto t1 = std::chrono::steady_clock::now();
+    output = prewarm_out ? prewarm_out : target();
     if (primary) {
+        bool used_gpu_unbwt = false;
         if (gpu && !serial && raw >= (8u << 20)) {
             const auto gst = gpu->fbw_inverse_bwt(transformed, output, raw, indexes.data(), stride);
-            if (gst != FG_UNSUPPORTED) return gst;
+            if (gst != FG_UNSUPPORTED) {
+                if (prof) {
+                    const auto t2 = std::chrono::steady_clock::now();
+                    std::fprintf(stderr, "[prof] raw=%u tiles=%u workers=%u joint=%.1fms gpu_unbwt=%.1fms\n",
+                                 raw, tiles, workers,
+                                 std::chrono::duration<double, std::milli>(t1 - t0).count(),
+                                 std::chrono::duration<double, std::milli>(t2 - t1).count());
+                }
+                return gst;
+            }
         }
+        (void)used_gpu_unbwt;
         // The forward-link builder writes every entry before traversal.
         unsigned *link_data = work.links.prepare(raw + 1);
+        const auto t1b = std::chrono::steady_clock::now();
         if (!bwt::inverse_bwt_sampled(transformed, output, raw, indexes.data(), stride,
                                       link_data)) return FG_BAD_DATA;
+        if (prof) {
+            const auto t2 = std::chrono::steady_clock::now();
+            std::fprintf(stderr, "[prof] raw=%u tiles=%u workers=%u joint=%.1fms link_alloc=%.1fms cpu_unbwt=%.1fms\n",
+                         raw, tiles, workers,
+                         std::chrono::duration<double, std::milli>(t1 - t0).count(),
+                         std::chrono::duration<double, std::milli>(t1b - t1).count(),
+                         std::chrono::duration<double, std::milli>(t2 - t1b).count());
+        }
     } else {
         std::memcpy(output, transformed, raw);
     }
@@ -6556,9 +6962,19 @@ struct Member {
             // before touching the larger expansion buffer, including on repeated members.
             work.links.reset();
         }
-        if (filter && !extreme::restore(work.filtered.bytes.get(), size, output, raw, filter))
+        const bool prof = std::getenv("FG_PROFILE_EXTREME") != nullptr;
+        const auto tf0 = std::chrono::steady_clock::now();
+        if (filter && !extreme::restore(work.filtered.get(), size, output, raw, filter))
             return FG_BAD_DATA;
+        const auto tf1 = std::chrono::steady_clock::now();
         if (adler32_parallel(output, raw) != integrity) return FG_BAD_DATA;
+        if (prof) {
+            const auto tf2 = std::chrono::steady_clock::now();
+            std::fprintf(stderr, "[prof-member] raw=%u filter=%u restore=%.1fms adler=%.1fms\n",
+                         raw, filter,
+                         std::chrono::duration<double, std::milli>(tf1 - tf0).count(),
+                         std::chrono::duration<double, std::milli>(tf2 - tf1).count());
+        }
         return FG_OK;
     }
 };
@@ -6795,7 +7211,7 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
             queued_ram = queued_ram > est ? queued_ram - est : 0u;
             --count;
             head = (head + 1) % lz_limit;
-            return writer(user, entry.restored.bytes.get(), entry.raw);
+            return writer(user, entry.restored.get(), entry.raw);
         };
         const auto flush = [&]() -> fg_status {
             if (lz_batch) {
@@ -6822,7 +7238,7 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
             for (unsigned i = 0; i < count; ++i) {
                 auto &entry = batch[i];
                 if (entry.status != FG_OK) return entry.status;
-                const auto status = writer(user, entry.restored.bytes.get(), entry.raw);
+                const auto status = writer(user, entry.restored.get(), entry.raw);
                 if (status != FG_OK) return status;
             }
             count = 0;

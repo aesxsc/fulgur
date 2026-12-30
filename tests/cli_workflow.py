@@ -1307,4 +1307,51 @@ with tempfile.TemporaryDirectory() as temporary:
         assert f2.read_bytes() == b"beta" * 300
         assert not f2.with_suffix(".txt.fg").exists()
 
+        # Real kernel RLIMIT_FSIZE write failure MUST preserve source intact under --rm --verify --sync.
+        import resource, signal as sigmod
+        fsize_src = root / "fsize_src.bin"
+        fsize_data = os.urandom(256 * 1024)
+        fsize_src.write_bytes(fsize_data)
+        fsize_dst = root / "fsize_dst.fg"
+        def _limit_fsize():
+            sigmod.signal(sigmod.SIGXFSZ, sigmod.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (4096, 4096))
+        fsize_res = subprocess.run(
+            [EXE, "--backend", "cpu", "--verify", "--sync", "--rm", "-o", str(fsize_dst), str(fsize_src)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=_limit_fsize, timeout=30,
+        )
+        assert fsize_res.returncode != 0
+        assert fsize_src.read_bytes() == fsize_data
+        assert not fsize_dst.exists()
+
+        # Hardlink and symlink aliasing with -f MUST NEVER overwrite source.
+        alias_src = root / "alias_src.bin"
+        alias_src.write_bytes(b"alias-protected" * 100)
+        alias_hard = root / "alias_hard.bin"
+        alias_sym = root / "alias_sym.bin"
+        os.link(alias_src, alias_hard)
+        alias_sym.symlink_to(alias_src)
+        for alias_dst in (alias_hard, alias_sym):
+            run("--backend", "cpu", "-f", "-o", alias_dst, alias_src, expected=1)
+            assert alias_src.read_bytes() == b"alias-protected" * 100
+        run("--backend", "cpu", "--rm", "-o", root / "sym_rm.fg", alias_sym, expected=1)
+        assert alias_sym.is_symlink() and alias_src.exists()
+
+        # Read-only (0555) subdirectory inside -a / -x MUST archive and restore cleanly.
+        if "--archive" in help_output:
+            ro_root = root / "ro_archive_root"
+            (ro_root / "ro_sub").mkdir(parents=True)
+            (ro_root / "ro_sub" / "secret.txt").write_bytes(b"readonly dir content\n")
+            (ro_root / "ro_sub").chmod(0o555)
+            ro_fg = root / "ro_archive.tar.fg"
+            ro_ext = root / "ro_extracted"
+            try:
+                run("--backend", "cpu", "-a", "--verify", "-o", ro_fg, ro_root)
+                run("--backend", "cpu", "-x", "-o", ro_ext, ro_fg)
+                assert (ro_ext / "ro_archive_root" / "ro_sub" / "secret.txt").read_bytes() == b"readonly dir content\n"
+            finally:
+                (ro_root / "ro_sub").chmod(0o755)
+                if (ro_ext / "ro_archive_root" / "ro_sub").exists():
+                    (ro_ext / "ro_archive_root" / "ro_sub").chmod(0o755)
+
     assert not list(root.glob(".fulgur-*.tmp"))

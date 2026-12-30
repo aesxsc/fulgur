@@ -251,13 +251,16 @@ __global__ void v16_parse_sb_headers_kernel(const Stripe *stripes, const BatchCo
     p += v16::sb_header_bytes;
 
     const unsigned allowed_flags = counts[y].is_v19
-        ? (v16::sb_flag_bcj_x86 | v16::sb_flag_ml3 | v16::sb_flag_v18_seq | v16::sb_flag_sub_rep0)
+        ? (v16::sb_flag_bcj_x86 | v16::sb_flag_ml3 | v16::sb_flag_v18_seq |
+           v16::sb_flag_sub_rep0 | v16::sb_flag_lit8)
         : v16::sb_flag_bcj_x86;
     const unsigned min_ml = (reserved & v16::sb_flag_ml3) ? 3u : 4u;
     const bool has_v18_seq = (reserved & v16::sb_flag_v18_seq) != 0u;
     const bool has_sub = (reserved & v16::sb_flag_sub_rep0) != 0u;
+    const bool has_lit8 = (reserved & v16::sb_flag_lit8) != 0u;
     const unsigned expected_tiles = (s.raw + fg::max_tile - 1u) / fg::max_tile;
     if ((reserved & ~allowed_flags) != 0u || (has_sub && !has_v18_seq) ||
+        (has_lit8 && (!has_v18_seq || has_sub)) ||
         tile_count != expected_tiles || tile_count == 0u ||
         tile_count > v16::sb_tiles ||
         num_lits > s.raw || num_seqs > s.raw / min_ml ||
@@ -319,7 +322,7 @@ __global__ void v16_parse_sb_headers_kernel(const Stripe *stripes, const BatchCo
 
     if (ctrl_groups > 0u) {
         const unsigned ctrl_req = has_v18_seq
-            ? (1u << v16::model_ll)
+            ? (1u << v16::v18_model_ll)
             : ((1u << v16::model_ll) | (1u << v16::model_ml) | (1u << v16::model_dist));
         if ((g.present & ctrl_req) != ctrl_req || end - p < ctrl_groups * 4u) {
             atomicExch(error, 1u);
@@ -367,9 +370,13 @@ struct ModelTables {
     alignas(16) uint8_t sym[Models][4096];
     uint32_t fs[Models][Alphabet];
 };
-using LiteralTables = ModelTables<4, 256>;
+using LiteralTables4 = ModelTables<4, 256>;
+using LiteralTables8 = ModelTables<8, 256>;
 using HighControls = ModelTables<8, 176>;
 using BalancedControls = ModelTables<3, 256>;
+
+template<unsigned N> struct LitTableFor { using type = LiteralTables4; };
+template<> struct LitTableFor<8u> { using type = LiteralTables8; };
 
 template<unsigned Alphabet>
 __device__ __forceinline__ void stage_model(uint8_t (&sym)[4096], uint32_t (&fs)[Alphabet],
@@ -383,8 +390,8 @@ __device__ __forceinline__ void stage_model(uint8_t (&sym)[4096], uint32_t (&fs)
         fs[i] = model[compact_symbol_words + i];
 }
 
-template<bool Affine>
-__device__ __forceinline__ void v16_decode_lits(unsigned sb, LiteralTables &scratch,
+template<bool Affine, class LitTables>
+__device__ __forceinline__ void v16_decode_lits(unsigned sb, LitTables &scratch,
                                        const V16SBInfo *sb_infos, const BatchCounts *counts,
                                        const Group *groups,
                                        const byte *data, byte *output_scratch, unsigned *error) {
@@ -432,7 +439,8 @@ __device__ __forceinline__ void v16_decode_lits(unsigned sb, LiteralTables &scra
     const unsigned lane_len = i1 - i0;
     const unsigned max_len = (gn + 31u) >> 5;
 
-    unsigned ctx = 2u;
+    const bool use_ctx8 = (LitTables::models == 8u) && ((info.sb_flags & v16::sb_flag_lit8) != 0u);
+    unsigned ctx = use_ctx8 ? 4u : 2u;
     auto run_loop = [&](auto ctx_fn) {
         for (unsigned step = 0u; step < max_len; ++step) {
             const bool active = step < lane_len;
@@ -471,14 +479,24 @@ __device__ __forceinline__ void v16_decode_lits(unsigned sb, LiteralTables &scra
         }
         return true;
     };
-    if constexpr (Affine) {
-        if (sub) {
-            if (!run_loop([](unsigned s) { return v16::sub_ctx(s); })) return;
+    if constexpr (LitTables::models == 8u) {
+        if constexpr (Affine) {
+            if (sub) {
+                if (!run_loop([](unsigned s) { return v16::sub_ctx(s); })) return;
+            } else if (use_ctx8) {
+                if (!run_loop([](unsigned s) { return v16::raw_lit_ctx8(s); })) return;
+            } else {
+                if (!run_loop([](unsigned s) { return v16::raw_lit_ctx(s); })) return;
+            }
         } else {
-            if (!run_loop([](unsigned s) { return s >> 6; })) return;
+            if (use_ctx8) {
+                if (!run_loop([](unsigned s) { return v16::raw_lit_ctx8(s); })) return;
+            } else {
+                if (!run_loop([](unsigned s) { return v16::raw_lit_ctx(s); })) return;
+            }
         }
     } else {
-        if (!run_loop([](unsigned s) { return s >> 6; })) return;
+        if (!run_loop([](unsigned s) { return v16::raw_lit_ctx(s); })) return;
     }
 
     if (q != g_end || !__all_sync(0xffffffffu, state == fg::ans16_lower)) {
@@ -602,9 +620,10 @@ __device__ __forceinline__ void v18_decode_ctrls(unsigned sb, HighControls &scra
 
     uint32_t *const dst_seqs = seqs_out + size_t(y) * max_seqs_per_batch + (info.sb_start / 3u);
 
+    const unsigned ctrl_base = has_v18_seq ? v16::v18_model_ll : v16::model_ll;
     bool failed = false;
     auto pop_model = [&](unsigned m, bool active, unsigned &sym_out) -> void {
-        const bool present_model = active && (present & (1u << (v16::model_ll + m))) != 0u;
+        const bool present_model = active && (present & (1u << (ctrl_base + m))) != 0u;
         if (active && !present_model) failed = true;
         if (present_model) {
             const unsigned slot = state & 4095u;
@@ -673,8 +692,9 @@ __global__ void decode_models_kernel(const V16SBInfo *sb_infos, const BatchCount
                                      byte *lits, uint32_t *seqs, unsigned *error) {
     // Each block handles one stream, sharing the model tables between a pair
     // of superblocks when their group is the same.
+    using LitTables = typename LitTableFor<ControlTables::models>::type;
     union Scratch {
-        LiteralTables literal;
+        LitTables literal;
         ControlTables control;
     };
     __shared__ Scratch scratch;
@@ -701,15 +721,19 @@ __global__ void decode_models_kernel(const V16SBInfo *sb_infos, const BatchCount
         const unsigned *const tab = tables + (size_t(y) * max_groups + first.group_idx) * table_words;
         if (threadIdx.x < 128u) {
             if (literals) {
-                for (unsigned m = 0u; m < 4u; ++m) {
+                const unsigned flags = first.sb_flags | (pair ? infos[sb + 1u].sb_flags : 0u);
+                const unsigned nlit = (flags & v16::sb_flag_lit8) ? LitTables::models : 4u;
+                for (unsigned m = 0u; m < nlit; ++m) {
                     if (present & (1u << m))
                         stage_model(scratch.literal.sym[m], scratch.literal.fs[m], tab + m * compact_model_words);
                 }
             } else {
                 const unsigned flags = first.sb_flags | (pair ? infos[sb + 1u].sb_flags : 0u);
-                const unsigned nctrl = (flags & v16::sb_flag_v18_seq) ? ControlTables::models : 3u;
+                const bool use_v18 = (flags & v16::sb_flag_v18_seq) != 0u;
+                const unsigned nctrl = use_v18 ? ControlTables::models : 3u;
+                const unsigned ctrl_base = use_v18 ? v16::v18_model_ll : v16::model_ll;
                 for (unsigned m = 0u; m < nctrl; ++m) {
-                    const unsigned model = v16::model_ll + m;
+                    const unsigned model = ctrl_base + m;
                     if (present & (1u << model))
                         stage_model(scratch.control.sym[m], scratch.control.fs[m], tab + model * compact_model_words);
                 }
@@ -5292,7 +5316,7 @@ public:
         return result;
     }
 
-    // Two-slot async streaming range accelerator (supports v7, v16, v64!).
+    // Two-slot async streaming range accelerator (supports v7, v17, and v19).
     fg_status submit_stream_range(unsigned slot_idx, unsigned version,
                                   const byte *src, size_t size, size_t raw, bool &accepted) {
         accepted = false;
@@ -5589,7 +5613,7 @@ public:
 
         if (*h_batch_flag == 0u) return FG_OK;
 
-        // Some chunks are non-v7 (e.g. FULG v16-v19 / v64 Balanced/High):
+        // Some chunks are non-v7 (FULG v17 Fast / v19 High):
         // dispatch only those chunks through the GPU High decoder.
         std::vector<int32_t> h_statuses;
         std::vector<const void *> h_srcs;

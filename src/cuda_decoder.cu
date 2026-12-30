@@ -16,10 +16,16 @@ namespace {
 struct UnifiedStreamAccel : fg::StreamAccelerator {
     fg_cuda_decoder &dec;
     unsigned version = 7u;
+    int device = 0;
     bool slot_used_high[2]{};
     bool used_gpu = false;
 
-    explicit UnifiedStreamAccel(fg_cuda_decoder &d) : dec(d) {}
+    explicit UnifiedStreamAccel(fg_cuda_decoder &d) : dec(d) {
+        if (cudaGetDevice(&device) != cudaSuccess) {
+            cudaGetLastError();
+            device = 0;
+        }
+    }
 
     void set_version(unsigned v) override { version = v; }
 
@@ -51,6 +57,16 @@ struct UnifiedStreamAccel : fg::StreamAccelerator {
             return dec.high.finish_stream_range(index, dst, view);
         }
         return dec.impl.finish(index, dst, view);
+    }
+
+    void fbw_prewarm(unsigned size) override {
+        if (size < (8u << 20)) return;
+        if (cudaSetDevice(device) != cudaSuccess) {
+            cudaGetLastError();
+            return;
+        }
+        const size_t other_vram = dec.high.device_bytes() + dec.impl.device_bytes();
+        (void)dec.unbwt.ensure(size, other_vram);
     }
 
     fg_status fbw_inverse_bwt(const fg::byte *transformed, fg::byte *output, unsigned size,

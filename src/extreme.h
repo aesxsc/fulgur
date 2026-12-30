@@ -27,6 +27,7 @@ inline bool valid(unsigned n, unsigned filter, unsigned size) {
         return size >= 6 && size < n && size <= transform_limit && n <= 32ull * (size - 5);
     if (n > plain_limit) return false;
     if (filter == striped || filter == short_striped) return size >= 10 && size < n;
+    if (filter >= pcm_dlms && filter < pcm_dlms + 2u) return size == n;
     if (filter >= delta && filter < delta + 32) return size == n && n > filter - delta + 1;
     if (filter >= arm && filter < pcm + 4) return size == n;
     return size == n && (filter == 0 || filter == bcj || (filter >= 2 && filter <= 32 && filter <= n));
@@ -212,6 +213,68 @@ inline std::vector<unsigned> shortlist_strides(const byte *sample, unsigned widt
     return out;
 }
 
+// Phase-invariant lag-d delta entropy scan across d in 1..32.
+// Catches interleaved pixels (stride 3 RGB inside .tar archives) and
+// fixed-width sorted binary record tables (e.g. 28-byte sao records) whose
+// phase shifts or whose marginal column histograms look uniform.
+// Also sets strong_wide_delta when a wide record lag (d >= 8) cuts zero-order
+// entropy by > 0.40 bpb and beats all short lags (d < 8) by > 0.40 bpb.
+inline std::vector<unsigned> shortlist_delta_strides(const byte *sample, unsigned width,
+                                                     unsigned strata, unsigned max_n,
+                                                     unsigned &strong_wide_delta) {
+    strong_wide_delta = 0u;
+    if (width <= 32u || !strata) return {};
+    // Use stride-1 over up to 4 KiB per stratum (64 KiB total, <0.4 ms) so we
+    // never alias with even record strides (e.g. 28-byte sao records).
+    const unsigned scan_end = std::min(width, 4096u);
+    unsigned hist[256];
+    double raw_score = 0.0;
+    unsigned total = 0u;
+    {
+        std::fill_n(hist, 256u, 0u);
+        for (unsigned k = 0; k < strata; ++k) {
+            const byte *w = sample + k * width;
+            for (unsigned i = 32u; i < scan_end; ++i) {
+                ++hist[w[i]];
+                ++total;
+            }
+        }
+        for (unsigned f : hist)
+            if (f) raw_score += f * std::log2(double(f));
+    }
+    if (!total) return {};
+    const double min_thresh = raw_score - double(total) * 0.05;
+    std::vector<std::pair<double, unsigned>> scored;
+    double best_short_bpb = -1e9, best_wide_bpb = -1e9;
+    unsigned best_wide_d = 0u;
+    const unsigned max_d = std::min(32u, std::min(max_n, scan_end - 1u));
+    for (unsigned d = 1u; d <= max_d; ++d) {
+        std::fill_n(hist, 256u, 0u);
+        for (unsigned k = 0; k < strata; ++k) {
+            const byte *w = sample + k * width;
+            for (unsigned i = 32u; i < scan_end; ++i)
+                ++hist[byte(w[i] - w[i - d])];
+        }
+        double score = 0.0;
+        for (unsigned f : hist)
+            if (f) score += f * std::log2(double(f));
+        const double gain_bpb = (score - raw_score) / double(total);
+        if (d < 8u) {
+            if (gain_bpb > best_short_bpb) best_short_bpb = gain_bpb;
+        } else {
+            if (gain_bpb > best_wide_bpb) { best_wide_bpb = gain_bpb; best_wide_d = d; }
+        }
+        if (score > min_thresh) scored.emplace_back(score - raw_score, d);
+    }
+    if (best_wide_d >= 8u && best_wide_bpb > 0.40 && best_wide_bpb > best_short_bpb + 0.40)
+        strong_wide_delta = best_wide_d;
+    std::sort(scored.begin(), scored.end(),
+              [](const auto &a, const auto &b) { return a.first > b.first; });
+    std::vector<unsigned> out;
+    for (size_t i = 0; i < std::min<size_t>(scored.size(), 2u); ++i) out.push_back(scored[i].second);
+    return out;
+}
+
 // Conservative stratified pre-screen for provably high-entropy incompressible
 // blocks. Checks 4 quarters x 16 windows x 64 bytes (4,096 B total, ~4 us)
 // for 4-byte repeats, distinct byte count, per-quarter byte uniformity, and
@@ -361,39 +424,20 @@ inline unsigned select_filter(const byte *src, unsigned n, Bytes &data) {
             }
         }
         if (n >= (2u << 20)) {
-            Bytes wdata;
-            if (encode_words(src, n, wdata) && wdata.size() >= 64u) {
+            Bytes wdata, wraw_cat, wcat;
+            if (encode_words(src, n, wdata, &wraw_cat, &wcat) && wdata.size() >= 64u) {
                 const unsigned wcnt = wdata[0] | (unsigned(wdata[1]) << 8);
                 size_t body_off = 2;
                 for (unsigned wi = 0; wi < wcnt && body_off < wdata.size(); ++wi)
                     body_off += 1u + wdata[body_off];
-                const size_t body_len = wdata.size() > body_off ? wdata.size() - body_off : 0;
-                if (body_len >= 64u) {
-                    if (raw_cat.empty()) {
-                        raw_cat.reserve(pw * pstrata);
-                        for (unsigned k = 0; k < pstrata; ++k) {
-                            const byte *p = src + uint64_t(n - pw) * (2u * k + 1u) / (2u * pstrata);
-                            raw_cat.insert(raw_cat.end(), p, p + pw);
-                        }
-                    }
-                    const unsigned w_sample = unsigned(std::min<size_t>(
-                        body_len, std::max<size_t>(64u, size_t(double(raw_cat.size()) * double(body_len) / double(n)))));
-                    const unsigned ww = std::max(16u, w_sample / pstrata);
-                    Bytes wcat;
-                    wcat.reserve(ww * pstrata);
-                    for (unsigned k = 0; k < pstrata; ++k) {
-                        const size_t off = body_off + (body_len - ww) * (2u * k + 1u) / (2u * pstrata);
-                        wcat.insert(wcat.end(), wdata.data() + off, wdata.data() + off + ww);
-                    }
-                    double wbytes = 1e30;
-                    const bool need_base = base_bytes < 0.0;
-                    const unsigned nj = need_base ? 2u : 1u;
-                    if (!bwt::parallel_ranges<4>(nj, std::min(nj, available_threads()),
+                if (wraw_cat.size() >= 64u && wcat.size() >= 64u) {
+                    double wbytes = 1e30, wbase = 1e30;
+                    if (!bwt::parallel_ranges<4>(2u, std::min(2u, available_threads()),
                             [&](unsigned first, unsigned last) {
                                 try {
                                     for (unsigned j = first; j < last; ++j) {
                                         if (j == 0u) wbytes = double(probe_bwt_joint_bytes(wcat.data(), unsigned(wcat.size())));
-                                        else base_bytes = double(probe_bwt_joint_bytes(raw_cat.data(), unsigned(raw_cat.size())));
+                                        else wbase = double(probe_bwt_joint_bytes(wraw_cat.data(), unsigned(wraw_cat.size())));
                                     }
                                     return true;
                                 } catch (const std::bad_alloc &) {
@@ -401,8 +445,9 @@ inline unsigned select_filter(const byte *src, unsigned n, Bytes &data) {
                                 }
                             }))
                         throw std::bad_alloc();
-                    const double dict_bytes = double(body_off) * 0.55 * (double(raw_cat.size()) / double(n));
-                    if (wbytes + dict_bytes < base_bytes * 0.992) {
+                    const double dict_bytes = double(body_off) * 0.55 * (double(wraw_cat.size()) / double(n));
+                    const double w_thresh = (n > plain_limit) ? 1.03 : 0.992;
+                    if (wbytes + dict_bytes < wbase * w_thresh) {
                         data = std::move(wdata);
                         return word_table;
                     }
@@ -447,6 +492,13 @@ inline unsigned select_filter(const byte *src, unsigned n, Bytes &data) {
         cand_ids.push_back(arm);
 
     const auto strides = shortlist_strides(scan_buf.data(), scan_w, scan_strata, scan_off.data(), n);
+    unsigned strong_wide_delta = 0u;
+    const auto delta_strides = shortlist_delta_strides(scan_buf.data(), scan_w, scan_strata, n, strong_wide_delta);
+    // On large sorted fixed-width binary tables (e.g. 28-byte sao records), a wide
+    // record delta drops H0 by >0.40 bpb and outperforms raw on multi-MiB blocks even
+    // though tiny 192 KiB BWT samples under-sample the sparse zero-run regions.
+    if (strong_wide_delta >= 8u && n >= (4u << 20))
+        return delta + strong_wide_delta - 1u;
     auto add_unique = [&](unsigned id) {
         if (std::find(cand_ids.begin(), cand_ids.end(), id) == cand_ids.end())
             cand_ids.push_back(id);
@@ -454,6 +506,9 @@ inline unsigned select_filter(const byte *src, unsigned n, Bytes &data) {
     for (unsigned s : strides) {
         add_unique(s);                // byte-plane gather (filter 2..32)
         add_unique(delta + s - 1u);   // byte delta at stride s
+    }
+    for (unsigned d : delta_strides) {
+        add_unique(delta + d - 1u);
     }
     add_unique(delta); // delta-1
     bool has_even = false, has_4 = false;
@@ -464,6 +519,8 @@ inline unsigned select_filter(const byte *src, unsigned n, Bytes &data) {
     if (has_even) {
         add_unique(planes16);
         for (unsigned id = pcm; id < pcm + 4; ++id) add_unique(id);
+        add_unique(pcm_dlms);
+        add_unique(pcm_dlms + 1u);
     }
     if (has_4) add_unique(planes32);
 
@@ -520,9 +577,8 @@ inline unsigned select_filter(const byte *src, unsigned n, Bytes &data) {
         // inflation on 192 KiB windows where full-block BWT learns local correlation
         // natively; wide record deltas (stride >= 8) cannot be learned by local BWT.
         const bool is_wide_delta = (id >= delta + 7u && id < delta + 32u);
-        const double threshold = (id == bcj || (id >= 2u && id <= 32u))
+        const double threshold = (id == bcj || (id >= 2u && id <= 32u) || is_wide_delta)
             ? (base_bytes * 0.995)
-            : is_wide_delta ? (base_bytes * 0.985)
             : (base_bytes * 0.970);
         if (scores[idx] < threshold && scores[idx] < best_bytes) {
             best_bytes = scores[idx];

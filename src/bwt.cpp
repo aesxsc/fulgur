@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -75,15 +77,63 @@ struct Tile {
 // All three decode stages fully initialize their output before use.
 // Avoid touching pages for a declared length before decoding its bytes.
 struct Scratch {
-    std::unique_ptr<byte[]> bytes;
+    byte *ptr = nullptr;
     unsigned capacity = 0;
+    bool aligned = false;
+
+    void reset() noexcept {
+        if (!ptr) return;
+        if (aligned) std::free(ptr);
+        else delete[] ptr;
+        ptr = nullptr;
+        capacity = 0;
+        aligned = false;
+    }
+
+    byte *get() const noexcept { return ptr; }
 
     byte *prepare(unsigned size) {
-        if (size > capacity) {
-            bytes.reset(new byte[size]);
-            capacity = size;
+        if (size <= capacity) return ptr;
+        reset();
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
+        if (size >= (32u << 20)) {
+            void *mem = nullptr;
+            const size_t rounded = (size_t(size) + (2u << 20) - 1u) & ~size_t((2u << 20) - 1u);
+            if (posix_memalign(&mem, 2u << 20, rounded) == 0 && mem) {
+                (void)madvise(mem, rounded, MADV_HUGEPAGE);
+                ptr = static_cast<byte *>(mem);
+                capacity = size;
+                aligned = true;
+                return ptr;
+            }
         }
-        return bytes.get();
+#endif
+        ptr = new byte[size];
+        capacity = size;
+        aligned = false;
+        return ptr;
+    }
+
+    ~Scratch() { reset(); }
+    Scratch() = default;
+    Scratch(const Scratch &) = delete;
+    Scratch &operator=(const Scratch &) = delete;
+    Scratch(Scratch &&o) noexcept : ptr(o.ptr), capacity(o.capacity), aligned(o.aligned) {
+        o.ptr = nullptr;
+        o.capacity = 0;
+        o.aligned = false;
+    }
+    Scratch &operator=(Scratch &&o) noexcept {
+        if (this != &o) {
+            reset();
+            ptr = o.ptr;
+            capacity = o.capacity;
+            aligned = o.aligned;
+            o.ptr = nullptr;
+            o.capacity = 0;
+            o.aligned = false;
+        }
+        return *this;
     }
 };
 
@@ -274,6 +324,31 @@ fg_status decode_record(const byte *&input, const byte *end, unsigned raw, unsig
     }
     bwt::TileQueue queue;
     std::atomic<bool> exhausted{false};
+    const bool prof = std::getenv("FG_PROFILE_EXTREME") != nullptr;
+    const auto t0 = std::chrono::steady_clock::now();
+    // Overlap GPU inverse-BWT VRAM allocation + output buffer page-faulting
+    // with CPU range decoding (hides cold cudaMalloc and Linux THP faults).
+    std::thread prewarm_thread;
+    byte *prewarm_out = nullptr;
+    bool prewarm_alloc_failed = false;
+    if (gpu && !serial && primary && raw >= (8u << 20)) {
+        try {
+            prewarm_out = target();
+            prewarm_thread = std::thread([gpu, raw, prewarm_out]() {
+                gpu->fbw_prewarm(raw);
+                for (size_t off = 0; off < raw; off += 4096u) prewarm_out[off] = 0;
+            });
+        } catch (const std::bad_alloc &) {
+            prewarm_alloc_failed = true;
+        } catch (...) {
+            // Thread spawn failure is non-fatal; inverse_bwt will initialize synchronously.
+        }
+    }
+    struct ThreadJoinGuard {
+        std::thread &t;
+        ~ThreadJoinGuard() { if (t.joinable()) t.join(); }
+    } join_guard{prewarm_thread};
+    if (prewarm_alloc_failed) return FG_NO_MEMORY;
     const bool decoded = bwt::parallel_ranges<64>(tiles, workers,
         [&](unsigned, unsigned) {
             std::unique_ptr<bwt::Joint> model;
@@ -288,17 +363,39 @@ fg_status decode_record(const byte *&input, const byte *end, unsigned raw, unsig
             }
             return true;
         });
+    if (prewarm_thread.joinable()) prewarm_thread.join();
     if (!decoded) return exhausted ? FG_NO_MEMORY : FG_BAD_DATA;
-    output = target();
+    const auto t1 = std::chrono::steady_clock::now();
+    output = prewarm_out ? prewarm_out : target();
     if (primary) {
+        bool used_gpu_unbwt = false;
         if (gpu && !serial && raw >= (8u << 20)) {
             const auto gst = gpu->fbw_inverse_bwt(transformed, output, raw, indexes.data(), stride);
-            if (gst != FG_UNSUPPORTED) return gst;
+            if (gst != FG_UNSUPPORTED) {
+                if (prof) {
+                    const auto t2 = std::chrono::steady_clock::now();
+                    std::fprintf(stderr, "[prof] raw=%u tiles=%u workers=%u joint=%.1fms gpu_unbwt=%.1fms\n",
+                                 raw, tiles, workers,
+                                 std::chrono::duration<double, std::milli>(t1 - t0).count(),
+                                 std::chrono::duration<double, std::milli>(t2 - t1).count());
+                }
+                return gst;
+            }
         }
+        (void)used_gpu_unbwt;
         // The forward-link builder writes every entry before traversal.
         unsigned *link_data = work.links.prepare(raw + 1);
+        const auto t1b = std::chrono::steady_clock::now();
         if (!bwt::inverse_bwt_sampled(transformed, output, raw, indexes.data(), stride,
                                       link_data)) return FG_BAD_DATA;
+        if (prof) {
+            const auto t2 = std::chrono::steady_clock::now();
+            std::fprintf(stderr, "[prof] raw=%u tiles=%u workers=%u joint=%.1fms link_alloc=%.1fms cpu_unbwt=%.1fms\n",
+                         raw, tiles, workers,
+                         std::chrono::duration<double, std::milli>(t1 - t0).count(),
+                         std::chrono::duration<double, std::milli>(t1b - t1).count(),
+                         std::chrono::duration<double, std::milli>(t2 - t1b).count());
+        }
     } else {
         std::memcpy(output, transformed, raw);
     }
@@ -351,9 +448,19 @@ struct Member {
             // before touching the larger expansion buffer, including on repeated members.
             work.links.reset();
         }
-        if (filter && !extreme::restore(work.filtered.bytes.get(), size, output, raw, filter))
+        const bool prof = std::getenv("FG_PROFILE_EXTREME") != nullptr;
+        const auto tf0 = std::chrono::steady_clock::now();
+        if (filter && !extreme::restore(work.filtered.get(), size, output, raw, filter))
             return FG_BAD_DATA;
+        const auto tf1 = std::chrono::steady_clock::now();
         if (adler32_parallel(output, raw) != integrity) return FG_BAD_DATA;
+        if (prof) {
+            const auto tf2 = std::chrono::steady_clock::now();
+            std::fprintf(stderr, "[prof-member] raw=%u filter=%u restore=%.1fms adler=%.1fms\n",
+                         raw, filter,
+                         std::chrono::duration<double, std::milli>(tf1 - tf0).count(),
+                         std::chrono::duration<double, std::milli>(tf2 - tf1).count());
+        }
         return FG_OK;
     }
 };
@@ -590,7 +697,7 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
             queued_ram = queued_ram > est ? queued_ram - est : 0u;
             --count;
             head = (head + 1) % lz_limit;
-            return writer(user, entry.restored.bytes.get(), entry.raw);
+            return writer(user, entry.restored.get(), entry.raw);
         };
         const auto flush = [&]() -> fg_status {
             if (lz_batch) {
@@ -617,7 +724,7 @@ fg_status fbw_decompress_stream(const byte *header, fg_read_fn reader, fg_write_
             for (unsigned i = 0; i < count; ++i) {
                 auto &entry = batch[i];
                 if (entry.status != FG_OK) return entry.status;
-                const auto status = writer(user, entry.restored.bytes.get(), entry.raw);
+                const auto status = writer(user, entry.restored.get(), entry.raw);
                 if (status != FG_OK) return status;
             }
             count = 0;

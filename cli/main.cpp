@@ -1382,7 +1382,8 @@ std::error_code merge_sfx(const fs::path &from, const fs::path &to, bool force, 
             continue;
         }
         const bool replace = force && fs::is_regular_file(status) && fs::is_regular_file(src_status);
-        if (replace && fs::equivalent(target, executable_path()))
+        std::error_code eq_ec;
+        if (replace && fs::equivalent(target, executable_path(), eq_ec) && !eq_ec)
             return std::make_error_code(std::errc::text_file_busy);
         if (fs::exists(status) && !replace) return std::make_error_code(std::errc::file_exists);
         if (publish) {
@@ -1649,7 +1650,7 @@ size_t pread_at(FILE *stream, void *dst, size_t len, uint64_t offset) {
     if (!stream || !len) return 0;
 #ifdef _WIN32
     const auto h = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(stream)));
-    if (h == INVALID_HANDLE_VALUE) return 0;
+    if (h == INVALID_HANDLE_VALUE || GetFileType(h) != FILE_TYPE_DISK) return 0;
     LARGE_INTEGER saved{}, zero{}, target{};
     if (!SetFilePointerEx(h, zero, &saved, FILE_CURRENT)) return 0;
     target.QuadPart = static_cast<LONGLONG>(offset);
@@ -3369,7 +3370,7 @@ bool process(const Options &opt, const std::string &name, Encoder &encoder,
             io.input_bytes = prepared->initial.size();
             status = write_file(&io, prepared->data, prepared->written);
         } else if (opt.decode) {
-            decoder.prepare(is_fbw_stream_header(io.input, input_position));
+            decoder.prepare(regular_input && is_fbw_stream_header(io.input, input_position));
             status = decoder.run(read_file, write_file, &io);
         } else {
             status = compress();

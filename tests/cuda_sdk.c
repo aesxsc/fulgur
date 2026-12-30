@@ -696,14 +696,29 @@ static void check_device_batch(fg_cuda_decoder *decoder, cudaStream_t stream) {
 }
 
 int main(void) {
+    const char *req_env = getenv("FULGUR_REQUIRE_CUDA");
+    const int require_cuda = req_env && req_env[0] != '\0' && strcmp(req_env, "0") != 0;
     int devices = 0;
     const cudaError_t availability = cudaGetDeviceCount(&devices);
     if (availability == cudaErrorNoDevice || availability == cudaErrorInsufficientDriver ||
-        (availability == cudaSuccess && !devices)) return 77;
+        (availability == cudaSuccess && !devices)) {
+        if (require_cuda) {
+            fprintf(stderr, "FULGUR_REQUIRE_CUDA=1 set, but no usable CUDA device/driver is available\n");
+            return 1;
+        }
+        return 77;
+    }
     check_cuda(availability);
     struct cudaDeviceProp properties;
     check_cuda(cudaGetDeviceProperties(&properties, 0));
-    if (properties.major * 10 + properties.minor < 75) return 77;
+    if (properties.major * 10 + properties.minor < 75) {
+        if (require_cuda) {
+            fprintf(stderr, "FULGUR_REQUIRE_CUDA=1 set, but GPU compute capability %d.%d < 7.5\n",
+                    properties.major, properties.minor);
+            return 1;
+        }
+        return 77;
+    }
     fg_cuda_encoder *encoder = NULL;
     require(fg_cuda_encoder_create(&encoder, FG_HIGH, -1, 0) == FG_INVALID_ARGUMENT && !encoder,
             "The CUDA SDK accepted zero queues");

@@ -242,9 +242,10 @@ struct Encoder {
                 for (unsigned k = 0; k < 4096; ++k) {
                     const unsigned i = 1 + k * ((raw - 1) / 4096);
                     changes += bytes[i] != bytes[i - 1];
-                    printable += bytes[i] >= 32 && bytes[i] < 127;
+                    const byte c = bytes[i];
+                    printable += (c >= 32 && c < 127) || c == 9 || c == 10 || c == 13;
                 }
-                if (changes < 1024 && printable > 3584) {
+                if (changes < 768 || (changes < 1408 && printable > 2816)) {
                     lz_done = true;
                     lz_size = raw + 1;
                 }

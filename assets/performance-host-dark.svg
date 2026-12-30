@@ -16,85 +16,85 @@
 <rect x="28.00" y="123.00" width="944.00" height="1.00" class="rule"/>
 <text x="28.0" y="151.0" class="lbl-hi">Fulgur High</text>
 <rect x="298.00" y="141.00" width="136.00" height="8.50" rx="2.5" class="track"/>
-<rect x="298.00" y="141.00" width="92.76" height="8.50" rx="2.5" class="bar-fg"/>
-<text x="512.0" y="151.0" class="val-hi" text-anchor="end">4.57</text>
-<text x="512.0" y="167.0" class="note" text-anchor="end">4.55–4.60</text>
+<rect x="298.00" y="141.00" width="95.07" height="8.50" rx="2.5" class="bar-fg"/>
+<text x="512.0" y="151.0" class="val-hi" text-anchor="end">4.44</text>
+<text x="512.0" y="167.0" class="note" text-anchor="end">4.30–4.49</text>
 <rect x="568.00" y="141.00" width="136.00" height="8.50" rx="2.5" class="track"/>
 <rect x="568.00" y="141.00" width="136.00" height="8.50" rx="2.5" class="bar-cyan"/>
-<text x="782.0" y="151.0" class="val-hi" text-anchor="end">9.76</text>
-<text x="782.0" y="167.0" class="note" text-anchor="end">9.70–9.77</text>
+<text x="782.0" y="151.0" class="val-hi" text-anchor="end">9.41</text>
+<text x="782.0" y="167.0" class="note" text-anchor="end">9.22–9.51</text>
 <rect x="818.00" y="141.00" width="76.00" height="8.50" rx="2.5" class="track"/>
 <rect x="818.00" y="141.00" width="46.19" height="8.50" rx="2.5" class="bar-fg"/>
 <text x="972.0" y="151.0" class="val-hi" text-anchor="end">60.78%</text>
 <text x="28.0" y="200.0" class="lbl-hi">Fulgur Fast</text>
 <rect x="298.00" y="190.00" width="136.00" height="8.50" rx="2.5" class="track"/>
-<rect x="298.00" y="190.00" width="128.03" height="8.50" rx="2.5" class="bar-fg"/>
-<text x="512.0" y="200.0" class="val-hi" text-anchor="end">6.31</text>
-<text x="512.0" y="216.0" class="note" text-anchor="end">6.26–6.33</text>
+<rect x="298.00" y="190.00" width="126.94" height="8.50" rx="2.5" class="bar-fg"/>
+<text x="512.0" y="200.0" class="val-hi" text-anchor="end">5.93</text>
+<text x="512.0" y="216.0" class="note" text-anchor="end">5.72–6.00</text>
 <rect x="568.00" y="190.00" width="136.00" height="8.50" rx="2.5" class="track"/>
-<rect x="568.00" y="190.00" width="134.28" height="8.50" rx="2.5" class="bar-cyan"/>
-<text x="782.0" y="200.0" class="val-hi" text-anchor="end">9.64</text>
-<text x="782.0" y="216.0" class="note" text-anchor="end">9.63–9.65</text>
+<rect x="568.00" y="190.00" width="131.56" height="8.50" rx="2.5" class="bar-cyan"/>
+<text x="782.0" y="200.0" class="val-hi" text-anchor="end">9.11</text>
+<text x="782.0" y="216.0" class="note" text-anchor="end">8.59–9.37</text>
 <rect x="818.00" y="190.00" width="76.00" height="8.50" rx="2.5" class="track"/>
-<rect x="818.00" y="190.00" width="48.71" height="8.50" rx="2.5" class="bar-fg"/>
-<text x="972.0" y="200.0" class="val-hi" text-anchor="end">64.09%</text>
+<rect x="818.00" y="190.00" width="48.72" height="8.50" rx="2.5" class="bar-fg"/>
+<text x="972.0" y="200.0" class="val-hi" text-anchor="end">64.11%</text>
 <text x="28.0" y="249.0" class="lbl-hi">Fulgur LZ</text>
 <rect x="298.00" y="239.00" width="136.00" height="8.50" rx="2.5" class="track"/>
 <rect x="298.00" y="239.00" width="136.00" height="8.50" rx="2.5" class="bar-fg"/>
-<text x="512.0" y="249.0" class="val-hi" text-anchor="end">6.71</text>
-<text x="512.0" y="265.0" class="note" text-anchor="end">6.65–6.73</text>
+<text x="512.0" y="249.0" class="val-hi" text-anchor="end">6.35</text>
+<text x="512.0" y="265.0" class="note" text-anchor="end">6.19–6.43</text>
 <rect x="568.00" y="239.00" width="136.00" height="8.50" rx="2.5" class="track"/>
-<rect x="568.00" y="239.00" width="113.01" height="8.50" rx="2.5" class="bar-cyan"/>
-<text x="782.0" y="249.0" class="val-hi" text-anchor="end">8.11</text>
-<text x="782.0" y="265.0" class="note" text-anchor="end">8.12–8.14</text>
+<rect x="568.00" y="239.00" width="111.28" height="8.50" rx="2.5" class="bar-cyan"/>
+<text x="782.0" y="249.0" class="val-hi" text-anchor="end">7.70</text>
+<text x="782.0" y="265.0" class="note" text-anchor="end">7.47–7.79</text>
 <rect x="818.00" y="239.00" width="76.00" height="8.50" rx="2.5" class="track"/>
 <rect x="818.00" y="239.00" width="62.60" height="8.50" rx="2.5" class="bar-fg"/>
 <text x="972.0" y="249.0" class="val-hi" text-anchor="end">82.37%</text>
 <text x="28.0" y="298.0" class="lbl">nvCOMP Zstd 256 KiB</text>
 <rect x="298.00" y="288.00" width="136.00" height="8.50" rx="2.5" class="track"/>
-<rect x="298.00" y="288.00" width="35.93" height="8.50" rx="2.5" class="bar-peer"/>
-<text x="512.0" y="298.0" class="val" text-anchor="end">1.77</text>
-<text x="512.0" y="314.0" class="note" text-anchor="end">1.77–1.77</text>
+<rect x="298.00" y="288.00" width="33.57" height="8.50" rx="2.5" class="bar-peer"/>
+<text x="512.0" y="298.0" class="val" text-anchor="end">1.57</text>
+<text x="512.0" y="314.0" class="note" text-anchor="end">1.53–1.61</text>
 <rect x="568.00" y="288.00" width="136.00" height="8.50" rx="2.5" class="track"/>
-<rect x="568.00" y="288.00" width="81.28" height="8.50" rx="2.5" class="bar-peer"/>
-<text x="782.0" y="298.0" class="val" text-anchor="end">5.83</text>
-<text x="782.0" y="314.0" class="note" text-anchor="end">5.82–5.84</text>
+<rect x="568.00" y="288.00" width="78.48" height="8.50" rx="2.5" class="bar-peer"/>
+<text x="782.0" y="298.0" class="val" text-anchor="end">5.43</text>
+<text x="782.0" y="314.0" class="note" text-anchor="end">5.23–5.52</text>
 <rect x="818.00" y="288.00" width="76.00" height="8.50" rx="2.5" class="track"/>
 <rect x="818.00" y="288.00" width="52.83" height="8.50" rx="2.5" class="bar-peer"/>
 <text x="972.0" y="298.0" class="val" text-anchor="end">69.51%</text>
 <text x="28.0" y="347.0" class="lbl">nvCOMP Zstd</text>
 <rect x="298.00" y="337.00" width="136.00" height="8.50" rx="2.5" class="track"/>
-<rect x="298.00" y="337.00" width="39.58" height="8.50" rx="2.5" class="bar-peer"/>
-<text x="512.0" y="347.0" class="val" text-anchor="end">1.95</text>
-<text x="512.0" y="363.0" class="note" text-anchor="end">1.95–1.95</text>
+<rect x="298.00" y="337.00" width="37.58" height="8.50" rx="2.5" class="bar-peer"/>
+<text x="512.0" y="347.0" class="val" text-anchor="end">1.76</text>
+<text x="512.0" y="363.0" class="note" text-anchor="end">1.73–1.79</text>
 <rect x="568.00" y="337.00" width="136.00" height="8.50" rx="2.5" class="track"/>
-<rect x="568.00" y="337.00" width="85.39" height="8.50" rx="2.5" class="bar-peer"/>
-<text x="782.0" y="347.0" class="val" text-anchor="end">6.13</text>
-<text x="782.0" y="363.0" class="note" text-anchor="end">6.12–6.15</text>
+<rect x="568.00" y="337.00" width="84.59" height="8.50" rx="2.5" class="bar-peer"/>
+<text x="782.0" y="347.0" class="val" text-anchor="end">5.86</text>
+<text x="782.0" y="363.0" class="note" text-anchor="end">5.77–5.94</text>
 <rect x="818.00" y="337.00" width="76.00" height="8.50" rx="2.5" class="track"/>
 <rect x="818.00" y="337.00" width="54.06" height="8.50" rx="2.5" class="bar-peer"/>
 <text x="972.0" y="347.0" class="val" text-anchor="end">71.13%</text>
 <text x="28.0" y="396.0" class="lbl">nvCOMP GDeflate 1</text>
 <rect x="298.00" y="386.00" width="136.00" height="8.50" rx="2.5" class="track"/>
-<rect x="298.00" y="386.00" width="51.81" height="8.50" rx="2.5" class="bar-peer"/>
-<text x="512.0" y="396.0" class="val" text-anchor="end">2.56</text>
-<text x="512.0" y="412.0" class="note" text-anchor="end">2.55–2.56</text>
+<rect x="298.00" y="386.00" width="49.11" height="8.50" rx="2.5" class="bar-peer"/>
+<text x="512.0" y="396.0" class="val" text-anchor="end">2.29</text>
+<text x="512.0" y="412.0" class="note" text-anchor="end">2.23–2.34</text>
 <rect x="568.00" y="386.00" width="136.00" height="8.50" rx="2.5" class="track"/>
-<rect x="568.00" y="386.00" width="89.22" height="8.50" rx="2.5" class="bar-peer"/>
-<text x="782.0" y="396.0" class="val" text-anchor="end">6.40</text>
-<text x="782.0" y="412.0" class="note" text-anchor="end">6.37–6.41</text>
+<rect x="568.00" y="386.00" width="87.29" height="8.50" rx="2.5" class="bar-peer"/>
+<text x="782.0" y="396.0" class="val" text-anchor="end">6.04</text>
+<text x="782.0" y="412.0" class="note" text-anchor="end">5.74–6.15</text>
 <rect x="818.00" y="386.00" width="76.00" height="8.50" rx="2.5" class="track"/>
 <rect x="818.00" y="386.00" width="57.98" height="8.50" rx="2.5" class="bar-peer"/>
 <text x="972.0" y="396.0" class="val" text-anchor="end">76.29%</text>
 <text x="28.0" y="445.0" class="lbl">nvCOMP LZ4</text>
 <rect x="298.00" y="435.00" width="136.00" height="8.50" rx="2.5" class="track"/>
-<rect x="298.00" y="435.00" width="57.61" height="8.50" rx="2.5" class="bar-peer"/>
-<text x="512.0" y="445.0" class="val" text-anchor="end">2.84</text>
-<text x="512.0" y="461.0" class="note" text-anchor="end">2.84–2.84</text>
+<rect x="298.00" y="435.00" width="55.12" height="8.50" rx="2.5" class="bar-peer"/>
+<text x="512.0" y="445.0" class="val" text-anchor="end">2.57</text>
+<text x="512.0" y="461.0" class="note" text-anchor="end">2.55–2.62</text>
 <rect x="568.00" y="435.00" width="136.00" height="8.50" rx="2.5" class="track"/>
-<rect x="568.00" y="435.00" width="90.21" height="8.50" rx="2.5" class="bar-peer"/>
-<text x="782.0" y="445.0" class="val" text-anchor="end">6.47</text>
-<text x="782.0" y="461.0" class="note" text-anchor="end">6.46–6.49</text>
+<rect x="568.00" y="435.00" width="89.43" height="8.50" rx="2.5" class="bar-peer"/>
+<text x="782.0" y="445.0" class="val" text-anchor="end">6.19</text>
+<text x="782.0" y="461.0" class="note" text-anchor="end">5.89–6.28</text>
 <rect x="818.00" y="435.00" width="76.00" height="8.50" rx="2.5" class="track"/>
 <rect x="818.00" y="435.00" width="61.53" height="8.50" rx="2.5" class="bar-peer"/>
 <text x="972.0" y="445.0" class="val" text-anchor="end">80.96%</text>

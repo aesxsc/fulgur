@@ -1,4 +1,4 @@
-"""Prepare a local Scoop bucket entry from the final x64 CPU runtime ZIP."""
+"""Prepare a local Scoop bucket entry from the universal Windows x64 runtime ZIP."""
 
 import argparse
 import hashlib
@@ -8,23 +8,35 @@ import re
 import zipfile
 
 
-RUNTIME = re.compile(r"Fulgur-([0-9]+\.[0-9]+\.[0-9]+(?:-(?:alpha|beta|rc)\.[0-9]+)?)-windows-x64-cpu\.zip")
+RUNTIME = re.compile(r"Fulgur-([0-9]+\.[0-9]+\.[0-9]+(?:-(?:alpha|beta|rc)\.[0-9]+)?)-windows-x64\.zip")
 REPOSITORY = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9-]*/[a-zA-Z0-9][a-zA-Z0-9._-]*")
+
+
+def _lookup_sha256sums(sums_path: Path, name: str) -> str:
+    matches = []
+    for line in sums_path.read_text(encoding="ascii").splitlines():
+        if len(line) > 66 and line[64:66] == "  " and line[66:] == name:
+            digest = line[:64]
+            if re.fullmatch(r"[0-9a-f]{64}", digest):
+                matches.append(digest)
+    if len(matches) != 1:
+        raise ValueError(f"expected one valid SHA256SUMS entry for {name}")
+    return matches[0]
 
 
 def manifest(archive, repository):
     match = RUNTIME.fullmatch(archive.name)
     if not match:
-        raise ValueError("expected Fulgur-<version>-windows-x64-cpu.zip")
+        raise ValueError("expected Fulgur-<version>-windows-x64.zip")
     if not REPOSITORY.fullmatch(repository):
         raise ValueError("expected the public GitHub owner/repository")
     version = match[1]
     homepage = f"https://github.com/{repository}"
     with archive.open("rb") as file:
         digest = hashlib.file_digest(file, "sha256").hexdigest()
-        sidecar = archive.with_suffix(".zip.sha256").read_text(encoding="ascii")
-        if sidecar.removesuffix("\n") != f"{digest}  {archive.name}":
-            raise ValueError("runtime ZIP does not match its SHA-256 sidecar")
+        expected = _lookup_sha256sums(archive.parent / "SHA256SUMS", archive.name)
+        if expected != digest:
+            raise ValueError("runtime ZIP does not match SHA256SUMS")
         with zipfile.ZipFile(file) as package:
             executable = f"{archive.stem}/bin/fulgur.exe"
             if package.namelist().count(executable) != 1:
@@ -34,7 +46,7 @@ def manifest(archive, repository):
                     raise ValueError("expected a Windows executable")
     return {
         "version": version,
-        "description": "Lossless file, directory and stream compression",
+        "description": "GPU-accelerated lossless file, directory, and stream compression",
         "homepage": homepage,
         "license": "BSD-3-Clause",
         "architecture": {
@@ -50,7 +62,7 @@ def manifest(archive, repository):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("archive", type=Path, help="verified CPU runtime ZIP with adjacent .sha256 file")
+    parser.add_argument("archive", type=Path, help="verified universal runtime ZIP with adjacent SHA256SUMS")
     parser.add_argument("repository", help="public GitHub owner/repository")
     parser.add_argument("output", type=Path, help="local bucket repository root")
     args = parser.parse_args()

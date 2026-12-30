@@ -20,35 +20,35 @@
 <rect x="718.00" y="136.00" width="94.00" height="10.00" rx="2" class="bar-fg"/>
 <text x="974.0" y="146.0" class="subval" text-anchor="end">-26.88%</text>
 <text x="28.0" y="177.0" class="subval">ghcn-2020.csv</text>
-<rect x="436.38" y="167.00" width="75.62" height="10.00" rx="2" class="bar-fg"/>
-<text x="674.0" y="177.0" class="subval" text-anchor="end">-21.63%</text>
-<rect x="728.70" y="167.00" width="83.30" height="10.00" rx="2" class="bar-fg"/>
-<text x="974.0" y="177.0" class="subval" text-anchor="end">-23.82%</text>
+<rect x="432.20" y="167.00" width="79.80" height="10.00" rx="2" class="bar-fg"/>
+<text x="674.0" y="177.0" class="subval" text-anchor="end">-22.82%</text>
+<rect x="728.84" y="167.00" width="83.16" height="10.00" rx="2" class="bar-fg"/>
+<text x="974.0" y="177.0" class="subval" text-anchor="end">-23.78%</text>
 <text x="28.0" y="208.0" class="subval">HDFS.log</text>
-<rect x="443.80" y="198.00" width="68.20" height="10.00" rx="2" class="bar-fg"/>
-<text x="674.0" y="208.0" class="subval" text-anchor="end">-19.51%</text>
-<rect x="737.41" y="198.00" width="74.59" height="10.00" rx="2" class="bar-fg"/>
-<text x="974.0" y="208.0" class="subval" text-anchor="end">-21.33%</text>
+<rect x="441.72" y="198.00" width="70.28" height="10.00" rx="2" class="bar-fg"/>
+<text x="674.0" y="208.0" class="subval" text-anchor="end">-20.10%</text>
+<rect x="737.14" y="198.00" width="74.86" height="10.00" rx="2" class="bar-fg"/>
+<text x="974.0" y="208.0" class="subval" text-anchor="end">-21.41%</text>
 <text x="28.0" y="239.0" class="subval">librispeech-dev.s16le</text>
-<rect x="449.55" y="229.00" width="62.45" height="10.00" rx="2" class="bar-fg"/>
-<text x="674.0" y="239.0" class="subval" text-anchor="end">-17.86%</text>
+<rect x="448.81" y="229.00" width="63.19" height="10.00" rx="2" class="bar-fg"/>
+<text x="674.0" y="239.0" class="subval" text-anchor="end">-18.07%</text>
 <rect x="748.15" y="229.00" width="63.85" height="10.00" rx="2" class="bar-fg"/>
 <text x="974.0" y="239.0" class="subval" text-anchor="end">-18.26%</text>
 <text x="28.0" y="270.0" class="subval">kodak-rgb.tar</text>
 <rect x="494.30" y="260.00" width="17.70" height="10.00" rx="2" class="bar-fg"/>
 <text x="674.0" y="270.0" class="subval" text-anchor="end">-5.06%</text>
-<rect x="749.64" y="260.00" width="62.36" height="10.00" rx="2" class="bar-fg"/>
+<rect x="749.65" y="260.00" width="62.35" height="10.00" rx="2" class="bar-fg"/>
 <text x="974.0" y="270.0" class="subval" text-anchor="end">-17.83%</text>
 <text x="28.0" y="301.0" class="subval">linux-6.12.tar</text>
-<rect x="460.71" y="291.00" width="51.29" height="10.00" rx="2" class="bar-fg"/>
-<text x="674.0" y="301.0" class="subval" text-anchor="end">-14.67%</text>
-<rect x="757.94" y="291.00" width="54.06" height="10.00" rx="2" class="bar-fg"/>
-<text x="974.0" y="301.0" class="subval" text-anchor="end">-15.46%</text>
+<rect x="458.29" y="291.00" width="53.71" height="10.00" rx="2" class="bar-fg"/>
+<text x="674.0" y="301.0" class="subval" text-anchor="end">-15.36%</text>
+<rect x="756.44" y="291.00" width="55.56" height="10.00" rx="2" class="bar-fg"/>
+<text x="974.0" y="301.0" class="subval" text-anchor="end">-15.89%</text>
 <text x="28.0" y="332.0" class="subval">go-1.25.1-linux.tar</text>
-<rect x="504.81" y="322.00" width="7.19" height="10.00" rx="2" class="bar-fg"/>
-<text x="674.0" y="332.0" class="subval" text-anchor="end">-2.06%</text>
-<rect x="759.13" y="322.00" width="52.87" height="10.00" rx="2" class="bar-fg"/>
-<text x="974.0" y="332.0" class="subval" text-anchor="end">-15.12%</text>
+<rect x="469.00" y="322.00" width="43.00" height="10.00" rx="2" class="bar-fg"/>
+<text x="674.0" y="332.0" class="subval" text-anchor="end">-12.30%</text>
+<rect x="758.56" y="322.00" width="53.44" height="10.00" rx="2" class="bar-fg"/>
+<text x="974.0" y="332.0" class="subval" text-anchor="end">-15.28%</text>
 <text x="28.0" y="363.0" class="subval">smollm2-135m-bf16.safetensors</text>
 <rect x="462.93" y="353.00" width="49.07" height="10.00" rx="2" class="bar-fg"/>
 <text x="674.0" y="363.0" class="subval" text-anchor="end">-14.03%</text>
@@ -57,31 +57,31 @@
 <text x="28.0" y="394.0" class="subval">openalex-sources-2026-02-09.jsonl</text>
 <rect x="512.00" y="384.00" width="13.74" height="10.00" rx="2" class="bar-loss"/>
 <text x="674.0" y="394.0" class="subval" text-anchor="end">+3.93%</text>
-<rect x="764.37" y="384.00" width="47.63" height="10.00" rx="2" class="bar-fg"/>
-<text x="974.0" y="394.0" class="subval" text-anchor="end">-13.62%</text>
+<rect x="765.51" y="384.00" width="46.49" height="10.00" rx="2" class="bar-fg"/>
+<text x="974.0" y="394.0" class="subval" text-anchor="end">-13.29%</text>
 <text x="28.0" y="425.0" class="subval">enwik9</text>
-<rect x="472.86" y="415.00" width="39.14" height="10.00" rx="2" class="bar-fg"/>
-<text x="674.0" y="425.0" class="subval" text-anchor="end">-11.19%</text>
-<rect x="767.14" y="415.00" width="44.86" height="10.00" rx="2" class="bar-fg"/>
-<text x="974.0" y="425.0" class="subval" text-anchor="end">-12.83%</text>
+<rect x="466.96" y="415.00" width="45.04" height="10.00" rx="2" class="bar-fg"/>
+<text x="674.0" y="425.0" class="subval" text-anchor="end">-12.88%</text>
+<rect x="766.53" y="415.00" width="45.47" height="10.00" rx="2" class="bar-fg"/>
+<text x="974.0" y="425.0" class="subval" text-anchor="end">-13.00%</text>
 <text x="28.0" y="456.0" class="subval">ubuntu-24.04-oci-amd64-root.tar</text>
 <rect x="508.38" y="446.00" width="3.62" height="10.00" rx="2" class="bar-fg"/>
 <text x="674.0" y="456.0" class="subval" text-anchor="end">-1.04%</text>
-<rect x="771.06" y="446.00" width="40.94" height="10.00" rx="2" class="bar-fg"/>
-<text x="974.0" y="456.0" class="subval" text-anchor="end">-11.71%</text>
+<rect x="771.00" y="446.00" width="41.00" height="10.00" rx="2" class="bar-fg"/>
+<text x="974.0" y="456.0" class="subval" text-anchor="end">-11.73%</text>
 <text x="28.0" y="487.0" class="subval">linux-firmware.tar</text>
-<rect x="475.87" y="477.00" width="36.13" height="10.00" rx="2" class="bar-fg"/>
-<text x="674.0" y="487.0" class="subval" text-anchor="end">-10.33%</text>
+<rect x="474.80" y="477.00" width="37.20" height="10.00" rx="2" class="bar-fg"/>
+<text x="674.0" y="487.0" class="subval" text-anchor="end">-10.64%</text>
 <rect x="773.33" y="477.00" width="38.67" height="10.00" rx="2" class="bar-fg"/>
 <text x="974.0" y="487.0" class="subval" text-anchor="end">-11.06%</text>
 <text x="28.0" y="518.0" class="subval">bert-base-uncased.safetensors</text>
-<rect x="478.11" y="508.00" width="33.89" height="10.00" rx="2" class="bar-fg"/>
-<text x="674.0" y="518.0" class="subval" text-anchor="end">-9.69%</text>
+<rect x="478.05" y="508.00" width="33.95" height="10.00" rx="2" class="bar-fg"/>
+<text x="674.0" y="518.0" class="subval" text-anchor="end">-9.71%</text>
 <rect x="777.48" y="508.00" width="34.52" height="10.00" rx="2" class="bar-fg"/>
 <text x="974.0" y="518.0" class="subval" text-anchor="end">-9.87%</text>
 <text x="28.0" y="549.0" class="subval">qwen2.5-0.5b-instruct-q4_k_m.gguf</text>
-<rect x="505.95" y="539.00" width="6.05" height="10.00" rx="2" class="bar-fg"/>
-<text x="674.0" y="549.0" class="subval" text-anchor="end">-1.73%</text>
+<rect x="505.42" y="539.00" width="6.58" height="10.00" rx="2" class="bar-fg"/>
+<text x="674.0" y="549.0" class="subval" text-anchor="end">-1.88%</text>
 <rect x="804.87" y="539.00" width="7.13" height="10.00" rx="2" class="bar-fg"/>
 <text x="974.0" y="549.0" class="subval" text-anchor="end">-2.04%</text>
 <text x="28.0" y="580.0" class="subval">nyc-yellow-2025-01.parquet</text>
@@ -90,8 +90,8 @@
 <rect x="811.40" y="570.00" width="0.60" height="10.00" rx="2" class="bar-peer"/>
 <text x="974.0" y="580.0" class="subval" text-anchor="end">-0.17%</text>
 <text x="28.0" y="611.0" class="subval">ncep-air-2023.nc</text>
-<rect x="511.90" y="601.00" width="0.10" height="10.00" rx="2" class="bar-peer"/>
-<text x="674.0" y="611.0" class="subval" text-anchor="end">-0.03%</text>
+<rect x="511.84" y="601.00" width="0.16" height="10.00" rx="2" class="bar-peer"/>
+<text x="674.0" y="611.0" class="subval" text-anchor="end">-0.05%</text>
 <rect x="811.75" y="601.00" width="0.25" height="10.00" rx="2" class="bar-peer"/>
 <text x="974.0" y="611.0" class="subval" text-anchor="end">-0.07%</text>
 <text x="28.0" y="642.0" class="subval">big-buck-bunny.ogv</text>
@@ -100,8 +100,8 @@
 <rect x="812.00" y="632.00" width="0.07" height="10.00" rx="2" class="bar-peer"/>
 <text x="974.0" y="642.0" class="subval" text-anchor="end">+0.02%</text>
 <text x="28.0" y="673.0" class="subval">librispeech-dev.flac</text>
-<rect x="512.00" y="663.00" width="0.99" height="10.00" rx="2" class="bar-peer"/>
-<text x="674.0" y="673.0" class="subval" text-anchor="end">+0.28%</text>
+<rect x="512.00" y="663.00" width="0.84" height="10.00" rx="2" class="bar-peer"/>
+<text x="674.0" y="673.0" class="subval" text-anchor="end">+0.24%</text>
 <rect x="812.00" y="663.00" width="0.68" height="10.00" rx="2" class="bar-peer"/>
 <text x="974.0" y="673.0" class="subval" text-anchor="end">+0.20%</text>
 <rect x="28.00" y="704.00" width="944.00" height="1.00" class="rule"/>

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <condition_variable>
 #include <cstring>
 #include <memory>
@@ -160,9 +161,41 @@ struct GroupTables {
     RansCode codes[v18_num_models][256]{};
     byte header[v18_max_table_bytes]{};
     unsigned header_bytes = 0;
+    bool use_lit8 = false;
 };
 
-void build_group_tables(const unsigned hist[v18_num_models][256], GroupTables &G) {
+void build_group_tables(unsigned hist[v18_num_models][256], GroupTables &G) {
+    auto lit_cost = [](const unsigned h[256]) -> double {
+        unsigned tot = 0u, u = 0u;
+        for (unsigned s = 0u; s < 256u; ++s) {
+            tot += h[s];
+            u += (h[s] != 0u);
+        }
+        if (!tot) return 0.0;
+        double bits = 0.0;
+        const double lg = std::log2(double(tot));
+        for (unsigned s = 0u; s < 256u; ++s) {
+            if (h[s]) bits += double(h[s]) * (lg - std::log2(double(h[s])));
+        }
+        const unsigned hdr = (32u <= 1u + u ? 32u : 1u + u);
+        return bits + double(hdr) * 8.0 + double(u) * 11.2;
+    };
+    unsigned h4[4][256]{};
+    for (unsigned s = 0u; s < 256u; ++s) {
+        h4[0][s] = hist[0][s];
+        h4[1][s] = hist[1][s] + hist[2][s] + hist[3][s];
+        h4[2][s] = hist[4][s] + hist[6][s];
+        h4[3][s] = hist[5][s] + hist[7][s];
+    }
+    double c8 = 0.0, c4 = 0.0;
+    for (unsigned m = 0u; m < 8u; ++m) c8 += lit_cost(hist[m]);
+    for (unsigned m = 0u; m < 4u; ++m) c4 += lit_cost(h4[m]);
+    G.use_lit8 = (c8 + 64.0 < c4);
+    if (!G.use_lit8) {
+        for (unsigned m = 0u; m < 4u; ++m) std::memcpy(hist[m], h4[m], sizeof(h4[m]));
+        for (unsigned m = 4u; m < 8u; ++m) std::memset(hist[m], 0, sizeof(hist[m]));
+    }
+
     unsigned present = 0u, bitmaps = 0u;
     byte model_buf[v18_num_models][544];
     unsigned model_len[v18_num_models]{};
@@ -439,7 +472,7 @@ void parse_superblock(const byte *chain_base, unsigned sb_off, unsigned sb_raw,
             bw.write(ml_t, ml_b);
             bw.write(ds_t, ds_b);
 
-            ++hist[model_ll][ll_s];
+            ++hist[v18_model_ll][ll_s];
             ++hist[v18_model_ml0 + (ll_s != 0u ? 1u : 0u)][ml_s];
             ++hist[v18_model_dist0 + std::min(ml_s, 3u)][ds_s];
             if (ds_s >= v18_align_slot_min) ++hist[v18_model_align][al_s];
@@ -481,11 +514,11 @@ void parse_superblock(const byte *chain_base, unsigned sb_off, unsigned sb_raw,
             for (unsigned l = 0u; l < 32u; ++l) {
                 const unsigned i0 = g0 + (l * gn) / 32u;
                 const unsigned i1 = g0 + ((l + 1u) * gn) / 32u;
-                unsigned ctx = 2u;
+                unsigned ctx = 4u;
                 for (unsigned i = i0; i < i1; ++i) {
                     const byte sym = sb.lits[i];
                     ++hist[ctx][sym];
-                    ctx = sym >> 6;
+                    ctx = raw_lit_ctx8(sym);
                 }
             }
         }
@@ -522,12 +555,17 @@ bool encode_sb_streams(SBData &sb, const GroupTables &G, std::vector<uint16_t> &
 
             RansCode c[32];
             bool act[32];
+            const bool use_lit8 = G.use_lit8;
+            const unsigned init_ctx = use_lit8 ? 4u : 2u;
             if (gn & 31u) {
                 for (unsigned l = 0u; l < 32u; ++l) {
                     act[l] = lane_len[l] > common;
                     if (act[l]) {
                         const unsigned sym = sb.lits[i0[l] + common];
-                        const unsigned ctx = common ? (sb.lits[i0[l] + common - 1u] >> 6) : 2u;
+                        const unsigned ctx = common
+                            ? (use_lit8 ? raw_lit_ctx8(sb.lits[i0[l] + common - 1u])
+                                        : raw_lit_ctx(sb.lits[i0[l] + common - 1u]))
+                            : init_ctx;
                         c[l] = G.codes[ctx][sym];
                     }
                 }
@@ -537,14 +575,15 @@ bool encode_sb_streams(SBData &sb, const GroupTables &G, std::vector<uint16_t> &
             for (unsigned step = common; step > 1u; --step) {
                 for (unsigned l = 0u; l < 32u; ++l) {
                     const unsigned sym = sb.lits[i0[l] + step - 1u];
-                    const unsigned ctx = sb.lits[i0[l] + step - 2u] >> 6;
+                    const unsigned ctx = use_lit8 ? raw_lit_ctx8(sb.lits[i0[l] + step - 2u])
+                                                  : raw_lit_ctx(sb.lits[i0[l] + step - 2u]);
                     c[l] = G.codes[ctx][sym];
                 }
                 if (!rans16_step_32(states, c, act, out_w, floor_w)) return false;
             }
             if (common) {
                 for (unsigned l = 0u; l < 32u; ++l) {
-                    c[l] = G.codes[2u][sb.lits[i0[l]]];
+                    c[l] = G.codes[init_ctx][sb.lits[i0[l]]];
                 }
                 if (!rans16_step_32(states, c, act, out_w, floor_w)) return false;
             }
@@ -593,7 +632,7 @@ bool encode_sb_streams(SBData &sb, const GroupTables &G, std::vector<uint16_t> &
                         const unsigned ml_s = (seq >> 8) & 255u;
                         const unsigned ds_s = (seq >> 16) & 255u;
                         const unsigned al_s = (seq >> 24) & 15u;
-                        c_ll[l] = G.codes[model_ll][ll_s];
+                        c_ll[l] = G.codes[v18_model_ll][ll_s];
                         c_ml[l] = G.codes[v18_model_ml0 + (ll_s != 0u ? 1u : 0u)][ml_s];
                         c_ds[l] = G.codes[v18_model_dist0 + std::min(ml_s, 3u)][ds_s];
                         if (ds_s >= v18_align_slot_min) {
@@ -652,7 +691,7 @@ void write_superblock_record(byte *&out, const byte *raw_src, const SBData &sb,
     cur[12] = byte(sb.tile_count);
     cur[13] = byte(sb.lit_groups);
     cur[14] = byte(sb.ctrl_groups);
-    cur[15] = byte(sb_flag_ml3 | sb_flag_v18_seq);
+    cur[15] = byte(sb_flag_ml3 | sb_flag_v18_seq | (G.use_lit8 ? sb_flag_lit8 : 0u));
     cur += sb_header_bytes;
     for (unsigned t = 0u; t < sb.tile_count; ++t) {
         put16(cur, sb.t_seqs[t]);

@@ -1,14 +1,71 @@
 #pragma once
 #include "internal.h"
 #include <algorithm>
-#if defined(__x86_64__) || defined(_M_X64)
+#if (defined(__x86_64__) || defined(_M_X64)) && !defined(__CUDACC__)
+#include <immintrin.h>
+#elif defined(__x86_64__) || defined(_M_X64)
 #include <emmintrin.h>
 #elif defined(__aarch64__) || defined(_M_ARM64)
 #include <arm_neon.h>
 #endif
 
 namespace fg {
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__)) && !defined(__CUDACC__)
+__attribute__((target("avx2")))
+inline unsigned adler32_hsum256(__m256i v) {
+    const __m128i lo = _mm256_castsi256_si128(v);
+    const __m128i hi = _mm256_extracti128_si256(v, 1);
+    __m128i s = _mm_add_epi32(lo, hi);
+    s = _mm_add_epi32(s, _mm_srli_si128(s, 8));
+    return unsigned(_mm_cvtsi128_si32(_mm_add_epi32(s, _mm_srli_si128(s, 4))));
+}
+
+__attribute__((target("avx2")))
+inline unsigned adler32_avx2(const byte *src, size_t size) {
+    unsigned a = 1, b = 0;
+    const __m256i zero = _mm256_setzero_si256();
+    const __m256i ones = _mm256_set1_epi16(1);
+    const __m256i weights = _mm256_setr_epi8(
+        32, 31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17,
+        16, 15, 14, 13, 12, 11, 10,  9,  8,  7,  6,  5,  4,  3,  2,  1);
+    while (size) {
+        unsigned count = unsigned(std::min<size_t>(size, 5552));
+        size -= count;
+        if (count >= 64) {
+            __m256i sums = zero, prefixes = zero, weighted = zero;
+            const unsigned vector_bytes = count & ~31u;
+            for (unsigned offset = 0; offset < vector_bytes; offset += 32) {
+                const __m256i bytes = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(src + offset));
+                prefixes = _mm256_add_epi32(prefixes, sums);
+                sums = _mm256_add_epi32(sums, _mm256_sad_epu8(bytes, zero));
+                const __m256i prod = _mm256_maddubs_epi16(bytes, weights);
+                weighted = _mm256_add_epi32(weighted, _mm256_madd_epi16(prod, ones));
+            }
+            b += vector_bytes * a + 32u * adler32_hsum256(prefixes) + adler32_hsum256(weighted);
+            a += adler32_hsum256(sums);
+            src += vector_bytes;
+            count -= vector_bytes;
+        }
+        for (; count >= 4; count -= 4, src += 4) {
+            b += 4 * a + 4 * src[0] + 3 * src[1] + 2 * src[2] + src[3];
+            a += src[0] + src[1] + src[2] + src[3];
+        }
+        while (count--) {
+            a += *src++;
+            b += a;
+        }
+        a %= 65521;
+        b %= 65521;
+    }
+    return b << 16 | a;
+}
+#endif
+
 inline unsigned adler32(const byte *src, size_t size) {
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__)) && !defined(__CUDACC__)
+    static const bool has_avx2 = [] { return __builtin_cpu_supports("avx2") != 0; }();
+    if (size >= 128 && has_avx2) return adler32_avx2(src, size);
+#endif
     unsigned a = 1, b = 0;
     while (size) {
         unsigned count = unsigned(std::min<size_t>(size, 5552));

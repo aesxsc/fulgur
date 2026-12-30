@@ -129,17 +129,17 @@ with tempfile.TemporaryDirectory() as directory:
                 os.sched_setaffinity(0, sorted(allowed)[:1])
                 small_narrow = bytes(4 << 20)
                 source.write_bytes(small_narrow)
-                check_stream(call("-v", "--no-daemon", "-l", "high", "-c", source), b"cpu", small_narrow)
-                # Build 48 MiB with realistic mixed entropy (~55% ratio) so 1 CPU thread
+                check_stream(call("-v", "--no-gpu-session", "-l", "high", "-c", source), b"cpu", small_narrow)
+                # Build 96 MiB with realistic mixed entropy so 1 CPU thread
                 # takes > 350 ms and the adaptive router legitimately hands off to CUDA.
                 import random
                 rng = random.Random(1337)
                 vocab = [rng.randbytes(8) for _ in range(4096)]
                 unit = b"".join(vocab[rng.randrange(4096)] for _ in range(32768))  # 256 KiB
                 large_narrow = b"".join(rng.randbytes(65536) + unit[65536:]
-                                        for _ in range(192))  # 48 MiB
+                                        for _ in range(384))  # 96 MiB
                 source.write_bytes(large_narrow)
-                check_stream(call("-v", "--no-daemon", "-l", "high", "-c", source), b"cuda", large_narrow)
+                check_stream(call("-v", "--no-gpu-session", "-l", "high", "-c", source), b"cuda", large_narrow)
             finally:
                 os.sched_setaffinity(0, allowed)
 

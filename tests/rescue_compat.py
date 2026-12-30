@@ -58,13 +58,13 @@ def _skip_sb_tables(payload, is_v19):
         return None
     present = struct.unpack_from("<H", payload, 1)[0] if is_v19 else payload[1]
     bitmap = struct.unpack_from("<H", payload, 3)[0] if is_v19 else payload[2]
-    nmodels = 12 if is_v19 else 7
+    nmodels = 16 if is_v19 else 7
     off = hdr_bytes
     for m in range(nmodels):
         if not (present & (1 << m)):
             continue
         if is_v19:
-            alpha = 256 if m < 4 else (40 if m < 7 else (176 if m < 11 else 16))
+            alpha = 256 if m < 8 else (40 if m < 11 else (176 if m < 15 else 16))
         else:
             alpha = 256 if m < 4 else (176 if m == 6 else 40)
         dense = bool(bitmap & (1 << m))
@@ -119,6 +119,8 @@ def scan_fulg_features(inner):
                     features.add("v19_seq")
                 if sb_flags & 0x08:
                     features.add("sub_rep0")
+                if sb_flags & 0x10:
+                    features.add("lit8")
         pos += 12 + size
     return features
 
@@ -138,6 +140,8 @@ def scan_fbw_features(inner):
             features.add("fbw_filter_76")
         elif filt == 77:
             features.add("fbw_filter_77")
+        elif filt in (78, 79):
+            features.add(f"fbw_filter_{filt}")
         if primary == 0xFFFFFFFD:
             features.add("fbw_verbatim")
             pos += 4 + size
@@ -313,6 +317,61 @@ def sprint_members(exe, cli):
         run(exe, "--test", "-", data=bad, reject=True)
 
 
+def pcm_dlms_members(exe, cli):
+    """Independently encode FBW v56 filters 78 (1-ch) and 79 (2-ch) and verify both decoders."""
+    import math
+    header = b"FBW8\x15\x1e"
+    for kind, channels in ((78, 1), (79, 2)):
+        # Cross the 131072-sample reset boundary and include an odd trailing byte.
+        samples = 131100
+        raw = bytearray(samples * 2 + 1)
+        for i in range(samples):
+            ch = i & (channels - 1)
+            phase = (i // channels) * (0.07 if ch == 0 else 0.13)
+            val = int(12000 * math.sin(phase) + 3000 * math.cos(phase * 2.3))
+            struct.pack_into("<h", raw, 2 * i, val)
+        raw[-1] = 0x5A
+        raw_bytes = bytes(raw)
+        # Forward 8-tap differential LMS + zigzag + byte-plane split
+        prev = [0, 0]
+        w = [[0] * 8, [0] * 8]
+        dh = [[0] * 8, [0] * 8]
+        payload = bytearray(len(raw_bytes))
+        for i in range(samples):
+            ch = i & (channels - 1)
+            if (i & ((1 << 17) - 1)) < channels:
+                prev[ch] = 0
+                w[ch] = [0] * 8
+                dh[ch] = [0] * 8
+            acc = sum(w[ch][k] * dh[ch][k] for k in range(8))
+            pred = max(-32768, min(32767, prev[ch] + (acc >> 10)))
+            s_i = struct.unpack_from("<h", raw_bytes, 2 * i)[0]
+            e16 = ((s_i - pred + 32768) & 0xFFFF) - 32768
+            zz = ((e16 << 1) ^ (e16 >> 15)) & 0xFFFF
+            payload[i] = zz & 0xFF
+            payload[samples + i] = (zz >> 8) & 0xFF
+            sg = 12 if e16 > 0 else (-12 if e16 < 0 else 0)
+            if sg:
+                for k in range(8):
+                    if dh[ch][k] > 0:
+                        w[ch][k] = min(4096, w[ch][k] + sg)
+                    elif dh[ch][k] < 0:
+                        w[ch][k] = max(-4096, w[ch][k] - sg)
+            dh[ch] = [s_i - prev[ch]] + dh[ch][:7]
+            prev[ch] = s_i
+        payload[-1] = raw_bytes[-1]
+        frame = (header +
+                 struct.pack("<6I", len(raw_bytes), zlib.adler32(raw_bytes), kind,
+                             len(payload), 0xFFFFFFFD, zlib.adler32(payload)) +
+                 bytes(payload) + bytes(4))
+        assert run(exe, "-", "-", data=frame) == raw_bytes
+        assert run(cli, "--backend", "cpu", "-dc", "-", data=frame) == raw_bytes
+        # Corrupt one payload byte and verify both decoders reject it.
+        bad = bytearray(frame)
+        bad[40] ^= 1
+        run(exe, "--test", "-", data=bytes(bad), reject=True)
+
+
 def extra_checks(exe, tmp):
     # Active FULG versions accept bare records; retired pre-release versions must be rejected.
     for version in (7, 10, 17, 19, 49):
@@ -380,10 +439,18 @@ if __name__ == "__main__":
         extra_checks(exe, tmp)
         stored_members(exe, cli)
         sprint_members(exe, cli)
+        pcm_dlms_members(exe, cli)
         rounds = int(os.environ.get("FULGUR_RESCUE_ROUNDS", "4"))
         if rounds < 1:
             sys.exit("FULGUR_RESCUE_ROUNDS must be positive")
         generated_checks(exe, cli, "cpu", rounds)
         if use_cuda:
+            probe = subprocess.run([cli, "--backend", "cuda", "-l", "lz", "-c", "-"],
+                                   input=b"fulgur-cuda-probe", capture_output=True)
+            if probe.returncode != 0:
+                req = os.environ.get("FULGUR_REQUIRE_CUDA", "")
+                if req and req != "0":
+                    sys.exit(f"FULGUR_REQUIRE_CUDA=1 set, but CUDA probe failed: {probe.stderr.decode('utf8', 'replace')}")
+                sys.exit(77)
             generated_checks(exe, cli, "cuda", rounds)
         print(len(rows), "fixtures verified")

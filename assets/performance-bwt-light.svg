@@ -16,33 +16,33 @@
 <rect x="28.00" y="123.00" width="944.00" height="1.00" class="rule"/>
 <text x="28.0" y="152.0" class="lbl-v">Fulgur Extreme (CPU restore)</text>
 <rect x="266.00" y="142.00" width="100.00" height="9.00" rx="2.5" class="track"/>
-<rect x="266.00" y="142.00" width="73.86" height="9.00" rx="2.5" class="bar-v"/>
-<text x="544.0" y="152.0" class="val-v" text-anchor="end">438.0 MB (8.03%)</text>
+<rect x="266.00" y="142.00" width="73.84" height="9.00" rx="2.5" class="bar-v"/>
+<text x="544.0" y="152.0" class="val-v" text-anchor="end">437.9 MB (8.02%)</text>
 <rect x="584.00" y="142.00" width="96.00" height="9.00" rx="2.5" class="track"/>
-<rect x="584.00" y="142.00" width="53.03" height="9.00" rx="2.5" class="bar-v"/>
-<text x="758.0" y="152.0" class="val" text-anchor="end">233</text>
+<rect x="584.00" y="142.00" width="53.92" height="9.00" rx="2.5" class="bar-v"/>
+<text x="758.0" y="152.0" class="val" text-anchor="end">236</text>
 <rect x="794.00" y="142.00" width="96.00" height="9.00" rx="2.5" class="track"/>
-<rect x="794.00" y="142.00" width="16.90" height="9.00" rx="2.5" class="bar-v"/>
-<text x="972.0" y="152.0" class="val" text-anchor="end">337</text>
+<rect x="794.00" y="142.00" width="17.12" height="9.00" rx="2.5" class="bar-v"/>
+<text x="972.0" y="152.0" class="val" text-anchor="end">336</text>
 <text x="28.0" y="185.0" class="lbl-v">Fulgur Extreme (GPU restore)</text>
 <rect x="266.00" y="175.00" width="100.00" height="9.00" rx="2.5" class="track"/>
-<rect x="266.00" y="175.00" width="73.86" height="9.00" rx="2.5" class="bar-v"/>
-<text x="544.0" y="185.0" class="val-v" text-anchor="end">438.0 MB (8.03%)</text>
+<rect x="266.00" y="175.00" width="73.84" height="9.00" rx="2.5" class="bar-v"/>
+<text x="544.0" y="185.0" class="val-v" text-anchor="end">437.9 MB (8.02%)</text>
 <rect x="584.00" y="175.00" width="96.00" height="9.00" rx="2.5" class="track"/>
-<rect x="584.00" y="175.00" width="53.04" height="9.00" rx="2.5" class="bar-v"/>
-<text x="758.0" y="185.0" class="val" text-anchor="end">233</text>
+<rect x="584.00" y="175.00" width="54.96" height="9.00" rx="2.5" class="bar-v"/>
+<text x="758.0" y="185.0" class="val" text-anchor="end">241</text>
 <rect x="794.00" y="175.00" width="96.00" height="9.00" rx="2.5" class="track"/>
-<rect x="794.00" y="175.00" width="18.15" height="9.00" rx="2.5" class="bar-cyan"/>
-<text x="972.0" y="185.0" class="val" text-anchor="end">362</text>
+<rect x="794.00" y="175.00" width="21.12" height="9.00" rx="2.5" class="bar-cyan"/>
+<text x="972.0" y="185.0" class="val" text-anchor="end">414</text>
 <text x="28.0" y="218.0" class="lbl">bzip3 -b 256 -j 32</text>
 <rect x="266.00" y="208.00" width="100.00" height="9.00" rx="2.5" class="track"/>
 <rect x="266.00" y="208.00" width="87.83" height="9.00" rx="2.5" class="bar-peer"/>
 <text x="544.0" y="218.0" class="lbl" text-anchor="end">520.9 MB (9.55%)</text>
 <rect x="584.00" y="208.00" width="96.00" height="9.00" rx="2.5" class="track"/>
-<rect x="584.00" y="208.00" width="15.19" height="9.00" rx="2.5" class="bar-peer"/>
+<rect x="584.00" y="208.00" width="15.18" height="9.00" rx="2.5" class="bar-peer"/>
 <text x="758.0" y="218.0" class="val" text-anchor="end">67</text>
 <rect x="794.00" y="208.00" width="96.00" height="9.00" rx="2.5" class="track"/>
-<rect x="794.00" y="208.00" width="4.03" height="9.00" rx="2.5" class="bar-peer"/>
+<rect x="794.00" y="208.00" width="4.06" height="9.00" rx="2.5" class="bar-peer"/>
 <text x="972.0" y="218.0" class="val" text-anchor="end">80</text>
 <text x="28.0" y="251.0" class="lbl">bsc -b128 -e2 -G (GPU)</text>
 <rect x="266.00" y="241.00" width="100.00" height="9.00" rx="2.5" class="track"/>
@@ -50,70 +50,70 @@
 <text x="544.0" y="251.0" class="lbl" text-anchor="end">521.0 MB (9.55%)</text>
 <rect x="584.00" y="241.00" width="96.00" height="9.00" rx="2.5" class="track"/>
 <rect x="584.00" y="241.00" width="96.00" height="9.00" rx="2.5" class="bar-peer"/>
-<text x="758.0" y="251.0" class="val" text-anchor="end">422</text>
+<text x="758.0" y="251.0" class="val" text-anchor="end">421</text>
 <rect x="794.00" y="241.00" width="96.00" height="9.00" rx="2.5" class="track"/>
-<rect x="794.00" y="241.00" width="21.92" height="9.00" rx="2.5" class="bar-peer"/>
-<text x="972.0" y="251.0" class="val" text-anchor="end">437</text>
+<rect x="794.00" y="241.00" width="22.14" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="972.0" y="251.0" class="val" text-anchor="end">434</text>
 <text x="28.0" y="284.0" class="lbl">xz -9e -T0</text>
 <rect x="266.00" y="274.00" width="100.00" height="9.00" rx="2.5" class="track"/>
 <rect x="266.00" y="274.00" width="89.54" height="9.00" rx="2.5" class="bar-peer"/>
 <text x="544.0" y="284.0" class="lbl" text-anchor="end">531.1 MB (9.73%)</text>
 <rect x="584.00" y="274.00" width="96.00" height="9.00" rx="2.5" class="track"/>
-<rect x="584.00" y="274.00" width="1.78" height="9.00" rx="2.5" class="bar-peer"/>
+<rect x="584.00" y="274.00" width="1.76" height="9.00" rx="2.5" class="bar-peer"/>
 <text x="758.0" y="284.0" class="val" text-anchor="end">8</text>
 <rect x="794.00" y="274.00" width="96.00" height="9.00" rx="2.5" class="track"/>
-<rect x="794.00" y="274.00" width="50.61" height="9.00" rx="2.5" class="bar-peer"/>
-<text x="972.0" y="284.0" class="val" text-anchor="end">1,010</text>
+<rect x="794.00" y="274.00" width="50.32" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="972.0" y="284.0" class="val" text-anchor="end">987</text>
 <text x="28.0" y="317.0" class="lbl">bzip3 -b 64 -j 32</text>
 <rect x="266.00" y="307.00" width="100.00" height="9.00" rx="2.5" class="track"/>
 <rect x="266.00" y="307.00" width="89.89" height="9.00" rx="2.5" class="bar-peer"/>
 <text x="544.0" y="317.0" class="lbl" text-anchor="end">533.1 MB (9.77%)</text>
 <rect x="584.00" y="307.00" width="96.00" height="9.00" rx="2.5" class="track"/>
-<rect x="584.00" y="307.00" width="24.45" height="9.00" rx="2.5" class="bar-peer"/>
-<text x="758.0" y="317.0" class="val" text-anchor="end">108</text>
+<rect x="584.00" y="307.00" width="24.35" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="758.0" y="317.0" class="val" text-anchor="end">107</text>
 <rect x="794.00" y="307.00" width="96.00" height="9.00" rx="2.5" class="track"/>
-<rect x="794.00" y="307.00" width="10.61" height="9.00" rx="2.5" class="bar-peer"/>
-<text x="972.0" y="317.0" class="val" text-anchor="end">212</text>
+<rect x="794.00" y="307.00" width="10.45" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="972.0" y="317.0" class="val" text-anchor="end">205</text>
 <text x="28.0" y="350.0" class="lbl">7z -mx=9 LZMA2</text>
 <rect x="266.00" y="340.00" width="100.00" height="9.00" rx="2.5" class="track"/>
 <rect x="266.00" y="340.00" width="91.55" height="9.00" rx="2.5" class="bar-peer"/>
 <text x="544.0" y="350.0" class="lbl" text-anchor="end">543.0 MB (9.95%)</text>
 <rect x="584.00" y="340.00" width="96.00" height="9.00" rx="2.5" class="track"/>
-<rect x="584.00" y="340.00" width="3.97" height="9.00" rx="2.5" class="bar-peer"/>
-<text x="758.0" y="350.0" class="val" text-anchor="end">17</text>
+<rect x="584.00" y="340.00" width="3.54" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="758.0" y="350.0" class="val" text-anchor="end">16</text>
 <rect x="794.00" y="340.00" width="96.00" height="9.00" rx="2.5" class="track"/>
-<rect x="794.00" y="340.00" width="39.18" height="9.00" rx="2.5" class="bar-peer"/>
-<text x="972.0" y="350.0" class="val" text-anchor="end">782</text>
+<rect x="794.00" y="340.00" width="38.76" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="972.0" y="350.0" class="val" text-anchor="end">761</text>
 <text x="28.0" y="383.0" class="lbl">zstd --ultra -22 -T0</text>
 <rect x="266.00" y="373.00" width="100.00" height="9.00" rx="2.5" class="track"/>
 <rect x="266.00" y="373.00" width="93.26" height="9.00" rx="2.5" class="bar-peer"/>
 <text x="544.0" y="383.0" class="lbl" text-anchor="end">553.1 MB (10.14%)</text>
 <rect x="584.00" y="373.00" width="96.00" height="9.00" rx="2.5" class="track"/>
-<rect x="584.00" y="373.00" width="0.87" height="9.00" rx="2.5" class="bar-peer"/>
+<rect x="584.00" y="373.00" width="0.86" height="9.00" rx="2.5" class="bar-peer"/>
 <text x="758.0" y="383.0" class="val" text-anchor="end">4</text>
 <rect x="794.00" y="373.00" width="96.00" height="9.00" rx="2.5" class="track"/>
-<rect x="794.00" y="373.00" width="77.36" height="9.00" rx="2.5" class="bar-peer"/>
-<text x="972.0" y="383.0" class="val" text-anchor="end">1,543</text>
+<rect x="794.00" y="373.00" width="77.09" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="972.0" y="383.0" class="val" text-anchor="end">1,513</text>
 <text x="28.0" y="416.0" class="lbl">xz -6 -T0</text>
 <rect x="266.00" y="406.00" width="100.00" height="9.00" rx="2.5" class="track"/>
 <rect x="266.00" y="406.00" width="98.24" height="9.00" rx="2.5" class="bar-peer"/>
 <text x="544.0" y="416.0" class="lbl" text-anchor="end">582.7 MB (10.68%)</text>
 <rect x="584.00" y="406.00" width="96.00" height="9.00" rx="2.5" class="track"/>
-<rect x="584.00" y="406.00" width="14.13" height="9.00" rx="2.5" class="bar-peer"/>
+<rect x="584.00" y="406.00" width="14.10" height="9.00" rx="2.5" class="bar-peer"/>
 <text x="758.0" y="416.0" class="val" text-anchor="end">62</text>
 <rect x="794.00" y="406.00" width="96.00" height="9.00" rx="2.5" class="track"/>
-<rect x="794.00" y="406.00" width="79.97" height="9.00" rx="2.5" class="bar-peer"/>
-<text x="972.0" y="416.0" class="val" text-anchor="end">1,595</text>
+<rect x="794.00" y="406.00" width="79.10" height="9.00" rx="2.5" class="bar-peer"/>
+<text x="972.0" y="416.0" class="val" text-anchor="end">1,552</text>
 <text x="28.0" y="449.0" class="lbl">zstd -19 -T0</text>
 <rect x="266.00" y="439.00" width="100.00" height="9.00" rx="2.5" class="track"/>
 <rect x="266.00" y="439.00" width="100.00" height="9.00" rx="2.5" class="bar-peer"/>
 <text x="544.0" y="449.0" class="lbl" text-anchor="end">593.1 MB (10.87%)</text>
 <rect x="584.00" y="439.00" width="96.00" height="9.00" rx="2.5" class="track"/>
-<rect x="584.00" y="439.00" width="6.33" height="9.00" rx="2.5" class="bar-peer"/>
+<rect x="584.00" y="439.00" width="6.27" height="9.00" rx="2.5" class="bar-peer"/>
 <text x="758.0" y="449.0" class="val" text-anchor="end">28</text>
 <rect x="794.00" y="439.00" width="96.00" height="9.00" rx="2.5" class="track"/>
 <rect x="794.00" y="439.00" width="96.00" height="9.00" rx="2.5" class="bar-peer"/>
-<text x="972.0" y="449.0" class="val" text-anchor="end">1,915</text>
+<text x="972.0" y="449.0" class="val" text-anchor="end">1,884</text>
 <rect x="28.00" y="480.00" width="944.00" height="1.00" class="rule"/>
 <text x="28.0" y="502.0" class="sec">PER-FILE ARCHIVE SIZE (MB · SMALLER IS BETTER)</text>
 <text x="520.0" y="502.0" class="sec" text-anchor="end">enwik9</text>
@@ -121,7 +121,7 @@
 <text x="822.0" y="502.0" class="sec" text-anchor="end">linux-6.12</text>
 <text x="972.0" y="502.0" class="sec" text-anchor="end">ghcn-2020.csv</text>
 <text x="28.0" y="530.0" class="lbl-v">Fulgur Extreme (CUDA)</text>
-<text x="520.0" y="530.0" class="val-v" text-anchor="end">164.0 MB</text>
+<text x="520.0" y="530.0" class="val-v" text-anchor="end">163.9 MB</text>
 <text x="670.0" y="530.0" class="val-v" text-anchor="end">62.8 MB</text>
 <text x="822.0" y="530.0" class="subval" text-anchor="end">143.6 MB</text>
 <text x="972.0" y="530.0" class="val-v" text-anchor="end">67.6 MB</text>
@@ -151,6 +151,6 @@
 <text x="822.0" y="670.0" class="subval" text-anchor="end">143.6 MB</text>
 <text x="972.0" y="670.0" class="subval" text-anchor="end">103.6 MB</text>
 <rect x="28.00" y="700.00" width="944.00" height="1.00" class="rule"/>
-<text x="28.0" y="718.0" class="note">Extreme leads total (−82.9 MB vs bzip3, −93.0 MB vs xz -9e). xz -9e wins linux-6.12; bsc -G encodes faster; xz/zstd restore faster.</text>
+<text x="28.0" y="718.0" class="note">Extreme leads total (−83.0 MB vs bzip3, −93.1 MB vs xz -9e). xz -9e wins linux-6.12; bsc -G encodes faster; xz/zstd restore faster.</text>
 <text x="972.0" y="718.0" class="note" text-anchor="end">v010-bwt-compare.json</text>
 </svg>

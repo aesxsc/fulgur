@@ -121,7 +121,7 @@ static unsigned record_capacity(unsigned version, unsigned flags) {
             return largest_record;
         return max_tile;
     }
-    if (version == nested_adaptive_version && (flags & repeat_flag)) return 1u << 17;
+    if (version == nested_adaptive_version && (flags & repeat_flag)) return 1u << 20;
     return max_tile;
 }
 
@@ -389,7 +389,8 @@ static fg_status decode_adaptive(const byte *src, unsigned packed, byte *dst, un
     unsigned out = 0;
     while (out < raw) {
         unsigned literals;
-        if (!adaptive_decode_value(decoder, model, 0, literals) || literals > raw - out)
+        if (!adaptive_decode_value(decoder, model, 0, (history + out) & 3u, literals) ||
+            literals > raw - out)
             return FG_BAD_DATA;
         observer.control(0, literals);
         const unsigned literal_start = out;
@@ -403,11 +404,24 @@ static fg_status decode_adaptive(const byte *src, unsigned packed, byte *dst, un
         if (out == raw) break;
 
         if (!info.short_repeats) return FG_BAD_DATA;
-        unsigned length, code;
-        if (!adaptive_decode_value(decoder, model, 2, code)) return FG_BAD_DATA;
-        const bool is_rep = code < 3;
-        if (!adaptive_decode_value(decoder, model, is_rep ? 3 : 1, length)) return FG_BAD_DATA;
-        const unsigned min_length = is_rep ? 2u : 4u;
+        const unsigned pos4 = (history + out) & 3u;
+        const bool is_rep = adaptive_decode_bit(
+            decoder, model.is_rep_prob((pos4 << 1) | unsigned(literals != 0u))) != 0u;
+        unsigned length = 0u, code = 0u;
+        if (is_rep) {
+            if (adaptive_decode_bit(decoder, model.rep_idx_prob(pos4, 0u))) {
+                code = 1u + adaptive_decode_bit(decoder, model.rep_idx_prob(pos4, 1u));
+            }
+            if (!adaptive_decode_value(decoder, model, 3, pos4, length)) return FG_BAD_DATA;
+        } else {
+            if (!adaptive_decode_value(decoder, model, 1, pos4, length)) return FG_BAD_DATA;
+            unsigned dist_code = 0u;
+            if (!adaptive_decode_value(decoder, model, 2, std::min(length, 3u), dist_code))
+                return FG_BAD_DATA;
+            if (dist_code > ~0u - 3u) return FG_BAD_DATA;
+            code = dist_code + 3u;
+        }
+        const unsigned min_length = is_rep ? 2u : 3u;
         observer.control(1, length);
         observer.control(2, code);
         const unsigned distance = recent.resolve(code);
@@ -2391,8 +2405,8 @@ static DecodeRangeEnd find_decode_range(const byte *input, size_t size, size_t c
                                        DecodeBoundary begin, DecodeBoundary &end) {
     // Bound lookahead even when records produce very little output. Only an
     // unlinked record without implicit v10 history can start without preceding output.
-    // If a malformed v12 group crosses that boundary, the preceding range
-    // will reject it when it checks that its shared table group is complete.
+    // If a malformed superblock table group crosses that boundary, the preceding
+    // range will reject it when it checks that its shared table group is complete.
     constexpr unsigned max_headers = 2048;
     size_t packed = begin.packed;
     size_t raw = begin.raw;

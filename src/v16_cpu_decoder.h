@@ -47,6 +47,18 @@ inline void copy_sub_literals(byte *dst, const byte *src, unsigned n, unsigned r
     for (; i < n; ++i) dst[i] = byte(src[i] + pred[i]);
 }
 
+inline constexpr std::array<uint8_t, 256> raw_ctx_lut = [] {
+    std::array<uint8_t, 256> t{};
+    for (unsigned i = 0u; i < 256u; ++i) t[i] = uint8_t(raw_lit_ctx(i));
+    return t;
+}();
+
+inline constexpr std::array<uint8_t, 256> raw_ctx8_lut = [] {
+    std::array<uint8_t, 256> t{};
+    for (unsigned i = 0u; i < 256u; ++i) t[i] = uint8_t(raw_lit_ctx8(i));
+    return t;
+}();
+
 inline constexpr uint8_t sub_ctx_lut[256] = {
     0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2,
     2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
@@ -87,6 +99,7 @@ struct ParsedSb {
     bool has_bcj = false;
     bool has_v18_seq = false;
     bool sub = false;
+    bool use_lit8 = false;
     uint16_t t_seqs[sb_tiles]{};
     uint16_t t_lits[sb_tiles]{};
     uint32_t t_extra_off[sb_tiles + 1u]{};
@@ -248,17 +261,18 @@ class CpuGroup {
         p += sb_header_bytes;
 
         const unsigned allowed_flags = is_v19
-            ? (sb_flag_bcj_x86 | sb_flag_ml3 | sb_flag_v18_seq | sb_flag_sub_rep0)
+            ? (sb_flag_bcj_x86 | sb_flag_ml3 | sb_flag_v18_seq | sb_flag_sub_rep0 | sb_flag_lit8)
             : sb_flag_bcj_x86;
         sb.has_bcj = (reserved & sb_flag_bcj_x86) != 0u;
         const bool has_ml3 = (reserved & sb_flag_ml3) != 0u;
         sb.has_v18_seq = (reserved & sb_flag_v18_seq) != 0u;
         sb.sub = (reserved & sb_flag_sub_rep0) != 0u;
+        sb.use_lit8 = (reserved & sb_flag_lit8) != 0u;
         sb.min_ml = has_ml3 ? 3u : 4u;
 
         const unsigned expected_tiles = (raw + fg::max_tile - 1u) / fg::max_tile;
         if ((reserved & ~allowed_flags) != 0u || (sb.has_v18_seq && !installed_v18_) ||
-            (sb.sub && !sb.has_v18_seq) ||
+            (sb.sub && !sb.has_v18_seq) || (sb.use_lit8 && (!sb.has_v18_seq || sb.sub)) ||
             sb.tile_count != expected_tiles || sb.tile_count == 0u ||
             sb.tile_count > sb_tiles ||
             sb.num_lits > raw || sb.num_seqs > raw / sb.min_ml ||
@@ -315,7 +329,11 @@ class CpuGroup {
                 p += 4;
             }
             byte *const lout = lit_dst;
-            const bool all_lit_models = (present_ & 0xfu) == 0xfu;
+            const bool use_ctx8 = sb.use_lit8;
+            const uint8_t init_ctx = use_ctx8 ? 4u : 2u;
+            const uint8_t *const ctx_lut = sub ? sub_ctx_lut : (use_ctx8 ? raw_ctx8_lut.data() : raw_ctx_lut.data());
+            const bool all_lit_models = use_ctx8 ? ((present_ & 0xffu) == 0xffu)
+                                                 : ((present_ & 0xfu) == 0xfu);
             for (unsigned g = 0u; g < lit_groups; ++g) {
                 const size_t remaining = size_t(end - p);
                 if (remaining < 128u || g_words[g] > (remaining - 128u) / 2u) return FG_BAD_DATA;
@@ -341,26 +359,16 @@ class CpuGroup {
                     const unsigned i1 = g0 + ((l + 1u) * gn) / 32u;
                     lane_off[l] = i0;
                     lane_len[l] = i1 - i0;
-                    ctx[l] = 2u;
+                    ctx[l] = init_ctx;
                 }
                 for (unsigned step = 0u; step < min_len; ++step) {
                     if (all_lit_models && size_t(g_end - q) >= 64u) {
-                        if (!sub) {
-                            for (unsigned l = 0u; l < 32u; ++l) {
-                                const uint32_t e = tables_->entry[ctx[l]][st[l] & 4095u];
-                                const unsigned s = e & 255u;
-                                st[l] = (((e >> 8) & 4095u) + 1u) * (st[l] >> 12) + (e >> 20);
-                                lout[lane_off[l] + step] = byte(s);
-                                ctx[l] = uint8_t(s >> 6);
-                            }
-                        } else {
-                            for (unsigned l = 0u; l < 32u; ++l) {
-                                const uint32_t e = tables_->entry[ctx[l]][st[l] & 4095u];
-                                const unsigned s = e & 255u;
-                                st[l] = (((e >> 8) & 4095u) + 1u) * (st[l] >> 12) + (e >> 20);
-                                lout[lane_off[l] + step] = byte(s);
-                                ctx[l] = sub_ctx_lut[s];
-                            }
+                        for (unsigned l = 0u; l < 32u; ++l) {
+                            const uint32_t e = tables_->entry[ctx[l]][st[l] & 4095u];
+                            const unsigned s = e & 255u;
+                            st[l] = (((e >> 8) & 4095u) + 1u) * (st[l] >> 12) + (e >> 20);
+                            lout[lane_off[l] + step] = byte(s);
+                            ctx[l] = ctx_lut[s];
                         }
                         refill(st, q);
                     } else {
@@ -376,7 +384,7 @@ class CpuGroup {
                                 q += 2;
                             }
                             lout[lane_off[l] + step] = byte(s);
-                            ctx[l] = uint8_t(lit_ctx(s, sub));
+                            ctx[l] = ctx_lut[s];
                         }
                     }
                 }
@@ -394,7 +402,7 @@ class CpuGroup {
                             q += 2;
                         }
                         lout[lane_off[l] + min_len] = byte(s);
-                        ctx[l] = uint8_t(lit_ctx(s, sub));
+                        ctx[l] = ctx_lut[s];
                     }
                 }
                 if (q != g_end) return FG_BAD_DATA;
@@ -411,7 +419,7 @@ class CpuGroup {
                     ((1u << model_ll) | (1u << model_ml) | (1u << model_dist)))
                     return FG_BAD_DATA;
             } else {
-                if (!(present_ & (1u << model_ll))) return FG_BAD_DATA;
+                if (!(present_ & (1u << v18_model_ll))) return FG_BAD_DATA;
             }
             if (size_t(end - p) < size_t(ctrl_groups) * 4u) return FG_BAD_DATA;
             unsigned g_words[max_groups_per_stream];
@@ -420,10 +428,10 @@ class CpuGroup {
                 p += 4;
             }
             uint32_t *const sout = seq_dst;
-            const uint32_t *const tab_ll = tables_->entry[model_ll];
+            const uint32_t *const tab_ll = tables_->entry[has_v18_seq ? v18_model_ll : model_ll];
             const uint32_t *const tab_ml = tables_->entry[model_ml];
             const uint32_t *const tab_ds = tables_->entry[model_dist];
-            const bool all_v18_ctrl = has_v18_seq && ((present_ & 0xff0u) == 0xff0u);
+            const bool all_v18_ctrl = has_v18_seq && ((present_ & 0xff00u) == 0xff00u);
 
             for (unsigned g = 0u; g < ctrl_groups; ++g) {
                 const size_t remaining = size_t(end - p);

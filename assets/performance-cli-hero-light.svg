@@ -28,43 +28,43 @@
 <text x="585.8" y="368.0" class="haxis" text-anchor="middle">4 GB/s</text>
 <text x="24.0" y="144.0" class="hlbl-hi">Fulgur Fast</text>
 <text x="24.0" y="161.0" class="hmeta">warm GPU session</text>
-<rect x="210.00" y="131.00" width="378.85" height="13.00" rx="3" class="bar-fg"/>
-<text x="596.9" y="143.0" class="hval-hi">4.03</text>
-<rect x="210.00" y="148.00" width="212.91" height="6.50" rx="2" class="bar-cyan"/>
-<text x="430.9" y="156.0" class="hval-c">2.27</text>
-<text x="856.0" y="144.0" class="hval-hi" text-anchor="end">3.90 GB (37.6%)</text>
-<text x="856.0" y="161.0" class="hval-hi" text-anchor="end">−324 MB</text>
+<rect x="210.00" y="131.00" width="366.68" height="13.00" rx="3" class="bar-fg"/>
+<text x="584.7" y="143.0" class="hval-hi">3.90</text>
+<rect x="210.00" y="148.00" width="192.73" height="6.50" rx="2" class="bar-cyan"/>
+<text x="410.7" y="156.0" class="hval-c">2.05</text>
+<text x="856.0" y="144.0" class="hval-hi" text-anchor="end">3.89 GB (37.6%)</text>
+<text x="856.0" y="161.0" class="hval-hi" text-anchor="end">−326 MB</text>
 <text x="24.0" y="188.0" class="hlbl-hi">Fulgur High</text>
 <text x="24.0" y="205.0" class="hmeta">warm GPU · default</text>
-<rect x="210.00" y="175.00" width="299.92" height="13.00" rx="3" class="bar-fg"/>
-<text x="517.9" y="187.0" class="hval-hi">3.19</text>
-<rect x="210.00" y="192.00" width="212.89" height="6.50" rx="2" class="bar-cyan"/>
-<text x="430.9" y="200.0" class="hval-c">2.27</text>
+<rect x="210.00" y="175.00" width="293.13" height="13.00" rx="3" class="bar-fg"/>
+<text x="511.1" y="187.0" class="hval-hi">3.12</text>
+<rect x="210.00" y="192.00" width="190.83" height="6.50" rx="2" class="bar-cyan"/>
+<text x="408.8" y="200.0" class="hval-c">2.03</text>
 <text x="856.0" y="188.0" class="hval-hi" text-anchor="end">3.78 GB (36.4%)</text>
-<text x="856.0" y="205.0" class="hval-hi" text-anchor="end">−444 MB</text>
+<text x="856.0" y="205.0" class="hval-hi" text-anchor="end">−445 MB</text>
 <text x="24.0" y="232.0" class="hlbl-hi">Fulgur High (cold)</text>
 <text x="24.0" y="249.0" class="hmeta">no session</text>
-<rect x="210.00" y="219.00" width="155.26" height="13.00" rx="3" class="bar-fg"/>
-<text x="373.3" y="231.0" class="hval-hi">1.65</text>
-<rect x="210.00" y="236.00" width="218.51" height="6.50" rx="2" class="bar-cyan"/>
-<text x="436.5" y="244.0" class="hval-c">2.33</text>
-<text x="856.0" y="232.0" class="hval-hi" text-anchor="end">3.81 GB (36.8%)</text>
-<text x="856.0" y="249.0" class="hval-hi" text-anchor="end">−407 MB</text>
+<rect x="210.00" y="219.00" width="169.01" height="13.00" rx="3" class="bar-fg"/>
+<text x="387.0" y="231.0" class="hval-hi">1.80</text>
+<rect x="210.00" y="236.00" width="197.24" height="6.50" rx="2" class="bar-cyan"/>
+<text x="415.2" y="244.0" class="hval-c">2.10</text>
+<text x="856.0" y="232.0" class="hval-hi" text-anchor="end">3.79 GB (36.6%)</text>
+<text x="856.0" y="249.0" class="hval-hi" text-anchor="end">−427 MB</text>
 <rect x="24.00" y="254.00" width="832.00" height="1.00" class="rule"/>
 <text x="24.0" y="284.0" class="hlbl">lz4 -1 -T0</text>
 <text x="24.0" y="301.0" class="hmeta">32 threads</text>
-<rect x="210.00" y="271.00" width="188.77" height="13.00" rx="3" class="bar-peer"/>
-<text x="406.8" y="283.0" class="hval">2.01</text>
-<rect x="210.00" y="288.00" width="227.53" height="6.50" rx="2" class="bar-peer-sub"/>
-<text x="445.5" y="296.0" class="hmeta">2.42</text>
+<rect x="210.00" y="271.00" width="181.92" height="13.00" rx="3" class="bar-peer"/>
+<text x="399.9" y="283.0" class="hval">1.94</text>
+<rect x="210.00" y="288.00" width="217.78" height="6.50" rx="2" class="bar-peer-sub"/>
+<text x="435.8" y="296.0" class="hmeta">2.32</text>
 <text x="856.0" y="284.0" class="hval" text-anchor="end">5.47 GB (52.7%)</text>
 <text x="856.0" y="301.0" class="hmeta" text-anchor="end">+1.25 GB</text>
 <text x="24.0" y="328.0" class="hlbl">zstd -3 -T0</text>
 <text x="24.0" y="345.0" class="hmeta">32 threads</text>
-<rect x="210.00" y="315.00" width="138.56" height="13.00" rx="3" class="bar-peer"/>
-<text x="356.6" y="327.0" class="hval">1.47</text>
-<rect x="210.00" y="332.00" width="159.36" height="6.50" rx="2" class="bar-peer-sub"/>
-<text x="377.4" y="340.0" class="hmeta">1.70</text>
+<rect x="210.00" y="315.00" width="143.04" height="13.00" rx="3" class="bar-peer"/>
+<text x="361.0" y="327.0" class="hval">1.52</text>
+<rect x="210.00" y="332.00" width="155.00" height="6.50" rx="2" class="bar-peer-sub"/>
+<text x="373.0" y="340.0" class="hmeta">1.65</text>
 <text x="856.0" y="328.0" class="hval" text-anchor="end">4.22 GB (40.7%)</text>
 <text x="856.0" y="345.0" class="hmeta" text-anchor="end">baseline</text>
 <text x="24.0" y="390.0" class="hmeta">2 rotated rounds on tmpfs · byte-verified plain CPU restore · all bars start at zero.</text>

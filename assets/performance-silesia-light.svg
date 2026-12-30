@@ -16,69 +16,69 @@
 <rect x="28.00" y="123.00" width="944.00" height="1.00" class="rule"/>
 <text x="28.0" y="152.0" class="lbl-v">Fulgur Extreme (CUDA, cold)</text>
 <rect x="266.00" y="142.00" width="110.00" height="9.00" rx="2.5" class="track"/>
-<rect x="266.00" y="142.00" width="49.80" height="9.00" rx="2.5" class="bar-v"/>
-<text x="544.0" y="152.0" class="val-v" text-anchor="end">45.43 MB (21.44%)</text>
-<text x="758.0" y="152.0" class="val" text-anchor="end">7.58 s</text>
-<text x="972.0" y="152.0" class="val" text-anchor="end">4.50 s</text>
+<rect x="266.00" y="142.00" width="48.92" height="9.00" rx="2.5" class="bar-v"/>
+<text x="544.0" y="152.0" class="val-v" text-anchor="end">44.62 MB (21.05%)</text>
+<text x="758.0" y="152.0" class="val" text-anchor="end">10.24 s</text>
+<text x="972.0" y="152.0" class="val" text-anchor="end">4.08 s</text>
 <text x="28.0" y="184.0" class="lbl">bzip3 -b 64 -j 32</text>
 <rect x="266.00" y="174.00" width="110.00" height="9.00" rx="2.5" class="track"/>
 <rect x="266.00" y="174.00" width="50.89" height="9.00" rx="2.5" class="bar-peer"/>
 <text x="544.0" y="184.0" class="lbl" text-anchor="end">46.43 MB (21.91%)</text>
-<text x="758.0" y="184.0" class="val" text-anchor="end">10.44 s</text>
-<text x="972.0" y="184.0" class="val" text-anchor="end">12.95 s</text>
+<text x="758.0" y="184.0" class="val" text-anchor="end">10.45 s</text>
+<text x="972.0" y="184.0" class="val" text-anchor="end">13.00 s</text>
 <text x="28.0" y="216.0" class="lbl">bsc -b64 -e2 (CPU)</text>
 <rect x="266.00" y="206.00" width="110.00" height="9.00" rx="2.5" class="track"/>
 <rect x="266.00" y="206.00" width="51.01" height="9.00" rx="2.5" class="bar-peer"/>
 <text x="544.0" y="216.0" class="lbl" text-anchor="end">46.54 MB (21.96%)</text>
-<text x="758.0" y="216.0" class="val" text-anchor="end">2.63 s</text>
-<text x="972.0" y="216.0" class="val" text-anchor="end">1.17 s</text>
+<text x="758.0" y="216.0" class="val" text-anchor="end">2.66 s</text>
+<text x="972.0" y="216.0" class="val" text-anchor="end">1.16 s</text>
 <text x="28.0" y="248.0" class="lbl">bsc -b64 -e2 -G (GPU)</text>
 <rect x="266.00" y="238.00" width="110.00" height="9.00" rx="2.5" class="track"/>
 <rect x="266.00" y="238.00" width="51.01" height="9.00" rx="2.5" class="bar-peer"/>
 <text x="544.0" y="248.0" class="lbl" text-anchor="end">46.54 MB (21.96%)</text>
-<text x="758.0" y="248.0" class="val" text-anchor="end">3.70 s</text>
+<text x="758.0" y="248.0" class="val" text-anchor="end">3.79 s</text>
 <text x="972.0" y="248.0" class="val" text-anchor="end">1.18 s</text>
 <text x="28.0" y="280.0" class="lbl">xz -9e -T0</text>
 <rect x="266.00" y="270.00" width="110.00" height="9.00" rx="2.5" class="track"/>
 <rect x="266.00" y="270.00" width="53.12" height="9.00" rx="2.5" class="bar-peer"/>
 <text x="544.0" y="280.0" class="lbl" text-anchor="end">48.46 MB (22.86%)</text>
-<text x="758.0" y="280.0" class="val" text-anchor="end">61.30 s</text>
-<text x="972.0" y="280.0" class="val" text-anchor="end">1.25 s</text>
+<text x="758.0" y="280.0" class="val" text-anchor="end">62.76 s</text>
+<text x="972.0" y="280.0" class="val" text-anchor="end">1.26 s</text>
 <text x="28.0" y="312.0" class="lbl">7z -mx=9 LZMA2</text>
 <rect x="266.00" y="302.00" width="110.00" height="9.00" rx="2.5" class="track"/>
 <rect x="266.00" y="302.00" width="53.45" height="9.00" rx="2.5" class="bar-peer"/>
 <text x="544.0" y="312.0" class="lbl" text-anchor="end">48.76 MB (23.01%)</text>
-<text x="758.0" y="312.0" class="val" text-anchor="end">24.99 s</text>
-<text x="972.0" y="312.0" class="val" text-anchor="end">1.30 s</text>
+<text x="758.0" y="312.0" class="val" text-anchor="end">26.07 s</text>
+<text x="972.0" y="312.0" class="val" text-anchor="end">1.32 s</text>
 <text x="28.0" y="344.0" class="lbl">xz -6 -T0</text>
 <rect x="266.00" y="334.00" width="110.00" height="9.00" rx="2.5" class="track"/>
 <rect x="266.00" y="334.00" width="54.16" height="9.00" rx="2.5" class="bar-peer"/>
 <text x="544.0" y="344.0" class="lbl" text-anchor="end">49.41 MB (23.31%)</text>
-<text x="758.0" y="344.0" class="val" text-anchor="end">32.54 s</text>
-<text x="972.0" y="344.0" class="val" text-anchor="end">0.99 s</text>
+<text x="758.0" y="344.0" class="val" text-anchor="end">33.37 s</text>
+<text x="972.0" y="344.0" class="val" text-anchor="end">1.01 s</text>
 <text x="28.0" y="376.0" class="lbl">zstd --ultra -22 -T0</text>
 <rect x="266.00" y="366.00" width="110.00" height="9.00" rx="2.5" class="track"/>
 <rect x="266.00" y="366.00" width="57.41" height="9.00" rx="2.5" class="bar-peer"/>
 <text x="544.0" y="376.0" class="lbl" text-anchor="end">52.37 MB (24.71%)</text>
-<text x="758.0" y="376.0" class="val" text-anchor="end">75.17 s</text>
+<text x="758.0" y="376.0" class="val" text-anchor="end">76.89 s</text>
 <text x="972.0" y="376.0" class="val" text-anchor="end">0.28 s</text>
 <text x="28.0" y="408.0" class="lbl">zstd -19 -T0</text>
 <rect x="266.00" y="398.00" width="110.00" height="9.00" rx="2.5" class="track"/>
 <rect x="266.00" y="398.00" width="57.99" height="9.00" rx="2.5" class="bar-peer"/>
 <text x="544.0" y="408.0" class="lbl" text-anchor="end">52.90 MB (24.96%)</text>
-<text x="758.0" y="408.0" class="val" text-anchor="end">45.76 s</text>
-<text x="972.0" y="408.0" class="val" text-anchor="end">0.23 s</text>
+<text x="758.0" y="408.0" class="val" text-anchor="end">46.91 s</text>
+<text x="972.0" y="408.0" class="val" text-anchor="end">0.22 s</text>
 <text x="28.0" y="440.0" class="lbl-hi">Fulgur High (CUDA, cold)</text>
 <rect x="266.00" y="430.00" width="110.00" height="9.00" rx="2.5" class="track"/>
-<rect x="266.00" y="430.00" width="62.47" height="9.00" rx="2.5" class="bar-fg"/>
-<text x="544.0" y="440.0" class="val-hi" text-anchor="end">56.98 MB (26.89%)</text>
-<text x="758.0" y="440.0" class="val" text-anchor="end">2.22 s</text>
+<rect x="266.00" y="430.00" width="62.34" height="9.00" rx="2.5" class="bar-fg"/>
+<text x="544.0" y="440.0" class="val-hi" text-anchor="end">56.87 MB (26.83%)</text>
+<text x="758.0" y="440.0" class="val" text-anchor="end">2.31 s</text>
 <text x="972.0" y="440.0" class="val" text-anchor="end">0.27 s</text>
 <text x="28.0" y="472.0" class="lbl">zstd -3 -T0</text>
 <rect x="266.00" y="462.00" width="110.00" height="9.00" rx="2.5" class="track"/>
 <rect x="266.00" y="462.00" width="72.59" height="9.00" rx="2.5" class="bar-peer"/>
 <text x="544.0" y="472.0" class="lbl" text-anchor="end">66.22 MB (31.24%)</text>
-<text x="758.0" y="472.0" class="val" text-anchor="end">0.56 s</text>
+<text x="758.0" y="472.0" class="val" text-anchor="end">0.57 s</text>
 <text x="972.0" y="472.0" class="val" text-anchor="end">0.19 s</text>
 <text x="28.0" y="504.0" class="lbl">lz4 -1</text>
 <rect x="266.00" y="494.00" width="110.00" height="9.00" rx="2.5" class="track"/>

@@ -19,7 +19,8 @@ Fulgur keeps the original. It reads back the staged archive before publishing
 | Decode fully and check integrity without writing restored data | `fulgur --test report.bin.fg` |
 
 For a quick option list, run `fulgur --help`.
-The installed Linux reference is `man fulgur`.
+Native `.deb`, `.rpm`, and tarball installs also include `man fulgur` and shell
+completions (`install.sh` installs the CLI binary alone).
 Run `fulgur -V` or `fulgur --version` to check the build version. Combine with
 `-v` (`fulgur -V -v`) for compiled feature lines or `--json` (`fulgur -V --json`)
 for machine-readable capabilities without initializing CUDA.
@@ -217,11 +218,8 @@ archives. Use `-q` or `--quiet` to hide status and `-h` or `--help` for usage.
 Only run executables from trusted sources. The checksum detects damage
 to the payload and metadata. It cannot authenticate executable code.
 By default the stub is a copy of the running Fulgur binary, including its
-platform and library requirements. A shared build may need libfulgur and
-other libraries at the destination. For a portable Linux x86-64 bundle,
-use a trusted SFX-capable standalone build, for example
-`fulgur --sfx --sfx-stub fulgur-linux-x86_64-static report.pdf`.
-This also lets a CUDA encoder package a CPU extractor. Directory bundles
+platform and library requirements. For a portable Linux x86-64 bundle, pass a
+standalone release binary with `--sfx-stub /path/to/fulgur`. Directory bundles
 require archive support in the stub. Use the target platform's executable
 suffix and preserve execute permissions when copying.
 
@@ -275,8 +273,8 @@ filesystem and requires enough free space and permission to write there.
 
 The CLI adds an FGIC whole-stream checksum by default for files, pipes,
 batches and directory archives. Testing and restoring verify the presence
-and order of records. Use `--no-stream-checksum` for older readers that
-require unwrapped streams. Per-record checksums still apply.
+and order of records. Use `--no-stream-checksum` for SDK or device-buffer
+consumers that require bare unwrapped frames. Per-record checksums still apply.
 `--stream-checksum` explicitly enables the default. The two switches are
 mutually exclusive and apply only to compression and archive creation.
 When decoding to standard output, check the exit status before keeping the
@@ -308,6 +306,12 @@ tar -I fulgur -cf backup.tar.fg src/
 tar -I 'fulgur -l extreme' -cf archive.tar.fg src/
 tar -I 'fulgur -d' -xf backup.tar.fg
 ```
+
+Note that `tar -I fulgur` writes a plain compressed tar stream (restore it
+with `tar -I 'fulgur -d' -xf`), whereas `fulgur -a` writes an `FGAR` directory
+archive (extract with `fulgur -x`). Concatenated `.fg` frames are invalid —
+pass multiple archives as separate arguments (`fulgur -dc a.fg b.fg`) rather
+than concatenating them with `cat`.
 
 With no input argument or a single `-`, Fulgur reads from standard input.
 Compression and decompression then write to stdout by default. Use `-o PATH`
@@ -366,9 +370,9 @@ selects its maximum block size based on available free VRAM at encoding time
 | 14 GiB or more | 1,024 MiB (when block dictionary shrinks to ≤ 640 MiB; otherwise 512 MiB) |
 
 Restoring a 1 GiB block on CPU can require several GiB of RAM (including up to
-2.5 GiB for inverse sort links). CPU encoding keeps a 64 MiB block limit.
-Older readers need an upgrade to decode v56. To measure the tradeoff on a
-representative archive, compare its size and time a restore.
+2.5 GiB for inverse sort links). CPU encoding keeps a 64 MiB block limit. To
+measure the tradeoff on a representative archive, compare its size and time a
+restore.
 
 ```sh
 fulgur -l extreme --verify -o extreme.fg sample.tar
@@ -376,13 +380,7 @@ wc -c sample.tar extreme.fg
 time fulgur -dc extreme.fg > /dev/null
 ```
 
-### Compatibility
-
-The pre-release preset names `balanced` and `max-ratio` are retired. Passing
-either name exits with status 2 and a migration hint (`fast` replaces
-`balanced`; `extreme` replaces `max-ratio`). Archives written by earlier
-releases (`FULG v1–v19`, `FBW v51–v56`) decode permanently. In the C ABI, enum
-value `4` is permanently reserved.
+### Backend capabilities
 
 Use `-v` to see which backend handled a compression job and how many bytes were processed.
 In CUDA builds, `-v` also explains automatic encoder selection on stderr,
@@ -461,8 +459,7 @@ fulgur --no-gpu-session file.bin    # opt out and run CUDA in-process
 ```
 
 Set `FULGUR_GPU_SESSION=0` to disable transparent GPU sessions globally (or `1`
-to enable). The legacy `fulgur daemon start|status|stop`, `--daemon`,
-`--no-daemon`, and `FULGUR_DAEMON` spellings remain accepted aliases. On Linux,
+to enable). On Linux,
 the session socket uses mode `0600` inside a `0700` `$XDG_RUNTIME_DIR/fulgur/`
 directory (falling back to `/run/user/<uid>/fulgur` or `0700`
 `/tmp/fulgur-<uid>/fulgur`) and verifies `SO_PEERCRED`, binary identity, and

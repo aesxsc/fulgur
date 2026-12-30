@@ -4,14 +4,14 @@
   "configurations": {
     "high": {
       "executable": "fulgur",
-      "sha256": "379796c1c863202ad84e17f3453dd0b8b2c06a618d224525894b5bb6ec955fe2",
+      "sha256": "4924080a9df92dc61da1a5b9d28007f14e9ed3bc4eb0ce0e1c38406762988700",
       "flags": [
         "-q",
         "-l",
         "high",
         "--stream-checksum"
       ],
-      "decoder_sha256": "657b09546f002e11f511f331f32d296ba9b6eeaf677f0c024df6ade5ba7b83f0"
+      "decoder_sha256": "8a6c04a6dbcb6c553183eee80d63ec1e80e2ea477371af73bb0b7c08f9f39668"
     },
     "zstd3-auto": {
       "executable": "zstd",
@@ -39,24 +39,24 @@
       "codec": "high",
       "repeat": 0,
       "stored_bytes": {
-        "censusdp1tract.sqlite": 325971015,
-        "alpine-extended-3.22.2-x86_64.iso": 1154415077,
-        "govdocs1-025-office.tar": 71382603,
-        "govdocs1-025-pdf.tar": 105301511,
-        "govdocs1-025-web.tar": 939997,
-        "govdocs1-025-small.tar": 800328,
+        "censusdp1tract.sqlite": 322778352,
+        "alpine-extended-3.22.2-x86_64.iso": 1154391377,
+        "govdocs1-025-office.tar": 71238012,
+        "govdocs1-025-pdf.tar": 105257959,
+        "govdocs1-025-web.tar": 925730,
+        "govdocs1-025-small.tar": 827887,
         "canon-eos-5d-mark-iv-983.cr2": 33416698,
-        "freedoom2-0.13.0.wad": 9776464,
+        "freedoom2-0.13.0.wad": 9676029,
         "luxembourg-261210.osm.pbf": 48128561,
         "yellow_tripdata_2025-01.parquet": 58836592,
-        "NotoSerifCJKsc-Regular.otf": 20291736,
-        "libllvm19-dbgsym-19.1.7-3+b1-amd64.tar": 74241533,
-        "arabidopsis-thaliana-tair10-r60.fa": 30499708,
-        "mawi-f-20080103-1400.pcap": 218461754,
+        "NotoSerifCJKsc-Regular.otf": 20269022,
+        "libllvm19-dbgsym-19.1.7-3+b1-amd64.tar": 74229194,
+        "arabidopsis-thaliana-tair10-r60.fa": 30408376,
+        "mawi-f-20080103-1400.pcap": 217768796,
         "dwingeloo-crab-giantpulse.sigmf-data": 7034561
       },
-      "encode_s": 1.4299431399995228,
-      "decode_s": 1.9319254959991667
+      "encode_s": 1.7752014459983911,
+      "decode_s": 1.7917723400169052
     },
     {
       "codec": "zstd3-auto",
@@ -78,8 +78,8 @@
         "mawi-f-20080103-1400.pcap": 267067188,
         "dwingeloo-crab-giantpulse.sigmf-data": 8706263
       },
-      "encode_s": 2.398003088994301,
-      "decode_s": 2.0794071159980376
+      "encode_s": 2.575108383985935,
+      "decode_s": 2.12578744100756
     },
     {
       "codec": "zstd3-t32",
@@ -101,8 +101,8 @@
         "mawi-f-20080103-1400.pcap": 267067188,
         "dwingeloo-crab-giantpulse.sigmf-data": 8706263
       },
-      "encode_s": 2.4737497310052277,
-      "decode_s": 2.0779297830013093
+      "encode_s": 2.564406446996145,
+      "decode_s": 2.1100111389823724
     },
     {
       "codec": "zstd3-auto",
@@ -124,8 +124,8 @@
         "mawi-f-20080103-1400.pcap": 267067188,
         "dwingeloo-crab-giantpulse.sigmf-data": 8706263
       },
-      "encode_s": 2.3866907070041634,
-      "decode_s": 2.077771265001502
+      "encode_s": 2.473306258005323,
+      "decode_s": 2.116300211986527
     },
     {
       "codec": "zstd3-t32",
@@ -147,31 +147,31 @@
         "mawi-f-20080103-1400.pcap": 267067188,
         "dwingeloo-crab-giantpulse.sigmf-data": 8706263
       },
-      "encode_s": 2.4418500930041773,
-      "decode_s": 2.0836423090004246
+      "encode_s": 2.550835511996411,
+      "decode_s": 2.1399951089988463
     },
     {
       "codec": "high",
       "repeat": 1,
       "stored_bytes": {
-        "censusdp1tract.sqlite": 325971015,
-        "alpine-extended-3.22.2-x86_64.iso": 1154415077,
-        "govdocs1-025-office.tar": 71382603,
-        "govdocs1-025-pdf.tar": 105301511,
-        "govdocs1-025-web.tar": 939997,
-        "govdocs1-025-small.tar": 800328,
+        "censusdp1tract.sqlite": 317212405,
+        "alpine-extended-3.22.2-x86_64.iso": 1154391377,
+        "govdocs1-025-office.tar": 71238012,
+        "govdocs1-025-pdf.tar": 105257959,
+        "govdocs1-025-web.tar": 925730,
+        "govdocs1-025-small.tar": 827887,
         "canon-eos-5d-mark-iv-983.cr2": 33416698,
-        "freedoom2-0.13.0.wad": 9776464,
+        "freedoom2-0.13.0.wad": 9676029,
         "luxembourg-261210.osm.pbf": 48128561,
         "yellow_tripdata_2025-01.parquet": 58836592,
-        "NotoSerifCJKsc-Regular.otf": 20291736,
-        "libllvm19-dbgsym-19.1.7-3+b1-amd64.tar": 74241533,
-        "arabidopsis-thaliana-tair10-r60.fa": 30499708,
-        "mawi-f-20080103-1400.pcap": 218461754,
+        "NotoSerifCJKsc-Regular.otf": 20269022,
+        "libllvm19-dbgsym-19.1.7-3+b1-amd64.tar": 74229194,
+        "arabidopsis-thaliana-tair10-r60.fa": 30408376,
+        "mawi-f-20080103-1400.pcap": 217768796,
         "dwingeloo-crab-giantpulse.sigmf-data": 7034561
       },
-      "encode_s": 1.4559680649981601,
-      "decode_s": 1.9224435639989679
+      "encode_s": 1.5184733920032158,
+      "decode_s": 1.6841080070007592
     },
     {
       "codec": "zstd3-t32",
@@ -193,31 +193,31 @@
         "mawi-f-20080103-1400.pcap": 267067188,
         "dwingeloo-crab-giantpulse.sigmf-data": 8706263
       },
-      "encode_s": 2.4460387750004884,
-      "decode_s": 2.070927822998783
+      "encode_s": 2.5596556479868013,
+      "decode_s": 2.1230508100125007
     },
     {
       "codec": "high",
       "repeat": 2,
       "stored_bytes": {
-        "censusdp1tract.sqlite": 325971015,
-        "alpine-extended-3.22.2-x86_64.iso": 1154415077,
-        "govdocs1-025-office.tar": 71382603,
-        "govdocs1-025-pdf.tar": 105301511,
-        "govdocs1-025-web.tar": 939997,
-        "govdocs1-025-small.tar": 800328,
+        "censusdp1tract.sqlite": 317212405,
+        "alpine-extended-3.22.2-x86_64.iso": 1154391377,
+        "govdocs1-025-office.tar": 71238012,
+        "govdocs1-025-pdf.tar": 105257959,
+        "govdocs1-025-web.tar": 925730,
+        "govdocs1-025-small.tar": 827887,
         "canon-eos-5d-mark-iv-983.cr2": 33416698,
-        "freedoom2-0.13.0.wad": 9776464,
+        "freedoom2-0.13.0.wad": 9676029,
         "luxembourg-261210.osm.pbf": 48128561,
         "yellow_tripdata_2025-01.parquet": 58836592,
-        "NotoSerifCJKsc-Regular.otf": 20291736,
-        "libllvm19-dbgsym-19.1.7-3+b1-amd64.tar": 74241533,
-        "arabidopsis-thaliana-tair10-r60.fa": 30499708,
-        "mawi-f-20080103-1400.pcap": 218461754,
+        "NotoSerifCJKsc-Regular.otf": 20269022,
+        "libllvm19-dbgsym-19.1.7-3+b1-amd64.tar": 74229194,
+        "arabidopsis-thaliana-tair10-r60.fa": 30408376,
+        "mawi-f-20080103-1400.pcap": 217768796,
         "dwingeloo-crab-giantpulse.sigmf-data": 7034561
       },
-      "encode_s": 1.4279974620003486,
-      "decode_s": 1.9105056789994705
+      "encode_s": 1.4824413250025827,
+      "decode_s": 1.6475887059932575
     },
     {
       "codec": "zstd3-auto",
@@ -239,8 +239,8 @@
         "mawi-f-20080103-1400.pcap": 267067188,
         "dwingeloo-crab-giantpulse.sigmf-data": 8706263
       },
-      "encode_s": 2.425076812003681,
-      "decode_s": 2.098211804004677
+      "encode_s": 2.483794587024022,
+      "decode_s": 2.1091012289980426
     }
   ],
   "encode_boundary": "batch-file-to-file",

@@ -38,20 +38,21 @@ docker run --rm \
             "$PY" -m pip wheel --no-deps -w /work/raw /work/src/bindings/python \
                 -Ccmake.define.FULGUR_PYTHON_STATIC_RUNTIME=ON
         done
-        for whl in /work/raw/fulgur-*.whl; do
+        for whl in /work/raw/fulgur_compress-*.whl; do
             auditwheel show "$whl"
             auditwheel repair --plat "manylinux_2_28_$(uname -m)" -w /work/repaired "$whl"
         done
-        for whl in /work/repaired/fulgur-*.whl; do
-            tag="$(basename "$whl" | sed -nE "s/^fulgur-[^-]+-([^-]+-[^-]+)-.*/\1/p")"
+        for whl in /work/repaired/fulgur_compress-*.whl; do
+            tag="$(basename "$whl" | sed -nE "s/^fulgur_compress-[^-]+-([^-]+-[^-]+)-.*/\1/p")"
             PY="/opt/python/${tag}/bin/python"
             echo "=== Testing $whl ==="
             VENV="/work/venv-${tag}"
             "$PY" -m venv "$VENV"
             "$VENV/bin/pip" install --quiet pytest "$whl"
             "$VENV/bin/pytest" -q /work/src/bindings/python/tests
+            "$VENV/bin/pip" uninstall -y --quiet fulgur-compress
         done
-        cp -f /work/repaired/fulgur-*.whl /out/
-        chown "${HOST_UID}:${HOST_GID}" /out/fulgur-*.whl
+        cp -f /work/repaired/fulgur_compress-*.whl /out/
+        chown "${HOST_UID}:${HOST_GID}" /out/fulgur_compress-*.whl
     ' -- "${PY_TAGS[@]}"
-ls -lh "$OUT_DIR"/fulgur-*.whl
+ls -lh "$OUT_DIR"/fulgur_compress-*.whl

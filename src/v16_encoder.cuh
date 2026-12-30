@@ -38,6 +38,7 @@ struct alignas(16) GroupMeta {
     uint32_t present_mask;
     uint32_t bitmap_mask;
     uint32_t use_sub;
+    uint32_t use_lit8;
 };
 
 struct Workspace {
@@ -634,7 +635,7 @@ __global__ void collect_pass1_stats_v18(const byte *input, unsigned size,
                                 atomicAdd(&hist.lit[rb], 1u);
                                 atomicAdd(&raw_h[r_ctx][rb], 1u);
                                 atomicAdd(&sub_h[s_ctx][sb], 1u);
-                                r_ctx = rb >> 6;
+                                r_ctx = v16::raw_lit_ctx(rb);
                                 s_ctx = v16::sub_ctx(sb);
                             }
                         } else {
@@ -652,7 +653,7 @@ __global__ void collect_pass1_stats_v18(const byte *input, unsigned size,
                             const byte sb = byte(rb - __ldg(src + anchor + j - predictor));
                             atomicAdd(&raw_h[r_ctx][rb], step_j);
                             atomicAdd(&sub_h[s_ctx][sb], step_j);
-                            r_ctx = rb >> 6;
+                            r_ctx = v16::raw_lit_ctx(rb);
                             s_ctx = v16::sub_ctx(sb);
                         }
                     }
@@ -687,7 +688,7 @@ __global__ void collect_pass1_stats_v18(const byte *input, unsigned size,
                         if (j > 0u) {
                             const byte prb = __ldg(src + tail + j - 1u);
                             const byte psb = byte(prb - __ldg(src + tail + j - 1u - tail_pred));
-                            r_ctx = prb >> 6;
+                            r_ctx = v16::raw_lit_ctx(prb);
                             s_ctx = v16::sub_ctx(psb);
                         }
                         atomicAdd(&raw_h[r_ctx][rb], step_j);
@@ -991,23 +992,28 @@ __global__ void assemble_and_histogram(const byte *input, unsigned size, unsigne
         copy_stream_bytes(dst_extra + s_extra_off[k], se, te, tid, 512u);
     }
 
-    // Compute Adler-32 of this super-block's raw input in parallel!
+    // Compute Adler-32 of this super-block's raw input in parallel using 32-bit loads.
     unsigned a = 0u;
     unsigned long long weighted = 0ull;
     const byte *const raw_in = input + sb_start;
     {
-        unsigned i = tid;
-        for (; i + 3u * 512u < sb_raw; i += 4u * 512u) {
-            const unsigned v0 = raw_in[i];
-            const unsigned v1 = raw_in[i + 512u];
-            const unsigned v2 = raw_in[i + 1024u];
-            const unsigned v3 = raw_in[i + 1536u];
-            a += v0 + v1 + v2 + v3;
-            // Four products fit in 32 bits (4 * 255 * 256 KiB).
-            weighted += v0 * (sb_raw - i) + v1 * (sb_raw - i - 512u) +
-                        v2 * (sb_raw - i - 1024u) + v3 * (sb_raw - i - 1536u);
+        const unsigned wn = sb_raw >> 2;
+        const auto *wp = reinterpret_cast<const unsigned *>(raw_in);
+        for (unsigned wi = tid; wi < wn; wi += 512u) {
+            const unsigned word = __ldg(wp + wi);
+            const unsigned w0 = sb_raw - (wi << 2);
+            const unsigned b0 = word & 255u;
+            const unsigned b1 = (word >> 8) & 255u;
+            const unsigned b2 = (word >> 16) & 255u;
+            const unsigned b3 = word >> 24;
+            a += b0 + b1 + b2 + b3;
+            weighted += static_cast<unsigned long long>(b0) * w0 +
+                        static_cast<unsigned long long>(b1) * (w0 - 1u) +
+                        static_cast<unsigned long long>(b2) * (w0 - 2u) +
+                        static_cast<unsigned long long>(b3) * (w0 - 3u);
         }
-        for (; i < sb_raw; i += 512u) {
+        const unsigned tail0 = wn << 2;
+        for (unsigned i = tail0 + tid; i < sb_raw; i += 512u) {
             const unsigned v = raw_in[i];
             a += v;
             weighted += static_cast<unsigned long long>(v) * (sb_raw - i);
@@ -1042,8 +1048,11 @@ __global__ void assemble_and_histogram(const byte *input, unsigned size, unsigne
     for (unsigned lid = tid >> 5; lid < total_lanes; lid += blockDim.x / 32u) {
         const unsigned begin = lit_start[lid];
         const unsigned end = lit_start[lid + 1u];
+        const unsigned init_ctx = (IsV18 && !use_sub) ? 4u : 2u;
         for (unsigned i = begin + lane; i < end; i += 32u) {
-            const unsigned ctx = i == begin ? 2u : v16::lit_ctx(dst_lits[i - 1u], use_sub);
+            const unsigned ctx = i == begin ? init_ctx
+                : (IsV18 ? v16::lit_ctx_v18(dst_lits[i - 1u], use_sub, true)
+                         : v16::lit_ctx(dst_lits[i - 1u], false));
             atomicAdd(&hist[ctx * 256u + dst_lits[i]], 1u);
         }
     }
@@ -1056,7 +1065,8 @@ __global__ void assemble_and_histogram(const byte *input, unsigned size, unsigne
             const unsigned ll_s = seq & 255u;
             const unsigned ml_s = (seq >> 8) & 255u;
             const unsigned ds_s = (seq >> 16) & 255u;
-            atomicAdd(&hist[v16::model_ll * 256u + ll_s], 1u);
+            constexpr unsigned ll_m = IsV18 ? v16::v18_model_ll : v16::model_ll;
+            atomicAdd(&hist[ll_m * 256u + ll_s], 1u);
             if constexpr (IsV18) {
                 const unsigned ml_m = v16::v18_model_ml0 + (ll_s != 0u ? 1u : 0u);
                 const unsigned ds_m = v16::v18_model_dist0 + min(ml_s, 3u);
@@ -1105,6 +1115,103 @@ __global__ void normalize_and_serialize_groups(unsigned num_sb, Workspace work) 
         local_hits += hits;
         local_used += (hits != 0u);
         local_peak = max(local_peak, hits * 256u + (255u - sym));
+    }
+
+    // Adaptive 4-vs-8 literal context selection per 512 KiB group (zero extra histograms:
+    // raw_lit_ctx8 is an exact refinement of raw_lit_ctx via merge4 = {0,1,1,1,2,3,2,3}).
+    if constexpr (IsV18) {
+        __shared__ uint32_t s_lit8[8][256];
+        __shared__ float s_cost8[8], s_cost4[4];
+        __shared__ unsigned s_use_lit8;
+        if (G.use_sub != 0u) {
+            if (threadIdx.x == 0u) G.use_lit8 = 0u;
+        } else {
+            if (model < 8u) {
+                #pragma unroll
+                for (unsigned row = 0u; row < 8u; ++row)
+                    s_lit8[model][row * 32u + lane] = freqs[row];
+                const unsigned tot8 = model_sum(local_hits);
+                const unsigned u8 = model_sum(local_used);
+                float bits = 0.0f;
+                if (tot8) {
+                    const float lg = __log2f(float(tot8));
+                    #pragma unroll
+                    for (unsigned row = 0u; row < 8u; ++row) {
+                        const unsigned h = freqs[row];
+                        if (h) bits += float(h) * (lg - __log2f(float(h)));
+                    }
+                    for (unsigned d = 16u; d; d >>= 1)
+                        bits += __shfl_down_sync(0xffffffffu, bits, d);
+                    if (lane == 0u) {
+                        const unsigned hdr = (32u <= 1u + u8 ? 32u : 1u + u8);
+                        s_cost8[model] = bits + float(hdr) * 8.0f + float(u8) * 11.2f;
+                    }
+                } else if (lane == 0u) {
+                    s_cost8[model] = 0.0f;
+                }
+            }
+            __syncthreads();
+            unsigned h4[8]{};
+            unsigned hits4 = 0u, used4 = 0u, peak4 = 0u;
+            if (model < 4u) {
+                #pragma unroll
+                for (unsigned row = 0u; row < 8u; ++row) {
+                    const unsigned sym = row * 32u + lane;
+                    unsigned h = 0u;
+                    if (model == 0u)      h = s_lit8[0][sym];
+                    else if (model == 1u) h = s_lit8[1][sym] + s_lit8[2][sym] + s_lit8[3][sym];
+                    else if (model == 2u) h = s_lit8[4][sym] + s_lit8[6][sym];
+                    else                  h = s_lit8[5][sym] + s_lit8[7][sym];
+                    h4[row] = h;
+                    hits4 += h;
+                    used4 += (h != 0u);
+                    peak4 = max(peak4, h * 256u + (255u - sym));
+                }
+                const unsigned tot4 = model_sum(hits4);
+                const unsigned u4 = model_sum(used4);
+                float bits = 0.0f;
+                if (tot4) {
+                    const float lg = __log2f(float(tot4));
+                    #pragma unroll
+                    for (unsigned row = 0u; row < 8u; ++row) {
+                        const unsigned h = h4[row];
+                        if (h) bits += float(h) * (lg - __log2f(float(h)));
+                    }
+                    for (unsigned d = 16u; d; d >>= 1)
+                        bits += __shfl_down_sync(0xffffffffu, bits, d);
+                    if (lane == 0u) {
+                        const unsigned hdr = (32u <= 1u + u4 ? 32u : 1u + u4);
+                        s_cost4[model] = bits + float(hdr) * 8.0f + float(u4) * 11.2f;
+                    }
+                } else if (lane == 0u) {
+                    s_cost4[model] = 0.0f;
+                }
+            }
+            __syncthreads();
+            if (threadIdx.x == 0u) {
+                float c8 = 0.0f, c4 = 0.0f;
+                for (unsigned k = 0u; k < 8u; ++k) c8 += s_cost8[k];
+                for (unsigned k = 0u; k < 4u; ++k) c4 += s_cost4[k];
+                s_use_lit8 = (c8 + 64.0f < c4) ? 1u : 0u;
+                G.use_lit8 = s_use_lit8;
+            }
+            __syncthreads();
+            if (!s_use_lit8 && model < 8u) {
+                if (model < 4u) {
+                    #pragma unroll
+                    for (unsigned row = 0u; row < 8u; ++row) freqs[row] = h4[row];
+                    local_hits = hits4;
+                    local_used = used4;
+                    local_peak = peak4;
+                } else {
+                    #pragma unroll
+                    for (unsigned row = 0u; row < 8u; ++row) freqs[row] = 0u;
+                    local_hits = 0u;
+                    local_used = 0u;
+                    local_peak = 0u;
+                }
+            }
+        }
     }
     const unsigned total = model_sum(local_hits);
     const unsigned used = model_sum(local_used);
@@ -1267,7 +1374,7 @@ __device__ __forceinline__ bool warp_rans16_step(unsigned &state, uint2 code, bo
 
 // Step 4: share one table per pair of groups. With 32 SBs per batch this
 // still exposes up to 64 CTAs per stream. Each warp owns its staging slice.
-constexpr unsigned stream_warps = 1u;
+constexpr unsigned stream_warps = 2u;
 constexpr unsigned stream_blocks = v16::max_groups_per_stream / stream_warps;
 static_assert(stream_blocks * stream_warps == v16::max_groups_per_stream);
 
@@ -1290,14 +1397,17 @@ __global__ void encode_streams_kernel(Workspace work) {
     constexpr unsigned ml_base = v16::alpha_ll;
     constexpr unsigned dist_base = ml_base + (IsV18 ? 2u : 1u) * v16::alpha_ml;
     constexpr unsigned align_base = dist_base + (IsV18 ? 4u : 1u) * v16::alpha_dist;
-    constexpr unsigned capacity = v16::num_lit_models * v16::alpha_lit;
+    constexpr unsigned lit_models = IsV18 ? v16::v18_num_lit_models : v16::num_lit_models;
+    constexpr unsigned capacity = lit_models * v16::alpha_lit;
     static_assert(align_base + (IsV18 ? v16::alpha_align : 0u) <= capacity);
     __shared__ uint2 s_codes[capacity];
     const uint2 *const group_codes = work.groups[sb / v16::group_sbs].codes;
     if (control) {
         unsigned base = 0u;
+        constexpr unsigned ctrl_start = IsV18 ? v16::v18_model_ll : v16::model_ll;
+        constexpr unsigned ctrl_end = IsV18 ? v16::v18_num_models : v16::num_models;
         #pragma unroll
-        for (unsigned m = v16::model_ll; m < (IsV18 ? v16::v18_num_models : v16::num_models); ++m) {
+        for (unsigned m = ctrl_start; m < ctrl_end; ++m) {
             const unsigned alpha = IsV18 ? v16::v18_model_alphabet(m) : v16::model_alphabet(m);
             for (unsigned i = tid; i < alpha; i += stream_warps * 32u)
                 s_codes[base + i] = group_codes[m * 256u + i];
@@ -1334,12 +1444,16 @@ __global__ void encode_streams_kernel(Workspace work) {
         // Lane lengths differ by at most one. Peel the partial ballot so
         // every remaining step has a full warp and a known previous byte.
         const bool use_sub = IsV18 && work.groups[sb / v16::group_sbs].use_sub != 0u;
+        const bool use_lit8 = IsV18 && !use_sub && work.groups[sb / v16::group_sbs].use_lit8 != 0u;
+        const unsigned init_ctx = use_lit8 ? 4u : 2u;
         bool ok = true;
         unsigned sym = lane_len ? lits[i1 - 1u] : 0u;
         if (gn & 31u) {
             const bool active = lane_len > common;
             const unsigned prev = active && common ? lits[i0 + common - 1u] : 0u;
-            const unsigned ctx = common ? v16::lit_ctx(prev, use_sub) : 2u;
+            const unsigned ctx = common
+                ? (IsV18 ? v16::lit_ctx_v18(prev, use_sub, use_lit8) : v16::lit_ctx(prev, false))
+                : init_ctx;
             const uint2 code = active ? s_codes[ctx * 256u + sym] : make_uint2(1u, 0u);
             ok = warp_rans16_step(state, code, active, lane, out_w, floor_w);
             if (active) sym = prev;
@@ -1347,12 +1461,13 @@ __global__ void encode_streams_kernel(Workspace work) {
         #pragma unroll 4
         for (unsigned step = common; ok && step > 1u; --step) {
             const unsigned prev = lits[i0 + step - 2u];
-            const uint2 code = s_codes[v16::lit_ctx(prev, use_sub) * 256u + sym];
+            const unsigned ctx = IsV18 ? v16::lit_ctx_v18(prev, use_sub, use_lit8) : v16::lit_ctx(prev, false);
+            const uint2 code = s_codes[ctx * 256u + sym];
             ok = warp_rans16_step(state, code, true, lane, out_w, floor_w);
             sym = prev;
         }
         if (ok && common)
-            ok = warp_rans16_step(state, s_codes[2u * 256u + sym], true, lane, out_w, floor_w);
+            ok = warp_rans16_step(state, s_codes[init_ctx * 256u + sym], true, lane, out_w, floor_w);
         if (ok) {
             byte *const start_ptr = reinterpret_cast<byte *>(out_w) - 128u;
             put32(start_ptr + 4u * lane, state);
@@ -1669,7 +1784,8 @@ __global__ void pack_v16_kernel(const byte *input, unsigned num_sb, Workspace wo
         cur[14] = byte(M.ctrl_groups);
         cur[15] = byte((use_bcj ? v16::sb_flag_bcj_x86 : 0u) |
                        (IsV18 ? (v16::sb_flag_ml3 | v16::sb_flag_v18_seq) : 0u) |
-                       (IsV18 && M.use_sub ? v16::sb_flag_sub_rep0 : 0u));
+                       (IsV18 && M.use_sub ? v16::sb_flag_sub_rep0 : 0u) |
+                       (IsV18 && !M.use_sub && G.use_lit8 ? v16::sb_flag_lit8 : 0u));
         byte *td = cur + v16::sb_header_bytes;
         for (unsigned t = 0u; t < M.tile_count; ++t) {
             put16(td, M.t_seqs[t]);

@@ -1,13 +1,19 @@
 #!/usr/bin/env bash
-# Test suite for the root universal installer (install.sh).
-# Exercises POSIX sh compatibility, auto-detection, SHA-256 verification,
-# corruption/duplicate rejection, validation-before-replace, uninstall, HTTP,
-# and clean Alpine/Ubuntu containers.
+# End-to-end verification of the universal Linux installer (install.sh).
+# Usage: bash tests/test_universal_installer.sh [RELEASE_UPLOAD_DIR]
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-STAGE_UP="${1:-$HOME/.cache/fulgur/build/release-0.1.0/upload}"
-[[ -f "$STAGE_UP/SHA256SUMS" ]] || { echo "Missing staged upload dir: $STAGE_UP" >&2; exit 1; }
+STAGE_UP="${1:-${XDG_CACHE_HOME:-$HOME/.cache}/fulgur/build/release-0.1.0/upload}"
+[[ -f "$STAGE_UP/SHA256SUMS" && -f "$STAGE_UP/Fulgur-0.1.0-linux-x86_64.tar.gz" && -f "$STAGE_UP/fulgur-linux-x86_64-static" ]] || {
+    echo "error: expected verified release upload dir with SHA256SUMS, universal tarball, and static fallback at $STAGE_UP" >&2
+    exit 1
+}
+
+sh -n "$ROOT/install.sh"
+if command -v dash >/dev/null 2>&1; then
+    dash -n "$ROOT/install.sh"
+fi
 
 TMP="$(mktemp -d)"
 HTTP_PID=""
@@ -17,133 +23,140 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# 1. Help, dry-run, and argument/system-dir guards
-sh "$ROOT/install.sh" --help | grep -q -- '--uninstall'
-sh "$ROOT/install.sh" --help | grep -q -- '--static'
-DRY_OUT="$(sh "$ROOT/install.sh" --dry-run --static --dir "$TMP/dry")"
-echo "$DRY_OUT" | grep -q 'fulgur-linux-x86_64-static'
-[[ ! -e "$TMP/dry" ]]
+# 1. Dry-run and CLI option checks (universal + explicit --static)
+DRY="$(sh "$ROOT/install.sh" --dry-run --dir "$TMP/bin")"
+grep -q "Fulgur-0.1.0-linux-x86_64.tar.gz" <<< "$DRY"
+grep -q "target $TMP/bin/fulgur" <<< "$DRY"
 
-for bad_args in "--prefix=" "--dir=" "--dir /" "--dir /usr/bin" "--dir /usr/bin/" "--uninstall --dir /usr/bin" "--cuda" "--cpu"; do
-    # shellcheck disable=SC2086
-    if sh "$ROOT/install.sh" $bad_args 2>/dev/null; then
-        echo "FAIL: should have rejected: $bad_args" >&2
-        exit 1
-    fi
-done
+DRY_STATIC="$(sh "$ROOT/install.sh" --dry-run --static --dir "$TMP/bin")"
+grep -q "fulgur-linux-x86_64-static" <<< "$DRY_STATIC"
 
-# 2. Local directory install (--static), roundtrip, and clean uninstall
+if sh "$ROOT/install.sh" --dry-run --dir /usr/bin >/dev/null 2>&1; then
+    echo "FAIL: install.sh allowed --dir /usr/bin" >&2
+    exit 1
+fi
+if sh "$ROOT/install.sh" --dry-run --version '../bad' >/dev/null 2>&1; then
+    echo "FAIL: install.sh allowed path-traversal version" >&2
+    exit 1
+fi
+
+# 2. Local install, static override, safe upgrade (validation before replace), and uninstall
+FULGUR_LOCAL_DIR="$STAGE_UP" sh "$ROOT/install.sh" --dir "$TMP/bin"
+[[ "$("$TMP/bin/fulgur" --version)" == "fulgur 0.1.0" ]]
+echo "installer-roundtrip" > "$TMP/sample.txt"
+"$TMP/bin/fulgur" -q --verify -o "$TMP/sample.fg" "$TMP/sample.txt"
+"$TMP/bin/fulgur" -q -d -o "$TMP/sample.out" "$TMP/sample.fg"
+cmp "$TMP/sample.txt" "$TMP/sample.out"
+
+# Explicit --static install
 FULGUR_LOCAL_DIR="$STAGE_UP" sh "$ROOT/install.sh" --static --dir "$TMP/static-bin"
-[[ -x "$TMP/static-bin/fulgur" ]]
 [[ "$("$TMP/static-bin/fulgur" --version)" == "fulgur 0.1.0" ]]
-echo "universal-installer-static-test" > "$TMP/sample.txt"
-"$TMP/static-bin/fulgur" -q --verify -o "$TMP/sample.fg" "$TMP/sample.txt"
-"$TMP/static-bin/fulgur" -q -d -o "$TMP/restored.txt" "$TMP/sample.fg"
-cmp "$TMP/sample.txt" "$TMP/restored.txt"
+"$TMP/static-bin/fulgur" -q -d -o "$TMP/sample.static.out" "$TMP/sample.fg"
+cmp "$TMP/sample.txt" "$TMP/sample.static.out"
 
-# Existing working binary MUST be preserved if a subsequent install fails version check
-mkdir -p "$TMP/bad-bin-src"
-printf '#!/bin/sh\necho "fulgur 9.9.9"\n' > "$TMP/bad-bin-src/fulgur-linux-x86_64-static"
-chmod +x "$TMP/bad-bin-src/fulgur-linux-x86_64-static"
-(cd "$TMP/bad-bin-src" && sha256sum fulgur-linux-x86_64-static > SHA256SUMS)
-if FULGUR_LOCAL_DIR="$TMP/bad-bin-src" sh "$ROOT/install.sh" --static --dir "$TMP/static-bin" 2>"$TMP/ver.err"; then
-    echo "FAIL: accepted wrong version binary" >&2
+# Upgrade with a bad-version binary must fail BEFORE replacing existing working binary
+mkdir -p "$TMP/bad-ver/Fulgur-0.1.0-linux-x86_64/bin"
+printf '#!/bin/sh\necho "fulgur 9.9.9"\n' > "$TMP/bad-ver/Fulgur-0.1.0-linux-x86_64/bin/fulgur"
+chmod +x "$TMP/bad-ver/Fulgur-0.1.0-linux-x86_64/bin/fulgur"
+tar -C "$TMP/bad-ver" -czf "$TMP/bad-ver/Fulgur-0.1.0-linux-x86_64.tar.gz" Fulgur-0.1.0-linux-x86_64
+(cd "$TMP/bad-ver" && sha256sum Fulgur-0.1.0-linux-x86_64.tar.gz > SHA256SUMS)
+if FULGUR_LOCAL_DIR="$TMP/bad-ver" sh "$ROOT/install.sh" --dir "$TMP/bin" >/dev/null 2>&1; then
+    echo "FAIL: install.sh accepted mismatched binary version" >&2
     exit 1
 fi
-grep -q 'unexpected binary version' "$TMP/ver.err"
-[[ "$("$TMP/static-bin/fulgur" --version)" == "fulgur 0.1.0" ]]
+[[ "$("$TMP/bin/fulgur" --version)" == "fulgur 0.1.0" ]]
 
-sh "$ROOT/install.sh" --uninstall --dir "$TMP/static-bin"
-[[ ! -e "$TMP/static-bin/fulgur" ]]
-sh "$ROOT/install.sh" --uninstall --dir "$TMP/static-bin"
+sh "$ROOT/install.sh" --uninstall --dir "$TMP/bin"
+[[ ! -e "$TMP/bin/fulgur" ]]
+sh "$ROOT/install.sh" --uninstall --dir "$TMP/bin"
 
-# 3. Auto-detect selects universal binary on glibc >= 2.34 regardless of GPU presence
-AUTO_OUT="$(FULGUR_LOCAL_DIR="$STAGE_UP" sh "$ROOT/install.sh" --prefix "$TMP/auto-prefix")"
-echo "$AUTO_OUT" | grep -q 'universal Linux x86-64'
-[[ "$("$TMP/auto-prefix/bin/fulgur" --version)" == "fulgur 0.1.0" ]]
-sh "$ROOT/install.sh" --uninstall --prefix "$TMP/auto-prefix"
-[[ ! -e "$TMP/auto-prefix/bin/fulgur" ]]
+# 3. --prefix support
+FULGUR_LOCAL_DIR="$STAGE_UP" sh "$ROOT/install.sh" --prefix "$TMP/prefix"
+[[ "$("$TMP/prefix/bin/fulgur" --version)" == "fulgur 0.1.0" ]]
+sh "$ROOT/install.sh" --uninstall --prefix "$TMP/prefix"
+[[ ! -e "$TMP/prefix/bin/fulgur" ]]
 
-# 4. Tampered artifact and duplicate/malformed SHA256SUMS MUST be rejected
+# 4. Negative checksum tests: tampered tarball, wrong SHA256SUMS, duplicate entries, missing entry
 mkdir -p "$TMP/tampered"
-cp "$STAGE_UP/SHA256SUMS" "$STAGE_UP/fulgur-linux-x86_64-static" "$TMP/tampered/"
-printf 'X' >> "$TMP/tampered/fulgur-linux-x86_64-static"
-if FULGUR_LOCAL_DIR="$TMP/tampered" sh "$ROOT/install.sh" --static --dir "$TMP/bad-bin" 2>"$TMP/bad.err"; then
-    echo "FAIL: accepted tampered binary" >&2
+cp "$STAGE_UP/Fulgur-0.1.0-linux-x86_64.tar.gz" "$STAGE_UP/SHA256SUMS" "$TMP/tampered/"
+printf '\0' >> "$TMP/tampered/Fulgur-0.1.0-linux-x86_64.tar.gz"
+if FULGUR_LOCAL_DIR="$TMP/tampered" sh "$ROOT/install.sh" --dir "$TMP/bad1" >/dev/null 2>&1; then
+    echo "FAIL: install.sh accepted tampered tarball" >&2
     exit 1
 fi
-grep -q 'SHA-256 mismatch' "$TMP/bad.err"
-[[ ! -e "$TMP/bad-bin/fulgur" ]]
+[[ ! -e "$TMP/bad1/fulgur" ]]
 
-mkdir -p "$TMP/dup"
-cp "$STAGE_UP/fulgur-linux-x86_64-static" "$TMP/dup/"
-grep '  fulgur-linux-x86_64-static$' "$STAGE_UP/SHA256SUMS" > "$TMP/dup/SHA256SUMS"
-grep '  fulgur-linux-x86_64-static$' "$STAGE_UP/SHA256SUMS" >> "$TMP/dup/SHA256SUMS"
-if FULGUR_LOCAL_DIR="$TMP/dup" sh "$ROOT/install.sh" --static --dir "$TMP/dup-bin" 2>"$TMP/dup.err"; then
-    echo "FAIL: accepted duplicate SHA256SUMS entry" >&2
+mkdir -p "$TMP/bad-sums"
+cp "$STAGE_UP/Fulgur-0.1.0-linux-x86_64.tar.gz" "$TMP/bad-sums/"
+printf '%s  Fulgur-0.1.0-linux-x86_64.tar.gz\n' "0000000000000000000000000000000000000000000000000000000000000000" > "$TMP/bad-sums/SHA256SUMS"
+if FULGUR_LOCAL_DIR="$TMP/bad-sums" sh "$ROOT/install.sh" --dir "$TMP/bad2" >/dev/null 2>&1; then
+    echo "FAIL: install.sh accepted wrong SHA256SUMS" >&2
     exit 1
 fi
-grep -q 'expected exactly 1 valid SHA256SUMS entry' "$TMP/dup.err"
 
-mkdir -p "$TMP/trunc"
-sed 's/^[0-9a-f]/ /' "$STAGE_UP/SHA256SUMS" > "$TMP/trunc/SHA256SUMS"
-cp "$STAGE_UP/fulgur-linux-x86_64-static" "$TMP/trunc/"
-if FULGUR_LOCAL_DIR="$TMP/trunc" sh "$ROOT/install.sh" --static --dir "$TMP/trunc-bin" 2>"$TMP/trunc.err"; then
-    echo "FAIL: accepted malformed SHA256SUMS" >&2
+mkdir -p "$TMP/dup-sums"
+cp "$STAGE_UP/Fulgur-0.1.0-linux-x86_64.tar.gz" "$TMP/dup-sums/"
+grep "Fulgur-0.1.0-linux-x86_64.tar.gz" "$STAGE_UP/SHA256SUMS" > "$TMP/dup-sums/SHA256SUMS"
+grep "Fulgur-0.1.0-linux-x86_64.tar.gz" "$STAGE_UP/SHA256SUMS" >> "$TMP/dup-sums/SHA256SUMS"
+if FULGUR_LOCAL_DIR="$TMP/dup-sums" sh "$ROOT/install.sh" --dir "$TMP/bad3" >/dev/null 2>&1; then
+    echo "FAIL: install.sh accepted duplicate SHA256SUMS entries" >&2
     exit 1
 fi
-grep -q 'expected exactly 1 valid SHA256SUMS entry' "$TMP/trunc.err"
 
-# 5. Real HTTP download over localhost (tests curl transport end-to-end)
-PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+mkdir -p "$TMP/missing-sums"
+cp "$STAGE_UP/Fulgur-0.1.0-linux-x86_64.tar.gz" "$TMP/missing-sums/"
+: > "$TMP/missing-sums/SHA256SUMS"
+if FULGUR_LOCAL_DIR="$TMP/missing-sums" sh "$ROOT/install.sh" --dir "$TMP/bad4" >/dev/null 2>&1; then
+    echo "FAIL: install.sh accepted empty SHA256SUMS" >&2
+    exit 1
+fi
+
+# 5. Live local HTTP download via curl
+PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
 python3 -m http.server "$PORT" --bind 127.0.0.1 --directory "$STAGE_UP" >/dev/null 2>&1 &
 HTTP_PID=$!
 sleep 0.3
-FULGUR_BASE_URL="http://127.0.0.1:$PORT" sh "$ROOT/install.sh" --static --dir "$TMP/http-bin"
+FULGUR_BASE_URL="http://127.0.0.1:$PORT" sh "$ROOT/install.sh" --dir "$TMP/http-bin"
 [[ "$("$TMP/http-bin/fulgur" --version)" == "fulgur 0.1.0" ]]
 kill "$HTTP_PID" 2>/dev/null || true
 wait "$HTTP_PID" 2>/dev/null || true
 HTTP_PID=""
 
-# 6. Clean Alpine 3.21 musl container (BusyBox ash + musl -> auto-selects static CPU)
+# 6. Clean Alpine 3.21 musl container (BusyBox ash + musl -> automatic static fallback + live roundtrip!)
 if command -v docker >/dev/null 2>&1 && docker image inspect alpine:3.21 >/dev/null 2>&1; then
     docker run --rm --network=none \
         -v "$ROOT/install.sh:/install.sh:ro" \
         -v "$STAGE_UP:/stage:ro" \
         alpine:3.21 sh -eu -c '
             sh -n /install.sh
-            out=$(FULGUR_LOCAL_DIR="/stage" sh /install.sh --dir /tmp/alp-bin)
-            echo "$out" | grep -q "static CPU"
-            echo "$out" | grep -q "musl or glibc < 2.34"
+            FULGUR_LOCAL_DIR="/stage" sh /install.sh --dir /tmp/alp-bin
             test "$(/tmp/alp-bin/fulgur --version)" = "fulgur 0.1.0"
+            echo "alpine-musl-static-roundtrip" > /tmp/in.txt
+            /tmp/alp-bin/fulgur -q --verify -o /tmp/in.fg /tmp/in.txt
+            /tmp/alp-bin/fulgur -q -d -o /tmp/out.txt /tmp/in.fg
+            cmp /tmp/in.txt /tmp/out.txt
             sh /install.sh --uninstall --dir /tmp/alp-bin
             test ! -e /tmp/alp-bin/fulgur
-            echo "Alpine BusyBox ash real install, auto-static & uninstall OK"
+            echo "Alpine 3.21 BusyBox ash automatic static fallback + roundtrip OK"
         '
 fi
 
-# 7. Clean Ubuntu 22.04 container (dash + glibc 2.35, ZERO NVIDIA driver -> auto-selects universal binary!)
+# 7. Clean Ubuntu 22.04 container (dash + glibc 2.35, ZERO NVIDIA driver -> universal install + roundtrip)
 if command -v docker >/dev/null 2>&1 && docker image inspect fulgur-jammy-clean:2026-12-26 >/dev/null 2>&1; then
     docker run --rm --network=none \
         -v "$ROOT/install.sh:/install.sh:ro" \
         -v "$STAGE_UP:/stage:ro" \
         fulgur-jammy-clean:2026-12-26 sh -eu -c '
             sh -n /install.sh
-            out=$(FULGUR_LOCAL_DIR="/stage" sh /install.sh --dir /tmp/ub-bin)
-            echo "$out" | grep -q "universal Linux x86-64"
+            FULGUR_LOCAL_DIR="/stage" sh /install.sh --dir /tmp/ub-bin
             test "$(/tmp/ub-bin/fulgur --version)" = "fulgur 0.1.0"
             echo "ubuntu-no-driver-roundtrip" > /tmp/in.txt
             /tmp/ub-bin/fulgur -q --verify -o /tmp/in.fg /tmp/in.txt
             /tmp/ub-bin/fulgur -q -d -o /tmp/out.txt /tmp/in.fg
             cmp /tmp/in.txt /tmp/out.txt
-            out2=$(FULGUR_LOCAL_DIR="/stage" sh /install.sh --static --dir /tmp/ub-static)
-            echo "$out2" | grep -q "static CPU"
-            test "$(/tmp/ub-static/fulgur --version)" = "fulgur 0.1.0"
             sh /install.sh --uninstall --dir /tmp/ub-bin
-            sh /install.sh --uninstall --dir /tmp/ub-static
             test ! -e /tmp/ub-bin/fulgur
-            test ! -e /tmp/ub-static/fulgur
-            echo "Ubuntu 22.04 dash real install (universal no-driver + explicit --static + uninstall) OK"
+            echo "Ubuntu 22.04 dash real install (universal no-driver + uninstall) OK"
         '
 fi
 

@@ -210,6 +210,60 @@ struct Joint {
         return x ^ (x >> 16);
     }
 
+    template <bool Run, unsigned FixedNode, class Coder>
+#if !defined(__CUDACC__) && (defined(__GNUC__) || defined(__clang__))
+    __attribute__((always_inline)) inline
+#elif defined(_MSC_VER) && !defined(__CUDACC__)
+    __forceinline
+#else
+    inline
+#endif
+    unsigned code_bit_fixed(Coder &coder, unsigned digit,
+                            Prob *local_row, unsigned rec_p, unsigned pat_p,
+                            unsigned nbr_p, unsigned pair_p, Mixer *weights,
+                            unsigned first_ctx_base, unsigned second_ctx_base) {
+        constexpr unsigned field = Run ? 256u : 0u;
+        constexpr unsigned id = field + FixedNode;
+        constexpr unsigned local_idx = FixedNode < 15u ? FixedNode : 15u;
+        constexpr unsigned mix_off = 4u * (FixedNode < 7u ? FixedNode : 7u);
+        constexpr unsigned f_off = 8u * (FixedNode < 15u ? FixedNode : 15u);
+        constexpr unsigned s_off = 64u * (FixedNode < 3u ? FixedNode : 3u);
+        auto &a = base[id];
+        auto &b = local_row[local_idx];
+        auto &c = recurrence[joint_perm14.node[id] ^ rec_p];
+        auto &d = pattern[joint_perm14.node[id] ^ pat_p];
+        auto &e = neighbor[joint_perm15.node[id] ^ nbr_p];
+        auto &f = joint[joint_perm16.node[id] ^ pair_p];
+#if defined(__x86_64__) || defined(_M_X64)
+        const auto input = _mm_setr_epi16(odds.stretch[a], odds.stretch[b], odds.stretch[c],
+                                          odds.stretch[d], odds.stretch[e], odds.stretch[f], 0, 0);
+#elif defined(__aarch64__) || defined(_M_ARM64)
+        const short tmp[8] = {odds.stretch[a], odds.stretch[b], odds.stretch[c],
+                              odds.stretch[d], odds.stretch[e], odds.stretch[f], 0, 0};
+        const int16x8_t input = vld1q_s16(tmp);
+#else
+        const short input[] = {odds.stretch[a], odds.stretch[b], odds.stretch[c],
+                               odds.stretch[d], odds.stretch[e], odds.stretch[f]};
+#endif
+        auto &mixer = weights[mix_off];
+        const unsigned p = mixer.predict(input);
+        auto *m = first[first_ctx_base + f_off];
+        const unsigned p1 = (3u * p + map(m, p) + 2u) >> 2;
+        auto *n = second[second_ctx_base + s_off];
+        const unsigned p2 = (3u * p1 + map(n, p1) + 2u) >> 2;
+        const unsigned v = transfer(coder, digit, p2);
+        mixer.learn(input, (v ? 0 : 4096) - int(p));
+        update(a, v, 6);
+        update(b, v, 4);
+        update(c, v, 5);
+        update(d, v, 5);
+        update(e, v, 5);
+        update(f, v, 5);
+        update(m[(p + 64u) >> 7], v, 6);
+        update(n[(p1 + 64u) >> 7], v, 7);
+        return v;
+    }
+
     template <bool Run, class Coder>
 #if !defined(__CUDACC__) && (defined(__GNUC__) || defined(__clang__))
     __attribute__((always_inline)) inline
@@ -274,11 +328,30 @@ struct Joint {
                                   weights, first_ctx_base, second_ctx_base);
     }
 
+    static inline void prefetch_ro(const void *p) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+        __builtin_prefetch(p, 0, 1);
+#elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+        _mm_prefetch(reinterpret_cast<const char *>(p), _MM_HINT_T1);
+#else
+        (void)p;
+#endif
+    }
+
+    static inline void prefetch_rw(const void *p) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+        __builtin_prefetch(p, 1, 1);
+#elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+        _mm_prefetch(reinterpret_cast<const char *>(p), _MM_HINT_T0);
+#else
+        (void)p;
+#endif
+    }
+
     template <bool Run, class Coder>
     unsigned integer(Coder &coder, unsigned value, unsigned limit, unsigned symbol, unsigned next,
-                     unsigned rank) {
+                     unsigned rank, unsigned age, unsigned nbr_p) {
         auto &h = history[symbol];
-        const unsigned age = cls(event - h.time);
         const unsigned cross = Run ? cls(rank) + unsigned(rank != 0) : h.run & 7u;
         auto *local_row = local + symbol * 32u + (Run ? 16u : 0u);
         const unsigned previous = (Run ? h.run : h.rank) & 511u;
@@ -286,21 +359,24 @@ struct Joint {
         // Apply bijective GF(2) cache-line permutation once per integer.
         const unsigned rec_p = joint_perm14.map(mix(0, previous, cross));
         const unsigned pat_p = joint_perm14.map(mix(0, recent & 63u, cross));
-        const unsigned nbr_p = joint_perm15.map(mix(0, next, symbol));
         const unsigned pair_p = joint_perm16.map(mix(0, symbol, cross * 8u + age));
         const unsigned first_ctx_base = (Run ? 128u : 0u) + ((recent >> 3) & 7u);
         const unsigned second_ctx_base = (Run ? 256u : 0u) + 8u * age + (h.run & 7u);
-        const auto bit_hot = [&](unsigned node, unsigned digit) {
-            return code_bit_impl<Run>(coder, node, digit, local_row, rec_p, pat_p, nbr_p, pair_p,
-                                      weights, first_ctx_base, second_ctx_base);
-        };
         const auto bit_slow = [&](unsigned node, unsigned digit) {
             return code_bit_slow<Run>(coder, node, digit, local_row, rec_p, pat_p, nbr_p, pair_p,
                                       weights, first_ctx_base, second_ctx_base);
         };
-        if (limit == 1 || !bit_hot(0u, value > 1)) return 1;
-        if (limit == 2 || !bit_hot(1u, value > 2)) return 2;
-        if (limit <= 4 || !bit_hot(2u, value > 4)) return 3 + (limit > 3 && bit_hot(3u, value == 4));
+        if (limit == 1 || !code_bit_fixed<Run, 0u>(coder, value > 1, local_row, rec_p, pat_p, nbr_p,
+                                                   pair_p, weights, first_ctx_base, second_ctx_base))
+            return 1;
+        if (limit == 2 || !code_bit_fixed<Run, 1u>(coder, value > 2, local_row, rec_p, pat_p, nbr_p,
+                                                   pair_p, weights, first_ctx_base, second_ctx_base))
+            return 2;
+        if (limit <= 4 || !code_bit_fixed<Run, 2u>(coder, value > 4, local_row, rec_p, pat_p, nbr_p,
+                                                   pair_p, weights, first_ctx_base, second_ctx_base))
+            return 3 + (limit > 3 && code_bit_fixed<Run, 3u>(coder, value == 4, local_row, rec_p, pat_p,
+                                                             nbr_p, pair_p, weights, first_ctx_base,
+                                                             second_ctx_base));
         // Encode floor(log2(value-3)) then a bounded suffix.
         unsigned x = value - 3, cap = limit - 3, k = 1;
         while ((2u << k) <= cap && bit_slow(3 + k, x >= (2u << k))) ++k;
@@ -320,6 +396,13 @@ struct Joint {
         unsigned at = 0;
         while (live > 1) {
             unsigned s = list[0], r = 0, length = 0;
+            const unsigned nxt = list[1];
+            const auto &hs = history[s];
+            const unsigned age = cls(event - hs.time);
+            const unsigned nbr_p = joint_perm15.map(mix(0, nxt, s));
+            // Prefetch this symbol's run-mode neighbor & local lines while decoding rank.
+            prefetch_rw(&neighbor[joint_perm15.node[256u] ^ nbr_p]);
+            prefetch_rw(&local[s * 32u + 16u]);
             if constexpr (std::is_same_v<Coder, RangeWriter>) {
                 if (coder.used >= coder.capacity) return false;
                 r = ranks[at];
@@ -335,10 +418,27 @@ struct Joint {
                 retire -= retire >> 8;
             else
                 retire += (4095 - retire + 255) >> 8;
-            if (!gone) r = integer<false>(coder, r, live - 1, s, list[1], 0);
+            if (!gone) r = integer<false>(coder, r, live - 1, s, nxt, 0, age, nbr_p);
             live -= gone;
             if (raw - at <= live) return false;
-            length = integer<true>(coder, length, raw - at - live, s, list[1], r);
+            // Now we already know the next event's (next_s, next_next)! Prefetch its
+            // rank-mode probability cache lines before running integer<true>.
+            if (live > 1) {
+                const unsigned pos_next = gone ? live : r;
+                const unsigned next_s = nxt;
+                const unsigned next_next = (pos_next == 1u) ? s : list[2];
+                const auto &hn = history[next_s];
+                const unsigned n_age = cls((event + 1u) - hn.time);
+                const unsigned n_cross = hn.run & 7u;
+                const unsigned n_rec = joint_perm14.map(mix(0, hn.rank & 511u, n_cross));
+                const unsigned n_nbr = joint_perm15.map(mix(0, next_next, next_s));
+                const unsigned n_pair = joint_perm16.map(mix(0, next_s, n_cross * 8u + n_age));
+                prefetch_rw(&recurrence[joint_perm14.node[0u] ^ n_rec]);
+                prefetch_rw(&neighbor[joint_perm15.node[0u] ^ n_nbr]);
+                prefetch_rw(&joint[joint_perm16.node[0u] ^ n_pair]);
+                prefetch_rw(&local[next_s * 32u]);
+            }
+            length = integer<true>(coder, length, raw - at - live, s, nxt, r, age, nbr_p);
             if (output) {
                 if (length == 1) output[at] = Byte(s);
                 else std::memset(output + at, s, length);

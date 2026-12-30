@@ -1,75 +1,64 @@
-# Fulgur distribution guide
+# Distribution
 
-## Linux x86-64 release assets
+Every Fulgur release publishes one universal download per mainstream platform,
+one consolidated CPU/CUDA SDK per platform, a zero-dependency static Linux CPU
+fallback, and a single aggregate `SHA256SUMS` manifest.
 
-The Linux x86-64 `0.1.0` release contains **15 files**: 14 downloadable
-artifacts (including `install.sh` and a deterministic CycloneDX 1.5 SBOM with
-per-artifact dependency relationships) and one aggregate `SHA256SUMS` manifest
-(no redundant per-file `.sha256` sidecars). See
-[docs/install.md](../docs/install.md) for one-line installs and hardware
-requirements.
+## Release assets
 
-| Asset | Purpose | Runtime requirements |
-| --- | --- | --- |
-| `install.sh` | Universal POSIX `sh` Linux installer (verifies `SHA256SUMS`) | `curl` or `wget`, `sha256sum`/`shasum` |
-| `fulgur-linux-x86_64` | Universal Linux x86-64 CLI (GPU + automatic CPU fallback) | glibc 2.34+ (`libc`, `libm`); NVIDIA driver (SM 7.5+, branch 580+) optional |
-| `fulgur-linux-x86_64-static` | Zero-dependency static CPU CLI (CUDA-free) | Any Linux x86-64 (including Alpine/musl) |
-| `Fulgur-0.1.0-linux-x86_64.tar.gz` | Universal portable CLI + man + completions + notices + `install.sh` | glibc 2.34+ |
-| `Fulgur-0.1.0-linux-x86_64-cpu-sdk.tar.gz` | Portable CPU CLI + static C SDK (`libfulgur.a`, headers, CMake, pkg-config) | glibc 2.34+ (CUDA-free) |
-| `Fulgur-0.1.0-linux-x86_64-cuda-sdk.tar.gz` | Portable CLI + static C/CUDA SDK (`fulgur_cuda.h`, device & batched APIs) | glibc 2.34+, matching CUDA Toolkit at link time |
-| `fulgur_0.1.0-1_amd64.deb`, `libfulgur-dev_0.1.0-1_amd64.deb` | Debian / Ubuntu packages (universal CLI + CUDA-free C SDK) | `libc6 (>= 2.34)` (`g++` for `-dev`) |
-| `fulgur-0.1.0-1.x86_64.rpm`, `fulgur-devel-0.1.0-1.x86_64.rpm` | Fedora / Rocky Linux packages (universal CLI + CUDA-free C SDK) | `glibc >= 2.34` (`gcc-c++` for `-devel`) |
-| `fulgur-0.1.0.tar.gz` | Deterministic sanitized source tarball (BSD-3-Clause + xxHash) | CMake 3.26+, C++17 compiler |
-| `Fulgur-0.1.0-sbom.cdx.json` | Deterministic CycloneDX 1.5 SBOM mapping third-party components to each artifact | JSON |
-| `Fulgur-0.1.0-linux-NOTICES.txt` | Consolidated third-party license notices | Redistribute alongside standalone binaries |
-| `Fulgur-0.1.0-linux-relink.tar.gz` | Static glibc LGPL-2.1 relinking kit and upstream glibc source | Satisfies LGPL-2.1 §4(d) for `fulgur-linux-x86_64-static` |
-| `SHA256SUMS` | Aggregate SHA-256 manifest covering all 14 files | Verify with `grep -Fx -- "$(sha256sum -- "$file")" SHA256SUMS` |
+### Linux x86-64
 
-## Windows x64 release assets
+| Asset | Contents |
+| --- | --- |
+| `Fulgur-<version>-linux-x86_64.tar.gz` | Universal CLI (glibc 2.34+; GPU + CPU), man page, shell completions, docs, notices |
+| `fulgur-linux-x86_64-static` | Zero-dependency musl-static CPU fallback binary (Alpine/musl, older glibc, scratch containers, CUDA-free deployments) |
+| `install.sh` | POSIX installer verifying `SHA256SUMS`; installs universal tarball on glibc 2.34+ and falls back to `fulgur-linux-x86_64-static` otherwise (supports `--static`) |
+| `fulgur_<version>-1_amd64.deb` | Universal Debian/Ubuntu package |
+| `fulgur-<version>-1.x86_64.rpm` | Universal Fedora/RHEL/SUSE package |
+| `Fulgur-<version>-linux-x86_64-sdk.tar.gz` | Consolidated static `-fPIC` SDK: CPU (`libfulgur.a`, `Fulgur::fulgur`, `fulgur.pc`) + CUDA (`libfulgur_cuda.a`, `COMPONENTS CUDA` → `Fulgur::cuda`, `fulgur-cuda.pc`) |
+| `fulgur-<version>.tar.gz` | Deterministic source tarball |
+| `Fulgur-<version>-sbom.cdx.json` | CycloneDX 1.5 software bill of materials |
+| `SHA256SUMS` | Single aggregate SHA-256 manifest covering all Linux and Windows release files |
 
-Native Windows x64 builds are validated on Windows 11 with Visual Studio 2022
-(static `/MT` runtime, zero VC++ redistributable dependencies) and CUDA 13.3
-(SM 75/80/89/90/100/120 + SM 75 PTX), with `/experimental:deterministic` and
-`/pathmap:` stripping local host paths from static libraries.
+### Windows x64
 
-| Asset | Purpose | Runtime requirements |
-| --- | --- | --- |
-| `Fulgur-0.1.0-windows-x64-cuda.zip` | Portable Windows x64 CLI (GPU + automatic CPU fallback, Extreme BWT), docs, notices | Windows 10/11 x64; NVIDIA driver (SM 75+, branch 580+) optional |
-| `Fulgur-0.1.0-windows-x64-cpu.zip` | Strictly CUDA-free portable Windows x64 CLI, docs, notices | Windows 10/11 x64 |
-| `Fulgur-0.1.0-windows-x64-cpu-sdk.zip` | Relocatable shared C SDK (`fulgur.dll`, `fulgur.lib`, headers, CMake config, stream example) + CLI | Windows 10/11 x64 (CUDA-free; works with `/MD` and `/MT` consumers) |
-| `Fulgur-0.1.0-windows-x64-cuda-sdk.zip` | Static C/CUDA SDK (`fulgur.lib`, `fulgur_cuda.h`, CMake config, CUDA device example) + CLI | Windows 10/11 x64, matching CUDA Toolkit at link time |
+| Asset | Contents |
+| --- | --- |
+| `Fulgur-<version>-windows-x64.zip` | Universal CLI (GPU + CPU; direct download, WinGet portable, and Scoop) |
+| `Fulgur-<version>-windows-x64-sdk.zip` | Consolidated SDK: shared CPU (`fulgur.dll`/`fulgur.lib`, `Fulgur::fulgur`) + static CUDA (`fulgur_cuda.lib`, `Fulgur::cuda`) |
 
-## Package channels
+## Package managers & downstream channels
 
-| Channel | Status | Location |
-| --- | --- | --- |
-| Arch Linux AUR (`fulgur-bin`, `fulgur`, `fulgur-cuda`) | Staged and container-verified; ready for publication | [`release/arch/`](arch/README.md) |
-| APT / DNF metadata | Local `.deb`/`.rpm` assets verified on Ubuntu 22.04 and Fedora 43 | [`release/repositories.sh`](repositories.sh) |
-| Homebrew | Source formula ready for Apple Silicon, Intel macOS, and Linux | [`release/homebrew/fulgur.rb`](homebrew/fulgur.rb) |
-| Python (`fulgur`) | Source install (`pip install ./bindings/python`) + portable wheel builder (`release/python-wheels.sh`) | [`bindings/python/`](../bindings/python/README.md) |
-| Windows x64 | Validated on Windows 11 x64 (CPU, CUDA, SDKs, Python wheels, Scoop/WinGet generators) | [`release/windows-channels.md`](windows-channels.md) |
+| Channel | Source in repository |
+| --- | --- |
+| Arch Linux AUR (`fulgur-bin`) | [`release/arch/fulgur-bin/PKGBUILD`](arch/fulgur-bin/PKGBUILD) · [`release/arch/stage-aur.sh`](arch/stage-aur.sh) |
+| Homebrew tap (`aesxsc/tap/fulgur`) | [`release/homebrew/fulgur.rb`](homebrew/fulgur.rb) |
+| Nix / Nixpkgs (`pkgs/by-name/fu/fulgur`) | [`release/nix/package.nix`](nix/package.nix) · [`release/nix/README.md`](nix/README.md) |
+| Windows WinGet & Scoop | [`release/winget.py`](winget.py) · [`release/scoop.py`](scoop.py) · [`release/windows-channels.md`](windows-channels.md) |
+| Hosted APT & DNF/RPM repositories | [`release/repositories.sh`](repositories.sh) |
+| Python PyPI (`fulgur-compress` → `import fulgur`) | [`bindings/python/`](../bindings/python/README.md) · [`release/python-wheels.sh`](python-wheels.sh) |
+| One-command channel manifest stager | [`release/stage_channels.py`](stage_channels.py) (stamps Homebrew, AUR, Nixpkgs, Scoop, and WinGet from `SHA256SUMS`) |
 
-## Redistribution obligations
+## Licensing and third-party notices
 
-Fulgur's source code is licensed under BSD-3-Clause. Prebuilt universal Linux
-binaries (`fulgur-linux-x86_64`, `.deb`, `.rpm`, `Fulgur-0.1.0-linux-x86_64.tar.gz`,
-and `-cuda-sdk`) statically include redistributable NVIDIA CUDA runtime code,
-`libcubwt` (Apache-2.0), `libarchive` (BSD-2-Clause), and `xxHash`
-(BSD-2-Clause); users requiring strictly CUDA-free binaries can use
-`fulgur-linux-x86_64-static`, `Fulgur-0.1.0-linux-x86_64-cpu-sdk.tar.gz`, or a
-`-DFULGUR_CUDA=OFF` source build.
+Fulgur's source code is BSD-3-Clause. Prebuilt universal runtime packages
+include redistributable NVIDIA CUDA runtime code, `libcubwt` (Apache-2.0),
+`libarchive` (BSD-2-Clause), and `xxHash` (BSD-2-Clause). The static fallback
+`fulgur-linux-x86_64-static` links MIT-licensed `musl`, `libarchive`, and
+`xxHash` with zero CUDA code. Consolidated SDK archives ship `xxHash`,
+`libcubwt`, and NVIDIA CUDA notices without `libarchive`. Every archive ships
+its full license notices under `share/doc/Fulgur/` (or `/usr/share/doc/fulgur/`
+and `/usr/share/licenses/fulgur/`). See
+[licenses/third-party.md](../licenses/third-party.md).
 
-Keep `Fulgur-0.1.0-linux-NOTICES.txt` alongside redistributed standalone
-binaries. For `fulgur-linux-x86_64-static` (statically linked against Debian
-GNU libc 2.41 under LGPL-2.1-or-later), accompany redistribution with
-`Fulgur-0.1.0-linux-relink.tar.gz` or a written offer to provide it.
-See [licenses/third-party.md](../licenses/third-party.md).
+## Rebuilding & combining releases
 
-## Rebuilding packages from source
-
-- Portable tarballs: [`release/linux.sh`](linux.sh) (x86-64 and AArch64; verified reproducible across `umask 022` and `umask 077` by `tests/linux_package_reproducibility.sh`) and [`release/macos.sh`](macos.sh).
-- Native `.deb` and `.rpm` packages: [`release/native.sh`](native.sh) (repackages verified portable tarballs without relinking or stripping).
-- Standalone binaries, relink kit, and notices: built reproducibly against Ubuntu 22.04 GCC 11.4 and Debian GNU libc 2.41.
-- SBOM: [`release/sbom.py`](sbom.py) (`Fulgur-0.1.0-sbom.cdx.json`).
-- AUR recipes: [`release/arch/stage-aur.sh`](arch/stage-aur.sh).
-- Python wheels: [`release/python-wheels.sh`](python-wheels.sh).
+- Portable Linux tarballs & consolidated SDK: [`release/linux.sh`](linux.sh) (verified bit-identical across `umask 022` and `umask 077` by `tests/linux_package_reproducibility.sh`).
+- Static Linux fallback: [`release/standalone.sh`](standalone.sh) (reproducible musl-static build on Alpine Linux).
+- Portable macOS tarballs: [`release/macos.sh`](macos.sh).
+- Native `.deb` and `.rpm` packages: [`release/native.sh`](native.sh) (repackages the verified universal runtime tarball without relinking).
+- Signed APT and DNF/RPM repository snapshots: [`release/repositories.sh`](repositories.sh).
+- Windows ZIP & consolidated SDK: [`release/windows.ps1`](windows.ps1).
+- Combined Linux + Windows aggregate manifest & SBOM: [`release/merge_release.py`](merge_release.py).
+- One-command downstream channel staging (Homebrew, AUR, Nixpkgs, Scoop, WinGet): [`release/stage_channels.py`](stage_channels.py).
+- Portable Linux PyPI wheels (`fulgur-compress`): [`release/python-wheels.sh`](python-wheels.sh).

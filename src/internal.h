@@ -28,6 +28,8 @@ struct StreamAccelerator {
     // Optional GPU inverse BWT acceleration for large FBW members.
     // Return FG_OK if handled, FG_BAD_DATA if checkpoint validation failed,
     // or FG_UNSUPPORTED to fall back cleanly to portable CPU inverse BWT.
+    // Optional async pre-allocation hook called while CPU range decoding runs.
+    virtual void fbw_prewarm(unsigned) {}
     virtual fg_status fbw_inverse_bwt(const byte *, byte *, unsigned,
                                       const unsigned *, unsigned) {
         return FG_UNSUPPORTED;

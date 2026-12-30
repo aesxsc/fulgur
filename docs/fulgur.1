@@ -156,8 +156,8 @@ creates a self-extracting executable with a .run suffix on POSIX or .exe on
 Windows. Use \-o to name it, \-a to archive a directory and \-\-verify to
 check the staged result.
 The default stub copies the current executable with its library dependencies.
-Use a trusted SFX-capable standalone binary for portability, for example
-.BR "\-\-sfx\-stub fulgur-linux-x86_64-static" .
+Use a trusted standalone release binary for portability, for example
+.BR "\-\-sfx\-stub /path/to/fulgur" .
 Directory bundles require archive support in the stub.
 Only run trusted executables. Checksums detect payload damage but cannot
 authenticate the executable.
@@ -328,8 +328,8 @@ for power\-loss durability (enabled automatically by \-\-rm).
 .B \-\-no\-gpu\-session
 Disable session reuse for one invocation. CUDA remains eligible and runs
 in the calling process if selected.
-.RB ( \-\-gpu\-session ", " \-\-daemon ", and " \-\-no\-daemon
-remain accepted.)
+.RB ( \-\-gpu\-session
+explicitly enables reuse.)
 .TP
 .BR \-r ", " \-\-recursive
 Process files in a directory individually. Incompatible with
@@ -445,16 +445,6 @@ percentage and ratio, throughput, and preset and backend. A batch adds a
 total line. Verbose mode keeps exact bytes and timing; quiet and JSON modes
 suppress summaries. The built\-in benchmark and \-\-info use the same
 alignment conventions.
-.SH COMPATIBILITY
-The pre\-release preset names
-.B balanced
-and
-.B max\-ratio
-are retired and rejected with exit status 2 and a migration hint
-.RB ( fast " replaces " balanced "; " extreme " replaces " max\-ratio ).
-All historical archives
-.RB ( FULG " v1\-v19, " FBW " v51\-v56)"
-decode permanently. In the C ABI, preset enum value 4 is permanently reserved.
 .SH ENVIRONMENT
 .TP
 .B NO_COLOR
@@ -480,8 +470,6 @@ Fallback terminal width when the terminal size is unavailable; clamped to
 .TP
 .B FULGUR_GPU_SESSION
 Set to 0 to disable the per\-user GPU session by default, or 1 to enable it.
-.RB ( FULGUR_DAEMON
-is accepted as a fallback alias.)
 .TP
 .B FULGUR_AUTO_LIMIT_MIB
 Override the regular\-file software cutoff in MiB for automatic backend

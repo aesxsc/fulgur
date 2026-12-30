@@ -112,7 +112,7 @@ With the CUDA device API enabled, LZ, Fast, High, and large Extreme members can 
 
 - **buffer** measures synchronous memory calls including CUDA transfers.
 - **checked** uses pipelined checked streams and bounded memory callbacks.
-  Restoration uses `fg_decompress_stream_pipelined`.
+  Restoration uses `fg_decompress_stream(..., FG_STREAM_PIPELINED)`.
   The time includes callback copies and checksum processing in each direction.
 - **device** uses two CUDA queues. Wall time includes submission and stream
   completion, excluding input upload and verification downloads. The CUDA

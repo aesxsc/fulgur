@@ -1,9 +1,14 @@
 class Fulgur < Formula
-  desc "Lossless file, stream, and directory compressor with portable CPU and CUDA acceleration"
+  desc "Lossless GPU and CPU compressor for files, streams, and directories"
   homepage "https://github.com/aesxsc/fulgur"
   url "https://github.com/aesxsc/fulgur/releases/download/v0.1.0/fulgur-0.1.0.tar.gz"
   sha256 "REPLACE_WITH_RELEASE_TARBALL_SHA256"
   license "BSD-3-Clause"
+
+  livecheck do
+    url :stable
+    strategy :github_latest
+  end
 
   depends_on "cmake" => :build
   depends_on "ninja" => :build

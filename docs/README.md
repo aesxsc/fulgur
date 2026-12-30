@@ -2,7 +2,7 @@
 
 | Task | Start here |
 | --- | --- |
-| [Install](install.md) | Choose a Linux executable, runtime or SDK, or [build from source](build.md). |
+| [Install](install.md) | Choose a Linux or Windows binary, package, or SDK, or [build from source](build.md). |
 | [Compress](usage.md#compress-and-restore-files) | [Choose a preset](usage.md#compression-choices), process files individually or [pack a directory](usage.md#archive-a-directory). |
 | [Restore](usage.md#verify-an-archive) | Test before extraction and [handle pipe output safely](usage.md#streams-and-scripts). |
 | [Benchmark](benchmark.md) | Compare local tools on your files or read the [published results](performance.md). |

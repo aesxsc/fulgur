@@ -1,10 +1,16 @@
 # Fulgur for Python
 
-## Install from source
+## Install
 
-From the repository root, use Python 3.9+ with C11 and C++17 compilers.
-The default build runs on the CPU. Fulgur is unpublished on PyPI and the
-release assets contain no prebuilt wheel.
+Install prebuilt portable CPU wheels from PyPI (`fulgur-compress` provides the
+`fulgur` import module):
+
+```sh
+python -m pip install fulgur-compress
+```
+
+Or build from source (repository root, Python 3.10+ with C11 and C++17
+compilers):
 
 ```sh
 python -m venv .venv
@@ -31,7 +37,7 @@ outer checksum. Only trust payloads after successful decompression. If
 `info.size_known` is false, as for FBW frames, decompression grows its output
 within the limit. Codec errors raise `fg.FulgurError` with an integer
 `status` (for example `fg.FG_NO_SPACE`) and optional `detail` string populated
-from the C runtime's `fg_last_error()`. Discard destination contents after
+from the C runtime's `fg_get_last_error()`. Discard destination contents after
 failure.
 
 ## Streaming files and resource controls
@@ -98,13 +104,20 @@ python -m pip install ./bindings/python \
 
 ### Installed SDK
 
-For a [local SDK install](../../docs/build.md#cpu-build), point CMake to
-the directory containing `FulgurConfig.cmake`. Adjust the prefix or
-library directory for your SDK.
+For a [local or consolidated SDK install](../../docs/build.md#sdk-quick-start),
+point CMake to the directory containing `FulgurConfig.cmake`. Pass
+`-Ccmake.define.FULGUR_CUDA=ON` when linking against a consolidated CPU+CUDA
+SDK to select `Fulgur::cuda` (without it, the consolidated SDK selects the
+CPU-only `Fulgur::fulgur` target).
 
 ```sh
 python -m pip install ./bindings/python \
     -Ccmake.define.Fulgur_DIR="$PWD/out/install/lib/cmake/Fulgur"
+
+# Consolidated CPU+CUDA SDK with GPU acceleration:
+python -m pip install ./bindings/python \
+    -Ccmake.define.Fulgur_DIR="/path/to/fulgur-sdk/lib/cmake/Fulgur" \
+    -Ccmake.define.FULGUR_CUDA=ON
 ```
 
 Alternatively use `-Ccmake.define.FULGUR_USE_SYSTEM_FULGUR=ON` to search
@@ -152,8 +165,8 @@ or call `close()` when finished.
 
 Compress or restore many independent buffers in one call with `compress_batch`
 (`Encoder.compress_batch`) and `decompress_batch`. CPU encoders parallelize
-across threads; CUDA encoders coalesce LZ tiles into single-wave GPU batches
-and run concurrent queues for Fast and High.
+across threads; CUDA encoders batch LZ tiles on the GPU and run concurrent
+queues for Fast and High.
 
 ```python
 import fulgur as fg
@@ -186,20 +199,7 @@ with cp.cuda.Device(0), cp.cuda.Stream(non_blocking=True) as stream:
 ```
 
 PyTorch CUDA tensors can be passed directly. Use contiguous detached tensors
-and pass the current stream when the exporter omits it.
-
-### Batched GPU arrays
-
-For many independent device buffers (chunked columnar pages, tile caches,
-KV-cache blocks), call `CudaEncoder.compress_batch_into` and
-`CudaDecoder.decompress_batch_into` to launch a single GPU batch with zero
-temporary workspace VRAM on `lz`:
-
-```python
-comp_sizes = enc.compress_batch_into(src_chunks, dst_chunks, stream=stream.ptr)
-frames = [dst[:n] for dst, n in zip(dst_chunks, comp_sizes)]
-dec_sizes = dec.decompress_batch_into(frames, out_chunks, stream=stream.ptr, lz_only=True)
-```
+and pass the current stream when the exporter omits it:
 
 ```python
 import fulgur as fg
@@ -217,6 +217,29 @@ with torch.cuda.stream(stream):
     assert torch.equal(src, dst)
 ```
 
+### Batched GPU arrays
+
+For many independent device buffers (chunked columnar pages, tile caches,
+KV-cache blocks), call `CudaEncoder.compress_batch_into` and
+`CudaDecoder.decompress_batch_into` to launch a single GPU batch with zero
+temporary workspace VRAM on `lz`:
+
+```python
+import fulgur as fg
+import cupy as cp
+
+with cp.cuda.Device(0), cp.cuda.Stream(non_blocking=True) as stream:
+    src_chunks = [cp.arange(16384, dtype=cp.uint32) + i for i in range(4)]
+    dst_chunks = [cp.empty(fg.compress_bound(c.nbytes), dtype=cp.uint8) for c in src_chunks]
+    out_chunks = [cp.empty_like(c) for c in src_chunks]
+    with fg.CudaEncoder("lz", device=0) as enc, fg.CudaDecoder(0) as dec:
+        comp_sizes = enc.compress_batch_into(src_chunks, dst_chunks, stream=stream.ptr)
+        frames = [dst[:n] for dst, n in zip(dst_chunks, comp_sizes)]
+        dec_sizes = dec.decompress_batch_into(frames, out_chunks, stream=stream.ptr, lz_only=True)
+    assert all(n == c.nbytes for n, c in zip(dec_sizes, src_chunks))
+    assert all(cp.array_equal(a, b).item() for a, b in zip(src_chunks, out_chunks))
+```
+
 Use separate, unmasked, contiguous numeric allocations on the selected GPU.
 Encoder inputs require 16-byte alignment and destinations require 4-byte
 alignment. The exporter must describe valid allocation bounds and live pointers.
@@ -226,8 +249,7 @@ Conflicting streams require explicit ordering and a stream argument. Pass
 2 for ordered work. Reserved stream values 1 and 2 are rejected, including
 in array metadata. Use an explicit non-default CuPy stream as shown above.
 
-Device encoding supports LZ, Fast and High. Direct device decoding accepts
-complete FULG v7, v16, v17, v18, v19 and v64 frames. For other frames or host data,
+Device encoding supports LZ, Fast and High. Direct device decoding accepts complete FULG v7, v17, and v19 frames. For other frames or host data,
 use `CudaDecoder.decompress_host` or `decompress_host_into`. Check
 `last_backend` for `"cuda"`, `"cpu"` or `"none"`. Call `enc.trim()` or
 `dec.trim()` on idle contexts to release retained high-water device workspaces.

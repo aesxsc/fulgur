@@ -13,6 +13,7 @@ namespace fg::extreme {
 using Bytes = std::vector<byte>;
 constexpr unsigned arm = 36, planes16 = 37, planes32 = 38, pcm = 39, striped = 43, delta = 44;
 constexpr unsigned short_striped = 76;
+constexpr unsigned pcm_dlms = 78; // 78 = 1-ch 16-bit LE 8-tap differential LMS + zigzag + byte-plane, 79 = 2-ch
 constexpr unsigned stripe = 8 << 20, slots = 1 << 17;
 
 inline unsigned context5(const byte *p) {
@@ -24,7 +25,52 @@ inline unsigned context5(const byte *p) {
 // All bit positions are independent, including the sign and exponent.
 // BF16 and FP16 therefore use exactly the same permutation.
 inline void permute(const byte *src, byte *dst, unsigned n, unsigned kind, bool inverse) {
-    if (kind >= delta) {
+    if (kind >= pcm_dlms && kind < pcm_dlms + 2u) {
+        const unsigned channels = 1u << (kind - pcm_dlms);
+        const unsigned samples = n / 2u;
+        constexpr unsigned taps = 8u;
+        int prev[2]{};
+        int w[2][taps]{};
+        int dh[2][taps]{};
+        for (unsigned i = 0u; i < samples; ++i) {
+            const unsigned ch = i & (channels - 1u);
+            if ((i & ((1u << 17) - 1u)) < channels) {
+                prev[ch] = 0;
+                for (unsigned k = 0u; k < taps; ++k) { w[ch][k] = 0; dh[ch][k] = 0; }
+            }
+            std::int64_t acc = 0;
+            for (unsigned k = 0u; k < taps; ++k) acc += std::int64_t(w[ch][k]) * dh[ch][k];
+            int pred = prev[ch] + int(acc >> 10);
+            if (pred > 32767) pred = 32767;
+            else if (pred < -32768) pred = -32768;
+            int s_i = 0, e16 = 0;
+            if (inverse) {
+                const unsigned zz = unsigned(src[i]) | (unsigned(src[samples + i]) << 8);
+                e16 = int(std::int16_t((zz >> 1) ^ (0u - (zz & 1u))));
+                s_i = int(std::int16_t(std::uint16_t(pred) + std::uint16_t(e16)));
+                dst[2u * i] = byte(s_i);
+                dst[2u * i + 1u] = byte(unsigned(s_i) >> 8);
+            } else {
+                s_i = int(std::int16_t(unsigned(src[2u * i]) | (unsigned(src[2u * i + 1u]) << 8)));
+                e16 = int(std::int16_t(std::uint16_t(s_i) - std::uint16_t(pred)));
+                const unsigned zz = unsigned(std::uint16_t((std::uint16_t(e16) << 1) ^ std::uint16_t(e16 >> 15)));
+                dst[i] = byte(zz);
+                dst[samples + i] = byte(zz >> 8);
+            }
+            const int sg = e16 > 0 ? 12 : (e16 < 0 ? -12 : 0);
+            if (sg) {
+                for (unsigned k = 0u; k < taps; ++k) {
+                    if (dh[ch][k] > 0) w[ch][k] = std::min(4096, w[ch][k] + sg);
+                    else if (dh[ch][k] < 0) w[ch][k] = std::max(-4096, w[ch][k] - sg);
+                }
+            }
+            const int d_cur = s_i - prev[ch];
+            for (unsigned k = taps - 1u; k > 0u; --k) dh[ch][k] = dh[ch][k - 1u];
+            dh[ch][0] = d_cur;
+            prev[ch] = s_i;
+        }
+        if (n & 1u) dst[n - 1u] = src[n - 1u];
+    } else if (kind >= delta) {
         const unsigned step = kind - delta + 1;
         for (unsigned i = 0; i < n; ++i) {
             const byte prev = i < step ? 0 : (inverse ? dst : src)[i - step];
@@ -243,7 +289,8 @@ inline bool restore_words(const byte *src, unsigned size, byte *dst, unsigned n)
 // preserves word-boundary contexts). Rank tier-1 (1-byte) and tier-2 (2-byte)
 // words by estimated net byte savings, then order each tier by reversed
 // spelling so morphologically related suffixes cluster in BWT.
-inline bool encode_words(const byte *src, unsigned n, Bytes &data) {
+inline bool encode_words(const byte *src, unsigned n, Bytes &data,
+                         Bytes *sample_raw = nullptr, Bytes *sample_enc = nullptr) {
     using Word = std::string_view;
     constexpr unsigned stripes = 64, sample_bytes = 256u << 10;
     const auto is_upper = [](byte c) { return c >= 'A' && c <= 'Z'; };
@@ -309,8 +356,10 @@ inline bool encode_words(const byte *src, unsigned n, Bytes &data) {
         if (item.second < 2) continue;
         const uint64_t est = uint64_t(item.second * scale);
         const size_t wl = item.first.size();
-        if (wl >= 2 && est * (wl - 1) > wl + 4)
-            tier1.emplace_back(est * (wl - 1), item.first);
+        // Marginal gain of a 1-byte tier1 slot over a 2-byte tier2 slot (or
+        // 2-byte literal for wl==2) is 1 byte per occurrence (pure frequency).
+        if (wl >= 2 && est > wl + 4)
+            tier1.emplace_back(est, item.first);
     }
     const size_t k1 = std::min<size_t>(tier1.size(), single_codes);
     std::partial_sort(tier1.begin(), tier1.begin() + k1, tier1.end(),
@@ -378,18 +427,33 @@ inline bool encode_words(const byte *src, unsigned n, Bytes &data) {
     }
 
     std::array<Bytes, stripes> parts;
+    std::array<unsigned, 5> probe_raw_len{};
+    std::array<unsigned, 5> probe_enc_len{};
+    constexpr unsigned probe_stripes[5] = {6u, 19u, 32u, 45u, 58u};
     if (!bwt::parallel_ranges<32>(stripes, available_threads(), [&](unsigned first, unsigned last) {
             try {
                 char lowbuf[36];
                 for (unsigned k = first; k < last; ++k) {
                     auto &part = parts[k];
                     const unsigned st = bounds[k], en = bounds[k + 1];
+                    int probe_idx = -1;
+                    if (sample_raw && sample_enc) {
+                        for (int pi = 0; pi < 5; ++pi)
+                            if (probe_stripes[pi] == k) probe_idx = pi;
+                    }
+                    const unsigned probe_stop = (probe_idx >= 0) ? std::min(en, st + 32768u) : 0u;
+                    bool probe_done = (probe_idx < 0);
                     part.reserve((en - st) * 3 / 4);
                     const auto emit_lit = [&](byte c) {
                         if (c >= 128) part.push_back(word_escape);
                         part.push_back(c);
                     };
                     for (unsigned i = st; i < en;) {
+                        if (!probe_done && i >= probe_stop) {
+                            probe_raw_len[probe_idx] = i - st;
+                            probe_enc_len[probe_idx] = unsigned(part.size());
+                            probe_done = true;
+                        }
                         if (!is_alpha(src[i])) { emit_lit(src[i++]); continue; }
                         const unsigned j = i;
                         while (i < en && is_alpha(src[i])) ++i;
@@ -442,6 +506,10 @@ inline bool encode_words(const byte *src, unsigned n, Bytes &data) {
                         }
                         for (unsigned t = j; t < i; ++t) emit_lit(src[t]);
                     }
+                    if (!probe_done) {
+                        probe_raw_len[probe_idx] = en - st;
+                        probe_enc_len[probe_idx] = unsigned(part.size());
+                    }
                 }
                 return true;
             } catch (const std::bad_alloc &) {
@@ -451,6 +519,17 @@ inline bool encode_words(const byte *src, unsigned n, Bytes &data) {
     size_t total = data.size();
     for (const auto &part : parts) total += part.size();
     if (total > transform_limit || total > uint64_t(n) * 4 / 5) return false;
+    if (sample_raw && sample_enc) {
+        sample_raw->clear();
+        sample_enc->clear();
+        for (int pi = 0; pi < 5; ++pi) {
+            const unsigned k = probe_stripes[pi];
+            if (probe_raw_len[pi] && probe_enc_len[pi]) {
+                sample_raw->insert(sample_raw->end(), src + bounds[k], src + bounds[k] + probe_raw_len[pi]);
+                sample_enc->insert(sample_enc->end(), parts[k].begin(), parts[k].begin() + probe_enc_len[pi]);
+            }
+        }
+    }
     data.reserve(total);
     for (const auto &part : parts) data.insert(data.end(), part.begin(), part.end());
     return true;

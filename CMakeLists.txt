@@ -521,6 +521,11 @@ if(BUILD_TESTING)
         set_tests_properties(cuda_extended PROPERTIES
             SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu LABELS "extended;release;cuda")
         if(FULGUR_BUILD_CLI AND Python3_Interpreter_FOUND)
+            add_test(NAME rescue_compat_cuda COMMAND ${Python3_EXECUTABLE}
+                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/rescue_compat.py
+                     $<TARGET_FILE:fulgur> --rescue-bin $<TARGET_FILE:fulgur-rescue> --cuda)
+            set_tests_properties(rescue_compat_cuda PROPERTIES
+                SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu LABELS "release;cuda")
             add_test(NAME cli_backend COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_backend.py
                      $<TARGET_FILE:fulgur> $<BOOL:${FULGUR_CUDA_DEVICE_API}>)
             add_test(NAME cli_hybrid COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_hybrid.py
@@ -620,23 +625,8 @@ set(CPACK_PACKAGE_VERSION ${FULGUR_VERSION})
 set(CPACK_PACKAGE_VENDOR "Fulgur contributors")
 set(CPACK_PACKAGE_INSTALL_DIRECTORY Fulgur)
 set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
-set(CPACK_PACKAGE_CHECKSUM SHA256)
 if(WIN32)
     set(CPACK_GENERATOR ZIP)
-    set(CPACK_NSIS_INSTALL_ROOT "$PROGRAMFILES64")
-    set(CPACK_NSIS_MODIFY_PATH OFF)
-    add_executable(fulgur_installer_path WIN32 release/windows-installer-path.cpp)
-    target_compile_features(fulgur_installer_path PRIVATE cxx_std_17)
-    target_link_libraries(fulgur_installer_path PRIVATE advapi32 shell32 user32)
-    set_target_properties(fulgur_installer_path PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/installer/$<CONFIG>"
-        MSVC_RUNTIME_LIBRARY MultiThreaded)
-    if(MINGW)
-        target_link_options(fulgur_installer_path PRIVATE -municode -static)
-    endif()
-    set(CPACK_PROJECT_CONFIG_FILE "${CMAKE_CURRENT_SOURCE_DIR}/release/windows-cpack.cmake")
-    set(CPACK_FULGUR_INSTALLER_HELPER_DIR "${CMAKE_CURRENT_BINARY_DIR}/installer")
-    set(CPACK_FULGUR_INSTALLER_DEFAULT_CONFIG "${CMAKE_BUILD_TYPE}")
 else()
     set(CPACK_GENERATOR TGZ)
 endif()

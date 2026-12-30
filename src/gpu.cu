@@ -593,7 +593,8 @@ __global__ void fast_batch_compress_nwarp_kernel(
             const unsigned raw_t = unsigned(min(size_t(max_tile), raw_sz - src_off));
             const byte *tsrc = src + src_off;
             byte *tdst = dst + wave_base + size_t(warp) * (max_tile + record) + record;
-            const unsigned rec = fast_lz_tile_core<2048, max_tile, false>(tsrc, raw_t, tdst, work.tables[warp]);
+            const unsigned rec = fast_lz_tile_core<2048, max_tile, false>(
+                tsrc, raw_t, tdst, work.tables[warp]);
             const unsigned adler = warp_adler32(tsrc, raw_t);
             if (!lane) {
                 s_rec[warp] = rec;
@@ -1203,6 +1204,9 @@ fg_status configure_preset_kernels(fg_preset preset) {
         if (result != cudaSuccess) return status(result);
         prefer_smem(reinterpret_cast<const void *>(fast_lz_warp<4096, max_tile>));
         prefer_smem(reinterpret_cast<const void *>(fast_lz_warp_coalesced));
+        prefer_smem(reinterpret_cast<const void *>(fast_batch_compress_1warp_kernel));
+        prefer_smem(reinterpret_cast<const void *>(fast_batch_compress_nwarp_kernel<4>));
+        prefer_smem(reinterpret_cast<const void *>(fast_batch_compress_nwarp_kernel<8>));
         return FG_OK;
     }
     if (preset == FG_FAST) {
@@ -1311,8 +1315,8 @@ fg_status fg::gpu_create(GpuEncoder **encoder, fg_preset preset, int device) {
         if (vram_cap > 0u && vram_cap < free_bytes) free_bytes = static_cast<size_t>(vram_cap);
         // libcubwt uses about 20.5 bytes per input byte. Leave room
         // for the optional LZ trial and allocations by other clients.
-        if (free_bytes >= (14ull << 30)) ctx->extreme_limit = 1u << 30;
-        else if (free_bytes >= (12ull << 30)) ctx->extreme_limit = 512u << 20;
+        if (free_bytes >= (13ull << 30)) ctx->extreme_limit = 1u << 30;
+        else if (free_bytes >= (11ull << 30)) ctx->extreme_limit = 512u << 20;
         else if (free_bytes >= (6ull << 30)) ctx->extreme_limit = 256u << 20;
         else if (free_bytes >= (3ull << 30)) ctx->extreme_limit = 128u << 20;
         const auto created = fbw::create_encoder(&ctx->hybrid, device);

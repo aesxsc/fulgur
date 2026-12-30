@@ -23,11 +23,12 @@ constexpr byte magic_v19[] = {'F', 'U', 'L', 'G', version_v19, 0, 0, 0};
 FG_HD bool is_v19(unsigned v) { return v == version_v19; }
 FG_HD bool is_superblock(unsigned v) { return v == version_v17 || v == version_v19; }
 
-// FULG v17/v18/v19 extension flags (in SB header reserved byte p[15]):
+// FULG v17/v19 extension flags (in SB header reserved byte p[15]):
 constexpr unsigned sb_flag_bcj_x86 = 1u << 0; // 4 KiB-parallel exact XZ x86 BCJ
-constexpr unsigned sb_flag_ml3     = 1u << 1; // v18: min_match = 3 instead of 4
-constexpr unsigned sb_flag_v18_seq = 1u << 2; // v18: 12-model conditional sequence entropy
+constexpr unsigned sb_flag_ml3     = 1u << 1; // v19: min_match = 3 instead of 4
+constexpr unsigned sb_flag_v18_seq = 1u << 2; // v19: conditional sequence entropy
 constexpr unsigned sb_flag_sub_rep0 = 1u << 3; // v19: rep0-predicted literal residuals
+constexpr unsigned sb_flag_lit8    = 1u << 4; // v19: adaptive 8-class literal context
 constexpr unsigned bcj_chunk_bytes = 4096u;   // 4 KiB independent chunks (64 per 256 KiB SB)
 constexpr unsigned wppe_flag = 1u << 7;       // bit 7 of direct_rans mode byte
 constexpr unsigned wppe_max_period = 64u;
@@ -38,8 +39,47 @@ FG_HD unsigned sub_ctx(unsigned prev) {
     return unsigned(mag != 0u) + unsigned(mag > 8u) + unsigned(mag > 32u);
 }
 
+// Smart 4-class literal context (fully populates all 4 models on ASCII text/code/logs
+// while retaining 4-quadrant separation on binary):
+//   0: ctrl & whitespace (0..32)
+//   1: digits, punct, uppercase (33..96, 123..127)
+//   2: lowercase vowels (a,e,i,o,u) & mid-high binary (128..191)
+//   3: lowercase consonants & top binary (192..255)
+FG_HD constexpr unsigned raw_lit_ctx(unsigned prev) {
+    if (prev <= 32u) return 0u;
+    if (prev >= 128u) return 2u + unsigned(prev >= 192u);
+    if (prev <= 96u || prev >= 123u) return 1u;
+    return 3u - ((0x00104111u >> (prev - 97u)) & 1u);
+}
+
+// Smart 8-class literal context for High (16-model FULG v19), exact refinement of raw_lit_ctx:
+//   0: ctrl & whitespace (0..32)                        -> merges to lit4=0
+//   1: digits ('0'..'9')                                -> merges to lit4=1
+//   2: punctuation (33..47, 58..64, 91..96, 123..127)   -> merges to lit4=1
+//   3: uppercase ('A'..'Z')                             -> merges to lit4=1
+//   4: lowercase vowels (a,e,i,o,u)                     -> merges to lit4=2
+//   5: lowercase consonants (b..z)                      -> merges to lit4=3
+//   6: mid-high binary & UTF-8 continuation (128..191)  -> merges to lit4=2
+//   7: top binary & UTF-8 leading (192..255)            -> merges to lit4=3
+FG_HD constexpr unsigned raw_lit_ctx8(unsigned prev) {
+    if (prev <= 32u) return 0u;
+    if (prev >= 128u) return 6u + unsigned(prev >= 192u);
+    if (prev >= 97u && prev <= 122u) return 5u - ((0x00104111u >> (prev - 97u)) & 1u);
+    if (prev >= 65u && prev <= 90u) return 3u;
+    if (prev >= 48u && prev <= 57u) return 1u;
+    return 2u;
+}
+
+FG_HD constexpr unsigned lit8_to_lit4(unsigned c8) {
+    return c8 == 0u ? 0u : (c8 <= 3u ? 1u : (2u + (c8 & 1u)));
+}
+
 FG_HD unsigned lit_ctx(unsigned prev, bool sub) {
-    return sub ? sub_ctx(prev) : prev >> 6;
+    return sub ? sub_ctx(prev) : raw_lit_ctx(prev);
+}
+
+FG_HD unsigned lit_ctx_v18(unsigned prev, bool sub, bool use_lit8) {
+    return sub ? sub_ctx(prev) : (use_lit8 ? raw_lit_ctx8(prev) : raw_lit_ctx(prev));
 }
 
 // Exact 7-Zip/XZ prev_mask x86 E8/E9 BCJ bijection (bit-identical on CPU and GPU).
@@ -134,16 +174,18 @@ constexpr unsigned model_ml = 5u;
 constexpr unsigned model_dist = 6u;
 constexpr unsigned num_models = 7u;
 
-// FULG v18 12-model layout:
-//   0..3 : lit[0..3]       (alpha = 256)
-//   4    : ll              (alpha = 40)
-//   5..6 : ml_ll0, ml_llp  (alpha = 40, conditioned on ll_slot != 0)
-//   7..10: dist_ml[0..3]   (alpha = 176, conditioned on min(ml_slot, 3))
-//   11   : align4          (alpha = 16, low 4 bits of dist_tail when dist_slot >= 43)
-constexpr unsigned v18_model_ml0 = 5u;
-constexpr unsigned v18_model_dist0 = 7u;
-constexpr unsigned v18_model_align = 11u;
-constexpr unsigned v18_num_models = 12u;
+// FULG v19 16-model High layout (fits in existing 16-bit present/bitmap header):
+//   0..7  : lit[0..7]       (alpha = 256)
+//   8     : ll              (alpha = 40)
+//   9..10 : ml_ll0, ml_llp  (alpha = 40, conditioned on ll_slot != 0)
+//   11..14: dist_ml[0..3]   (alpha = 176, conditioned on min(ml_slot, 3))
+//   15    : align4          (alpha = 16, low 4 bits of dist_tail when dist_slot >= 43)
+constexpr unsigned v18_num_lit_models = 8u;
+constexpr unsigned v18_model_ll = 8u;
+constexpr unsigned v18_model_ml0 = 9u;
+constexpr unsigned v18_model_dist0 = 11u;
+constexpr unsigned v18_model_align = 15u;
+constexpr unsigned v18_num_models = 16u;
 constexpr unsigned v18_group_header_bytes = 5u; // span(1) + present(2) + bitmap(2)
 constexpr unsigned v18_align_slot_min = 43u;    // dist_slot >= 43 iff dist_nbits >= 4
 
@@ -161,7 +203,7 @@ constexpr unsigned tile_dir_bytes = 8u;
 constexpr unsigned max_table_bytes = 3u + num_lit_models * (32u + 2u * 256u) +
                                      2u * (5u + 2u * 40u) + (22u + 2u * 176u);
 constexpr unsigned v18_max_table_bytes = v18_group_header_bytes +
-                                         num_lit_models * (32u + 2u * 256u) +
+                                         v18_num_lit_models * (32u + 2u * 256u) +
                                          3u * (5u + 2u * 40u) +
                                          4u * (22u + 2u * 176u) + (2u + 2u * 16u);
 
@@ -172,7 +214,7 @@ FG_HD unsigned model_alphabet(unsigned m) {
 }
 
 FG_HD unsigned v18_model_alphabet(unsigned m) {
-    if (m < num_lit_models) return alpha_lit;
+    if (m < v18_num_lit_models) return alpha_lit;
     if (m < v18_model_dist0) return alpha_ll;
     if (m < v18_model_align) return alpha_dist;
     return alpha_align;

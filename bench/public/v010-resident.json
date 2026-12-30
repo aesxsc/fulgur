@@ -4,8 +4,8 @@
   "input_prefix_limit": 134217728,
   "fulgur_queues": 2,
   "binary_sha256": {
-    "build/fg_device_bench": "4c7b91eebf1f58f2117200bf61dc5272ee049c6cedadb254a1400a0ded58ef7f",
-    "build/fg_bench": "a86420c3ed96927a05050ec7ab9ba597ef59536b16b93cc44112c85e099428b1"
+    "build/fg_device_bench": "a06d5a672abcecd33391445e8e12daa7f3d231f26d4a9c3236b0150758371413",
+    "build/fg_bench": "15183181a5b9fc1fa88b7aac8367a60bba068c0ec11a4a5511bd6d964a1a37d3"
   },
   "encode_boundary": "ready device input to synchronized complete device archive",
   "decode_boundary": "ready complete device archive to synchronized device output",
@@ -20,208 +20,208 @@
         "fulgur-high": [
           {
             "iteration": 0,
-            "archive_bytes": 60625611,
-            "host_ms": 51.36762,
-            "device_ms": 36.170862,
-            "device_decode_ms": 11.086465
+            "archive_bytes": 60642377,
+            "host_ms": 53.625187,
+            "device_ms": 36.832554,
+            "device_decode_ms": 10.295282
           },
           {
             "iteration": 1,
-            "archive_bytes": 60625611,
-            "host_ms": 37.344828,
-            "device_ms": 35.765146,
-            "device_decode_ms": 7.489406
+            "archive_bytes": 60642377,
+            "host_ms": 35.490158,
+            "device_ms": 33.624298,
+            "device_decode_ms": 7.212245
           },
           {
             "iteration": 2,
-            "archive_bytes": 60625611,
-            "host_ms": 38.06934,
-            "device_ms": 34.269413,
-            "device_decode_ms": 7.212469
+            "archive_bytes": 60642377,
+            "host_ms": 37.729734,
+            "device_ms": 33.666917,
+            "device_decode_ms": 7.194595
           },
           {
             "iteration": 3,
-            "archive_bytes": 60625611,
-            "host_ms": 36.411649,
-            "device_ms": 34.408031,
-            "device_decode_ms": 7.209888
+            "archive_bytes": 60642377,
+            "host_ms": 36.566856,
+            "device_ms": 33.855885,
+            "device_decode_ms": 7.199655
           },
           {
             "iteration": 4,
-            "archive_bytes": 60625611,
-            "host_ms": 35.278002,
-            "device_ms": 34.345452,
-            "device_decode_ms": 7.219108
+            "archive_bytes": 60642377,
+            "host_ms": 34.727746,
+            "device_ms": 34.602617,
+            "device_decode_ms": 7.209765
           }
         ],
         "fulgur-fast": [
           {
             "iteration": 0,
-            "archive_bytes": 74681151,
-            "host_ms": 42.113994,
-            "device_ms": 20.847885,
-            "device_decode_ms": 11.196404
+            "archive_bytes": 74827506,
+            "host_ms": 42.574134,
+            "device_ms": 23.121968,
+            "device_decode_ms": 10.047925
           },
           {
             "iteration": 1,
-            "archive_bytes": 74681151,
-            "host_ms": 24.615082,
-            "device_ms": 19.376321,
-            "device_decode_ms": 7.797812
+            "archive_bytes": 74827506,
+            "host_ms": 26.835918,
+            "device_ms": 21.345476,
+            "device_decode_ms": 7.734979
           },
           {
             "iteration": 2,
-            "archive_bytes": 74681151,
-            "host_ms": 23.084139,
-            "device_ms": 19.193664,
-            "device_decode_ms": 7.597394
+            "archive_bytes": 74827506,
+            "host_ms": 26.252025,
+            "device_ms": 22.453004,
+            "device_decode_ms": 8.145485
           },
           {
             "iteration": 3,
-            "archive_bytes": 74681151,
-            "host_ms": 21.325189,
-            "device_ms": 19.306232,
-            "device_decode_ms": 7.746802
+            "archive_bytes": 74827506,
+            "host_ms": 23.174557,
+            "device_ms": 22.043349,
+            "device_decode_ms": 8.474031
           },
           {
             "iteration": 4,
-            "archive_bytes": 74681151,
-            "host_ms": 22.586745,
-            "device_ms": 19.51791,
-            "device_decode_ms": 7.881331
+            "archive_bytes": 74827506,
+            "host_ms": 23.624722,
+            "device_ms": 22.152968,
+            "device_decode_ms": 8.169634
           }
         ],
         "fulgur-lz": [
           {
             "iteration": 0,
             "archive_bytes": 119603478,
-            "host_ms": 34.243083,
-            "device_ms": 10.511212,
-            "device_decode_ms": 5.490578
+            "host_ms": 34.780986,
+            "device_ms": 10.380801,
+            "device_decode_ms": 5.525952
           },
           {
             "iteration": 1,
             "archive_bytes": 119603478,
-            "host_ms": 28.467888,
-            "device_ms": 10.043227,
-            "device_decode_ms": 2.72706
+            "host_ms": 27.953027,
+            "device_ms": 9.869926,
+            "device_decode_ms": 2.733261
           },
           {
             "iteration": 2,
             "archive_bytes": 119603478,
-            "host_ms": 22.978371,
-            "device_ms": 10.028527,
-            "device_decode_ms": 2.779278
+            "host_ms": 23.920319,
+            "device_ms": 9.881867,
+            "device_decode_ms": 2.755391
           },
           {
             "iteration": 3,
             "archive_bytes": 119603478,
-            "host_ms": 22.196459,
-            "device_ms": 10.045427,
-            "device_decode_ms": 2.799788
+            "host_ms": 21.94343,
+            "device_ms": 9.873257,
+            "device_decode_ms": 2.756301
           },
           {
             "iteration": 4,
             "archive_bytes": 119603478,
-            "host_ms": 21.552637,
-            "device_ms": 10.026137,
-            "device_decode_ms": 2.781728
+            "host_ms": 21.632604,
+            "device_ms": 9.864866,
+            "device_decode_ms": 2.723571
           }
         ],
         "nvcomp-lz4": [
           {
             "iteration": 0,
             "archive_bytes": 116915591,
-            "device_ms": 34.781257,
-            "device_decode_ms": 3.4825
+            "device_ms": 39.602552,
+            "device_decode_ms": 3.514362
           },
           {
             "iteration": 1,
             "archive_bytes": 116915591,
-            "device_ms": 31.583873,
-            "device_decode_ms": 3.451941
+            "device_ms": 35.513596,
+            "device_decode_ms": 3.884408
           },
           {
             "iteration": 2,
             "archive_bytes": 116915591,
-            "device_ms": 31.600133,
-            "device_decode_ms": 3.48894
+            "device_ms": 36.727823,
+            "device_decode_ms": 3.591372
           },
           {
             "iteration": 3,
             "archive_bytes": 116915591,
-            "device_ms": 31.620903,
-            "device_decode_ms": 3.51135
+            "device_ms": 35.311388,
+            "device_decode_ms": 3.584341
           },
           {
             "iteration": 4,
             "archive_bytes": 116915591,
-            "device_ms": 31.688793,
-            "device_decode_ms": 3.52816
+            "device_ms": 35.697764,
+            "device_decode_ms": 3.903578
           }
         ],
         "nvcomp-gdeflate-1": [
           {
             "iteration": 0,
             "archive_bytes": 103224748,
-            "device_ms": 50.984135,
-            "device_decode_ms": 4.819336
+            "device_ms": 48.830902,
+            "device_decode_ms": 5.180034
           },
           {
             "iteration": 1,
             "archive_bytes": 103224748,
-            "device_ms": 39.541243,
-            "device_decode_ms": 4.628298
+            "device_ms": 43.670308,
+            "device_decode_ms": 4.57818
           },
           {
             "iteration": 2,
             "archive_bytes": 103224748,
-            "device_ms": 39.483844,
-            "device_decode_ms": 4.600158
+            "device_ms": 44.41634,
+            "device_decode_ms": 5.034726
           },
           {
             "iteration": 3,
             "archive_bytes": 103224748,
-            "device_ms": 39.583133,
-            "device_decode_ms": 4.661678
+            "device_ms": 43.026285,
+            "device_decode_ms": 4.916807
           },
           {
             "iteration": 4,
             "archive_bytes": 103224748,
-            "device_ms": 39.366265,
-            "device_decode_ms": 4.608958
+            "device_ms": 44.141033,
+            "device_decode_ms": 5.198343
           }
         ],
         "nvcomp-zstd-256k": [
           {
             "iteration": 0,
             "archive_bytes": 94421440,
-            "device_ms": 55.963438,
-            "device_decode_ms": 15.525365
+            "device_ms": 60.312888,
+            "device_decode_ms": 15.925348
           },
           {
             "iteration": 1,
             "archive_bytes": 94421440,
-            "device_ms": 52.342919,
-            "device_decode_ms": 9.81946
+            "device_ms": 56.082314,
+            "device_decode_ms": 10.15247
           },
           {
             "iteration": 2,
             "archive_bytes": 94421440,
-            "device_ms": 51.768225,
-            "device_decode_ms": 9.864109
+            "device_ms": 56.3897,
+            "device_decode_ms": 11.025191
           },
           {
             "iteration": 3,
             "archive_bytes": 94421440,
-            "device_ms": 52.278829,
-            "device_decode_ms": 9.685581
+            "device_ms": 55.922786,
+            "device_decode_ms": 10.485277
           },
           {
             "iteration": 4,
             "archive_bytes": 94421440,
-            "device_ms": 52.800933,
-            "device_decode_ms": 9.76189
+            "device_ms": 56.651257,
+            "device_decode_ms": 10.326819
           }
         ]
       }
@@ -236,208 +236,208 @@
         "fulgur-fast": [
           {
             "iteration": 0,
-            "archive_bytes": 132420053,
-            "host_ms": 36.353749,
-            "device_ms": 7.433426,
-            "device_decode_ms": 8.167638
+            "archive_bytes": 132419634,
+            "host_ms": 38.110071,
+            "device_ms": 8.644529,
+            "device_decode_ms": 7.248034
           },
           {
             "iteration": 1,
-            "archive_bytes": 132420053,
-            "host_ms": 30.98991,
-            "device_ms": 6.319389,
-            "device_decode_ms": 3.742017
+            "archive_bytes": 132419634,
+            "host_ms": 31.850516,
+            "device_ms": 7.314823,
+            "device_decode_ms": 3.82453
           },
           {
             "iteration": 2,
-            "archive_bytes": 132420053,
-            "host_ms": 24.206427,
-            "device_ms": 6.438617,
-            "device_decode_ms": 3.732358
+            "archive_bytes": 132419634,
+            "host_ms": 26.194506,
+            "device_ms": 7.013186,
+            "device_decode_ms": 3.956249
           },
           {
             "iteration": 3,
-            "archive_bytes": 132420053,
-            "host_ms": 22.784193,
-            "device_ms": 6.482276,
-            "device_decode_ms": 3.750088
+            "archive_bytes": 132419634,
+            "host_ms": 23.85208,
+            "device_ms": 6.72284,
+            "device_decode_ms": 3.80372
           },
           {
             "iteration": 4,
-            "archive_bytes": 132420053,
-            "host_ms": 23.855251,
-            "device_ms": 6.445507,
-            "device_decode_ms": 3.749467
+            "archive_bytes": 132419634,
+            "host_ms": 24.826419,
+            "device_ms": 6.659871,
+            "device_decode_ms": 3.749331
           }
         ],
         "fulgur-lz": [
           {
             "iteration": 0,
             "archive_bytes": 132723933,
-            "host_ms": 27.41125,
-            "device_ms": 7.166319,
-            "device_decode_ms": 4.298572
+            "host_ms": 28.127305,
+            "device_ms": 7.103265,
+            "device_decode_ms": 4.348004
           },
           {
             "iteration": 1,
             "archive_bytes": 132723933,
-            "host_ms": 20.790855,
-            "device_ms": 6.668435,
-            "device_decode_ms": 1.858349
+            "host_ms": 21.401965,
+            "device_ms": 6.67788,
+            "device_decode_ms": 1.842151
           },
           {
             "iteration": 2,
             "archive_bytes": 132723933,
-            "host_ms": 25.787069,
-            "device_ms": 6.625995,
-            "device_decode_ms": 1.863799
+            "host_ms": 30.717378,
+            "device_ms": 7.052996,
+            "device_decode_ms": 2.158257
           },
           {
             "iteration": 3,
             "archive_bytes": 132723933,
-            "host_ms": 20.080584,
-            "device_ms": 6.635475,
-            "device_decode_ms": 1.852789
+            "host_ms": 20.300807,
+            "device_ms": 7.076906,
+            "device_decode_ms": 1.90958
           },
           {
             "iteration": 4,
             "archive_bytes": 132723933,
-            "host_ms": 20.139473,
-            "device_ms": 6.650495,
-            "device_decode_ms": 1.859419
+            "host_ms": 20.109189,
+            "device_ms": 6.62772,
+            "device_decode_ms": 1.873231
           }
         ],
         "nvcomp-lz4": [
           {
             "iteration": 0,
             "archive_bytes": 133202058,
-            "device_ms": 38.323317,
-            "device_decode_ms": 2.283564
+            "device_ms": 42.106245,
+            "device_decode_ms": 2.71996
           },
           {
             "iteration": 1,
             "archive_bytes": 133202058,
-            "device_ms": 35.45152,
-            "device_decode_ms": 2.227685
+            "device_ms": 38.783931,
+            "device_decode_ms": 2.242995
           },
           {
             "iteration": 2,
             "archive_bytes": 133202058,
-            "device_ms": 35.38277,
-            "device_decode_ms": 2.234815
+            "device_ms": 39.888769,
+            "device_decode_ms": 2.229005
           },
           {
             "iteration": 3,
             "archive_bytes": 133202058,
-            "device_ms": 35.40201,
-            "device_decode_ms": 2.243045
+            "device_ms": 38.735581,
+            "device_decode_ms": 2.603292
           },
           {
             "iteration": 4,
             "archive_bytes": 133202058,
-            "device_ms": 35.319061,
-            "device_decode_ms": 2.232965
+            "device_ms": 40.045207,
+            "device_decode_ms": 2.464854
           }
         ],
         "nvcomp-gdeflate-1": [
           {
             "iteration": 0,
             "archive_bytes": 133114220,
-            "device_ms": 47.77767,
-            "device_decode_ms": 4.034065
+            "device_ms": 52.144127,
+            "device_decode_ms": 4.317983
           },
           {
             "iteration": 1,
             "archive_bytes": 133114220,
-            "device_ms": 43.115743,
-            "device_decode_ms": 3.758777
+            "device_ms": 46.972382,
+            "device_decode_ms": 4.134505
           },
           {
             "iteration": 2,
             "archive_bytes": 133114220,
-            "device_ms": 43.298031,
-            "device_decode_ms": 3.875616
+            "device_ms": 46.618926,
+            "device_decode_ms": 4.265854
           },
           {
             "iteration": 3,
             "archive_bytes": 133114220,
-            "device_ms": 43.187963,
-            "device_decode_ms": 3.816967
+            "device_ms": 47.696214,
+            "device_decode_ms": 3.74849
           },
           {
             "iteration": 4,
             "archive_bytes": 133114220,
-            "device_ms": 42.927726,
-            "device_decode_ms": 3.753468
+            "device_ms": 47.779394,
+            "device_decode_ms": 3.797409
           }
         ],
         "nvcomp-zstd-256k": [
           {
             "iteration": 0,
             "archive_bytes": 132393868,
-            "device_ms": 66.127473,
-            "device_decode_ms": 11.151864
+            "device_ms": 72.331698,
+            "device_decode_ms": 11.564015
           },
           {
             "iteration": 1,
             "archive_bytes": 132393868,
-            "device_ms": 62.380256,
-            "device_decode_ms": 5.608537
+            "device_ms": 67.295613,
+            "device_decode_ms": 6.249102
           },
           {
             "iteration": 2,
             "archive_bytes": 132393868,
-            "device_ms": 62.798571,
-            "device_decode_ms": 5.563747
+            "device_ms": 68.024895,
+            "device_decode_ms": 6.322971
           },
           {
             "iteration": 3,
             "archive_bytes": 132393868,
-            "device_ms": 62.503784,
-            "device_decode_ms": 5.608687
+            "device_ms": 70.289691,
+            "device_decode_ms": 6.088865
           },
           {
             "iteration": 4,
             "archive_bytes": 132393868,
-            "device_ms": 62.623633,
-            "device_decode_ms": 5.706745
+            "device_ms": 69.268812,
+            "device_decode_ms": 6.106534
           }
         ],
         "fulgur-high": [
           {
             "iteration": 0,
-            "archive_bytes": 132386163,
-            "host_ms": 39.396625,
-            "device_ms": 8.88449,
-            "device_decode_ms": 8.292387
+            "archive_bytes": 132386439,
+            "host_ms": 40.137288,
+            "device_ms": 10.2585,
+            "device_decode_ms": 7.563169
           },
           {
             "iteration": 1,
-            "archive_bytes": 132386163,
-            "host_ms": 30.430357,
-            "device_ms": 8.048259,
-            "device_decode_ms": 3.816487
+            "archive_bytes": 132386439,
+            "host_ms": 30.153836,
+            "device_ms": 8.36217,
+            "device_decode_ms": 3.856368
           },
           {
             "iteration": 2,
-            "archive_bytes": 132386163,
-            "host_ms": 24.640152,
-            "device_ms": 7.851641,
-            "device_decode_ms": 3.820557
+            "archive_bytes": 132386439,
+            "host_ms": 25.639775,
+            "device_ms": 8.420949,
+            "device_decode_ms": 3.892808
           },
           {
             "iteration": 3,
-            "archive_bytes": 132386163,
-            "host_ms": 23.679063,
-            "device_ms": 7.891821,
-            "device_decode_ms": 3.826026
+            "archive_bytes": 132386439,
+            "host_ms": 23.735354,
+            "device_ms": 8.38984,
+            "device_decode_ms": 3.828419
           },
           {
             "iteration": 4,
-            "archive_bytes": 132386163,
-            "host_ms": 22.937792,
-            "device_ms": 7.885781,
-            "device_decode_ms": 3.802258
+            "archive_bytes": 132386439,
+            "host_ms": 26.05535,
+            "device_ms": 8.40397,
+            "device_decode_ms": 3.834989
           }
         ]
       }
@@ -453,207 +453,207 @@
           {
             "iteration": 0,
             "archive_bytes": 76366279,
-            "host_ms": 29.124201,
-            "device_ms": 11.055105,
-            "device_decode_ms": 5.526768
+            "host_ms": 29.629972,
+            "device_ms": 11.025591,
+            "device_decode_ms": 5.59295
           },
           {
             "iteration": 1,
             "archive_bytes": 76366279,
-            "host_ms": 21.416758,
-            "device_ms": 10.336933,
-            "device_decode_ms": 3.146415
+            "host_ms": 20.900785,
+            "device_ms": 10.278879,
+            "device_decode_ms": 3.049388
           },
           {
             "iteration": 2,
             "archive_bytes": 76366279,
-            "host_ms": 20.789455,
-            "device_ms": 10.332104,
-            "device_decode_ms": 2.987406
+            "host_ms": 20.614668,
+            "device_ms": 10.275199,
+            "device_decode_ms": 3.009108
           },
           {
             "iteration": 3,
             "archive_bytes": 76366279,
-            "host_ms": 17.413854,
-            "device_ms": 10.357393,
-            "device_decode_ms": 2.980576
+            "host_ms": 18.414542,
+            "device_ms": 11.12855,
+            "device_decode_ms": 3.121696
           },
           {
             "iteration": 4,
             "archive_bytes": 76366279,
-            "host_ms": 18.131335,
-            "device_ms": 10.325444,
-            "device_decode_ms": 3.150534
+            "host_ms": 18.184264,
+            "device_ms": 11.031372,
+            "device_decode_ms": 3.127286
           }
         ],
         "nvcomp-lz4": [
           {
             "iteration": 0,
             "archive_bytes": 72986039,
-            "device_ms": 22.851052,
-            "device_decode_ms": 3.247563
+            "device_ms": 24.869842,
+            "device_decode_ms": 3.199445
           },
           {
             "iteration": 1,
             "archive_bytes": 72986039,
-            "device_ms": 19.866386,
-            "device_decode_ms": 3.188644
+            "device_ms": 22.005343,
+            "device_decode_ms": 3.097757
           },
           {
             "iteration": 2,
             "archive_bytes": 72986039,
-            "device_ms": 19.808946,
-            "device_decode_ms": 3.127865
+            "device_ms": 22.533036,
+            "device_decode_ms": 3.493832
           },
           {
             "iteration": 3,
             "archive_bytes": 72986039,
-            "device_ms": 19.835926,
-            "device_decode_ms": 3.136535
+            "device_ms": 23.195919,
+            "device_decode_ms": 3.189116
           },
           {
             "iteration": 4,
             "archive_bytes": 72986039,
-            "device_ms": 19.734377,
-            "device_decode_ms": 3.134835
+            "device_ms": 22.062072,
+            "device_decode_ms": 3.079967
           }
         ],
         "nvcomp-gdeflate-1": [
           {
             "iteration": 0,
             "archive_bytes": 66173728,
-            "device_ms": 27.763937,
-            "device_decode_ms": 4.686747
+            "device_ms": 31.611398,
+            "device_decode_ms": 5.269263
           },
           {
             "iteration": 1,
             "archive_bytes": 66173728,
-            "device_ms": 23.496174,
-            "device_decode_ms": 4.45318
+            "device_ms": 27.076017,
+            "device_decode_ms": 5.066745
           },
           {
             "iteration": 2,
             "archive_bytes": 66173728,
-            "device_ms": 23.536474,
-            "device_decode_ms": 4.42071
+            "device_ms": 26.661772,
+            "device_decode_ms": 4.397832
           },
           {
             "iteration": 3,
             "archive_bytes": 66173728,
-            "device_ms": 23.539374,
-            "device_decode_ms": 4.46205
+            "device_ms": 27.039368,
+            "device_decode_ms": 4.434022
           },
           {
             "iteration": 4,
             "archive_bytes": 66173728,
-            "device_ms": 23.545534,
-            "device_decode_ms": 4.398771
+            "device_ms": 26.209137,
+            "device_decode_ms": 5.082035
           }
         ],
         "nvcomp-zstd-256k": [
           {
             "iteration": 0,
             "archive_bytes": 50312787,
-            "device_ms": 36.159392,
-            "device_decode_ms": 12.501299
+            "device_ms": 40.142336,
+            "device_decode_ms": 13.277937
           },
           {
             "iteration": 1,
             "archive_bytes": 50312787,
-            "device_ms": 32.636262,
-            "device_decode_ms": 6.803773
+            "device_ms": 36.648514,
+            "device_decode_ms": 7.38946
           },
           {
             "iteration": 2,
             "archive_bytes": 50312787,
-            "device_ms": 32.494343,
-            "device_decode_ms": 6.855143
+            "device_ms": 36.602274,
+            "device_decode_ms": 7.607488
           },
           {
             "iteration": 3,
             "archive_bytes": 50312787,
-            "device_ms": 33.064717,
-            "device_decode_ms": 6.899752
+            "device_ms": 35.933092,
+            "device_decode_ms": 7.625897
           },
           {
             "iteration": 4,
             "archive_bytes": 50312787,
-            "device_ms": 32.75193,
-            "device_decode_ms": 6.921122
+            "device_ms": 35.968461,
+            "device_decode_ms": 7.605778
           }
         ],
         "fulgur-high": [
           {
             "iteration": 0,
             "archive_bytes": 35735691,
-            "host_ms": 50.197523,
-            "device_ms": 33.558201,
-            "device_decode_ms": 9.70918
+            "host_ms": 48.492198,
+            "device_ms": 33.996304,
+            "device_decode_ms": 8.913964
           },
           {
             "iteration": 1,
             "archive_bytes": 35735691,
-            "host_ms": 35.629557,
-            "device_ms": 33.153716,
-            "device_decode_ms": 6.626266
+            "host_ms": 36.209221,
+            "device_ms": 35.161421,
+            "device_decode_ms": 6.987495
           },
           {
             "iteration": 2,
             "archive_bytes": 35735691,
-            "host_ms": 36.752985,
-            "device_ms": 33.223515,
-            "device_decode_ms": 6.747024
+            "host_ms": 38.868221,
+            "device_ms": 33.985815,
+            "device_decode_ms": 6.737007
           },
           {
             "iteration": 3,
             "archive_bytes": 35735691,
-            "host_ms": 34.863596,
-            "device_ms": 33.224215,
-            "device_decode_ms": 6.647325
+            "host_ms": 33.881236,
+            "device_ms": 33.094453,
+            "device_decode_ms": 6.722627
           },
           {
             "iteration": 4,
             "archive_bytes": 35735691,
-            "host_ms": 35.044484,
-            "device_ms": 33.289255,
-            "device_decode_ms": 6.676825
+            "host_ms": 36.929083,
+            "device_ms": 35.27868,
+            "device_decode_ms": 7.097954
           }
         ],
         "fulgur-fast": [
           {
             "iteration": 0,
-            "archive_bytes": 44837550,
-            "host_ms": 31.95027,
-            "device_ms": 18.518841,
-            "device_decode_ms": 9.839709
+            "archive_bytes": 44802624,
+            "host_ms": 33.353731,
+            "device_ms": 19.788187,
+            "device_decode_ms": 9.29825
           },
           {
             "iteration": 1,
-            "archive_bytes": 44837550,
-            "host_ms": 21.614756,
-            "device_ms": 18.025557,
-            "device_decode_ms": 6.706455
+            "archive_bytes": 44802624,
+            "host_ms": 23.397418,
+            "device_ms": 21.001404,
+            "device_decode_ms": 7.135163
           },
           {
             "iteration": 2,
-            "archive_bytes": 44837550,
-            "host_ms": 24.552133,
-            "device_ms": 17.951677,
-            "device_decode_ms": 6.712534
+            "archive_bytes": 44802624,
+            "host_ms": 25.525095,
+            "device_ms": 21.105093,
+            "device_decode_ms": 7.460249
           },
           {
             "iteration": 3,
-            "archive_bytes": 44837550,
-            "host_ms": 20.152032,
-            "device_ms": 18.154045,
-            "device_decode_ms": 6.754464
+            "archive_bytes": 44802624,
+            "host_ms": 23.058172,
+            "device_ms": 21.612178,
+            "device_decode_ms": 7.391301
           },
           {
             "iteration": 4,
-            "archive_bytes": 44837550,
-            "host_ms": 20.336911,
-            "device_ms": 18.114985,
-            "device_decode_ms": 6.747704
+            "archive_bytes": 44802624,
+            "host_ms": 22.737955,
+            "device_ms": 20.659198,
+            "device_decode_ms": 7.368781
           }
         ]
       }
@@ -669,207 +669,207 @@
           {
             "iteration": 0,
             "archive_bytes": 85434665,
-            "device_ms": 27.358091,
-            "device_decode_ms": 3.880126
+            "device_ms": 31.211752,
+            "device_decode_ms": 3.888648
           },
           {
             "iteration": 1,
             "archive_bytes": 85434665,
-            "device_ms": 24.588633,
-            "device_decode_ms": 3.826506
+            "device_ms": 26.953829,
+            "device_decode_ms": 3.843528
           },
           {
             "iteration": 2,
             "archive_bytes": 85434665,
-            "device_ms": 24.387815,
-            "device_decode_ms": 3.819757
+            "device_ms": 27.452314,
+            "device_decode_ms": 4.257534
           },
           {
             "iteration": 3,
             "archive_bytes": 85434665,
-            "device_ms": 24.355285,
-            "device_decode_ms": 3.822667
+            "device_ms": 26.635352,
+            "device_decode_ms": 4.418602
           },
           {
             "iteration": 4,
             "archive_bytes": 85434665,
-            "device_ms": 24.457494,
-            "device_decode_ms": 3.821476
+            "device_ms": 26.528743,
+            "device_decode_ms": 4.254754
           }
         ],
         "nvcomp-gdeflate-1": [
           {
             "iteration": 0,
             "archive_bytes": 56520872,
-            "device_ms": 31.644572,
-            "device_decode_ms": 3.943506
+            "device_ms": 35.17327,
+            "device_decode_ms": 4.396072
           },
           {
             "iteration": 1,
             "archive_bytes": 56520872,
-            "device_ms": 27.50344,
-            "device_decode_ms": 3.716968
+            "device_ms": 31.033385,
+            "device_decode_ms": 4.025076
           },
           {
             "iteration": 2,
             "archive_bytes": 56520872,
-            "device_ms": 27.48219,
-            "device_decode_ms": 3.724848
+            "device_ms": 29.938966,
+            "device_decode_ms": 4.373622
           },
           {
             "iteration": 3,
             "archive_bytes": 56520872,
-            "device_ms": 27.672247,
-            "device_decode_ms": 3.706848
+            "device_ms": 30.088075,
+            "device_decode_ms": 4.406032
           },
           {
             "iteration": 4,
             "archive_bytes": 56520872,
-            "device_ms": 27.588179,
-            "device_decode_ms": 3.730958
+            "device_ms": 29.955186,
+            "device_decode_ms": 4.121716
           }
         ],
         "nvcomp-zstd-256k": [
           {
             "iteration": 0,
             "archive_bytes": 38505137,
-            "device_ms": 48.946798,
-            "device_decode_ms": 16.057158
+            "device_ms": 53.958507,
+            "device_decode_ms": 17.148525
           },
           {
             "iteration": 1,
             "archive_bytes": 38505137,
-            "device_ms": 45.367508,
-            "device_decode_ms": 10.399872
+            "device_ms": 51.086758,
+            "device_decode_ms": 10.947572
           },
           {
             "iteration": 2,
             "archive_bytes": 38505137,
-            "device_ms": 45.388017,
-            "device_decode_ms": 10.394853
+            "device_ms": 50.543753,
+            "device_decode_ms": 10.731944
           },
           {
             "iteration": 3,
             "archive_bytes": 38505137,
-            "device_ms": 45.434137,
-            "device_decode_ms": 10.401073
+            "device_ms": 49.617344,
+            "device_decode_ms": 11.351627
           },
           {
             "iteration": 4,
             "archive_bytes": 38505137,
-            "device_ms": 45.393378,
-            "device_decode_ms": 10.401522
+            "device_ms": 51.594562,
+            "device_decode_ms": 11.382837
           }
         ],
         "fulgur-high": [
           {
             "iteration": 0,
-            "archive_bytes": 30499684,
-            "host_ms": 45.662814,
-            "device_ms": 29.844863,
-            "device_decode_ms": 11.848676
+            "archive_bytes": 30498344,
+            "host_ms": 48.967273,
+            "device_ms": 32.717298,
+            "device_decode_ms": 11.523226
           },
           {
             "iteration": 1,
-            "archive_bytes": 30499684,
-            "host_ms": 29.20592,
-            "device_ms": 28.696216,
-            "device_decode_ms": 8.540494
+            "archive_bytes": 30498344,
+            "host_ms": 32.030685,
+            "device_ms": 31.306573,
+            "device_decode_ms": 8.915744
           },
           {
             "iteration": 2,
-            "archive_bytes": 30499684,
-            "host_ms": 32.150927,
-            "device_ms": 29.815154,
-            "device_decode_ms": 8.570874
+            "archive_bytes": 30498344,
+            "host_ms": 33.617588,
+            "device_ms": 32.374562,
+            "device_decode_ms": 8.977073
           },
           {
             "iteration": 3,
-            "archive_bytes": 30499684,
-            "host_ms": 29.379068,
-            "device_ms": 28.587347,
-            "device_decode_ms": 8.504884
+            "archive_bytes": 30498344,
+            "host_ms": 31.288664,
+            "device_ms": 32.040625,
+            "device_decode_ms": 8.858185
           },
           {
             "iteration": 4,
-            "archive_bytes": 30499684,
-            "host_ms": 29.438288,
-            "device_ms": 29.721995,
-            "device_decode_ms": 8.602472
+            "archive_bytes": 30498344,
+            "host_ms": 30.855468,
+            "device_ms": 31.489051,
+            "device_decode_ms": 9.524978
           }
         ],
         "fulgur-fast": [
           {
             "iteration": 0,
-            "archive_bytes": 32219511,
-            "host_ms": 35.025114,
-            "device_ms": 19.992525,
-            "device_decode_ms": 11.311872
+            "archive_bytes": 32219387,
+            "host_ms": 39.01556,
+            "device_ms": 23.417218,
+            "device_decode_ms": 11.717304
           },
           {
             "iteration": 1,
-            "archive_bytes": 32219511,
-            "host_ms": 18.213854,
-            "device_ms": 19.327902,
-            "device_decode_ms": 8.533004
+            "archive_bytes": 32219387,
+            "host_ms": 22.023403,
+            "device_ms": 22.530518,
+            "device_decode_ms": 9.148241
           },
           {
             "iteration": 2,
-            "archive_bytes": 32219511,
-            "host_ms": 23.119049,
-            "device_ms": 19.111694,
-            "device_decode_ms": 8.136188
+            "archive_bytes": 32219387,
+            "host_ms": 24.594755,
+            "device_ms": 21.528889,
+            "device_decode_ms": 9.34116
           },
           {
             "iteration": 3,
-            "archive_bytes": 32219511,
-            "host_ms": 19.686157,
-            "device_ms": 19.021356,
-            "device_decode_ms": 8.253737
+            "archive_bytes": 32219387,
+            "host_ms": 21.461759,
+            "device_ms": 22.516278,
+            "device_decode_ms": 8.957323
           },
           {
             "iteration": 4,
-            "archive_bytes": 32219511,
-            "host_ms": 18.770868,
-            "device_ms": 18.876627,
-            "device_decode_ms": 8.513254
+            "archive_bytes": 32219387,
+            "host_ms": 22.196291,
+            "device_ms": 21.562348,
+            "device_decode_ms": 9.186281
           }
         ],
         "fulgur-lz": [
           {
             "iteration": 0,
             "archive_bytes": 87502923,
-            "host_ms": 34.825656,
-            "device_ms": 18.923797,
-            "device_decode_ms": 8.904749
+            "host_ms": 40.135988,
+            "device_ms": 19.56569,
+            "device_decode_ms": 11.004622
           },
           {
             "iteration": 1,
             "archive_bytes": 87502923,
-            "host_ms": 25.278244,
-            "device_ms": 17.833039,
-            "device_decode_ms": 7.026811
+            "host_ms": 26.815061,
+            "device_ms": 18.206594,
+            "device_decode_ms": 7.106864
           },
           {
             "iteration": 2,
             "archive_bytes": 87502923,
-            "host_ms": 25.172345,
-            "device_ms": 17.807359,
-            "device_decode_ms": 7.023061
+            "host_ms": 26.286367,
+            "device_ms": 18.512941,
+            "device_decode_ms": 6.967106
           },
           {
             "iteration": 3,
             "archive_bytes": 87502923,
-            "host_ms": 22.609665,
-            "device_ms": 17.73157,
-            "device_decode_ms": 7.027441
+            "host_ms": 22.868794,
+            "device_ms": 18.153834,
+            "device_decode_ms": 6.932886
           },
           {
             "iteration": 4,
             "archive_bytes": 87502923,
-            "host_ms": 21.059772,
-            "device_ms": 17.7626,
-            "device_decode_ms": 7.002321
+            "host_ms": 23.22516,
+            "device_ms": 18.343202,
+            "device_decode_ms": 7.233273
           }
         ]
       }
@@ -885,207 +885,207 @@
           {
             "iteration": 0,
             "archive_bytes": 80087832,
-            "device_ms": 25.777169,
-            "device_decode_ms": 3.850656
+            "device_ms": 28.114156,
+            "device_decode_ms": 4.281793
           },
           {
             "iteration": 1,
             "archive_bytes": 80087832,
-            "device_ms": 21.869813,
-            "device_decode_ms": 3.659209
+            "device_ms": 23.474006,
+            "device_decode_ms": 4.009507
           },
           {
             "iteration": 2,
             "archive_bytes": 80087832,
-            "device_ms": 21.693834,
-            "device_decode_ms": 3.651799
+            "device_ms": 22.991462,
+            "device_decode_ms": 3.945857
           },
           {
             "iteration": 3,
             "archive_bytes": 80087832,
-            "device_ms": 22.110191,
-            "device_decode_ms": 3.644568
+            "device_ms": 24.474015,
+            "device_decode_ms": 4.105826
           },
           {
             "iteration": 4,
             "archive_bytes": 80087832,
-            "device_ms": 22.009941,
-            "device_decode_ms": 3.724648
+            "device_ms": 24.0858,
+            "device_decode_ms": 3.73137
           }
         ],
         "nvcomp-zstd-256k": [
           {
             "iteration": 0,
             "archive_bytes": 68002990,
-            "device_ms": 42.622808,
-            "device_decode_ms": 14.479897
+            "device_ms": 47.24396,
+            "device_decode_ms": 15.861789
           },
           {
             "iteration": 1,
             "archive_bytes": 68002990,
-            "device_ms": 39.541294,
-            "device_decode_ms": 8.896989
+            "device_ms": 43.142224,
+            "device_decode_ms": 9.840313
           },
           {
             "iteration": 2,
             "archive_bytes": 68002990,
-            "device_ms": 39.284706,
-            "device_decode_ms": 8.907409
+            "device_ms": 43.211553,
+            "device_decode_ms": 9.121282
           },
           {
             "iteration": 3,
             "archive_bytes": 68002990,
-            "device_ms": 39.503404,
-            "device_decode_ms": 8.938049
+            "device_ms": 45.146112,
+            "device_decode_ms": 10.029972
           },
           {
             "iteration": 4,
             "archive_bytes": 68002990,
-            "device_ms": 39.433725,
-            "device_decode_ms": 8.81043
+            "device_ms": 44.552398,
+            "device_decode_ms": 10.316089
           }
         ],
         "fulgur-high": [
           {
             "iteration": 0,
-            "archive_bytes": 62637325,
-            "host_ms": 51.621887,
-            "device_ms": 32.282246,
-            "device_decode_ms": 12.187533
+            "archive_bytes": 62627416,
+            "host_ms": 51.996731,
+            "device_ms": 34.839895,
+            "device_decode_ms": 11.759244
           },
           {
             "iteration": 1,
-            "archive_bytes": 62637325,
-            "host_ms": 34.704028,
-            "device_ms": 32.162197,
-            "device_decode_ms": 7.847872
+            "archive_bytes": 62627416,
+            "host_ms": 37.051742,
+            "device_ms": 33.506449,
+            "device_decode_ms": 8.417309
           },
           {
             "iteration": 2,
-            "archive_bytes": 62637325,
-            "host_ms": 34.609769,
-            "device_ms": 32.173897,
-            "device_decode_ms": 7.741112
+            "archive_bytes": 62627416,
+            "host_ms": 35.28833,
+            "device_ms": 33.444291,
+            "device_decode_ms": 8.211582
           },
           {
             "iteration": 3,
-            "archive_bytes": 62637325,
-            "host_ms": 32.082068,
-            "device_ms": 32.082777,
-            "device_decode_ms": 7.775082
+            "archive_bytes": 62627416,
+            "host_ms": 32.668769,
+            "device_ms": 33.251972,
+            "device_decode_ms": 8.39257
           },
           {
             "iteration": 4,
-            "archive_bytes": 62637325,
-            "host_ms": 32.145667,
-            "device_ms": 32.154937,
-            "device_decode_ms": 7.855621
+            "archive_bytes": 62627416,
+            "host_ms": 34.507699,
+            "device_ms": 33.817386,
+            "device_decode_ms": 8.275571
           }
         ],
         "fulgur-fast": [
           {
             "iteration": 0,
-            "archive_bytes": 64979698,
-            "host_ms": 38.073471,
-            "device_ms": 21.041432,
-            "device_decode_ms": 12.39462
+            "archive_bytes": 64994182,
+            "host_ms": 41.433304,
+            "device_ms": 25.615485,
+            "device_decode_ms": 12.635914
           },
           {
             "iteration": 1,
-            "archive_bytes": 64979698,
-            "host_ms": 26.56536,
-            "device_ms": 20.738296,
-            "device_decode_ms": 8.573093
+            "archive_bytes": 64994182,
+            "host_ms": 28.8234,
+            "device_ms": 23.556037,
+            "device_decode_ms": 9.332949
           },
           {
             "iteration": 2,
-            "archive_bytes": 64979698,
-            "host_ms": 25.68664,
-            "device_ms": 20.631287,
-            "device_decode_ms": 8.389955
+            "archive_bytes": 64994182,
+            "host_ms": 25.639225,
+            "device_ms": 22.782654,
+            "device_decode_ms": 8.746656
           },
           {
             "iteration": 3,
-            "archive_bytes": 64979698,
-            "host_ms": 23.573083,
-            "device_ms": 20.653377,
-            "device_decode_ms": 8.646363
+            "archive_bytes": 64994182,
+            "host_ms": 24.15874,
+            "device_ms": 22.861284,
+            "device_decode_ms": 8.787015
           },
           {
             "iteration": 4,
-            "archive_bytes": 64979698,
-            "host_ms": 24.122078,
-            "device_ms": 20.574748,
-            "device_decode_ms": 8.519284
+            "archive_bytes": 64994182,
+            "host_ms": 24.800594,
+            "device_ms": 22.383909,
+            "device_decode_ms": 8.691546
           }
         ],
         "fulgur-lz": [
           {
             "iteration": 0,
             "archive_bytes": 85673347,
-            "host_ms": 31.656722,
-            "device_ms": 11.458341,
-            "device_decode_ms": 6.585035
+            "host_ms": 31.197684,
+            "device_ms": 11.418017,
+            "device_decode_ms": 6.788627
           },
           {
             "iteration": 1,
             "archive_bytes": 85673347,
-            "host_ms": 20.007844,
-            "device_ms": 10.886067,
-            "device_decode_ms": 3.710078
+            "host_ms": 19.951815,
+            "device_ms": 10.854003,
+            "device_decode_ms": 3.69022
           },
           {
             "iteration": 2,
             "archive_bytes": 85673347,
-            "host_ms": 22.12911,
-            "device_ms": 10.905837,
-            "device_decode_ms": 3.716848
+            "host_ms": 21.510178,
+            "device_ms": 10.897623,
+            "device_decode_ms": 3.67408
           },
           {
             "iteration": 3,
             "archive_bytes": 85673347,
-            "host_ms": 17.906848,
-            "device_ms": 10.906167,
-            "device_decode_ms": 3.695238
+            "host_ms": 17.728259,
+            "device_ms": 10.866933,
+            "device_decode_ms": 3.684521
           },
           {
             "iteration": 4,
             "archive_bytes": 85673347,
-            "host_ms": 18.793738,
-            "device_ms": 10.880467,
-            "device_decode_ms": 3.730068
+            "host_ms": 18.310153,
+            "device_ms": 10.775544,
+            "device_decode_ms": 3.611151
           }
         ],
         "nvcomp-lz4": [
           {
             "iteration": 0,
             "archive_bytes": 85796905,
-            "device_ms": 19.853146,
-            "device_decode_ms": 3.51276
+            "device_ms": 21.945172,
+            "device_decode_ms": 3.430693
           },
           {
             "iteration": 1,
             "archive_bytes": 85796905,
-            "device_ms": 16.990538,
-            "device_decode_ms": 3.439232
+            "device_ms": 19.055584,
+            "device_decode_ms": 3.6422
           },
           {
             "iteration": 2,
             "archive_bytes": 85796905,
-            "device_ms": 16.578233,
-            "device_decode_ms": 3.438471
+            "device_ms": 18.693918,
+            "device_decode_ms": 3.523652
           },
           {
             "iteration": 3,
             "archive_bytes": 85796905,
-            "device_ms": 16.915699,
-            "device_decode_ms": 3.413812
+            "device_ms": 17.409422,
+            "device_decode_ms": 3.838838
           },
           {
             "iteration": 4,
             "archive_bytes": 85796905,
-            "device_ms": 16.994328,
-            "device_decode_ms": 3.440971
+            "device_ms": 17.54683,
+            "device_decode_ms": 3.952807
           }
         ]
       }
@@ -1101,207 +1101,207 @@
           {
             "iteration": 0,
             "archive_bytes": 58849291,
-            "device_ms": 19.572209,
-            "device_decode_ms": 9.906698
+            "device_ms": 21.883774,
+            "device_decode_ms": 9.793484
           },
           {
             "iteration": 1,
             "archive_bytes": 58849291,
-            "device_ms": 16.346846,
-            "device_decode_ms": 4.250002
+            "device_ms": 17.655459,
+            "device_decode_ms": 4.125886
           },
           {
             "iteration": 2,
             "archive_bytes": 58849291,
-            "device_ms": 16.8996,
-            "device_decode_ms": 4.330991
+            "device_ms": 16.734099,
+            "device_decode_ms": 4.825298
           },
           {
             "iteration": 3,
             "archive_bytes": 58849291,
-            "device_ms": 16.690362,
-            "device_decode_ms": 4.177933
+            "device_ms": 18.480191,
+            "device_decode_ms": 4.384782
           },
           {
             "iteration": 4,
             "archive_bytes": 58849291,
-            "device_ms": 16.619082,
-            "device_decode_ms": 4.327011
+            "device_ms": 17.000506,
+            "device_decode_ms": 4.211645
           }
         ],
         "fulgur-high": [
           {
             "iteration": 0,
             "archive_bytes": 58836568,
-            "host_ms": 22.444987,
-            "device_ms": 4.266452,
-            "device_decode_ms": 5.401049
+            "host_ms": 21.173862,
+            "device_ms": 5.232044,
+            "device_decode_ms": 4.573441
           },
           {
             "iteration": 1,
             "archive_bytes": 58836568,
-            "host_ms": 17.228855,
-            "device_ms": 3.977566,
-            "device_decode_ms": 1.917438
+            "host_ms": 17.138255,
+            "device_ms": 4.007877,
+            "device_decode_ms": 1.956459
           },
           {
             "iteration": 2,
             "archive_bytes": 58836568,
-            "host_ms": 11.46658,
-            "device_ms": 3.957755,
-            "device_decode_ms": 1.895169
+            "host_ms": 12.382447,
+            "device_ms": 4.025396,
+            "device_decode_ms": 1.941249
           },
           {
             "iteration": 3,
             "archive_bytes": 58836568,
-            "host_ms": 11.52101,
-            "device_ms": 3.989315,
-            "device_decode_ms": 1.904748
+            "host_ms": 12.890121,
+            "device_ms": 4.004877,
+            "device_decode_ms": 1.90187
           },
           {
             "iteration": 4,
             "archive_bytes": 58836568,
-            "host_ms": 12.003975,
-            "device_ms": 3.953925,
-            "device_decode_ms": 1.865149
+            "host_ms": 11.275598,
+            "device_ms": 3.983797,
+            "device_decode_ms": 1.945939
           }
         ],
         "fulgur-fast": [
           {
             "iteration": 0,
             "archive_bytes": 58836568,
-            "host_ms": 22.10523,
-            "device_ms": 4.247032,
-            "device_decode_ms": 5.396339
+            "host_ms": 21.759726,
+            "device_ms": 5.259753,
+            "device_decode_ms": 4.566381
           },
           {
             "iteration": 1,
             "archive_bytes": 58836568,
-            "host_ms": 16.79098,
-            "device_ms": 3.990015,
-            "device_decode_ms": 1.896469
+            "host_ms": 17.121896,
+            "device_ms": 4.014386,
+            "device_decode_ms": 1.9144
           },
           {
             "iteration": 2,
             "archive_bytes": 58836568,
-            "host_ms": 11.568929,
-            "device_ms": 3.955615,
-            "device_decode_ms": 1.872369
+            "host_ms": 12.349088,
+            "device_ms": 3.986837,
+            "device_decode_ms": 1.920649
           },
           {
             "iteration": 3,
             "archive_bytes": 58836568,
-            "host_ms": 11.53582,
-            "device_ms": 3.984735,
-            "device_decode_ms": 1.897589
+            "host_ms": 12.159519,
+            "device_ms": 4.000438,
+            "device_decode_ms": 1.899709
           },
           {
             "iteration": 4,
             "archive_bytes": 58836568,
-            "host_ms": 11.801767,
-            "device_ms": 3.956865,
-            "device_decode_ms": 1.893359
+            "host_ms": 11.865222,
+            "device_ms": 3.986707,
+            "device_decode_ms": 1.943729
           }
         ],
         "fulgur-lz": [
           {
             "iteration": 0,
             "archive_bytes": 59195782,
-            "host_ms": 9.719011,
-            "device_ms": 3.419461,
-            "device_decode_ms": 3.132605
+            "host_ms": 10.345868,
+            "device_ms": 3.332594,
+            "device_decode_ms": 3.190106
           },
           {
             "iteration": 1,
             "archive_bytes": 59195782,
-            "host_ms": 13.26073,
-            "device_ms": 3.098245,
-            "device_decode_ms": 0.717632
+            "host_ms": 13.372796,
+            "device_ms": 3.075807,
+            "device_decode_ms": 0.724842
           },
           {
             "iteration": 2,
             "archive_bytes": 59195782,
-            "host_ms": 9.162977,
-            "device_ms": 3.072885,
-            "device_decode_ms": 0.731252
+            "host_ms": 8.836294,
+            "device_ms": 3.069547,
+            "device_decode_ms": 0.726303
           },
           {
             "iteration": 3,
             "archive_bytes": 59195782,
-            "host_ms": 11.186824,
-            "device_ms": 3.078605,
-            "device_decode_ms": 0.712932
+            "host_ms": 11.369518,
+            "device_ms": 3.078937,
+            "device_decode_ms": 0.754982
           },
           {
             "iteration": 4,
             "archive_bytes": 59195782,
-            "host_ms": 10.445242,
-            "device_ms": 3.063386,
-            "device_decode_ms": 0.725922
+            "host_ms": 10.055591,
+            "device_ms": 3.056717,
+            "device_decode_ms": 0.722373
           }
         ],
         "nvcomp-lz4": [
           {
             "iteration": 0,
             "archive_bytes": 59376945,
-            "device_ms": 10.837278,
-            "device_decode_ms": 1.114007
+            "device_ms": 11.368987,
+            "device_decode_ms": 1.093688
           },
           {
             "iteration": 1,
             "archive_bytes": 59376945,
-            "device_ms": 8.240577,
-            "device_decode_ms": 1.061128
+            "device_ms": 8.554318,
+            "device_decode_ms": 1.289546
           },
           {
             "iteration": 2,
             "archive_bytes": 59376945,
-            "device_ms": 8.263337,
-            "device_decode_ms": 1.052349
+            "device_ms": 8.242251,
+            "device_decode_ms": 1.308826
           },
           {
             "iteration": 3,
             "archive_bytes": 59376945,
-            "device_ms": 8.263887,
-            "device_decode_ms": 1.030229
+            "device_ms": 9.007423,
+            "device_decode_ms": 1.161788
           },
           {
             "iteration": 4,
             "archive_bytes": 59376945,
-            "device_ms": 8.170448,
-            "device_decode_ms": 1.046898
+            "device_ms": 8.680067,
+            "device_decode_ms": 1.065228
           }
         ],
         "nvcomp-gdeflate-1": [
           {
             "iteration": 0,
             "archive_bytes": 59076296,
-            "device_ms": 15.226748,
-            "device_decode_ms": 2.66059
+            "device_ms": 17.401172,
+            "device_decode_ms": 2.588392
           },
           {
             "iteration": 1,
             "archive_bytes": 59076296,
-            "device_ms": 11.607329,
-            "device_decode_ms": 2.141406
+            "device_ms": 13.434425,
+            "device_decode_ms": 2.410704
           },
           {
             "iteration": 2,
             "archive_bytes": 59076296,
-            "device_ms": 11.53583,
-            "device_decode_ms": 2.062237
+            "device_ms": 13.385425,
+            "device_decode_ms": 2.479623
           },
           {
             "iteration": 3,
             "archive_bytes": 59076296,
-            "device_ms": 11.57498,
-            "device_decode_ms": 2.070976
+            "device_ms": 12.229378,
+            "device_decode_ms": 2.129307
           },
           {
             "iteration": 4,
             "archive_bytes": 59076296,
-            "device_ms": 11.592659,
-            "device_decode_ms": 2.063707
+            "device_ms": 12.94341,
+            "device_decode_ms": 2.146787
           }
         ]
       }
@@ -1317,207 +1317,207 @@
           {
             "iteration": 0,
             "archive_bytes": 7034537,
-            "host_ms": 4.683487,
-            "device_ms": 2.207865,
-            "device_decode_ms": 3.211474
+            "host_ms": 5.50062,
+            "device_ms": 2.235056,
+            "device_decode_ms": 2.014019
           },
           {
             "iteration": 1,
             "archive_bytes": 7034537,
-            "host_ms": 3.765567,
-            "device_ms": 1.216396,
-            "device_decode_ms": 0.443685
+            "host_ms": 3.868308,
+            "device_ms": 1.252737,
+            "device_decode_ms": 0.499995
           },
           {
             "iteration": 2,
             "archive_bytes": 7034537,
-            "host_ms": 3.718318,
-            "device_ms": 1.187806,
-            "device_decode_ms": 0.424575
+            "host_ms": 3.808779,
+            "device_ms": 1.187118,
+            "device_decode_ms": 0.463245
           },
           {
             "iteration": 3,
             "archive_bytes": 7034537,
-            "host_ms": 3.639429,
-            "device_ms": 1.221896,
-            "device_decode_ms": 0.443114
+            "host_ms": 3.880848,
+            "device_ms": 1.211327,
+            "device_decode_ms": 0.501795
           },
           {
             "iteration": 4,
             "archive_bytes": 7034537,
-            "host_ms": 3.63226,
-            "device_ms": 1.193006,
-            "device_decode_ms": 0.424105
+            "host_ms": 3.968437,
+            "device_ms": 1.161677,
+            "device_decode_ms": 0.461715
           }
         ],
         "fulgur-fast": [
           {
             "iteration": 0,
             "archive_bytes": 7034537,
-            "host_ms": 4.150423,
-            "device_ms": 2.202825,
-            "device_decode_ms": 2.823238
+            "host_ms": 5.617129,
+            "device_ms": 2.234216,
+            "device_decode_ms": 2.020878
           },
           {
             "iteration": 1,
             "archive_bytes": 7034537,
-            "host_ms": 3.858046,
-            "device_ms": 1.197737,
-            "device_decode_ms": 0.456805
+            "host_ms": 3.914088,
+            "device_ms": 1.190108,
+            "device_decode_ms": 0.501765
           },
           {
             "iteration": 2,
             "archive_bytes": 7034537,
-            "host_ms": 3.652878,
-            "device_ms": 1.194537,
-            "device_decode_ms": 0.422415
+            "host_ms": 3.804459,
+            "device_ms": 1.161587,
+            "device_decode_ms": 0.463975
           },
           {
             "iteration": 3,
             "archive_bytes": 7034537,
-            "host_ms": 3.645118,
-            "device_ms": 1.206187,
-            "device_decode_ms": 0.462285
+            "host_ms": 3.803219,
+            "device_ms": 1.220867,
+            "device_decode_ms": 0.502995
           },
           {
             "iteration": 4,
             "archive_bytes": 7034537,
-            "host_ms": 3.60253,
-            "device_ms": 1.184806,
-            "device_decode_ms": 0.424116
+            "host_ms": 3.842479,
+            "device_ms": 1.146757,
+            "device_decode_ms": 0.462375
           }
         ],
         "fulgur-lz": [
           {
             "iteration": 0,
             "archive_bytes": 15238218,
-            "host_ms": 4.163383,
-            "device_ms": 1.77355,
-            "device_decode_ms": 3.171424
+            "host_ms": 4.512271,
+            "device_ms": 1.771371,
+            "device_decode_ms": 3.281834
           },
           {
             "iteration": 1,
             "archive_bytes": 15238218,
-            "host_ms": 4.085064,
-            "device_ms": 1.693461,
-            "device_decode_ms": 0.677182
+            "host_ms": 5.046366,
+            "device_ms": 1.767121,
+            "device_decode_ms": 0.713673
           },
           {
             "iteration": 2,
             "archive_bytes": 15238218,
-            "host_ms": 3.931006,
-            "device_ms": 1.679311,
-            "device_decode_ms": 0.619193
+            "host_ms": 4.507071,
+            "device_ms": 1.696692,
+            "device_decode_ms": 0.622263
           },
           {
             "iteration": 3,
             "archive_bytes": 15238218,
-            "host_ms": 3.937096,
-            "device_ms": 1.674281,
-            "device_decode_ms": 0.677792
+            "host_ms": 5.108685,
+            "device_ms": 1.79736,
+            "device_decode_ms": 0.730432
           },
           {
             "iteration": 4,
             "archive_bytes": 15238218,
-            "host_ms": 3.834537,
-            "device_ms": 1.667991,
-            "device_decode_ms": 0.618293
+            "host_ms": 4.598681,
+            "device_ms": 1.767941,
+            "device_decode_ms": 0.656953
           }
         ],
         "nvcomp-lz4": [
           {
             "iteration": 0,
             "archive_bytes": 14385092,
-            "device_ms": 9.039808,
-            "device_decode_ms": 1.408374
+            "device_ms": 9.411629,
+            "device_decode_ms": 1.354426
           },
           {
             "iteration": 1,
             "archive_bytes": 14385092,
-            "device_ms": 6.268959,
-            "device_decode_ms": 1.322015
+            "device_ms": 6.870716,
+            "device_decode_ms": 1.283636
           },
           {
             "iteration": 2,
             "archive_bytes": 14385092,
-            "device_ms": 6.25501,
-            "device_decode_ms": 1.314545
+            "device_ms": 6.948155,
+            "device_decode_ms": 1.586583
           },
           {
             "iteration": 3,
             "archive_bytes": 14385092,
-            "device_ms": 6.241709,
-            "device_decode_ms": 1.290425
+            "device_ms": 6.369021,
+            "device_decode_ms": 1.277556
           },
           {
             "iteration": 4,
             "archive_bytes": 14385092,
-            "device_ms": 6.22326,
-            "device_decode_ms": 1.287645
+            "device_ms": 6.794967,
+            "device_decode_ms": 1.575963
           }
         ],
         "nvcomp-gdeflate-1": [
           {
             "iteration": 0,
             "archive_bytes": 9202508,
-            "device_ms": 12.019214,
-            "device_decode_ms": 1.746291
+            "device_ms": 13.87703,
+            "device_decode_ms": 1.88393
           },
           {
             "iteration": 1,
             "archive_bytes": 9202508,
-            "device_ms": 8.498064,
-            "device_decode_ms": 1.561573
+            "device_ms": 9.633366,
+            "device_decode_ms": 1.773911
           },
           {
             "iteration": 2,
             "archive_bytes": 9202508,
-            "device_ms": 8.452625,
-            "device_decode_ms": 1.544623
+            "device_ms": 9.625206,
+            "device_decode_ms": 1.555323
           },
           {
             "iteration": 3,
             "archive_bytes": 9202508,
-            "device_ms": 8.394025,
-            "device_decode_ms": 1.500933
+            "device_ms": 9.718535,
+            "device_decode_ms": 1.965829
           },
           {
             "iteration": 4,
             "archive_bytes": 9202508,
-            "device_ms": 8.394526,
-            "device_decode_ms": 1.508464
+            "device_ms": 10.396067,
+            "device_decode_ms": 1.7956
           }
         ],
         "nvcomp-zstd-256k": [
           {
             "iteration": 0,
             "archive_bytes": 8909756,
-            "device_ms": 27.137533,
-            "device_decode_ms": 9.760619
+            "device_ms": 31.686248,
+            "device_decode_ms": 10.545686
           },
           {
             "iteration": 1,
             "archive_bytes": 8909756,
-            "device_ms": 25.470233,
-            "device_decode_ms": 4.127283
+            "device_ms": 29.205945,
+            "device_decode_ms": 4.355203
           },
           {
             "iteration": 2,
             "archive_bytes": 8909756,
-            "device_ms": 25.389454,
-            "device_decode_ms": 4.078684
+            "device_ms": 28.936957,
+            "device_decode_ms": 4.889707
           },
           {
             "iteration": 3,
             "archive_bytes": 8909756,
-            "device_ms": 25.435663,
-            "device_decode_ms": 4.016215
+            "device_ms": 28.975387,
+            "device_decode_ms": 4.842447
           },
           {
             "iteration": 4,
             "archive_bytes": 8909756,
-            "device_ms": 25.422063,
-            "device_decode_ms": 4.046824
+            "device_ms": 29.015466,
+            "device_decode_ms": 4.324874
           }
         ]
       }
@@ -1527,45 +1527,45 @@
     "overall": {
       "fulgur-high": {
         "input_bytes": 733691750,
-        "archive_bytes": 387755579.0,
-        "archive_fraction": 0.528499303692593,
-        "encode_mb_s": 5165.772267012681,
-        "decode_mb_s": 20157.834569794708
+        "archive_bytes": 387761372.0,
+        "archive_fraction": 0.5285071993790308,
+        "encode_mb_s": 4985.073098507433,
+        "decode_mb_s": 19503.569170696228
       },
       "fulgur-fast": {
         "input_bytes": 733691750,
-        "archive_bytes": 415009068.0,
-        "archive_fraction": 0.5656449973711712,
-        "encode_mb_s": 8268.86827882259,
-        "decode_mb_s": 19558.2150205075
+        "archive_bytes": 415134438.0,
+        "archive_fraction": 0.5658158729466428,
+        "encode_mb_s": 7333.237168262363,
+        "decode_mb_s": 18487.319142654982
       },
       "fulgur-lz": {
         "input_bytes": 733691750,
         "archive_bytes": 576303960.0,
         "archive_fraction": 0.7854851305061015,
-        "encode_mb_s": 12137.798968624555,
-        "decode_mb_s": 37027.72154416369
+        "encode_mb_s": 11955.660767567266,
+        "decode_mb_s": 36964.697661824335
       },
       "nvcomp-lz4": {
         "input_bytes": 733691750,
         "archive_bytes": 568097295.0,
         "archive_fraction": 0.7742996905716877,
-        "encode_mb_s": 5141.446249031548,
-        "decode_mb_s": 39696.02415527796
+        "encode_mb_s": 4655.269144854973,
+        "decode_mb_s": 36892.32727256363
       },
       "nvcomp-gdeflate-1": {
         "input_bytes": 733691750,
         "archive_bytes": 507400204.0,
         "archive_fraction": 0.6915713635869559,
-        "encode_mb_s": 4175.930284163042,
-        "decode_mb_s": 30809.59514888504
+        "encode_mb_s": 3767.6914539765435,
+        "decode_mb_s": 28239.594620044623
       },
       "nvcomp-zstd-256k": {
         "input_bytes": 733691750,
         "archive_bytes": 451395269.0,
         "archive_fraction": 0.6152383054600246,
-        "encode_mb_s": 2672.7174702906964,
-        "decode_mb_s": 14694.211021597319
+        "encode_mb_s": 2427.9244793358835,
+        "decode_mb_s": 13543.675045093865
       }
     },
     "analytics": {
@@ -1573,219 +1573,219 @@
         "input_bytes": 59158238,
         "archive_bytes": 58836568.0,
         "archive_fraction": 0.9945625493443534,
-        "encode_mb_s": 14910.10584196909,
-        "decode_mb_s": 31136.59482562382
+        "encode_mb_s": 14766.018774568645,
+        "decode_mb_s": 30437.549200090143
       },
       "fulgur-fast": {
         "input_bytes": 59158238,
         "archive_bytes": 58836568.0,
         "archive_fraction": 0.9945625493443534,
-        "encode_mb_s": 14898.317215674422,
-        "decode_mb_s": 31219.484367100566
+        "encode_mb_s": 14813.121621579323,
+        "decode_mb_s": 30851.359656682354
       },
       "fulgur-lz": {
         "input_bytes": 59158238,
         "archive_bytes": 59195782.0,
         "archive_fraction": 1.0006346368869201,
-        "encode_mb_s": 19233.791487915936,
-        "decode_mb_s": 81961.93284075275
+        "encode_mb_s": 19252.99600315946,
+        "decode_mb_s": 81533.18655268771
       },
       "nvcomp-lz4": {
         "input_bytes": 59158238,
         "archive_bytes": 59376945.0,
         "archive_fraction": 1.0036969829966875,
-        "encode_mb_s": 7168.994942654209,
-        "decode_mb_s": 56361.38863125682
+        "encode_mb_s": 6865.140589582977,
+        "decode_mb_s": 48266.15875274442
       },
       "nvcomp-gdeflate-1": {
         "input_bytes": 59158238,
         "archive_bytes": 59076296.0,
         "archive_fraction": 0.9986148674678241,
-        "encode_mb_s": 5106.971668541623,
-        "decode_mb_s": 28615.609951234474
+        "encode_mb_s": 4493.798377330406,
+        "decode_mb_s": 25960.879791095584
       },
       "nvcomp-zstd-256k": {
         "input_bytes": 59158238,
         "archive_bytes": 58849291.0,
         "archive_fraction": 0.9947776166017656,
-        "encode_mb_s": 3552.0399559956636,
-        "decode_mb_s": 13794.60145390942
+        "encode_mb_s": 3414.0291866061148,
+        "decode_mb_s": 13763.447999965567
       }
     },
     "database": {
       "fulgur-high": {
         "input_bytes": 134217728,
-        "archive_bytes": 60625611.0,
-        "archive_fraction": 0.4516960009932518,
-        "encode_mb_s": 3904.3179237915842,
-        "decode_mb_s": 18600.562918383763
+        "archive_bytes": 60642377.0,
+        "archive_fraction": 0.4518209174275398,
+        "encode_mb_s": 3975.4786242431114,
+        "decode_mb_s": 18629.164532646006
       },
       "fulgur-fast": {
         "input_bytes": 134217728,
-        "archive_bytes": 74681151.0,
-        "archive_fraction": 0.5564179345965385,
-        "encode_mb_s": 6939.445180880383,
-        "decode_mb_s": 17268.711593610496
+        "archive_bytes": 74827506.0,
+        "archive_fraction": 0.5575083643198013,
+        "encode_mb_s": 6073.7064583910915,
+        "decode_mb_s": 16453.171809534455
       },
       "fulgur-lz": {
         "input_bytes": 134217728,
         "archive_bytes": 119603478.0,
         "archive_fraction": 0.891115352511406,
-        "encode_mb_s": 13373.79164770553,
-        "decode_mb_s": 48271.02434343713
+        "encode_mb_s": 13596.361640369742,
+        "decode_mb_s": 48907.35575875461
       },
       "nvcomp-lz4": {
         "input_bytes": 134217728,
         "archive_bytes": 116915591.0,
         "archive_fraction": 0.8710890337824821,
-        "encode_mb_s": 4245.983188253986,
-        "decode_mb_s": 38346.33365189157
+        "encode_mb_s": 3769.5594635462658,
+        "decode_mb_s": 35907.35093863115
       },
       "nvcomp-gdeflate-1": {
         "input_bytes": 134217728,
         "archive_bytes": 103224748.0,
         "archive_fraction": 0.7690843045711517,
-        "encode_mb_s": 3396.8384748503977,
-        "decode_mb_s": 29060.08624206149
+        "encode_mb_s": 3056.956572386248,
+        "decode_mb_s": 26974.281851851363
       },
       "nvcomp-zstd-256k": {
         "input_bytes": 134217728,
         "archive_bytes": 94421440.0,
         "archive_fraction": 0.7034945487976074,
-        "encode_mb_s": 2565.7710861416695,
-        "decode_mb_s": 13708.730807630729
+        "encode_mb_s": 2386.686665004505,
+        "decode_mb_s": 12898.050057043749
       }
     },
     "disk_image": {
       "fulgur-high": {
         "input_bytes": 134217728,
-        "archive_bytes": 132386163.0,
-        "archive_fraction": 0.9863537773489952,
-        "encode_mb_s": 17013.7043639458,
-        "decode_mb_s": 35149.13047508958
+        "archive_bytes": 132386439.0,
+        "archive_fraction": 0.98635583370924,
+        "encode_mb_s": 15984.19036537867,
+        "decode_mb_s": 34900.922685034646
       },
       "fulgur-fast": {
         "input_bytes": 134217728,
-        "archive_bytes": 132420053.0,
-        "archive_fraction": 0.986606277525425,
-        "encode_mb_s": 20834.591160407956,
-        "decode_mb_s": 35832.080266072786
+        "archive_bytes": 132419634.0,
+        "archive_fraction": 0.9866031557321548,
+        "encode_mb_s": 19542.43942170756,
+        "decode_mb_s": 35189.651099531344
       },
       "fulgur-lz": {
         "input_bytes": 134217728,
         "archive_bytes": 132723933.0,
         "archive_fraction": 0.9888703599572182,
-        "encode_mb_s": 20204.430387845223,
-        "decode_mb_s": 72203.39085171533
+        "encode_mb_s": 19549.769148013573,
+        "decode_mb_s": 70961.90002619744
       },
       "nvcomp-lz4": {
         "input_bytes": 134217728,
         "archive_bytes": 133202058.0,
         "archive_fraction": 0.9924326688051224,
-        "encode_mb_s": 3792.2764752535786,
-        "decode_mb_s": 60082.51435836141
+        "encode_mb_s": 3412.0534314952956,
+        "decode_mb_s": 57018.705570208396
       },
       "nvcomp-gdeflate-1": {
         "input_bytes": 134217728,
         "archive_bytes": 133114220.0,
         "archive_fraction": 0.9917782247066498,
-        "encode_mb_s": 3110.358389476345,
-        "decode_mb_s": 35433.543688910286
+        "encode_mb_s": 2835.5280139572365,
+        "decode_mb_s": 33842.456688259605
       },
       "nvcomp-zstd-256k": {
         "input_bytes": 134217728,
         "archive_bytes": 132393868.0,
         "archive_fraction": 0.9864111840724945,
-        "encode_mb_s": 2145.296869670058,
-        "decode_mb_s": 23930.649508291892
+        "encode_mb_s": 1955.1912601500374,
+        "decode_mb_s": 21725.749771197534
       }
     },
     "genomic": {
       "fulgur-high": {
         "input_bytes": 121662600,
-        "archive_bytes": 30499684.0,
-        "archive_fraction": 0.250690713497821,
-        "encode_mb_s": 4165.228544913845,
-        "decode_mb_s": 14220.090410071247
+        "archive_bytes": 30498344.0,
+        "archive_fraction": 0.25067969943104945,
+        "encode_mb_s": 3830.1029584976955,
+        "decode_mb_s": 13599.043683283633
       },
       "fulgur-fast": {
         "input_bytes": 121662600,
-        "archive_bytes": 32219511.0,
-        "archive_fraction": 0.2648267503735741,
-        "encode_mb_s": 6380.953005332645,
-        "decode_mb_s": 14512.156653510461
+        "archive_bytes": 32219387.0,
+        "archive_fraction": 0.2648257311614251,
+        "encode_mb_s": 5520.253739306666,
+        "decode_mb_s": 13271.423165545302
       },
       "fulgur-lz": {
         "input_bytes": 121662600,
         "archive_bytes": 87502923.0,
         "archive_fraction": 0.7192261467369594,
-        "encode_mb_s": 6840.750083518512,
-        "decode_mb_s": 17318.677351651317
+        "encode_mb_s": 6657.361370772082,
+        "decode_mb_s": 17289.02363725374
       },
       "nvcomp-lz4": {
         "input_bytes": 121662600,
         "archive_bytes": 85434665.0,
         "archive_fraction": 0.7022261976975669,
-        "encode_mb_s": 4981.546948551395,
-        "decode_mb_s": 31831.586614745433
+        "encode_mb_s": 4540.565753374734,
+        "decode_mb_s": 28585.17005063738
       },
       "nvcomp-gdeflate-1": {
         "input_bytes": 121662600,
         "archive_bytes": 56520872.0,
         "archive_fraction": 0.4645706404433244,
-        "encode_mb_s": 4416.7371447188725,
-        "decode_mb_s": 32697.01911468921
+        "encode_mb_s": 4052.498081341718,
+        "decode_mb_s": 28642.203523862147
       },
       "nvcomp-zstd-256k": {
         "input_bytes": 121662600,
         "archive_bytes": 38505137.0,
         "archive_fraction": 0.3164911566907168,
-        "encode_mb_s": 2680.342156011152,
-        "decode_mb_s": 11697.795460735077
+        "encode_mb_s": 2394.2140761252294,
+        "decode_mb_s": 10911.835891504443
       }
     },
     "office": {
       "fulgur-high": {
         "input_bytes": 134217728,
-        "archive_bytes": 62637325.0,
-        "archive_fraction": 0.4666844382882118,
-        "encode_mb_s": 4173.622786114816,
-        "decode_mb_s": 17182.119079400734
+        "archive_bytes": 62627416.0,
+        "archive_fraction": 0.4666106104850769,
+        "encode_mb_s": 4009.447184601694,
+        "decode_mb_s": 16104.702737995798
       },
       "fulgur-fast": {
         "input_bytes": 134217728,
-        "archive_bytes": 64979698.0,
-        "archive_fraction": 0.4841364771127701,
-        "encode_mb_s": 6502.062266995803,
-        "decode_mb_s": 15704.980998254368
+        "archive_bytes": 64994182.0,
+        "archive_fraction": 0.4842443913221359,
+        "encode_mb_s": 5881.075730144054,
+        "decode_mb_s": 15309.712153262144
       },
       "fulgur-lz": {
         "input_bytes": 134217728,
         "archive_bytes": 85673347.0,
         "archive_fraction": 0.6383161768317223,
-        "encode_mb_s": 12318.127686318734,
-        "decode_mb_s": 36143.547949717016
+        "encode_mb_s": 12358.374243172577,
+        "decode_mb_s": 36479.142706609586
       },
       "nvcomp-lz4": {
         "input_bytes": 134217728,
         "archive_bytes": 85796905.0,
         "archive_fraction": 0.639236755669117,
-        "encode_mb_s": 7916.9934428288225,
-        "decode_mb_s": 39029.812133498635
+        "encode_mb_s": 7407.006499976214,
+        "decode_mb_s": 35882.11368529341
       },
       "nvcomp-gdeflate-1": {
         "input_bytes": 134217728,
         "archive_bytes": 80087832.0,
         "archive_fraction": 0.5967008471488953,
-        "encode_mb_s": 6117.524177551222,
-        "decode_mb_s": 36716.613632484055
+        "encode_mb_s": 5644.166336591028,
+        "decode_mb_s": 33742.699391253496
       },
       "nvcomp-zstd-256k": {
         "input_bytes": 134217728,
         "archive_bytes": 68002990.0,
         "archive_fraction": 0.5066617578268051,
-        "encode_mb_s": 3400.623501267699,
-        "decode_mb_s": 15076.918410833101
+        "encode_mb_s": 3058.6072406881503,
+        "decode_mb_s": 13509.391334850001
       }
     },
     "packet_capture": {
@@ -1793,43 +1793,43 @@
         "input_bytes": 134217728,
         "archive_bytes": 35735691.0,
         "archive_fraction": 0.2662516459822655,
-        "encode_mb_s": 4039.798741055563,
-        "decode_mb_s": 20146.53512606808
+        "encode_mb_s": 3882.0851205100957,
+        "decode_mb_s": 19558.84854692724
       },
       "fulgur-fast": {
         "input_bytes": 134217728,
-        "archive_bytes": 44837550.0,
-        "archive_fraction": 0.334065780043602,
-        "encode_mb_s": 7427.543726377984,
-        "decode_mb_s": 19942.84618147168
+        "archive_bytes": 44802624.0,
+        "archive_fraction": 0.33380556106567383,
+        "encode_mb_s": 6375.15526404393,
+        "decode_mb_s": 18186.58297426803
       },
       "fulgur-lz": {
         "input_bytes": 134217728,
         "archive_bytes": 76366279.0,
         "archive_fraction": 0.5689731165766716,
-        "encode_mb_s": 12987.322824957932,
-        "decode_mb_s": 43763.170787018404
+        "encode_mb_s": 12596.541260823253,
+        "decode_mb_s": 43498.91461532527
       },
       "nvcomp-lz4": {
         "input_bytes": 134217728,
         "archive_bytes": 72986039.0,
         "archive_fraction": 0.5437883660197258,
-        "encode_mb_s": 6771.0006984005395,
-        "decode_mb_s": 42803.319848773084
+        "encode_mb_s": 6019.392440982541,
+        "decode_mb_s": 42697.76978157504
       },
       "nvcomp-gdeflate-1": {
         "input_bytes": 134217728,
         "archive_bytes": 66173728.0,
         "archive_fraction": 0.49303269386291504,
-        "encode_mb_s": 5702.190558521645,
-        "decode_mb_s": 30250.03194765768
+        "encode_mb_s": 4998.6919458320635,
+        "decode_mb_s": 28254.082644064423
       },
       "nvcomp-zstd-256k": {
         "input_bytes": 134217728,
         "archive_bytes": 50312787.0,
         "archive_fraction": 0.3748594745993614,
-        "encode_mb_s": 4105.258882215308,
-        "decode_mb_s": 19515.631053526762
+        "encode_mb_s": 3698.9491149566006,
+        "decode_mb_s": 17644.82761295306
       }
     },
     "sdr": {
@@ -1837,43 +1837,43 @@
         "input_bytes": 16000000,
         "archive_bytes": 7034537.0,
         "archive_fraction": 0.4396585625,
-        "encode_mb_s": 13281.303825596558,
-        "decode_mb_s": 36879.57321113902
+        "encode_mb_s": 13341.97782313124,
+        "decode_mb_s": 33221.211743698346
       },
       "fulgur-fast": {
         "input_bytes": 16000000,
         "archive_bytes": 7034537.0,
         "archive_fraction": 0.4396585625,
-        "encode_mb_s": 13376.394175583568,
-        "decode_mb_s": 36325.618301754635
+        "encode_mb_s": 13607.206716857418,
+        "decode_mb_s": 33135.21237600182
       },
       "fulgur-lz": {
         "input_bytes": 16000000,
         "archive_bytes": 15238218.0,
         "archive_fraction": 0.952388625,
-        "encode_mb_s": 9542.007495246888,
-        "decode_mb_s": 24684.215601195647
+        "encode_mb_s": 9052.175039645697,
+        "decode_mb_s": 23346.996190062055
       },
       "nvcomp-lz4": {
         "input_bytes": 16000000,
         "archive_bytes": 14385092.0,
         "archive_fraction": 0.89906825,
-        "encode_mb_s": 2560.6721252194275,
-        "decode_mb_s": 12284.210566724378
+        "encode_mb_s": 2341.6319550219337,
+        "decode_mb_s": 11190.38018966995
       },
       "nvcomp-gdeflate-1": {
         "input_bytes": 16000000,
         "archive_bytes": 9202508.0,
         "archive_fraction": 0.57515675,
-        "encode_mb_s": 1899.4309482950557,
-        "decode_mb_s": 10481.194934831532
+        "encode_mb_s": 1653.5843171169595,
+        "decode_mb_s": 8964.813387604072
       },
       "nvcomp-zstd-256k": {
         "input_bytes": 16000000,
         "archive_bytes": 8909756.0,
         "archive_fraction": 0.55685975,
-        "encode_mb_s": 629.2062684831799,
-        "decode_mb_s": 3938.2153091228265
+        "encode_mb_s": 551.8111623569324,
+        "decode_mb_s": 3479.149565378113
       }
     }
   }

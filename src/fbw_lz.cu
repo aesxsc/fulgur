@@ -9,7 +9,7 @@
 
 namespace fg::fbw::lz {
 namespace {
-constexpr unsigned max_tile = 1u << 17;
+constexpr unsigned max_tile = 1u << 18;
 constexpr unsigned group_size = 64u << 20;
 constexpr byte nested_magic[] = {'F', 'U', 'L', 'G', 49, 0, 0, 0};
 }
@@ -92,8 +92,10 @@ __global__ void build_keys(const byte *input, unsigned size, Prefix *keys) {
     const unsigned pos = blockIdx.x * blockDim.x + threadIdx.x;
     if (pos >= size) return;
     const unsigned word = pos + 4 <= size ? load4(input + pos) : 0;
-    const unsigned next = pos + 4 < size ? input[pos + 4] & 63u : 0;
-    keys[pos] = (Prefix(word) << 32) | (next << position_bits) | pos;
+    const unsigned b4 = pos + 4 < size ? unsigned(input[pos + 4]) : 0u;
+    const unsigned b5 = pos + 5 < size ? unsigned(input[pos + 5]) : 0u;
+    const unsigned next = ((b4 * 179u) ^ (b5 * 37u)) >> 2 & 63u;
+    keys[pos] = (Prefix(word) << 32) | (Prefix(next) << position_bits) | pos;
 }
 
 struct Match {
@@ -141,8 +143,10 @@ __global__ void sorted_matches(const byte *input, unsigned size, const Prefix *k
     if (pos + 4 > end) return;
     const Prefix key = keys[rank];
     const unsigned prefix = unsigned(key >> 32);
-    const unsigned limit = min(end, pos + 32);
-    constexpr unsigned gaps[] = {1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 24, 32, 48, 64, 96, 128};
+    const unsigned limit = min(end, pos + 63);
+    constexpr unsigned gaps[] = {
+        1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 16, 20, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512
+    };
     Match nearest, alternate;
     for (int step = -1; step <= 1; step += 2) {
         for (unsigned gap : gaps) {
@@ -175,21 +179,28 @@ __global__ void relay_matches(const byte *input, unsigned size,
     const unsigned end = min(size, (pos / max_tile + 1) * max_tile);
     if (pos + 4 > end) return;
     auto row = source[pos];
-    // The suffix row is initialized only if four bytes remain there.
-    if (pos + 8 <= end) {
-        const auto suffix = source[pos + 4];
-        const unsigned word = load4(input + pos);
-        constexpr unsigned mask = group_size - 1;
+    const unsigned word = load4(input + pos);
+    constexpr unsigned mask = group_size - 1;
+    Match best{row.remote >> distance_bits, row.remote & mask, row.remote & mask};
+    const unsigned shifts[4] = {1u, 2u, 4u, 8u};
+    #pragma unroll
+    for (unsigned si = 0u; si < 4u; ++si) {
+        const unsigned sh = shifts[si];
+        if (pos + sh + 4u > end) continue;
+        const auto suffix = source[pos + sh];
         const unsigned peers[] = {suffix.local, suffix.remote};
-        Match best{row.remote >> distance_bits, row.remote & mask, row.remote & mask};
         for (unsigned key : peers) {
             const unsigned dist = key & mask;
             if (!dist || dist > pos || dist == (row.local & mask) ||
                 dist == (row.remote & mask)) continue;
-            Match shifted{min(32u, 4 + (key >> distance_bits)), dist, dist};
-            if (ranked_saving(shifted) > ranked_saving(best) && load4(input + pos - dist) == word)
+            Match shifted{min(63u, sh + (key >> distance_bits)), dist, dist};
+            if (ranked_saving(shifted) > ranked_saving(best) &&
+                load4(input + pos - dist) == word &&
+                (sh <= 4u || load4(input + pos + 4u - dist) == load4(input + pos + 4u)))
                 best = shifted;
         }
+    }
+    if (best.distance != (row.remote & mask)) {
         if (!row.local) row.local = pack_match(best);
         else row.remote = pack_match(best);
     }
@@ -822,25 +833,51 @@ constexpr int short_repeat_margin = int(adaptive_cost_unit / 2);
 constexpr unsigned skip_match_margin = 2u * adaptive_cost_unit;
 
 __device__ unsigned adaptive_bit_cost(unsigned probability, unsigned bit) {
-    const unsigned q = bit ? (adaptive_prob_scale - probability) : probability;
+    const unsigned p = probability & (adaptive_prob_scale - 1u);
+    const unsigned q = bit ? (adaptive_prob_scale - p) : p;
     return __float2uint_rn(float(adaptive_cost_unit) * (float(adaptive_prob_bits) - __log2f(float(q))));
 }
 
-__device__ unsigned adaptive_value_cost(const AdaptiveModel &model, unsigned kind, unsigned value) {
+__device__ unsigned adaptive_value_cost(const AdaptiveModel &model, unsigned kind,
+                                        unsigned ctx, unsigned value) {
     const unsigned slot = adaptive_slot(value);
     unsigned cost = 0, node = 0;
     for (unsigned depth = 0; depth < 6; ++depth) {
         const unsigned bit = (slot >> (5 - depth)) & 1;
-        cost += adaptive_bit_cost(model.slot(kind, node), bit);
+        cost += adaptive_bit_cost(model.slot(kind, ctx, node), bit);
         node = 2 * node + 1 + bit;
     }
     if (slot < 16) return cost;
     const unsigned msb = 4 + (slot - 16) / 2;
     const unsigned tail = msb - 1;
+    if (kind == 2u && tail >= 4u) {
+        for (unsigned bit = tail; bit-- > 4u;)
+            cost += adaptive_bit_cost(model.control(kind, msb, bit), (value >> bit) & 1u);
+        unsigned anode = 0u;
+        for (unsigned b = 0u; b < 4u; ++b) {
+            const unsigned bit = (value >> b) & 1u;
+            cost += adaptive_bit_cost(model.align_prob(anode), bit);
+            anode = 2u * anode + 1u + bit;
+        }
+        return cost;
+    }
     for (unsigned bit = tail; bit--;) {
         cost += adaptive_bit_cost(model.control(kind, msb, bit), (value >> bit) & 1);
     }
     return cost;
+}
+
+__device__ unsigned adaptive_match_code_cost(const AdaptiveModel &model, unsigned pos4,
+                                             bool has_lits, unsigned code, unsigned ml_ctx) {
+    const unsigned rctx = (pos4 << 1) | unsigned(has_lits);
+    if (code < 3u) {
+        unsigned c = adaptive_bit_cost(model.is_rep_prob(rctx), 1u) +
+                     adaptive_bit_cost(model.rep_idx_prob(pos4, 0u), unsigned(code > 0u));
+        if (code > 0u) c += adaptive_bit_cost(model.rep_idx_prob(pos4, 1u), unsigned(code == 2u));
+        return c;
+    }
+    return adaptive_bit_cost(model.is_rep_prob(rctx), 0u) +
+           adaptive_value_cost(model, 2u, ml_ctx, code - 3u);
 }
 
 __device__ unsigned adaptive_literal_cost(const AdaptiveModel &model, const byte *group,
@@ -880,17 +917,6 @@ struct ShortRepeat {
     int savings = 0;
 };
 
-// Each low byte of pairs is zero iff the corresponding two adjacent
-// bytes match. Subtraction can create extra hits after a zero byte but
-// never hides the first hit. No repeat state changes on rejected starts.
-__device__ unsigned repeat_starts(const byte *group, unsigned pos, unsigned word, unsigned d) {
-    if (!d) return 0;
-    if (d > pos) return 0x80;
-    const unsigned diff = word ^ load4(group + pos - d);
-    const unsigned pairs = diff | (diff >> 8);
-    return (pairs - 0x01010101u) & ~pairs & 0x00808080u;
-}
-
 __device__ ShortRepeat best_short_repeat(const AdaptiveModel &model, const byte *group,
                                          unsigned history, unsigned anchor, unsigned at,
                                          unsigned lit_end, const recent_distances &recent,
@@ -913,9 +939,13 @@ __device__ ShortRepeat best_short_repeat(const AdaptiveModel &model, const byte 
     if (!max_len) return {};
 
     const unsigned lit_before = at - anchor;
-    const unsigned single_run_cost = adaptive_value_cost(model, 0, lit_end - anchor);
-    const unsigned before_run_cost = adaptive_value_cost(model, 0, lit_before);
-    const unsigned old_next_cost = has_next ? adaptive_value_cost(model, 2, recent.code(next_dist)) : 0;
+    const unsigned a4 = (history + anchor) & 3u;
+    const unsigned p4 = pos & 3u;
+    const unsigned n4 = (history + lit_end) & 3u;
+    const unsigned single_run_cost = adaptive_value_cost(model, 0, a4, lit_end - anchor);
+    const unsigned before_run_cost = adaptive_value_cost(model, 0, a4, lit_before);
+    const unsigned old_next_cost = has_next
+        ? adaptive_match_code_cost(model, n4, lit_end > anchor, recent.code(next_dist), 0u) : 0u;
 
     unsigned cand_lit_cost[3] = {0, 0, 0};
     unsigned running_lit_cost = 0;
@@ -935,16 +965,18 @@ __device__ ShortRepeat best_short_repeat(const AdaptiveModel &model, const byte 
         const unsigned d = repeats[code];
         const unsigned lit_after = rem - len;
         const unsigned after_run_cost =
-            (has_next || lit_after > 0) ? adaptive_value_cost(model, 0, lit_after) : 0;
-        const unsigned code_cost = adaptive_value_cost(model, 2, code);
-        unsigned len_cost = adaptive_value_cost(model, 3, len - 2);
+            (has_next || lit_after > 0)
+                ? adaptive_value_cost(model, 0, (pos + len) & 3u, lit_after) : 0;
+        const unsigned code_cost = adaptive_match_code_cost(model, p4, lit_before != 0u, code, 0u);
+        unsigned len_cost = adaptive_value_cost(model, 3, p4, len - 2);
         if (len <= 3 && len_cost > short_repeat_len_cap) len_cost = short_repeat_len_cap;
         int side_delta = 0;
         if (code > 0) {
             recent_distances after_recent = recent;
             after_recent.use(d);
             if (has_next) {
-                side_delta += int(adaptive_value_cost(model, 2, after_recent.code(next_dist))) -
+                side_delta += int(adaptive_match_code_cost(model, n4, lit_after != 0u,
+                                                           after_recent.code(next_dist), 0u)) -
                               int(old_next_cost);
             }
             const unsigned probe = min(lit_after, 4u);
@@ -972,13 +1004,16 @@ __device__ bool should_skip_new_match(const AdaptiveModel &model, const byte *gr
                                       unsigned after_lits, bool has_after,
                                       const recent_distances &recent, bool rep0_literal) {
     const unsigned lit_before = lit_end - anchor;
-    const unsigned before_run_cost = adaptive_value_cost(model, 0, lit_before);
-    const unsigned after_run_cost = has_after ? adaptive_value_cost(model, 0, after_lits) : 0;
-    const unsigned keep_cost = before_run_cost +
-                               adaptive_value_cost(model, 2, emit_code) +
-                               adaptive_value_cost(model, 1, next_len - 4) +
-                               after_run_cost;
+    const unsigned a4 = (history + anchor) & 3u;
     const unsigned pos = history + lit_end;
+    const unsigned p4 = pos & 3u;
+    const unsigned before_run_cost = adaptive_value_cost(model, 0, a4, lit_before);
+    const unsigned after_run_cost = has_after ? adaptive_value_cost(model, 0, (pos + next_len) & 3u, after_lits) : 0;
+    const unsigned ml_ctx = min(next_len - 3u, 3u);
+    const unsigned keep_cost = before_run_cost +
+                               adaptive_match_code_cost(model, p4, lit_before != 0u, emit_code, ml_ctx) +
+                               adaptive_value_cost(model, 1, p4, next_len - 3u) +
+                               after_run_cost;
     unsigned bytes_cost = 0;
     for (unsigned k = 0; k < next_len; ++k) {
         const unsigned li = lit_before + k;
@@ -986,7 +1021,7 @@ __device__ bool should_skip_new_match(const AdaptiveModel &model, const byte *gr
                                             rep0_literal && li > 0, li);
     }
     unsigned best_skip_cost =
-        adaptive_value_cost(model, 0, lit_before + next_len + after_lits) + bytes_cost;
+        adaptive_value_cost(model, 0, a4, lit_before + next_len + after_lits) + bytes_cost;
 
     const unsigned repeats[3] = {recent.first, recent.second, recent.third};
     const byte b0 = group[pos], b1 = group[pos + 1];
@@ -998,8 +1033,8 @@ __device__ bool should_skip_new_match(const AdaptiveModel &model, const byte *gr
         while (rlen < next_len && group[pos + rlen] == group[pos - d + rlen]) ++rlen;
         const unsigned tail_lits = (next_len - rlen) + after_lits;
         const unsigned rep_after_cost =
-            (has_after || tail_lits > 0) ? adaptive_value_cost(model, 0, tail_lits) : 0;
-        unsigned rep_len_cost = adaptive_value_cost(model, 3, rlen - 2);
+            (has_after || tail_lits > 0) ? adaptive_value_cost(model, 0, (pos + rlen) & 3u, tail_lits) : 0;
+        unsigned rep_len_cost = adaptive_value_cost(model, 3, p4, rlen - 2);
         if (rlen <= 3 && rep_len_cost > short_repeat_len_cap) rep_len_cost = short_repeat_len_cap;
         unsigned tail_bytes_cost = 0;
         for (unsigned k = rlen; k < next_len; ++k) {
@@ -1008,7 +1043,7 @@ __device__ bool should_skip_new_match(const AdaptiveModel &model, const byte *gr
                                                      rep0_literal && j > 0, j);
         }
         const unsigned candidate = before_run_cost +
-                                   adaptive_value_cost(model, 2, code) +
+                                   adaptive_match_code_cost(model, p4, lit_before != 0u, code, 0u) +
                                    rep_len_cost + rep_after_cost + tail_bytes_cost;
         if (candidate < best_skip_cost) best_skip_cost = candidate;
     }
@@ -1020,17 +1055,129 @@ __device__ void emit_adaptive_token(AdaptiveRangeEncoder &encoder, AdaptiveModel
                                     unsigned at, unsigned match_dist, unsigned match_len,
                                     recent_distances &recent, bool rep0_literal) {
     const unsigned literals = at - anchor;
-    adaptive_encode_value(encoder, model, 0, literals);
+    adaptive_encode_value(encoder, model, 0, (history + anchor) & 3u, literals);
     for (unsigned i = 0; i < literals && !encoder.overflow; ++i) {
         adaptive_encode_literal(encoder, model, group, history + anchor + i, recent.first,
                                 rep0_literal && i > 0, i);
     }
     if (encoder.overflow || !match_len) return;
+    const unsigned pos4 = (history + at) & 3u;
     const unsigned code = recent.code(match_dist);
     const bool is_rep = code < 3;
-    adaptive_encode_value(encoder, model, 2, code);
-    adaptive_encode_value(encoder, model, is_rep ? 3 : 1, match_len - (is_rep ? 2u : 4u));
+    adaptive_encode_bit(encoder, model.is_rep_prob((pos4 << 1) | unsigned(literals != 0u)),
+                        unsigned(is_rep));
+    if (is_rep) {
+        adaptive_encode_bit(encoder, model.rep_idx_prob(pos4, 0u), unsigned(code > 0u));
+        if (code > 0u)
+            adaptive_encode_bit(encoder, model.rep_idx_prob(pos4, 1u), unsigned(code == 2u));
+        adaptive_encode_value(encoder, model, 3, pos4, match_len - 2u);
+    } else {
+        const unsigned ml_val = match_len - 3u;
+        adaptive_encode_value(encoder, model, 1, pos4, ml_val);
+        adaptive_encode_value(encoder, model, 2, min(ml_val, 3u), code - 3u);
+    }
     recent.use(match_dist);
+}
+
+__device__ __forceinline__ unsigned hash3_adaptive(const byte *p) {
+    const unsigned v = unsigned(p[0]) | (unsigned(p[1]) << 8) | (unsigned(p[2]) << 16);
+    return (v * 2654435761u) >> 18; // 16384 buckets x 4-way = 256 KiB
+}
+
+__device__ __forceinline__ unsigned hash4_adaptive(const byte *p) {
+    const unsigned v = load4(p);
+    return (v * 2654435761u) >> 18; // 16384 buckets x 4-way = 256 KiB
+}
+
+__device__ __forceinline__ void insert_h34(unsigned *h3, unsigned *h4, const byte *group,
+                                           unsigned pos, unsigned limit) {
+    if (pos + 3u <= limit) {
+        unsigned *b3 = h3 + (hash3_adaptive(group + pos) << 1);
+        b3[1] = b3[0]; b3[0] = pos + 1u;
+    }
+    if (pos + 4u <= limit) {
+        unsigned *b4 = h4 + (hash4_adaptive(group + pos) << 1);
+        b4[1] = b4[0]; b4[0] = pos + 1u;
+    }
+}
+
+__device__ ShortRepeat best_short_h3(const AdaptiveModel &model, const byte *group,
+                                     unsigned history, unsigned anchor, unsigned at,
+                                     unsigned lit_end, const recent_distances &recent,
+                                     bool has_next, unsigned next_dist, bool rep0_literal,
+                                     const unsigned *h3, const unsigned *h4) {
+    if (at + 3u > lit_end) return {};
+    const unsigned pos = history + at;
+    const unsigned rem = lit_end - at;
+    const byte b0 = group[pos], b1 = group[pos + 1u], b2 = group[pos + 2u];
+    unsigned cand_d[4]{}, cand_l[4]{}, nc = 0u, max_len = 0u;
+    auto try_prev = [&](unsigned prev1) {
+        if (!prev1) return;
+        const unsigned prev = prev1 - 1u;
+        if (prev >= pos) return;
+        const unsigned d = pos - prev;
+        if (d == recent.first || d == recent.second || d == recent.third) return;
+        for (unsigned j = 0u; j < nc; ++j) if (cand_d[j] == d) return;
+        if (group[prev] != b0 || group[prev + 1u] != b1 || group[prev + 2u] != b2) return;
+        unsigned len = 3u;
+        while (len < rem && group[prev + len] == group[pos + len]) ++len;
+        cand_d[nc] = d;
+        cand_l[nc] = len;
+        ++nc;
+        if (len > max_len) max_len = len;
+    };
+    const unsigned *b3 = h3 + (hash3_adaptive(group + pos) << 1);
+    try_prev(b3[0]);
+    try_prev(b3[1]);
+    if (at + 4u <= lit_end) {
+        const unsigned *b4 = h4 + (hash4_adaptive(group + pos) << 1);
+        try_prev(b4[0]);
+        try_prev(b4[1]);
+    }
+    if (!nc) return {};
+    const unsigned lit_before = at - anchor;
+    const unsigned a4 = (history + anchor) & 3u;
+    const unsigned p4 = pos & 3u;
+    const unsigned n4 = (history + lit_end) & 3u;
+    const unsigned single_run_cost = adaptive_value_cost(model, 0, a4, lit_end - anchor);
+    const unsigned before_run_cost = adaptive_value_cost(model, 0, a4, lit_before);
+    const unsigned old_next_cost = has_next
+        ? adaptive_match_code_cost(model, n4, lit_end > anchor, recent.code(next_dist), 0u) : 0u;
+
+    unsigned cand_lit_cost[4]{};
+    unsigned running_lit_cost = 0u;
+    for (unsigned k = 0u; k < max_len; ++k) {
+        const unsigned li = lit_before + k;
+        running_lit_cost += adaptive_literal_cost(model, group, pos + k, recent.first,
+                                                  rep0_literal && li > 0u, li);
+        for (unsigned j = 0u; j < nc; ++j)
+            if (cand_l[j] == k + 1u) cand_lit_cost[j] = running_lit_cost;
+    }
+
+    ShortRepeat best{0, 0, short_repeat_margin};
+    for (unsigned j = 0u; j < nc; ++j) {
+        const unsigned d = cand_d[j], len = cand_l[j];
+        const unsigned lit_after = rem - len;
+        const unsigned after_run_cost =
+            (has_next || lit_after > 0u)
+                ? adaptive_value_cost(model, 0, (pos + len) & 3u, lit_after) : 0u;
+        const unsigned ml_val = len - 3u;
+        const unsigned code_cost =
+            adaptive_match_code_cost(model, p4, lit_before != 0u, d + 2u, min(ml_val, 3u));
+        const unsigned len_cost = adaptive_value_cost(model, 1, p4, ml_val);
+        int side_delta = 0;
+        if (has_next) {
+            recent_distances after_recent = recent;
+            after_recent.use(d);
+            side_delta += int(adaptive_match_code_cost(model, n4, lit_after != 0u,
+                                                       after_recent.code(next_dist), 0u)) -
+                          int(old_next_cost);
+        }
+        const int savings = int(single_run_cost + cand_lit_cost[j]) -
+                            (int(before_run_cost + after_run_cost + code_cost + len_cost) + side_delta);
+        if (savings > best.savings) best = {d, len, savings};
+    }
+    return best.length ? best : ShortRepeat{};
 }
 
 // Prioritize expensive range-coding trials using the entropy candidate
@@ -1098,6 +1245,9 @@ __global__ void adaptive_encode(const byte *input, unsigned size, const byte *sc
     __shared__ AdaptiveModel model;
     for (unsigned i = threadIdx.x; i < AdaptiveModel::count; i += blockDim.x)
         model.probability[i] = AdaptiveModel::initial_probability(i);
+    unsigned *const h3 = bins + start / sizeof(unsigned);
+    unsigned *const h4 = h3 + 32768u;
+    for (unsigned i = threadIdx.x; i < 65536u; i += blockDim.x) h3[i] = 0u;
     __syncthreads();
     if (threadIdx.x != 0) return;
 
@@ -1107,7 +1257,7 @@ __global__ void adaptive_encode(const byte *input, unsigned size, const byte *sc
     const byte *group = input + start - history;
     const bool verbatim = payload == raw;
     if (verbatim) {
-        adaptive_encode_value(encoder, model, 0, raw);
+        adaptive_encode_value(encoder, model, 0, history & 3u, raw);
         for (unsigned out = 0; out < raw && !encoder.overflow; ++out)
             adaptive_encode_literal(encoder, model, group, history + out, 0);
         if (encoder.overflow) return;
@@ -1120,10 +1270,18 @@ __global__ void adaptive_encode(const byte *input, unsigned size, const byte *sc
         return;
     }
 
+    // Seed local 3/4-byte hash tables with up to 32 KiB of preceding history.
+    if (history >= 4u) {
+        const unsigned seed_from = history > 32768u ? history - 32768u : 0u;
+        for (unsigned p = seed_from; p + 3u <= history; p += 2u)
+            insert_h34(h3, h4, group, p, history);
+    }
+
     const bool use_rep0_literal = (flags[tile] & 64u) != 0;
     const byte *cursor = scratch + start, *const endp = cursor + payload;
     recent_distances scratch_recent, emit_recent;
     unsigned anchor = 0, at = 0, lit_end = 0;
+    const unsigned tile_lim = history + raw;
     while (!encoder.overflow) {
         bool has_next = false;
         unsigned next_len = 0, next_dist = 0;
@@ -1141,30 +1299,27 @@ __global__ void adaptive_encode(const byte *input, unsigned size, const byte *sc
         }
 
         while (at + 2 <= lit_end && !encoder.overflow) {
-            if (!emit_recent.first) {
-                at = lit_end;
-                break;
+            ShortRepeat found{};
+            if (emit_recent.first) {
+                found = best_short_repeat(model, group, history, anchor, at, lit_end,
+                                          emit_recent, has_next, next_dist, use_rep0_literal);
             }
-            while (at + 4 <= lit_end) {
-                const unsigned pos = history + at;
-                const unsigned word = load4(group + pos);
-                const unsigned hits = repeat_starts(group, pos, word, emit_recent.first) |
-                                      repeat_starts(group, pos, word, emit_recent.second) |
-                                      repeat_starts(group, pos, word, emit_recent.third);
-                if (hits) {
-                    at += (__ffs(hits) - 1) >> 3;
-                    break;
-                }
-                at += 3;
-            }
-            if (at + 2 > lit_end) break;
-            const auto found = best_short_repeat(model, group, history, anchor, at, lit_end,
-                                                 emit_recent, has_next, next_dist, use_rep0_literal);
+            const ShortRepeat h3m = best_short_h3(model, group, history, anchor, at, lit_end,
+                                                  emit_recent, has_next, next_dist,
+                                                  use_rep0_literal, h3, h4);
+            if (h3m.length && h3m.savings > found.savings) found = h3m;
             if (found.length) {
-                if (found.length <= 3 && at + 3 <= lit_end) {
-                    const auto lazy = best_short_repeat(model, group, history, anchor, at + 1, lit_end,
-                                                        emit_recent, has_next, next_dist,
-                                                        use_rep0_literal);
+                if (found.length <= 5 && at + 3 <= lit_end) {
+                    insert_h34(h3, h4, group, history + at, tile_lim);
+                    ShortRepeat lazy{};
+                    if (emit_recent.first) {
+                        lazy = best_short_repeat(model, group, history, anchor, at + 1, lit_end,
+                                                 emit_recent, has_next, next_dist, use_rep0_literal);
+                    }
+                    const ShortRepeat h3l = best_short_h3(model, group, history, anchor, at + 1, lit_end,
+                                                          emit_recent, has_next, next_dist,
+                                                          use_rep0_literal, h3, h4);
+                    if (h3l.length && h3l.savings > lazy.savings) lazy = h3l;
                     if (lazy.length && lazy.savings > found.savings) {
                         ++at;
                         continue;
@@ -1172,10 +1327,18 @@ __global__ void adaptive_encode(const byte *input, unsigned size, const byte *sc
                 }
                 emit_adaptive_token(encoder, model, group, history, anchor, at,
                                     found.distance, found.length, emit_recent, use_rep0_literal);
-                at += found.length;
+                const unsigned m_end = at + found.length;
+                for (unsigned u = at; u < m_end; ++u)
+                    insert_h34(h3, h4, group, history + u, tile_lim);
+                at = m_end;
                 anchor = at;
                 continue;
             }
+            insert_h34(h3, h4, group, history + at, tile_lim);
+            ++at;
+        }
+        while (at < lit_end) {
+            insert_h34(h3, h4, group, history + at, tile_lim);
             ++at;
         }
         if (encoder.overflow) return;
@@ -1211,6 +1374,9 @@ __global__ void adaptive_encode(const byte *input, unsigned size, const byte *sc
         emit_adaptive_token(encoder, model, group, history, anchor, lit_end,
                             next_dist, next_len, emit_recent, use_rep0_literal);
         if (encoder.overflow) return;
+        const unsigned m_step = next_len > 16u ? 4u : 1u;
+        for (unsigned u = lit_end; u < lit_end + next_len; u += m_step)
+            insert_h34(h3, h4, group, history + u, tile_lim);
         lit_end += next_len;
         at = lit_end;
         anchor = lit_end;
