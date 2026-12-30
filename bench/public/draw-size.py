@@ -41,9 +41,11 @@ THEMES = {
         "muted": "#66728a",
         "fg": "#2741db",
         "fg_soft": "#dbe4ff",
+        "fg_cpu": "#5b76d6",
         "fg_violet": "#6b4fd6",
         "fg_cyan": "#117f9e",
         "fg_line": "#2741db",
+        "stem": "#94a3b8",
         "track": "#edf1f8",
         "peer": "#8c98ab",
         "peer_sub": "#c5cedc",
@@ -71,9 +73,11 @@ THEMES = {
         "muted": "#7d8fa8",
         "fg": "#6fa8ff",
         "fg_soft": "#1f3254",
+        "fg_cpu": "#7fa4e6",
         "fg_violet": "#b49bff",
         "fg_cyan": "#6cdcf7",
         "fg_line": "#6fa8ff",
+        "stem": "#52637a",
         "track": "#1a2332",
         "peer": "#68798f",
         "peer_sub": "#3b4c63",
@@ -284,6 +288,7 @@ def build_css(mode):
             f".accent-v{{fill:{t['fg_violet']}}}"
             f".track{{fill:{t['track']}}}"
             f".bar-fg{{fill:{t['fg']}}}"
+            f".bar-cpu{{fill:{t['fg_cpu']}}}"
             f".bar-v{{fill:{t['fg_violet']}}}"
             f".bar-cyan{{fill:{t['fg_cyan']}}}"
             f".bar-soft{{fill:{t['fg_soft']}}}"
@@ -294,7 +299,7 @@ def build_css(mode):
             f".gline{{stroke:{t['grid']};stroke-width:1}}"
             f".gline-m{{stroke:{t['grid_minor']};stroke-width:1}}"
             f".axis-line{{stroke:{t['rule']};stroke-width:1.25}}"
-            f".stem{{stroke:{t['rule']};stroke-width:1.25}}"
+            f".stem{{stroke:{t['stem']};stroke-width:1.25;fill:none}}"
             f".frontier{{fill:none;stroke:{t['fg_line']};stroke-width:2;stroke-dasharray:4 4;opacity:.75}}"
             f".halo-fg{{fill:{t['fg']};stroke:{t['halo']};stroke-width:2.5}}"
             f".halo-v{{fill:{t['fg_violet']};stroke:{t['halo']};stroke-width:2.5}}"
@@ -417,20 +422,22 @@ def write_chart(stem, width, height, title, desc, body, emit_variants=True):
 # Hero Chart 1: enwik9 (1.00 GB) Speed-Size Pareto Frontier (full width, airy)
 # ---------------------------------------------------------------------------
 def draw_frontier(wiki_data, wiki, bwt, daemonless):
-    W, H = 880, 456
+    W, H = 880, 470
     warm_row = next(r for r in daemonless["crossover"] if r["label"] == "enwik9-1000MB")["modes"]["resident-auto"]
     require(warm_row["verified"], "Warm enwik9 must be verified")
     bwt_wiki = next(f for f in bwt["files"] if f["file"] == "enwik9")["codecs"]
-    require(all(bwt_wiki[k]["verified"] for k in ("fulgur-extreme-cuda", "bzip3-b256-mt", "bsc-b128-e2-gpu", "xz-6-mt", "zstd-19-mt")),
+    require(all(bwt_wiki[k]["verified"] for k in ("fulgur-extreme-cuda", "fulgur-extreme-cuda-gpudec",
+                                                "bzip3-b256-mt", "bsc-b128-e2-gpu", "xz-6-mt",
+                                                "7z-mx9-lzma2", "zstd-19-mt")),
             "Archival enwik9 must be verified")
 
-    title = "1 GB of Wikipedia (enwik9): archive size vs. compression speed"
-    subtitle = "RTX 4070 Ti SUPER + 16-core Ryzen 9 · every Fulgur archive restored & verified on plain CPU"
+    title = "1 GB of Wikipedia (enwik9): archive size vs. CLI compression speed"
+    subtitle = "Ryzen 9 5900XT (16C/32T) + RTX 4070 Ti SUPER · tmpfs · every Fulgur archive verified on plain CPU"
     lines = hero_header(W, title, subtitle)
 
     px0, px1 = 76, 852
-    py0, py1 = 98, 376
-    x_min, x_max = log10(16.0), log10(5500.0)
+    py0, py1 = 98, 386
+    x_min, x_max = log10(5.0), log10(5200.0)
     y_min, y_max = 120.0, 535.0  # smaller at bottom => better is bottom-right
 
     def sx(mb_s):
@@ -439,7 +446,7 @@ def draw_frontier(wiki_data, wiki, bwt, daemonless):
     def sy(mb):
         return py1 - (mb - y_min) / (y_max - y_min) * (py1 - py0)
 
-    # Quiet Tufte horizontal hairlines only (no vertical grid cage, no grey well)
+    # Quiet horizontal hairlines only (no vertical cage)
     for yv in (150, 200, 300, 400, 500):
         yy = sy(yv)
         lines.append(L(px0, yy, px1, yy, "gline"))
@@ -448,64 +455,67 @@ def draw_frontier(wiki_data, wiki, bwt, daemonless):
 
     # Clean bottom baseline + subtle log-scale ticks
     lines.append(L(px0, py1, px1, py1, "axis-line"))
-    for xv, xlbl in [(25, "25"), (50, "50"), (100, "100"), (250, "250"),
+    for xv, xlbl in [(10, "10"), (25, "25"), (50, "50"), (100, "100"), (250, "250"),
                      (500, "500"), (1000, "1,000"), (2000, "2,000"), (4000, "4,000")]:
         xx = sx(xv)
         lines.append(L(xx, py1, xx, py1 + 5, "axis-line"))
         lines.append(T(xx, py1 + 21, xlbl, "haxis", "middle"))
 
-    lines.append(T((px0 + px1) / 2, py1 + 44, "Compression speed (MB/s, log scale)", "haxis", "middle"))
+    lines.append(T((px0 + px1) / 2, py1 + 45, "CLI compression speed (MB/s, log scale)", "haxis", "middle"))
     lines.append(T(px1, py1 - 12, "Smaller & faster ↘", "hcure", "end"))
 
-    # Competitors
+    # Competitors (verified spacing in both themes)
     peers = [
-        ("lz4 -1", wiki["lz4"]["encode_mb_s"], wiki["lz4"]["compressed_bytes"] / 1e6, "diamond", "pt-lz4", -13, 5, "end"),
-        ("zstd -3", wiki["zstd3"]["encode_mb_s"], wiki["zstd3"]["compressed_bytes"] / 1e6, "square", "pt-zstd", 0, -14, "middle"),
-        ("gzip -6", wiki["gzip"]["encode_mb_s"], wiki["gzip"]["compressed_bytes"] / 1e6, "square", "pt-slow", 12, 5, "start"),
-        ("bzip2 -9", wiki["bzip2"]["encode_mb_s"], wiki["bzip2"]["compressed_bytes"] / 1e6, "triangle", "pt-slow", -2, -13, "start"),
-        ("zstd -19", bwt_wiki["zstd-19-mt"]["encode_mb_s"], bwt_wiki["zstd-19-mt"]["compressed_bytes"] / 1e6, "square", "pt-zstd", -2, 22, "start"),
-        ("xz -6", bwt_wiki["xz-6-mt"]["encode_mb_s"], bwt_wiki["xz-6-mt"]["compressed_bytes"] / 1e6, "triangle", "pt-slow", 12, 5, "start"),
-        ("bzip3 -b 256", bwt_wiki["bzip3-b256-mt"]["encode_mb_s"], bwt_wiki["bzip3-b256-mt"]["compressed_bytes"] / 1e6, "diamond", "pt-bwt", -13, 5, "end"),
-        ("bsc -G (GPU)", bwt_wiki["bsc-b128-e2-gpu"]["encode_mb_s"], bwt_wiki["bsc-b128-e2-gpu"]["compressed_bytes"] / 1e6, "diamond", "pt-bwt", 13, 5, "start"),
+        ("7z -mx=9", bwt_wiki["7z-mx9-lzma2"]["encode_mb_s"], bwt_wiki["7z-mx9-lzma2"]["compressed_bytes"] / 1e6, "triangle", "pt-slow", 0, -14, "start"),
+        ("zstd -19 -T0", bwt_wiki["zstd-19-mt"]["encode_mb_s"], bwt_wiki["zstd-19-mt"]["compressed_bytes"] / 1e6, "square", "pt-zstd", 0, 22, "middle"),
+        ("xz -6 -T0", bwt_wiki["xz-6-mt"]["encode_mb_s"], bwt_wiki["xz-6-mt"]["compressed_bytes"] / 1e6, "triangle", "pt-slow", 12, 4, "start"),
+        ("gzip -6", wiki["gzip"]["encode_mb_s"], wiki["gzip"]["compressed_bytes"] / 1e6, "square", "pt-slow", 12, 4, "start"),
+        ("bzip3 -b 256", bwt_wiki["bzip3-b256-mt"]["encode_mb_s"], bwt_wiki["bzip3-b256-mt"]["compressed_bytes"] / 1e6, "diamond", "pt-bwt", -13, 4, "end"),
+        ("bsc -G (GPU)", bwt_wiki["bsc-b128-e2-gpu"]["encode_mb_s"], bwt_wiki["bsc-b128-e2-gpu"]["compressed_bytes"] / 1e6, "diamond", "pt-bwt", 13, 4, "start"),
+        ("zstd -3 -T0", wiki["zstd3"]["encode_mb_s"], wiki["zstd3"]["compressed_bytes"] / 1e6, "square", "pt-zstd", 0, -14, "middle"),
+        ("lz4 -1", wiki["lz4"]["encode_mb_s"], wiki["lz4"]["compressed_bytes"] / 1e6, "diamond", "pt-lz4", -13, 4, "end"),
     ]
     for label, sp, sz, shape, cls, dx, dy, align in peers:
         cx, cy = sx(sp), sy(sz)
         lines.append(marker(cx, cy, shape, cls, 5.5))
         lines.append(T(cx + dx, cy + dy, label, "hanno-peer", align))
 
-    # Fulgur High (CPU) — clean hollow ring
+    # Fulgur High (CPU, 32T) — clean hollow ring with label to its left (open whitespace)
     fg_cpu = wiki["cpu-high"]
     cx_cpu, cy_cpu = sx(fg_cpu["encode_mb_s"]), sy(fg_cpu["compressed_bytes"] / 1e6)
-    lines.append(marker(cx_cpu, cy_cpu, "circle", "halo-cpu", 5.8))
-    lines.append(T(cx_cpu - 13, cy_cpu - 10, "Fulgur High (CPU)", "hanno-peer", "end"))
+    lines.append(marker(cx_cpu, cy_cpu, "circle", "halo-cpu", 6.2))
+    lines.append(T(cx_cpu - 14, cy_cpu - 3, "Fulgur High (CPU, 32T)", "hanno-peer", "end"))
+    lines.append(T(cx_cpu - 14, cy_cpu + 14, f'{fg_cpu["compressed_bytes"]/1e6:.0f} MB · {fg_cpu["encode_mb_s"]:.0f} MB/s', "hanno-sub", "end"))
 
     # Fulgur Extreme (CUDA)
     fg_ext = bwt_wiki["fulgur-extreme-cuda"]
+    fg_ext_g = bwt_wiki["fulgur-extreme-cuda-gpudec"]
     ex, ey = sx(fg_ext["encode_mb_s"]), sy(fg_ext["compressed_bytes"] / 1e6)
-    lines.append(L(ex, ey - 9, ex, ey - 28, "stem"))
-    lines.append(marker(ex, ey, "circle", "halo-v", 7.8))
-    lines.append(T(ex, ey - 48, "Fulgur Extreme", "hanno-v", "middle"))
-    lines.append(T(ex, ey - 31, f'{fg_ext["compressed_bytes"]/1e6:.0f} MB · {fg_ext["encode_mb_s"]:.0f} MB/s', "hanno-sub", "middle"))
+    lines.append(L(ex, ey - 10, ex, ey - 28, "stem"))
+    lines.append(marker(ex, ey, "circle", "halo-v", 8.0))
+    lines.append(T(ex, ey - 65, "Fulgur Extreme (CUDA)", "hanno-v", "middle"))
+    lines.append(T(ex, ey - 48, f'{fg_ext["compressed_bytes"]/1e6:.1f} MB · {fg_ext["encode_mb_s"]:.0f} MB/s', "hanno-sub", "middle"))
+    lines.append(T(ex, ey - 32, f'{fg_ext_g["decode_s"]:.1f} s GPU / {fg_ext["decode_s"]:.1f} s CPU restore', "hanno-c", "middle"))
 
     # Fulgur High (cold auto)
     fg_cold = wiki[HIGH]
     cx_c, cy_c = sx(fg_cold["encode_mb_s"]), sy(fg_cold["compressed_bytes"] / 1e6)
-    lines.append(L(cx_c, cy_c + 9, cx_c, cy_c + 22, "stem"))
+    lines.append(L(cx_c, cy_c + 9, cx_c, cy_c + 24, "stem"))
     lines.append(marker(cx_c, cy_c, "circle", "halo-fg", 6.8))
-    lines.append(T(cx_c, cy_c + 38, "Fulgur High (cold)", "hanno-sm", "middle"))
-    lines.append(T(cx_c, cy_c + 55, f'{fg_cold["compressed_bytes"]/1e6:.0f} MB · {fg_cold["encode_mb_s"]/1000:.2f} GB/s', "hanno-sub", "middle"))
+    lines.append(T(cx_c, cy_c + 40, "Fulgur High (cold auto)", "hanno-sm", "middle"))
+    lines.append(T(cx_c, cy_c + 57, f'{fg_cold["compressed_bytes"]/1e6:.0f} MB · {fg_cold["encode_mb_s"]/1000:.2f} GB/s', "hanno-sub", "middle"))
 
-    # Fulgur High (warm session) — flagship anchor
+    # Fulgur High (warm session) — flagship anchor with right-aligned callout clear of peers
     wx, wy = sx(warm_row["encode_mb_s"]), sy(warm_row["compressed_bytes"] / 1e6)
-    lines.append(L(wx, wy - 10, wx, wy - 64, "stem"))
+    lines.append(L(wx, wy - 10, wx, wy - 76, "stem"))
     lines.append(marker(wx, wy, "circle", "halo-fg", 8.5))
-    lines.append(T(px1, wy - 106, "Fulgur High (warm)", "hanno", "end"))
-    lines.append(T(px1, wy - 88, f'{warm_row["compressed_bytes"]/1e6:.0f} MB · {warm_row["encode_mb_s"]/1000:.2f} GB/s', "hanno-sub", "end"))
-    lines.append(T(px1, wy - 71, f'{warm_row["decode_cpu_mb_s"]/1000:.2f} GB/s plain CPU restore', "hanno-c", "end"))
+    lines.append(T(px1, wy - 116, "Fulgur High (warm auto)", "hanno", "end"))
+    lines.append(T(px1, wy - 99, f'{warm_row["compressed_bytes"]/1e6:.0f} MB · {warm_row["encode_mb_s"]/1000:.2f} GB/s', "hanno-sub", "end"))
+    lines.append(T(px1, wy - 82, f'{warm_row["decode_cpu_mb_s"]/1000:.2f} GB/s CPU restore', "hanno-c", "end"))
 
     lines += hero_footer(
         W, H - 14,
-        "Multithreaded peers run at 32 threads where supported on tmpfs. Everyday medians of 3 runs; archival 1 run each.",
+        "zstd, xz, bzip3, 7z, and Fulgur CPU use 32 threads; lz4 v1.11.1 uses default multithreading; gzip is 1T. Everyday: median of 3; archival: 1 run.",
     )
     write_chart("frontier", W, H, title, subtitle, lines)
 
@@ -514,22 +524,23 @@ def draw_frontier(wiki_data, wiki, bwt, daemonless):
 # Hero Chart 2: Everyday CLI on 18 Real-World Production Files (10.37 GB)
 # ---------------------------------------------------------------------------
 def draw_cli_hero(work_count, raw_bytes, a, b):
-    W, H = 880, 404
+    W, H = 880, 456
     raw_gb = raw_bytes / 1e9
     title = f"Everyday CLI across {work_count} production files ({raw_gb:.2f} GB)"
-    subtitle = "Source trees, ML weights, logs, telemetry, Parquet, Wikipedia · fresh CLI per file · CPU restore"
+    subtitle = "Fresh CLI per file on tmpfs · Ryzen 9 5900XT (16C/32T) + RTX 4070 Ti SUPER · plain CPU restore"
     lines = hero_header(W, title, subtitle)
 
     rows = [
-        ("Fulgur Fast", "warm GPU session", b["auto-fast"], True),
-        ("Fulgur High", "warm GPU · default", b[HIGH], True),
-        ("Fulgur High (cold)", "no session", a[HIGH], True),
-        ("lz4 -1 -T0", "32 threads", a[LZ4], False),
-        ("zstd -3 -T0", "32 threads", a[ZSTD], False),
+        ("Fulgur Fast (warm)", "warm session · auto", b["auto-fast"], "gpu"),
+        ("Fulgur High (warm)", "warm session · auto (default)", b[HIGH], "gpu"),
+        ("Fulgur High (cold)", "cold start · auto", a[HIGH], "gpu"),
+        ("Fulgur High (CPU)", "CPU-only · 32 threads", a["cpu-high"], "cpu"),
+        ("zstd -3 -T0", "CPU · 32 threads", a[ZSTD], "peer"),
+        ("lz4 -1 -T0", "CPU · 32 threads", a[LZ4], "peer"),
     ]
     z3_bytes = a[ZSTD].size
 
-    bx0, bx1 = 210, 614
+    bx0, bx1 = 224, 616
     lines += [
         T(bx0, 106, "Throughput (GB/s)", "hcol"),
         R(bx0 + 132, 97, 11, 9, "bar-fg", rx=2.5),
@@ -541,33 +552,35 @@ def draw_cli_hero(work_count, raw_bytes, a, b):
     ]
 
     max_gbs = 4.3
-    grid_top, grid_bot = 118, 352
+    grid_top, grid_bot = 118, 404
     for gv in (0, 1, 2, 3, 4):
         gx = bx0 + (gv / max_gbs) * (bx1 - bx0)
         lines.append(L(gx, grid_top, gx, grid_bot, "axis-line" if gv == 0 else "gline-m"))
         lines.append(T(gx, grid_bot + 16, f"{gv} GB/s" if gv == 4 else f"{gv}", "haxis", "middle"))
 
     y = 144
-    for idx, (name, sub, res, hi) in enumerate(rows):
-        if idx == 3:
+    for idx, (name, sub, res, kind) in enumerate(rows):
+        if idx == 4:
             lines.append(R(24, y - 22, W - 48, 1, "rule"))
             y += 8
         enc_gb = res.enc.value / 1000.0
         dec_gb = res.dec.value / 1000.0
         sz_gb = res.size / 1e9
         delta_mb = (res.size - z3_bytes) / 1e6
+        hi = kind in ("gpu", "cpu")
+        enc_bar = "bar-fg" if kind == "gpu" else ("bar-cpu" if kind == "cpu" else "bar-peer")
+        dec_bar = "bar-cyan" if hi else "bar-peer-sub"
 
         lines.append(T(24, y, name, "hlbl-hi" if hi else "hlbl"))
         lines.append(T(24, y + 17, sub, "hmeta"))
 
         ew = (enc_gb / max_gbs) * (bx1 - bx0)
         dw = (dec_gb / max_gbs) * (bx1 - bx0)
-        lines.append(R(bx0, y - 13, ew, 13, "bar-fg" if hi else "bar-peer", rx=3))
+        lines.append(R(bx0, y - 13, ew, 13, enc_bar, rx=3))
         lines.append(T(bx0 + ew + 8, y - 1, f"{enc_gb:.2f}", "hval-hi" if hi else "hval"))
-        lines.append(R(bx0, y + 4, dw, 6.5, "bar-cyan" if hi else "bar-peer-sub", rx=2))
+        lines.append(R(bx0, y + 4, dw, 6.5, dec_bar, rx=2))
         lines.append(T(bx0 + dw + 8, y + 12, f"{dec_gb:.2f}", "hval-c" if hi else "hmeta"))
 
-        # Archive size & delta cleanly stacked right-aligned
         if abs(delta_mb) < 1:
             dtxt, dcls = "baseline", "hmeta"
         elif delta_mb < 0:
@@ -577,21 +590,21 @@ def draw_cli_hero(work_count, raw_bytes, a, b):
             dcls = "hmeta"
         lines.append(T(W - 24, y, f"{sz_gb:.2f} GB ({res.stored:.1f}%)", "hval-hi" if hi else "hval", "end"))
         lines.append(T(W - 24, y + 17, dtxt, dcls, "end"))
-        y += 44
+        y += 45
 
-    lines += hero_footer(W, H - 14, "2 rotated rounds on tmpfs · byte-verified plain CPU restore · all bars start at zero.")
+    lines += hero_footer(W, H - 14, "2 rotated rounds on tmpfs · source trees, ML weights, logs, telemetry, Parquet, Wikipedia · bars start at zero.")
     write_chart("cli-hero", W, H, title, subtitle, lines)
 
 
 # ---------------------------------------------------------------------------
 # Hero Chart 3: Batched CUDA Device Memory vs. nvCOMP 6.1 (clean, full width)
 # ---------------------------------------------------------------------------
-def draw_gpu_sdk(host_rows, batch_data):
+def draw_gpu_sdk(batch_data):
     W = 880
     summary = batch_data["summary"]
     total_mb = summary["65536"]["fulgur-lz-batch"]["input_bytes"] / 1e6
-    title = "Batched CUDA device memory vs. nvCOMP 6.1"
-    subtitle = f"RTX 4070 Ti SUPER · {total_mb:.0f} MB in VRAM · Fulgur LZ uses 0 B temp workspace and emits CPU-decodable chunks"
+    title = "CUDA Device SDK (VRAM-resident) vs. nvCOMP 6.1"
+    subtitle = f"In-process batched VRAM API (not CLI) · {total_mb:.0f} MB in VRAM · Fulgur LZ uses 0 B temp workspace"
     lines = hero_header(W, title, subtitle)
 
     brows = [
@@ -639,7 +652,7 @@ def draw_gpu_sdk(host_rows, batch_data):
     H = y + 26
     lines += hero_footer(
         W, H - 14,
-        "5 warm repeats in VRAM; byte-verified outputs. Snappy omits per-chunk checksums. Independent scales per section.",
+        "RTX 4070 Ti SUPER · 5 warm VRAM repeats · byte-verified CPU-decodable .fg chunks. Snappy omits checksums. Independent scales per column.",
     )
     write_chart("gpu-sdk", W, H, title, subtitle, lines)
 
@@ -649,7 +662,8 @@ def draw_gpu_sdk(host_rows, batch_data):
 # ---------------------------------------------------------------------------
 def draw_enwik9(data, wiki, bwt, daemonless):
     W = 960
-    repeated = [(HIGH, "Fulgur High (cold auto)"), ("zstd3", "zstd -3 -T0"), ("lz4", "lz4 -1")]
+    repeated = [(HIGH, "Fulgur High (cold auto)"), ("cpu-high", "Fulgur High (CPU, 32T)"),
+                ("zstd3", "zstd -3 -T0"), ("lz4", "lz4 -1")]
     n = wiki[HIGH]["runs"]
     require(n > 1 and all(wiki[k]["runs"] == n for k, _ in repeated), "Check text trial counts")
     warm_row = next(r for r in daemonless["crossover"] if r["label"] == "enwik9-1000MB")["modes"]["resident-auto"]
@@ -686,10 +700,12 @@ def draw_enwik9(data, wiki, bwt, daemonless):
     y = 152
     for label, cbytes, enc_s, enc_mb, dec_s, dec_mb in everyday:
         fg = label.startswith("Fulgur")
+        is_cpu = "(CPU" in label
+        bar_cls = "bar-cpu" if is_cpu else ("bar-fg" if fg else "bar-peer")
         lines += [
             T(28, y, label, "lbl-hi" if fg else "lbl"),
             R(280, y - 12, 240, 12, "track", rx=3),
-            R(280, y - 12, cbytes * scale, 12, "bar-fg" if fg else "bar-peer", rx=3),
+            R(280, y - 12, cbytes * scale, 12, bar_cls, rx=3),
             T(604, y, f"{cbytes/1e6:.1f} MB", "val-hi" if fg else "lbl", "end"),
             T(748, y, f"{enc_s:.3f} s", "val", "end"),
             T(748, y + 16, f"{enc_mb:,.0f} MB/s", "note", "end"),
@@ -867,9 +883,10 @@ def draw_silesia(silesia):
             T(972, y, f'{a["decode_s"]:.2f} s', "val", "end"),
         ]
         y += 32
+    ext_mb = agg["fulgur-extreme-cuda"]["compressed_bytes"] / 1e6
     lines += footer(
         W, y + 14,
-        "Extreme leads total (45.43 MB), ooffice & xml; 7z/xz win mozilla/sao/samba; bzip3/bsc win text/x-ray/mr.",
+        f"Extreme leads total ({ext_mb:.2f} MB), ooffice & xml; 7z/xz win mozilla/sao/samba; bzip3/bsc win text/x-ray/mr.",
         "v010-silesia.json",
     )
     write_chart("silesia", W, y + 32, title, desc, lines)
@@ -1014,7 +1031,7 @@ def main():
     # 3 flagship README charts
     draw_frontier(data, wiki, bwt, daemonless)
     draw_cli_hero(len(work), sum(sz for sz, _ in work.values()), work_a, work_b)
-    draw_gpu_sdk(host, cuda_batch)
+    draw_gpu_sdk(cuda_batch)
 
     # Detailed docs/performance.md charts
     draw_enwik9(data, wiki, bwt, daemonless)
@@ -1040,9 +1057,6 @@ def main():
                       "Ryzen 9 5900XT + RTX 4070 Ti SUPER · CUDA 13.5 · byte-verified outputs · independent speed scales per section")
     top = 114
     for stem, kicker, title, desc, rows, restore, unit in sections:
-        lines = header(W, kicker, title, desc)
-        foot = table_section(lines, W, 112, "", "", rows, restore, unit)
-        # Drop the empty title spacer by shifting cleanly:
         lines = header(W, kicker, title, desc)
         y = 114
         for x, label in [(28, "ENCODER"), (512, f"ENCODE · {unit}"), (782, f"{restore} · {unit}"), (W - 28, "STORED")]:
@@ -1091,7 +1105,7 @@ def main():
         selected = [row for row in rows if row[0] in {
             "Fulgur High", "Fulgur Fast", "Fulgur LZ", "nvCOMP LZ4", "nvCOMP GDeflate 1",
             "Fulgur Fast (warm session)", "Fulgur High (warm session)", "Fulgur High (cold auto)",
-            "zstd -3 -T0", "lz4 -1 -T0",
+            "Fulgur High (CPU)", "zstd -3 -T0", "lz4 -1 -T0",
         }]
         top = table_section(overview, W, top, title, desc, selected, restore, unit, compact=True) + 26
     overview += footer(W, top + 2, "Independent speed scales per column and section · stored as a share of input.", "bench/public/v010-*.json")

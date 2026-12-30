@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="976" viewBox="0 0 1000 976" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1009" viewBox="0 0 1000 1009" role="img" aria-labelledby="title desc">
 <title id="title">Fulgur performance</title>
 <desc id="desc">Host, device and CLI measurements use different boundaries.</desc>
-<style>svg{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,'Helvetica Neue',Arial,sans-serif;font-variant-numeric:tabular-nums}text{fill:#101633;font-size:14px}.kicker{font-size:10.5px;font-weight:700;letter-spacing:1.25px;fill:#2741db}.title{font-size:20px;font-weight:700;letter-spacing:-0.3px;fill:#101633}.subtitle{font-size:13px;fill:#4a556e}.htitle{font-size:22px;font-weight:700;letter-spacing:-0.35px;fill:#101633}.hsub{font-size:13.8px;fill:#4a556e}.hcol{font-size:12.5px;font-weight:600;fill:#66728a}.hsec{font-size:14px;font-weight:700;fill:#101633}.hlbl{font-size:15px;font-weight:500;fill:#101633}.hlbl-hi{font-size:15px;font-weight:700;fill:#2741db}.hlbl-v{font-size:15px;font-weight:700;fill:#6b4fd6}.hval{font-size:15px;font-weight:600;fill:#101633}.hval-hi{font-size:15.5px;font-weight:700;fill:#2741db}.hval-c{font-size:13px;font-weight:600;fill:#117f9e}.hmeta{font-size:12.5px;fill:#66728a}.haxis{font-size:13.2px;fill:#66728a}.hanno{font-size:15.5px;font-weight:700;fill:#2741db}.hanno-sm{font-size:14.2px;font-weight:700;fill:#2741db}.hanno-v{font-size:15.5px;font-weight:700;fill:#6b4fd6}.hanno-sub{font-size:13.2px;fill:#4a556e}.hanno-c{font-size:13px;font-weight:600;fill:#117f9e}.hanno-peer{font-size:14px;font-weight:500;fill:#4a556e}.hcure{font-size:12.8px;font-weight:600;fill:#2741db;opacity:.85}.sec{font-size:11px;font-weight:700;letter-spacing:.95px;fill:#66728a}.lbl{font-size:13.5px;fill:#101633}.lbl-hi{font-size:13.5px;font-weight:700;fill:#2741db}.lbl-v{font-size:13.5px;font-weight:700;fill:#6b4fd6}.val{font-size:14.5px;font-weight:700;fill:#101633}.val-hi{font-size:14.5px;font-weight:700;fill:#2741db}.val-v{font-size:14.5px;font-weight:700;fill:#6b4fd6}.note{font-size:12px;fill:#66728a}.subval{font-size:11.5px;fill:#4a556e}.axis{font-size:11.5px;fill:#66728a}.anno{font-size:12px;font-weight:600;fill:#2741db}.anno-v{font-size:12px;font-weight:600;fill:#6b4fd6}.anno-sub{font-size:11px;fill:#4a556e}.anno-peer{font-size:11.5px;font-weight:500;fill:#4a556e}.bg{fill:#ffffff}.well{fill:#f7f8fc}.rule{fill:#e3e7f0}.accent-bar{fill:#2741db}.accent-v{fill:#6b4fd6}.track{fill:#edf1f8}.bar-fg{fill:#2741db}.bar-v{fill:#6b4fd6}.bar-cyan{fill:#117f9e}.bar-soft{fill:#dbe4ff}.bar-peer{fill:#8c98ab}.bar-peer-sub{fill:#c5cedc}.bar-peer-alt{fill:#68788c}.bar-loss{fill:#c2410c}.gline{stroke:#e9edf6;stroke-width:1}.gline-m{stroke:#f2f4fa;stroke-width:1}.axis-line{stroke:#e3e7f0;stroke-width:1.25}.stem{stroke:#e3e7f0;stroke-width:1.25}.frontier{fill:none;stroke:#2741db;stroke-width:2;stroke-dasharray:4 4;opacity:.75}.halo-fg{fill:#2741db;stroke:#ffffff;stroke-width:2.5}.halo-v{fill:#6b4fd6;stroke:#ffffff;stroke-width:2.5}.halo-cpu{fill:#ffffff;stroke:#2741db;stroke-width:2.2}.pt-zstd{fill:#5c748d;stroke:#ffffff;stroke-width:1.8}.pt-lz4{fill:#8d7968;stroke:#ffffff;stroke-width:1.8}.pt-bwt{fill:#527a72;stroke:#ffffff;stroke-width:1.8}.pt-slow{fill:#8a94a6;stroke:#ffffff;stroke-width:1.8}.pt-nv{fill:#8c98ab;stroke:#ffffff;stroke-width:1.8}.pill{fill:#eef2ff}.pill-t{font-size:11px;font-weight:700;fill:#2338b8}.mark{fill:#2741db;opacity:.82}</style>
-<rect x="0.00" y="0.00" width="1000.00" height="976.00" class="bg"/>
+<style>svg{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,'Helvetica Neue',Arial,sans-serif;font-variant-numeric:tabular-nums}text{fill:#101633;font-size:14px}.kicker{font-size:10.5px;font-weight:700;letter-spacing:1.25px;fill:#2741db}.title{font-size:20px;font-weight:700;letter-spacing:-0.3px;fill:#101633}.subtitle{font-size:13px;fill:#4a556e}.htitle{font-size:22px;font-weight:700;letter-spacing:-0.35px;fill:#101633}.hsub{font-size:13.8px;fill:#4a556e}.hcol{font-size:12.5px;font-weight:600;fill:#66728a}.hsec{font-size:14px;font-weight:700;fill:#101633}.hlbl{font-size:15px;font-weight:500;fill:#101633}.hlbl-hi{font-size:15px;font-weight:700;fill:#2741db}.hlbl-v{font-size:15px;font-weight:700;fill:#6b4fd6}.hval{font-size:15px;font-weight:600;fill:#101633}.hval-hi{font-size:15.5px;font-weight:700;fill:#2741db}.hval-c{font-size:13px;font-weight:600;fill:#117f9e}.hmeta{font-size:12.5px;fill:#66728a}.haxis{font-size:13.2px;fill:#66728a}.hanno{font-size:15.5px;font-weight:700;fill:#2741db}.hanno-sm{font-size:14.2px;font-weight:700;fill:#2741db}.hanno-v{font-size:15.5px;font-weight:700;fill:#6b4fd6}.hanno-sub{font-size:13.2px;fill:#4a556e}.hanno-c{font-size:13px;font-weight:600;fill:#117f9e}.hanno-peer{font-size:14px;font-weight:500;fill:#4a556e}.hcure{font-size:12.8px;font-weight:600;fill:#2741db;opacity:.85}.sec{font-size:11px;font-weight:700;letter-spacing:.95px;fill:#66728a}.lbl{font-size:13.5px;fill:#101633}.lbl-hi{font-size:13.5px;font-weight:700;fill:#2741db}.lbl-v{font-size:13.5px;font-weight:700;fill:#6b4fd6}.val{font-size:14.5px;font-weight:700;fill:#101633}.val-hi{font-size:14.5px;font-weight:700;fill:#2741db}.val-v{font-size:14.5px;font-weight:700;fill:#6b4fd6}.note{font-size:12px;fill:#66728a}.subval{font-size:11.5px;fill:#4a556e}.axis{font-size:11.5px;fill:#66728a}.anno{font-size:12px;font-weight:600;fill:#2741db}.anno-v{font-size:12px;font-weight:600;fill:#6b4fd6}.anno-sub{font-size:11px;fill:#4a556e}.anno-peer{font-size:11.5px;font-weight:500;fill:#4a556e}.bg{fill:#ffffff}.well{fill:#f7f8fc}.rule{fill:#e3e7f0}.accent-bar{fill:#2741db}.accent-v{fill:#6b4fd6}.track{fill:#edf1f8}.bar-fg{fill:#2741db}.bar-cpu{fill:#5b76d6}.bar-v{fill:#6b4fd6}.bar-cyan{fill:#117f9e}.bar-soft{fill:#dbe4ff}.bar-peer{fill:#8c98ab}.bar-peer-sub{fill:#c5cedc}.bar-peer-alt{fill:#68788c}.bar-loss{fill:#c2410c}.gline{stroke:#e9edf6;stroke-width:1}.gline-m{stroke:#f2f4fa;stroke-width:1}.axis-line{stroke:#e3e7f0;stroke-width:1.25}.stem{stroke:#94a3b8;stroke-width:1.25;fill:none}.frontier{fill:none;stroke:#2741db;stroke-width:2;stroke-dasharray:4 4;opacity:.75}.halo-fg{fill:#2741db;stroke:#ffffff;stroke-width:2.5}.halo-v{fill:#6b4fd6;stroke:#ffffff;stroke-width:2.5}.halo-cpu{fill:#ffffff;stroke:#2741db;stroke-width:2.2}.pt-zstd{fill:#5c748d;stroke:#ffffff;stroke-width:1.8}.pt-lz4{fill:#8d7968;stroke:#ffffff;stroke-width:1.8}.pt-bwt{fill:#527a72;stroke:#ffffff;stroke-width:1.8}.pt-slow{fill:#8a94a6;stroke:#ffffff;stroke-width:1.8}.pt-nv{fill:#8c98ab;stroke:#ffffff;stroke-width:1.8}.pill{fill:#eef2ff}.pill-t{font-size:11px;font-weight:700;fill:#2338b8}.mark{fill:#2741db;opacity:.82}</style>
+<rect x="0.00" y="0.00" width="1000.00" height="1009.00" class="bg"/>
 <rect x="28.00" y="14.00" width="944.00" height="1.00" class="rule"/>
 <rect x="28.00" y="13.00" width="96.00" height="2.50" class="accent-bar"/>
 <g transform="translate(956.0 22.0) scale(0.1150)"><path class="mark" d="M101 12L35 90L75 83L57 144L126 59L86 66Z"/></g>
@@ -160,27 +160,37 @@
 <rect x="818.00" y="819.00" width="76.00" height="8.50" rx="2.5" class="track"/>
 <rect x="818.00" y="819.00" width="43.77" height="8.50" rx="2.5" class="bar-fg"/>
 <text x="972.0" y="829.0" class="val-hi" text-anchor="end">57.6%</text>
-<text x="28.0" y="862.0" class="lbl">zstd -3 -T0</text>
+<text x="28.0" y="862.0" class="lbl-hi">Fulgur High (CPU)</text>
 <rect x="298.00" y="852.00" width="136.00" height="8.50" rx="2.5" class="track"/>
-<rect x="298.00" y="852.00" width="53.76" height="8.50" rx="2.5" class="bar-peer"/>
-<text x="512.0" y="862.0" class="val" text-anchor="end">1,127</text>
+<rect x="298.00" y="852.00" width="39.01" height="8.50" rx="2.5" class="bar-fg"/>
+<text x="512.0" y="862.0" class="val-hi" text-anchor="end">818</text>
 <rect x="568.00" y="852.00" width="136.00" height="8.50" rx="2.5" class="track"/>
-<rect x="568.00" y="852.00" width="102.03" height="8.50" rx="2.5" class="bar-peer"/>
-<text x="782.0" y="862.0" class="val" text-anchor="end">1,556</text>
+<rect x="568.00" y="852.00" width="115.37" height="8.50" rx="2.5" class="bar-cyan"/>
+<text x="782.0" y="862.0" class="val-hi" text-anchor="end">1,760</text>
 <rect x="818.00" y="852.00" width="76.00" height="8.50" rx="2.5" class="track"/>
-<rect x="818.00" y="852.00" width="46.49" height="8.50" rx="2.5" class="bar-peer"/>
-<text x="972.0" y="862.0" class="val" text-anchor="end">61.2%</text>
-<text x="28.0" y="895.0" class="lbl">lz4 -1 -T0</text>
+<rect x="818.00" y="852.00" width="45.51" height="8.50" rx="2.5" class="bar-fg"/>
+<text x="972.0" y="862.0" class="val-hi" text-anchor="end">59.9%</text>
+<text x="28.0" y="895.0" class="lbl">zstd -3 -T0</text>
 <rect x="298.00" y="885.00" width="136.00" height="8.50" rx="2.5" class="track"/>
-<rect x="298.00" y="885.00" width="80.06" height="8.50" rx="2.5" class="bar-peer"/>
-<text x="512.0" y="895.0" class="val" text-anchor="end">1,679</text>
+<rect x="298.00" y="885.00" width="53.76" height="8.50" rx="2.5" class="bar-peer"/>
+<text x="512.0" y="895.0" class="val" text-anchor="end">1,127</text>
 <rect x="568.00" y="885.00" width="136.00" height="8.50" rx="2.5" class="track"/>
-<rect x="568.00" y="885.00" width="136.00" height="8.50" rx="2.5" class="bar-peer"/>
-<text x="782.0" y="895.0" class="val" text-anchor="end">2,074</text>
+<rect x="568.00" y="885.00" width="102.03" height="8.50" rx="2.5" class="bar-peer"/>
+<text x="782.0" y="895.0" class="val" text-anchor="end">1,556</text>
 <rect x="818.00" y="885.00" width="76.00" height="8.50" rx="2.5" class="track"/>
-<rect x="818.00" y="885.00" width="54.81" height="8.50" rx="2.5" class="bar-peer"/>
-<text x="972.0" y="895.0" class="val" text-anchor="end">72.1%</text>
-<rect x="28.00" y="940.00" width="944.00" height="1.00" class="rule"/>
-<text x="28.0" y="958.0" class="note">Independent speed scales per column and section · stored as a share of input.</text>
-<text x="972.0" y="958.0" class="note" text-anchor="end">bench/public/v010-*.json</text>
+<rect x="818.00" y="885.00" width="46.49" height="8.50" rx="2.5" class="bar-peer"/>
+<text x="972.0" y="895.0" class="val" text-anchor="end">61.2%</text>
+<text x="28.0" y="928.0" class="lbl">lz4 -1 -T0</text>
+<rect x="298.00" y="918.00" width="136.00" height="8.50" rx="2.5" class="track"/>
+<rect x="298.00" y="918.00" width="80.06" height="8.50" rx="2.5" class="bar-peer"/>
+<text x="512.0" y="928.0" class="val" text-anchor="end">1,679</text>
+<rect x="568.00" y="918.00" width="136.00" height="8.50" rx="2.5" class="track"/>
+<rect x="568.00" y="918.00" width="136.00" height="8.50" rx="2.5" class="bar-peer"/>
+<text x="782.0" y="928.0" class="val" text-anchor="end">2,074</text>
+<rect x="818.00" y="918.00" width="76.00" height="8.50" rx="2.5" class="track"/>
+<rect x="818.00" y="918.00" width="54.81" height="8.50" rx="2.5" class="bar-peer"/>
+<text x="972.0" y="928.0" class="val" text-anchor="end">72.1%</text>
+<rect x="28.00" y="973.00" width="944.00" height="1.00" class="rule"/>
+<text x="28.0" y="991.0" class="note">Independent speed scales per column and section · stored as a share of input.</text>
+<text x="972.0" y="991.0" class="note" text-anchor="end">bench/public/v010-*.json</text>
 </svg>

@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="960" height="636" viewBox="0 0 960 636" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="682" viewBox="0 0 960 682" role="img" aria-labelledby="title desc">
 <title id="title">enwik9 (1.00 GB) · Everyday and archival comparison</title>
 <desc id="desc">Verified on tmpfs (Ryzen 9 5900XT + RTX 4070 Ti SUPER). Everyday medians of 3; archival 1 run each. Bars start at zero.</desc>
-<style>svg{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,'Helvetica Neue',Arial,sans-serif;font-variant-numeric:tabular-nums}text{fill:#edf2ff;font-size:14px}.kicker{font-size:10.5px;font-weight:700;letter-spacing:1.25px;fill:#6fa8ff}.title{font-size:20px;font-weight:700;letter-spacing:-0.3px;fill:#edf2ff}.subtitle{font-size:13px;fill:#9eb0c8}.htitle{font-size:22px;font-weight:700;letter-spacing:-0.35px;fill:#edf2ff}.hsub{font-size:13.8px;fill:#9eb0c8}.hcol{font-size:12.5px;font-weight:600;fill:#7d8fa8}.hsec{font-size:14px;font-weight:700;fill:#edf2ff}.hlbl{font-size:15px;font-weight:500;fill:#edf2ff}.hlbl-hi{font-size:15px;font-weight:700;fill:#6fa8ff}.hlbl-v{font-size:15px;font-weight:700;fill:#b49bff}.hval{font-size:15px;font-weight:600;fill:#edf2ff}.hval-hi{font-size:15.5px;font-weight:700;fill:#6fa8ff}.hval-c{font-size:13px;font-weight:600;fill:#6cdcf7}.hmeta{font-size:12.5px;fill:#7d8fa8}.haxis{font-size:13.2px;fill:#7d8fa8}.hanno{font-size:15.5px;font-weight:700;fill:#6fa8ff}.hanno-sm{font-size:14.2px;font-weight:700;fill:#6fa8ff}.hanno-v{font-size:15.5px;font-weight:700;fill:#b49bff}.hanno-sub{font-size:13.2px;fill:#9eb0c8}.hanno-c{font-size:13px;font-weight:600;fill:#6cdcf7}.hanno-peer{font-size:14px;font-weight:500;fill:#9eb0c8}.hcure{font-size:12.8px;font-weight:600;fill:#6fa8ff;opacity:.85}.sec{font-size:11px;font-weight:700;letter-spacing:.95px;fill:#7d8fa8}.lbl{font-size:13.5px;fill:#edf2ff}.lbl-hi{font-size:13.5px;font-weight:700;fill:#6fa8ff}.lbl-v{font-size:13.5px;font-weight:700;fill:#b49bff}.val{font-size:14.5px;font-weight:700;fill:#edf2ff}.val-hi{font-size:14.5px;font-weight:700;fill:#6fa8ff}.val-v{font-size:14.5px;font-weight:700;fill:#b49bff}.note{font-size:12px;fill:#7d8fa8}.subval{font-size:11.5px;fill:#9eb0c8}.axis{font-size:11.5px;fill:#7d8fa8}.anno{font-size:12px;font-weight:600;fill:#6fa8ff}.anno-v{font-size:12px;font-weight:600;fill:#b49bff}.anno-sub{font-size:11px;fill:#9eb0c8}.anno-peer{font-size:11.5px;font-weight:500;fill:#9eb0c8}.bg{fill:#0d1117}.well{fill:#121822}.rule{fill:#252f40}.accent-bar{fill:#6fa8ff}.accent-v{fill:#b49bff}.track{fill:#1a2332}.bar-fg{fill:#6fa8ff}.bar-v{fill:#b49bff}.bar-cyan{fill:#6cdcf7}.bar-soft{fill:#1f3254}.bar-peer{fill:#68798f}.bar-peer-sub{fill:#3b4c63}.bar-peer-alt{fill:#8899ae}.bar-loss{fill:#f59e6c}.gline{stroke:#1f2938;stroke-width:1}.gline-m{stroke:#171f2c;stroke-width:1}.axis-line{stroke:#252f40;stroke-width:1.25}.stem{stroke:#252f40;stroke-width:1.25}.frontier{fill:none;stroke:#6fa8ff;stroke-width:2;stroke-dasharray:4 4;opacity:.75}.halo-fg{fill:#6fa8ff;stroke:#0d1117;stroke-width:2.5}.halo-v{fill:#b49bff;stroke:#0d1117;stroke-width:2.5}.halo-cpu{fill:#0d1117;stroke:#6fa8ff;stroke-width:2.2}.pt-zstd{fill:#8ca6bd;stroke:#0d1117;stroke-width:1.8}.pt-lz4{fill:#bda997;stroke:#0d1117;stroke-width:1.8}.pt-bwt{fill:#7fa89e;stroke:#0d1117;stroke-width:1.8}.pt-slow{fill:#77869c;stroke:#0d1117;stroke-width:1.8}.pt-nv{fill:#68798f;stroke:#0d1117;stroke-width:1.8}.pill{fill:#172544}.pill-t{font-size:11px;font-weight:700;fill:#9cc4ff}.mark{fill:#6fa8ff;opacity:.82}</style>
-<rect x="0.00" y="0.00" width="960.00" height="636.00" class="bg"/>
+<style>svg{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,'Helvetica Neue',Arial,sans-serif;font-variant-numeric:tabular-nums}text{fill:#edf2ff;font-size:14px}.kicker{font-size:10.5px;font-weight:700;letter-spacing:1.25px;fill:#6fa8ff}.title{font-size:20px;font-weight:700;letter-spacing:-0.3px;fill:#edf2ff}.subtitle{font-size:13px;fill:#9eb0c8}.htitle{font-size:22px;font-weight:700;letter-spacing:-0.35px;fill:#edf2ff}.hsub{font-size:13.8px;fill:#9eb0c8}.hcol{font-size:12.5px;font-weight:600;fill:#7d8fa8}.hsec{font-size:14px;font-weight:700;fill:#edf2ff}.hlbl{font-size:15px;font-weight:500;fill:#edf2ff}.hlbl-hi{font-size:15px;font-weight:700;fill:#6fa8ff}.hlbl-v{font-size:15px;font-weight:700;fill:#b49bff}.hval{font-size:15px;font-weight:600;fill:#edf2ff}.hval-hi{font-size:15.5px;font-weight:700;fill:#6fa8ff}.hval-c{font-size:13px;font-weight:600;fill:#6cdcf7}.hmeta{font-size:12.5px;fill:#7d8fa8}.haxis{font-size:13.2px;fill:#7d8fa8}.hanno{font-size:15.5px;font-weight:700;fill:#6fa8ff}.hanno-sm{font-size:14.2px;font-weight:700;fill:#6fa8ff}.hanno-v{font-size:15.5px;font-weight:700;fill:#b49bff}.hanno-sub{font-size:13.2px;fill:#9eb0c8}.hanno-c{font-size:13px;font-weight:600;fill:#6cdcf7}.hanno-peer{font-size:14px;font-weight:500;fill:#9eb0c8}.hcure{font-size:12.8px;font-weight:600;fill:#6fa8ff;opacity:.85}.sec{font-size:11px;font-weight:700;letter-spacing:.95px;fill:#7d8fa8}.lbl{font-size:13.5px;fill:#edf2ff}.lbl-hi{font-size:13.5px;font-weight:700;fill:#6fa8ff}.lbl-v{font-size:13.5px;font-weight:700;fill:#b49bff}.val{font-size:14.5px;font-weight:700;fill:#edf2ff}.val-hi{font-size:14.5px;font-weight:700;fill:#6fa8ff}.val-v{font-size:14.5px;font-weight:700;fill:#b49bff}.note{font-size:12px;fill:#7d8fa8}.subval{font-size:11.5px;fill:#9eb0c8}.axis{font-size:11.5px;fill:#7d8fa8}.anno{font-size:12px;font-weight:600;fill:#6fa8ff}.anno-v{font-size:12px;font-weight:600;fill:#b49bff}.anno-sub{font-size:11px;fill:#9eb0c8}.anno-peer{font-size:11.5px;font-weight:500;fill:#9eb0c8}.bg{fill:#0d1117}.well{fill:#121822}.rule{fill:#252f40}.accent-bar{fill:#6fa8ff}.accent-v{fill:#b49bff}.track{fill:#1a2332}.bar-fg{fill:#6fa8ff}.bar-cpu{fill:#7fa4e6}.bar-v{fill:#b49bff}.bar-cyan{fill:#6cdcf7}.bar-soft{fill:#1f3254}.bar-peer{fill:#68798f}.bar-peer-sub{fill:#3b4c63}.bar-peer-alt{fill:#8899ae}.bar-loss{fill:#f59e6c}.gline{stroke:#1f2938;stroke-width:1}.gline-m{stroke:#171f2c;stroke-width:1}.axis-line{stroke:#252f40;stroke-width:1.25}.stem{stroke:#52637a;stroke-width:1.25;fill:none}.frontier{fill:none;stroke:#6fa8ff;stroke-width:2;stroke-dasharray:4 4;opacity:.75}.halo-fg{fill:#6fa8ff;stroke:#0d1117;stroke-width:2.5}.halo-v{fill:#b49bff;stroke:#0d1117;stroke-width:2.5}.halo-cpu{fill:#0d1117;stroke:#6fa8ff;stroke-width:2.2}.pt-zstd{fill:#8ca6bd;stroke:#0d1117;stroke-width:1.8}.pt-lz4{fill:#bda997;stroke:#0d1117;stroke-width:1.8}.pt-bwt{fill:#7fa89e;stroke:#0d1117;stroke-width:1.8}.pt-slow{fill:#77869c;stroke:#0d1117;stroke-width:1.8}.pt-nv{fill:#68798f;stroke:#0d1117;stroke-width:1.8}.pill{fill:#172544}.pill-t{font-size:11px;font-weight:700;fill:#9cc4ff}.mark{fill:#6fa8ff;opacity:.82}</style>
+<rect x="0.00" y="0.00" width="960.00" height="682.00" class="bg"/>
 <rect x="28.00" y="14.00" width="904.00" height="1.00" class="rule"/>
 <rect x="28.00" y="13.00" width="96.00" height="2.50" class="accent-bar"/>
 <g transform="translate(916.0 22.0) scale(0.1150)"><path class="mark" d="M101 12L35 90L75 83L57 144L126 59L86 66Z"/></g>
@@ -30,66 +30,74 @@
 <text x="748.0" y="214.0" class="note" text-anchor="end">1,997 MB/s</text>
 <text x="932.0" y="198.0" class="val" text-anchor="end">0.423 s</text>
 <text x="932.0" y="214.0" class="note" text-anchor="end">2,365 MB/s</text>
-<text x="28.0" y="244.0" class="lbl">zstd -3 -T0</text>
+<text x="28.0" y="244.0" class="lbl-hi">Fulgur High (CPU, 32T)</text>
 <rect x="280.00" y="232.00" width="240.00" height="12.00" rx="3" class="track"/>
-<rect x="280.00" y="232.00" width="147.94" height="12.00" rx="3" class="bar-peer"/>
-<text x="604.0" y="244.0" class="lbl" text-anchor="end">312.1 MB</text>
-<text x="748.0" y="244.0" class="val" text-anchor="end">0.565 s</text>
-<text x="748.0" y="260.0" class="note" text-anchor="end">1,770 MB/s</text>
-<text x="932.0" y="244.0" class="val" text-anchor="end">0.747 s</text>
-<text x="932.0" y="260.0" class="note" text-anchor="end">1,338 MB/s</text>
-<text x="28.0" y="290.0" class="lbl">lz4 -1</text>
+<rect x="280.00" y="232.00" width="146.54" height="12.00" rx="3" class="bar-cpu"/>
+<text x="604.0" y="244.0" class="val-hi" text-anchor="end">309.2 MB</text>
+<text x="748.0" y="244.0" class="val" text-anchor="end">1.224 s</text>
+<text x="748.0" y="260.0" class="note" text-anchor="end">817 MB/s</text>
+<text x="932.0" y="244.0" class="val" text-anchor="end">0.461 s</text>
+<text x="932.0" y="260.0" class="note" text-anchor="end">2,169 MB/s</text>
+<text x="28.0" y="290.0" class="lbl">zstd -3 -T0</text>
 <rect x="280.00" y="278.00" width="240.00" height="12.00" rx="3" class="track"/>
-<rect x="280.00" y="278.00" width="240.00" height="12.00" rx="3" class="bar-peer"/>
-<text x="604.0" y="290.0" class="lbl" text-anchor="end">506.3 MB</text>
-<text x="748.0" y="290.0" class="val" text-anchor="end">0.487 s</text>
-<text x="748.0" y="306.0" class="note" text-anchor="end">2,053 MB/s</text>
-<text x="932.0" y="290.0" class="val" text-anchor="end">0.453 s</text>
-<text x="932.0" y="306.0" class="note" text-anchor="end">2,208 MB/s</text>
-<rect x="28.00" y="320.00" width="904.00" height="1.00" class="rule"/>
-<text x="28.0" y="344.0" class="sec">ARCHIVAL DENSITY (BWT &amp; LZMA2)  ·  1 RUN EACH</text>
-<text x="932.0" y="344.0" class="note" text-anchor="end">All 32 CPU threads where supported</text>
-<text x="28.0" y="374.0" class="lbl-v">Fulgur Extreme (CUDA)</text>
-<rect x="280.00" y="362.00" width="240.00" height="12.00" rx="3" class="track"/>
-<rect x="280.00" y="362.00" width="77.71" height="12.00" rx="3" class="bar-v"/>
-<text x="604.0" y="374.0" class="val-v" text-anchor="end">163.9 MB</text>
-<text x="748.0" y="374.0" class="val" text-anchor="end">6.22 s</text>
-<text x="748.0" y="390.0" class="note" text-anchor="end">161 MB/s</text>
-<text x="932.0" y="374.0" class="val" text-anchor="end">4.73 s</text>
-<text x="932.0" y="390.0" class="note" text-anchor="end">212 MB/s</text>
-<text x="28.0" y="420.0" class="lbl">bzip3 -b 256 -j 32</text>
+<rect x="280.00" y="278.00" width="147.94" height="12.00" rx="3" class="bar-peer"/>
+<text x="604.0" y="290.0" class="lbl" text-anchor="end">312.1 MB</text>
+<text x="748.0" y="290.0" class="val" text-anchor="end">0.565 s</text>
+<text x="748.0" y="306.0" class="note" text-anchor="end">1,770 MB/s</text>
+<text x="932.0" y="290.0" class="val" text-anchor="end">0.747 s</text>
+<text x="932.0" y="306.0" class="note" text-anchor="end">1,338 MB/s</text>
+<text x="28.0" y="336.0" class="lbl">lz4 -1</text>
+<rect x="280.00" y="324.00" width="240.00" height="12.00" rx="3" class="track"/>
+<rect x="280.00" y="324.00" width="240.00" height="12.00" rx="3" class="bar-peer"/>
+<text x="604.0" y="336.0" class="lbl" text-anchor="end">506.3 MB</text>
+<text x="748.0" y="336.0" class="val" text-anchor="end">0.487 s</text>
+<text x="748.0" y="352.0" class="note" text-anchor="end">2,053 MB/s</text>
+<text x="932.0" y="336.0" class="val" text-anchor="end">0.453 s</text>
+<text x="932.0" y="352.0" class="note" text-anchor="end">2,208 MB/s</text>
+<rect x="28.00" y="366.00" width="904.00" height="1.00" class="rule"/>
+<text x="28.0" y="390.0" class="sec">ARCHIVAL DENSITY (BWT &amp; LZMA2)  ·  1 RUN EACH</text>
+<text x="932.0" y="390.0" class="note" text-anchor="end">All 32 CPU threads where supported</text>
+<text x="28.0" y="420.0" class="lbl-v">Fulgur Extreme (CUDA)</text>
 <rect x="280.00" y="408.00" width="240.00" height="12.00" rx="3" class="track"/>
-<rect x="280.00" y="408.00" width="83.05" height="12.00" rx="3" class="bar-peer"/>
-<text x="604.0" y="420.0" class="lbl" text-anchor="end">175.2 MB</text>
-<text x="748.0" y="420.0" class="val" text-anchor="end">22.62 s</text>
-<text x="748.0" y="436.0" class="note" text-anchor="end">44 MB/s</text>
-<text x="932.0" y="420.0" class="val" text-anchor="end">22.19 s</text>
-<text x="932.0" y="436.0" class="note" text-anchor="end">45 MB/s</text>
-<text x="28.0" y="466.0" class="lbl">bsc -b128 -e2 -G (GPU)</text>
+<rect x="280.00" y="408.00" width="77.71" height="12.00" rx="3" class="bar-v"/>
+<text x="604.0" y="420.0" class="val-v" text-anchor="end">163.9 MB</text>
+<text x="748.0" y="420.0" class="val" text-anchor="end">6.22 s</text>
+<text x="748.0" y="436.0" class="note" text-anchor="end">161 MB/s</text>
+<text x="932.0" y="420.0" class="val" text-anchor="end">4.73 s</text>
+<text x="932.0" y="436.0" class="note" text-anchor="end">212 MB/s</text>
+<text x="28.0" y="466.0" class="lbl">bzip3 -b 256 -j 32</text>
 <rect x="280.00" y="454.00" width="240.00" height="12.00" rx="3" class="track"/>
-<rect x="280.00" y="454.00" width="85.40" height="12.00" rx="3" class="bar-peer"/>
-<text x="604.0" y="466.0" class="lbl" text-anchor="end">180.2 MB</text>
-<text x="748.0" y="466.0" class="val" text-anchor="end">2.55 s</text>
-<text x="748.0" y="482.0" class="note" text-anchor="end">393 MB/s</text>
-<text x="932.0" y="466.0" class="val" text-anchor="end">2.99 s</text>
-<text x="932.0" y="482.0" class="note" text-anchor="end">335 MB/s</text>
-<text x="28.0" y="512.0" class="lbl">xz -6 -T0</text>
+<rect x="280.00" y="454.00" width="83.05" height="12.00" rx="3" class="bar-peer"/>
+<text x="604.0" y="466.0" class="lbl" text-anchor="end">175.2 MB</text>
+<text x="748.0" y="466.0" class="val" text-anchor="end">22.62 s</text>
+<text x="748.0" y="482.0" class="note" text-anchor="end">44 MB/s</text>
+<text x="932.0" y="466.0" class="val" text-anchor="end">22.19 s</text>
+<text x="932.0" y="482.0" class="note" text-anchor="end">45 MB/s</text>
+<text x="28.0" y="512.0" class="lbl">bsc -b128 -e2 -G (GPU)</text>
 <rect x="280.00" y="500.00" width="240.00" height="12.00" rx="3" class="track"/>
-<rect x="280.00" y="500.00" width="110.63" height="12.00" rx="3" class="bar-peer"/>
-<text x="604.0" y="512.0" class="lbl" text-anchor="end">233.4 MB</text>
-<text x="748.0" y="512.0" class="val" text-anchor="end">29.30 s</text>
-<text x="748.0" y="528.0" class="note" text-anchor="end">34 MB/s</text>
-<text x="932.0" y="512.0" class="val" text-anchor="end">0.78 s</text>
-<text x="932.0" y="528.0" class="note" text-anchor="end">1,279 MB/s</text>
-<text x="28.0" y="558.0" class="lbl">zstd -19 -T0</text>
+<rect x="280.00" y="500.00" width="85.40" height="12.00" rx="3" class="bar-peer"/>
+<text x="604.0" y="512.0" class="lbl" text-anchor="end">180.2 MB</text>
+<text x="748.0" y="512.0" class="val" text-anchor="end">2.55 s</text>
+<text x="748.0" y="528.0" class="note" text-anchor="end">393 MB/s</text>
+<text x="932.0" y="512.0" class="val" text-anchor="end">2.99 s</text>
+<text x="932.0" y="528.0" class="note" text-anchor="end">335 MB/s</text>
+<text x="28.0" y="558.0" class="lbl">xz -6 -T0</text>
 <rect x="280.00" y="546.00" width="240.00" height="12.00" rx="3" class="track"/>
-<rect x="280.00" y="546.00" width="111.54" height="12.00" rx="3" class="bar-peer"/>
-<text x="604.0" y="558.0" class="lbl" text-anchor="end">235.3 MB</text>
-<text x="748.0" y="558.0" class="val" text-anchor="end">43.94 s</text>
-<text x="748.0" y="574.0" class="note" text-anchor="end">23 MB/s</text>
-<text x="932.0" y="558.0" class="val" text-anchor="end">0.74 s</text>
-<text x="932.0" y="574.0" class="note" text-anchor="end">1,348 MB/s</text>
-<rect x="28.00" y="602.00" width="904.00" height="1.00" class="rule"/>
-<text x="28.0" y="620.0" class="note">All Fulgur restores run on the portable CPU-only build.</text>
-<text x="932.0" y="620.0" class="note" text-anchor="end">v010-ltcb.json · v010-bwt-compare.json</text>
+<rect x="280.00" y="546.00" width="110.63" height="12.00" rx="3" class="bar-peer"/>
+<text x="604.0" y="558.0" class="lbl" text-anchor="end">233.4 MB</text>
+<text x="748.0" y="558.0" class="val" text-anchor="end">29.30 s</text>
+<text x="748.0" y="574.0" class="note" text-anchor="end">34 MB/s</text>
+<text x="932.0" y="558.0" class="val" text-anchor="end">0.78 s</text>
+<text x="932.0" y="574.0" class="note" text-anchor="end">1,279 MB/s</text>
+<text x="28.0" y="604.0" class="lbl">zstd -19 -T0</text>
+<rect x="280.00" y="592.00" width="240.00" height="12.00" rx="3" class="track"/>
+<rect x="280.00" y="592.00" width="111.54" height="12.00" rx="3" class="bar-peer"/>
+<text x="604.0" y="604.0" class="lbl" text-anchor="end">235.3 MB</text>
+<text x="748.0" y="604.0" class="val" text-anchor="end">43.94 s</text>
+<text x="748.0" y="620.0" class="note" text-anchor="end">23 MB/s</text>
+<text x="932.0" y="604.0" class="val" text-anchor="end">0.74 s</text>
+<text x="932.0" y="620.0" class="note" text-anchor="end">1,348 MB/s</text>
+<rect x="28.00" y="648.00" width="904.00" height="1.00" class="rule"/>
+<text x="28.0" y="666.0" class="note">All Fulgur restores run on the portable CPU-only build.</text>
+<text x="932.0" y="666.0" class="note" text-anchor="end">v010-ltcb.json · v010-bwt-compare.json</text>
 </svg>

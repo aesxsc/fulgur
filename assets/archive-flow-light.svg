@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" viewBox="0 0 640 202" role="img" aria-labelledby="title desc">
+<title id="title">Anatomy of a checked directory archive</title>
+<desc id="desc">An eight-byte directory header precedes the checked stream. The checksum covers the checked stream header and compressed tar data, excluding the directory header and footer.</desc>
+<style>
+svg { font-family: -apple-system,BlinkMacSystemFont,'Segoe UI',Inter,'Helvetica Neue',Arial,sans-serif; }
+.bg { fill: #ffffff; }
+text { font-size: 15px; text-anchor: middle; fill: #101633; }
+.name { font-weight: 700; }
+.sub { font-size: 13.5px; fill: #4a556e; }
+.frame { fill: #eef2ff; stroke: #c7d5ff; stroke-width: 1; }
+.payload { fill: #2741db; }
+.footer { fill: #e0f5f9; stroke: #9bdbe8; stroke-width: 1; }
+.line { fill: none; stroke: #117f9e; stroke-width: 2; }
+.foot-lbl { font-size: 13.5px; font-weight: 600; fill: #117f9e; }
+</style>
+<rect class="bg" x="0" y="0" width="640" height="202"/>
+<text x="320" y="26" class="name">photos.tar.fg</text>
+<rect class="frame" x="5" y="44" width="102" height="75" rx="8"/>
+<rect class="frame" x="112" y="44" width="102" height="75" rx="8"/>
+<rect class="payload" x="219" y="44" width="281" height="75" rx="8"/>
+<rect class="footer" x="505" y="44" width="130" height="75" rx="8"/>
+<text x="56" y="76" class="name">FGAR</text>
+<text x="56" y="99" class="sub">8 bytes</text>
+<text x="163" y="76" class="name">FGIC</text>
+<text x="163" y="99" class="sub">8 bytes</text>
+<text x="360" y="76" class="name" style="fill:#ffffff">FULG or FBW</text>
+<text x="360" y="99" class="sub" style="fill:#dbe4ff">Compressed tar stream</text>
+<text x="570" y="76" class="name">XXH3-128</text>
+<text x="570" y="99" class="sub">16 bytes</text>
+<path class="line" d="M113 126v8q0 6 6 6H493q6 0 6-6v-8M306 140v14"/>
+<text x="306" y="176" class="foot-lbl">Bytes covered by the checksum</text>
+</svg>

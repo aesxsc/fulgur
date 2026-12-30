@@ -1,71 +1,79 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="880" height="404" viewBox="0 0 880 404" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="456" viewBox="0 0 880 456" role="img" aria-labelledby="title desc">
 <title id="title">Everyday CLI across 18 production files (10.37 GB)</title>
-<desc id="desc">Source trees, ML weights, logs, telemetry, Parquet, Wikipedia · fresh CLI per file · CPU restore</desc>
-<style>svg{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,'Helvetica Neue',Arial,sans-serif;font-variant-numeric:tabular-nums}text{fill:#edf2ff;font-size:14px}.kicker{font-size:10.5px;font-weight:700;letter-spacing:1.25px;fill:#6fa8ff}.title{font-size:20px;font-weight:700;letter-spacing:-0.3px;fill:#edf2ff}.subtitle{font-size:13px;fill:#9eb0c8}.htitle{font-size:22px;font-weight:700;letter-spacing:-0.35px;fill:#edf2ff}.hsub{font-size:13.8px;fill:#9eb0c8}.hcol{font-size:12.5px;font-weight:600;fill:#7d8fa8}.hsec{font-size:14px;font-weight:700;fill:#edf2ff}.hlbl{font-size:15px;font-weight:500;fill:#edf2ff}.hlbl-hi{font-size:15px;font-weight:700;fill:#6fa8ff}.hlbl-v{font-size:15px;font-weight:700;fill:#b49bff}.hval{font-size:15px;font-weight:600;fill:#edf2ff}.hval-hi{font-size:15.5px;font-weight:700;fill:#6fa8ff}.hval-c{font-size:13px;font-weight:600;fill:#6cdcf7}.hmeta{font-size:12.5px;fill:#7d8fa8}.haxis{font-size:13.2px;fill:#7d8fa8}.hanno{font-size:15.5px;font-weight:700;fill:#6fa8ff}.hanno-sm{font-size:14.2px;font-weight:700;fill:#6fa8ff}.hanno-v{font-size:15.5px;font-weight:700;fill:#b49bff}.hanno-sub{font-size:13.2px;fill:#9eb0c8}.hanno-c{font-size:13px;font-weight:600;fill:#6cdcf7}.hanno-peer{font-size:14px;font-weight:500;fill:#9eb0c8}.hcure{font-size:12.8px;font-weight:600;fill:#6fa8ff;opacity:.85}.sec{font-size:11px;font-weight:700;letter-spacing:.95px;fill:#7d8fa8}.lbl{font-size:13.5px;fill:#edf2ff}.lbl-hi{font-size:13.5px;font-weight:700;fill:#6fa8ff}.lbl-v{font-size:13.5px;font-weight:700;fill:#b49bff}.val{font-size:14.5px;font-weight:700;fill:#edf2ff}.val-hi{font-size:14.5px;font-weight:700;fill:#6fa8ff}.val-v{font-size:14.5px;font-weight:700;fill:#b49bff}.note{font-size:12px;fill:#7d8fa8}.subval{font-size:11.5px;fill:#9eb0c8}.axis{font-size:11.5px;fill:#7d8fa8}.anno{font-size:12px;font-weight:600;fill:#6fa8ff}.anno-v{font-size:12px;font-weight:600;fill:#b49bff}.anno-sub{font-size:11px;fill:#9eb0c8}.anno-peer{font-size:11.5px;font-weight:500;fill:#9eb0c8}.bg{fill:#0d1117}.well{fill:#121822}.rule{fill:#252f40}.accent-bar{fill:#6fa8ff}.accent-v{fill:#b49bff}.track{fill:#1a2332}.bar-fg{fill:#6fa8ff}.bar-v{fill:#b49bff}.bar-cyan{fill:#6cdcf7}.bar-soft{fill:#1f3254}.bar-peer{fill:#68798f}.bar-peer-sub{fill:#3b4c63}.bar-peer-alt{fill:#8899ae}.bar-loss{fill:#f59e6c}.gline{stroke:#1f2938;stroke-width:1}.gline-m{stroke:#171f2c;stroke-width:1}.axis-line{stroke:#252f40;stroke-width:1.25}.stem{stroke:#252f40;stroke-width:1.25}.frontier{fill:none;stroke:#6fa8ff;stroke-width:2;stroke-dasharray:4 4;opacity:.75}.halo-fg{fill:#6fa8ff;stroke:#0d1117;stroke-width:2.5}.halo-v{fill:#b49bff;stroke:#0d1117;stroke-width:2.5}.halo-cpu{fill:#0d1117;stroke:#6fa8ff;stroke-width:2.2}.pt-zstd{fill:#8ca6bd;stroke:#0d1117;stroke-width:1.8}.pt-lz4{fill:#bda997;stroke:#0d1117;stroke-width:1.8}.pt-bwt{fill:#7fa89e;stroke:#0d1117;stroke-width:1.8}.pt-slow{fill:#77869c;stroke:#0d1117;stroke-width:1.8}.pt-nv{fill:#68798f;stroke:#0d1117;stroke-width:1.8}.pill{fill:#172544}.pill-t{font-size:11px;font-weight:700;fill:#9cc4ff}.mark{fill:#6fa8ff;opacity:.82}</style>
-<rect x="0.00" y="0.00" width="880.00" height="404.00" class="bg"/>
+<desc id="desc">Fresh CLI per file on tmpfs · Ryzen 9 5900XT (16C/32T) + RTX 4070 Ti SUPER · plain CPU restore</desc>
+<style>svg{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,'Helvetica Neue',Arial,sans-serif;font-variant-numeric:tabular-nums}text{fill:#edf2ff;font-size:14px}.kicker{font-size:10.5px;font-weight:700;letter-spacing:1.25px;fill:#6fa8ff}.title{font-size:20px;font-weight:700;letter-spacing:-0.3px;fill:#edf2ff}.subtitle{font-size:13px;fill:#9eb0c8}.htitle{font-size:22px;font-weight:700;letter-spacing:-0.35px;fill:#edf2ff}.hsub{font-size:13.8px;fill:#9eb0c8}.hcol{font-size:12.5px;font-weight:600;fill:#7d8fa8}.hsec{font-size:14px;font-weight:700;fill:#edf2ff}.hlbl{font-size:15px;font-weight:500;fill:#edf2ff}.hlbl-hi{font-size:15px;font-weight:700;fill:#6fa8ff}.hlbl-v{font-size:15px;font-weight:700;fill:#b49bff}.hval{font-size:15px;font-weight:600;fill:#edf2ff}.hval-hi{font-size:15.5px;font-weight:700;fill:#6fa8ff}.hval-c{font-size:13px;font-weight:600;fill:#6cdcf7}.hmeta{font-size:12.5px;fill:#7d8fa8}.haxis{font-size:13.2px;fill:#7d8fa8}.hanno{font-size:15.5px;font-weight:700;fill:#6fa8ff}.hanno-sm{font-size:14.2px;font-weight:700;fill:#6fa8ff}.hanno-v{font-size:15.5px;font-weight:700;fill:#b49bff}.hanno-sub{font-size:13.2px;fill:#9eb0c8}.hanno-c{font-size:13px;font-weight:600;fill:#6cdcf7}.hanno-peer{font-size:14px;font-weight:500;fill:#9eb0c8}.hcure{font-size:12.8px;font-weight:600;fill:#6fa8ff;opacity:.85}.sec{font-size:11px;font-weight:700;letter-spacing:.95px;fill:#7d8fa8}.lbl{font-size:13.5px;fill:#edf2ff}.lbl-hi{font-size:13.5px;font-weight:700;fill:#6fa8ff}.lbl-v{font-size:13.5px;font-weight:700;fill:#b49bff}.val{font-size:14.5px;font-weight:700;fill:#edf2ff}.val-hi{font-size:14.5px;font-weight:700;fill:#6fa8ff}.val-v{font-size:14.5px;font-weight:700;fill:#b49bff}.note{font-size:12px;fill:#7d8fa8}.subval{font-size:11.5px;fill:#9eb0c8}.axis{font-size:11.5px;fill:#7d8fa8}.anno{font-size:12px;font-weight:600;fill:#6fa8ff}.anno-v{font-size:12px;font-weight:600;fill:#b49bff}.anno-sub{font-size:11px;fill:#9eb0c8}.anno-peer{font-size:11.5px;font-weight:500;fill:#9eb0c8}.bg{fill:#0d1117}.well{fill:#121822}.rule{fill:#252f40}.accent-bar{fill:#6fa8ff}.accent-v{fill:#b49bff}.track{fill:#1a2332}.bar-fg{fill:#6fa8ff}.bar-cpu{fill:#7fa4e6}.bar-v{fill:#b49bff}.bar-cyan{fill:#6cdcf7}.bar-soft{fill:#1f3254}.bar-peer{fill:#68798f}.bar-peer-sub{fill:#3b4c63}.bar-peer-alt{fill:#8899ae}.bar-loss{fill:#f59e6c}.gline{stroke:#1f2938;stroke-width:1}.gline-m{stroke:#171f2c;stroke-width:1}.axis-line{stroke:#252f40;stroke-width:1.25}.stem{stroke:#52637a;stroke-width:1.25;fill:none}.frontier{fill:none;stroke:#6fa8ff;stroke-width:2;stroke-dasharray:4 4;opacity:.75}.halo-fg{fill:#6fa8ff;stroke:#0d1117;stroke-width:2.5}.halo-v{fill:#b49bff;stroke:#0d1117;stroke-width:2.5}.halo-cpu{fill:#0d1117;stroke:#6fa8ff;stroke-width:2.2}.pt-zstd{fill:#8ca6bd;stroke:#0d1117;stroke-width:1.8}.pt-lz4{fill:#bda997;stroke:#0d1117;stroke-width:1.8}.pt-bwt{fill:#7fa89e;stroke:#0d1117;stroke-width:1.8}.pt-slow{fill:#77869c;stroke:#0d1117;stroke-width:1.8}.pt-nv{fill:#68798f;stroke:#0d1117;stroke-width:1.8}.pill{fill:#172544}.pill-t{font-size:11px;font-weight:700;fill:#9cc4ff}.mark{fill:#6fa8ff;opacity:.82}</style>
+<rect x="0.00" y="0.00" width="880.00" height="456.00" class="bg"/>
 <rect x="24.00" y="12.00" width="832.00" height="1.00" class="rule"/>
 <rect x="24.00" y="11.00" width="52.00" height="2.50" class="accent-bar"/>
 <rect x="76.00" y="11.00" width="22.00" height="2.50" class="accent-v"/>
 <g transform="translate(840.0 20.0) scale(0.1100)"><path class="mark" d="M101 12L35 90L75 83L57 144L126 59L86 66Z"/></g>
 <text x="24.0" y="44.0" class="htitle">Everyday CLI across 18 production files (10.37 GB)</text>
-<text x="24.0" y="67.0" class="hsub">Source trees, ML weights, logs, telemetry, Parquet, Wikipedia · fresh CLI per file · CPU restore</text>
-<text x="210.0" y="106.0" class="hcol">Throughput (GB/s)</text>
-<rect x="342.00" y="97.00" width="11.00" height="9.00" rx="2.5" class="bar-fg"/>
-<text x="358.0" y="106.0" class="hmeta">Encode</text>
-<rect x="416.00" y="99.00" width="11.00" height="6.00" rx="2" class="bar-cyan"/>
-<text x="432.0" y="106.0" class="hmeta">CPU restore</text>
+<text x="24.0" y="67.0" class="hsub">Fresh CLI per file on tmpfs · Ryzen 9 5900XT (16C/32T) + RTX 4070 Ti SUPER · plain CPU restore</text>
+<text x="224.0" y="106.0" class="hcol">Throughput (GB/s)</text>
+<rect x="356.00" y="97.00" width="11.00" height="9.00" rx="2.5" class="bar-fg"/>
+<text x="372.0" y="106.0" class="hmeta">Encode</text>
+<rect x="430.00" y="99.00" width="11.00" height="6.00" rx="2" class="bar-cyan"/>
+<text x="446.0" y="106.0" class="hmeta">CPU restore</text>
 <text x="856.0" y="106.0" class="hcol" text-anchor="end">Archive size · vs zstd -3</text>
 <rect x="24.00" y="115.00" width="832.00" height="1.00" class="rule"/>
-<line x1="210.00" y1="118.00" x2="210.00" y2="352.00" class="axis-line"/>
-<text x="210.0" y="368.0" class="haxis" text-anchor="middle">0</text>
-<line x1="303.95" y1="118.00" x2="303.95" y2="352.00" class="gline-m"/>
-<text x="304.0" y="368.0" class="haxis" text-anchor="middle">1</text>
-<line x1="397.91" y1="118.00" x2="397.91" y2="352.00" class="gline-m"/>
-<text x="397.9" y="368.0" class="haxis" text-anchor="middle">2</text>
-<line x1="491.86" y1="118.00" x2="491.86" y2="352.00" class="gline-m"/>
-<text x="491.9" y="368.0" class="haxis" text-anchor="middle">3</text>
-<line x1="585.81" y1="118.00" x2="585.81" y2="352.00" class="gline-m"/>
-<text x="585.8" y="368.0" class="haxis" text-anchor="middle">4 GB/s</text>
-<text x="24.0" y="144.0" class="hlbl-hi">Fulgur Fast</text>
-<text x="24.0" y="161.0" class="hmeta">warm GPU session</text>
-<rect x="210.00" y="131.00" width="366.68" height="13.00" rx="3" class="bar-fg"/>
-<text x="584.7" y="143.0" class="hval-hi">3.90</text>
-<rect x="210.00" y="148.00" width="192.73" height="6.50" rx="2" class="bar-cyan"/>
-<text x="410.7" y="156.0" class="hval-c">2.05</text>
+<line x1="224.00" y1="118.00" x2="224.00" y2="404.00" class="axis-line"/>
+<text x="224.0" y="420.0" class="haxis" text-anchor="middle">0</text>
+<line x1="315.16" y1="118.00" x2="315.16" y2="404.00" class="gline-m"/>
+<text x="315.2" y="420.0" class="haxis" text-anchor="middle">1</text>
+<line x1="406.33" y1="118.00" x2="406.33" y2="404.00" class="gline-m"/>
+<text x="406.3" y="420.0" class="haxis" text-anchor="middle">2</text>
+<line x1="497.49" y1="118.00" x2="497.49" y2="404.00" class="gline-m"/>
+<text x="497.5" y="420.0" class="haxis" text-anchor="middle">3</text>
+<line x1="588.65" y1="118.00" x2="588.65" y2="404.00" class="gline-m"/>
+<text x="588.7" y="420.0" class="haxis" text-anchor="middle">4 GB/s</text>
+<text x="24.0" y="144.0" class="hlbl-hi">Fulgur Fast (warm)</text>
+<text x="24.0" y="161.0" class="hmeta">warm session · auto</text>
+<rect x="224.00" y="131.00" width="355.79" height="13.00" rx="3" class="bar-fg"/>
+<text x="587.8" y="143.0" class="hval-hi">3.90</text>
+<rect x="224.00" y="148.00" width="187.01" height="6.50" rx="2" class="bar-cyan"/>
+<text x="419.0" y="156.0" class="hval-c">2.05</text>
 <text x="856.0" y="144.0" class="hval-hi" text-anchor="end">3.89 GB (37.6%)</text>
 <text x="856.0" y="161.0" class="hval-hi" text-anchor="end">−326 MB</text>
-<text x="24.0" y="188.0" class="hlbl-hi">Fulgur High</text>
-<text x="24.0" y="205.0" class="hmeta">warm GPU · default</text>
-<rect x="210.00" y="175.00" width="293.13" height="13.00" rx="3" class="bar-fg"/>
-<text x="511.1" y="187.0" class="hval-hi">3.12</text>
-<rect x="210.00" y="192.00" width="190.83" height="6.50" rx="2" class="bar-cyan"/>
-<text x="408.8" y="200.0" class="hval-c">2.03</text>
-<text x="856.0" y="188.0" class="hval-hi" text-anchor="end">3.78 GB (36.4%)</text>
-<text x="856.0" y="205.0" class="hval-hi" text-anchor="end">−445 MB</text>
-<text x="24.0" y="232.0" class="hlbl-hi">Fulgur High (cold)</text>
-<text x="24.0" y="249.0" class="hmeta">no session</text>
-<rect x="210.00" y="219.00" width="169.01" height="13.00" rx="3" class="bar-fg"/>
-<text x="387.0" y="231.0" class="hval-hi">1.80</text>
-<rect x="210.00" y="236.00" width="197.24" height="6.50" rx="2" class="bar-cyan"/>
-<text x="415.2" y="244.0" class="hval-c">2.10</text>
-<text x="856.0" y="232.0" class="hval-hi" text-anchor="end">3.79 GB (36.6%)</text>
-<text x="856.0" y="249.0" class="hval-hi" text-anchor="end">−427 MB</text>
-<rect x="24.00" y="254.00" width="832.00" height="1.00" class="rule"/>
-<text x="24.0" y="284.0" class="hlbl">lz4 -1 -T0</text>
-<text x="24.0" y="301.0" class="hmeta">32 threads</text>
-<rect x="210.00" y="271.00" width="181.92" height="13.00" rx="3" class="bar-peer"/>
-<text x="399.9" y="283.0" class="hval">1.94</text>
-<rect x="210.00" y="288.00" width="217.78" height="6.50" rx="2" class="bar-peer-sub"/>
-<text x="435.8" y="296.0" class="hmeta">2.32</text>
-<text x="856.0" y="284.0" class="hval" text-anchor="end">5.47 GB (52.7%)</text>
-<text x="856.0" y="301.0" class="hmeta" text-anchor="end">+1.25 GB</text>
-<text x="24.0" y="328.0" class="hlbl">zstd -3 -T0</text>
-<text x="24.0" y="345.0" class="hmeta">32 threads</text>
-<rect x="210.00" y="315.00" width="143.04" height="13.00" rx="3" class="bar-peer"/>
-<text x="361.0" y="327.0" class="hval">1.52</text>
-<rect x="210.00" y="332.00" width="155.00" height="6.50" rx="2" class="bar-peer-sub"/>
-<text x="373.0" y="340.0" class="hmeta">1.65</text>
-<text x="856.0" y="328.0" class="hval" text-anchor="end">4.22 GB (40.7%)</text>
-<text x="856.0" y="345.0" class="hmeta" text-anchor="end">baseline</text>
-<text x="24.0" y="390.0" class="hmeta">2 rotated rounds on tmpfs · byte-verified plain CPU restore · all bars start at zero.</text>
+<text x="24.0" y="189.0" class="hlbl-hi">Fulgur High (warm)</text>
+<text x="24.0" y="206.0" class="hmeta">warm session · auto (default)</text>
+<rect x="224.00" y="176.00" width="284.43" height="13.00" rx="3" class="bar-fg"/>
+<text x="516.4" y="188.0" class="hval-hi">3.12</text>
+<rect x="224.00" y="193.00" width="185.16" height="6.50" rx="2" class="bar-cyan"/>
+<text x="417.2" y="201.0" class="hval-c">2.03</text>
+<text x="856.0" y="189.0" class="hval-hi" text-anchor="end">3.78 GB (36.4%)</text>
+<text x="856.0" y="206.0" class="hval-hi" text-anchor="end">−445 MB</text>
+<text x="24.0" y="234.0" class="hlbl-hi">Fulgur High (cold)</text>
+<text x="24.0" y="251.0" class="hmeta">cold start · auto</text>
+<rect x="224.00" y="221.00" width="163.99" height="13.00" rx="3" class="bar-fg"/>
+<text x="396.0" y="233.0" class="hval-hi">1.80</text>
+<rect x="224.00" y="238.00" width="191.38" height="6.50" rx="2" class="bar-cyan"/>
+<text x="423.4" y="246.0" class="hval-c">2.10</text>
+<text x="856.0" y="234.0" class="hval-hi" text-anchor="end">3.79 GB (36.6%)</text>
+<text x="856.0" y="251.0" class="hval-hi" text-anchor="end">−427 MB</text>
+<text x="24.0" y="279.0" class="hlbl-hi">Fulgur High (CPU)</text>
+<text x="24.0" y="296.0" class="hmeta">CPU-only · 32 threads</text>
+<rect x="224.00" y="266.00" width="93.89" height="13.00" rx="3" class="bar-cpu"/>
+<text x="325.9" y="278.0" class="hval-hi">1.03</text>
+<rect x="224.00" y="283.00" width="204.33" height="6.50" rx="2" class="bar-cyan"/>
+<text x="436.3" y="291.0" class="hval-c">2.24</text>
+<text x="856.0" y="279.0" class="hval-hi" text-anchor="end">4.05 GB (39.1%)</text>
+<text x="856.0" y="296.0" class="hval-hi" text-anchor="end">−166 MB</text>
+<rect x="24.00" y="302.00" width="832.00" height="1.00" class="rule"/>
+<text x="24.0" y="332.0" class="hlbl">zstd -3 -T0</text>
+<text x="24.0" y="349.0" class="hmeta">CPU · 32 threads</text>
+<rect x="224.00" y="319.00" width="138.79" height="13.00" rx="3" class="bar-peer"/>
+<text x="370.8" y="331.0" class="hval">1.52</text>
+<rect x="224.00" y="336.00" width="150.40" height="6.50" rx="2" class="bar-peer-sub"/>
+<text x="382.4" y="344.0" class="hmeta">1.65</text>
+<text x="856.0" y="332.0" class="hval" text-anchor="end">4.22 GB (40.7%)</text>
+<text x="856.0" y="349.0" class="hmeta" text-anchor="end">baseline</text>
+<text x="24.0" y="377.0" class="hlbl">lz4 -1 -T0</text>
+<text x="24.0" y="394.0" class="hmeta">CPU · 32 threads</text>
+<rect x="224.00" y="364.00" width="176.52" height="13.00" rx="3" class="bar-peer"/>
+<text x="408.5" y="376.0" class="hval">1.94</text>
+<rect x="224.00" y="381.00" width="211.31" height="6.50" rx="2" class="bar-peer-sub"/>
+<text x="443.3" y="389.0" class="hmeta">2.32</text>
+<text x="856.0" y="377.0" class="hval" text-anchor="end">5.47 GB (52.7%)</text>
+<text x="856.0" y="394.0" class="hmeta" text-anchor="end">+1.25 GB</text>
+<text x="24.0" y="442.0" class="hmeta">2 rotated rounds on tmpfs · source trees, ML weights, logs, telemetry, Parquet, Wikipedia · bars start at zero.</text>
 </svg>
