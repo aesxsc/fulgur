@@ -17,8 +17,11 @@ stdenv.mkDerivation (finalAttrs: {
 
   src = fetchurl {
     url = "https://github.com/aesxsc/fulgur/releases/download/v${finalAttrs.version}/fulgur-${finalAttrs.version}.tar.gz";
-    hash = "REPLACE_WITH_RELEASE_TARBALL_SRI_HASH";
+    hash = "sha256-MoIPwx8y6g7/ARSQsmTIcfsUv9jyqSjXHTGbRSBLFMQ=";
   };
+
+  strictDeps = true;
+  __structuredAttrs = true;
 
   nativeBuildInputs = [
     cmake
@@ -52,6 +55,7 @@ stdenv.mkDerivation (finalAttrs: {
     homepage = "https://github.com/aesxsc/fulgur";
     changelog = "https://github.com/aesxsc/fulgur/releases/tag/v${finalAttrs.version}";
     license = lib.licenses.bsd3;
+    maintainers = [ ];
     mainProgram = "fulgur";
     platforms = lib.platforms.unix;
   };

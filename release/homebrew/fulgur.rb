@@ -2,7 +2,7 @@ class Fulgur < Formula
   desc "Lossless GPU and CPU compressor for files, streams, and directories"
   homepage "https://github.com/aesxsc/fulgur"
   url "https://github.com/aesxsc/fulgur/releases/download/v0.1.0/fulgur-0.1.0.tar.gz"
-  sha256 "REPLACE_WITH_RELEASE_TARBALL_SHA256"
+  sha256 "32820fc31f32ea0eff011490b264c871fb14bfd8f2a928d71d319b45204b14c4"
   license "BSD-3-Clause"
 
   livecheck do

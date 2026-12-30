@@ -160,7 +160,7 @@ EOF
     esac
 
     if [ "$OS" = "Darwin" ]; then
-        die "prebuilt macOS binaries are not published for v${VERSION}; build from source or use the Homebrew formula (https://github.com/aesxsc/fulgur/blob/v${VERSION}/docs/build.md)"
+        die "prebuilt macOS binaries are not published for v${VERSION}; install via Homebrew (brew install aesxsc/tap/fulgur) or build from source (https://github.com/aesxsc/fulgur/blob/v${VERSION}/docs/build.md)"
     fi
     if [ "$OS" != "Linux" ]; then
         die "unsupported OS: $OS (see https://github.com/aesxsc/fulgur/blob/v${VERSION}/docs/build.md)"

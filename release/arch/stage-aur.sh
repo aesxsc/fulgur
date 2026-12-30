@@ -37,7 +37,8 @@ mkdir "$scratch/fulgur-bin"
         /^pkgver=/ { print "pkgver=" archver; next }
         /^_ver=/ { print "_ver=" ver; next }
         /^url=/ { print "url=\047" url "\047"; next }
-        { sub(/\047SKIP\047/, "\047" hash "\047"); print }
+        /^sha256sums=/ { print "sha256sums=(\047" hash "\047)"; next }
+        { print }
     ' "$root/fulgur-bin/PKGBUILD" > PKGBUILD
     makepkg --printsrcinfo > .SRCINFO
     grep -Fq "sha256sums = $runtime_sha" .SRCINFO

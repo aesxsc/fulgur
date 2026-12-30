@@ -70,8 +70,13 @@ def stage_homebrew(out_dir: Path, version: str, repo: str, src_sha_hex: str) -> 
         f'homepage "https://github.com/{repo}"',
         rendered,
     )
-    rendered = rendered.replace("REPLACE_WITH_RELEASE_TARBALL_SHA256", src_sha_hex)
-    if "REPLACE_WITH_RELEASE_TARBALL_SHA256" in rendered or src_sha_hex not in rendered:
+    rendered, n = re.subn(
+        r'sha256 "[^"]+"',
+        f'sha256 "{src_sha_hex}"',
+        rendered,
+        count=1,
+    )
+    if n != 1 or src_sha_hex not in rendered:
         raise RuntimeError("Failed to stamp Homebrew formula SHA-256")
     hb_dir = out_dir / "homebrew"
     (hb_dir / "Formula").mkdir(parents=True, exist_ok=True)
@@ -85,8 +90,13 @@ def stage_nix(out_dir: Path, version: str, repo: str, src_sha_raw: bytes) -> Pat
     template = (ROOT / "release/nix/package.nix").read_text(encoding="utf-8")
     rendered = re.sub(r'version = "[^"]+";', f'version = "{version}";', template, count=1)
     rendered = rendered.replace("https://github.com/aesxsc/fulgur", f"https://github.com/{repo}")
-    rendered = rendered.replace("REPLACE_WITH_RELEASE_TARBALL_SRI_HASH", sri)
-    if "REPLACE_WITH_RELEASE_TARBALL_SRI_HASH" in rendered or sri not in rendered:
+    rendered, n = re.subn(
+        r'hash = "[^"]+";',
+        f'hash = "{sri}";',
+        rendered,
+        count=1,
+    )
+    if n != 1 or sri not in rendered:
         raise RuntimeError("Failed to stamp Nixpkgs SRI hash")
     dst = out_dir / "nix/pkgs/by-name/fu/fulgur/package.nix"
     dst.parent.mkdir(parents=True, exist_ok=True)

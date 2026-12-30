@@ -13,7 +13,7 @@ conflicts=('fulgur' 'fulgur-cuda')
 options=('!strip' '!debug')
 _source_dir="Fulgur-${_ver}-linux-x86_64"
 source=("${_source_dir}.tar.gz::${url}/releases/download/v${_ver}/${_source_dir}.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('b60492dcddf1205b7249c4ed9ef32bd81ff37a5a0b312ffbdebe4954839d0c6f')
 
 check() {
     cd "$srcdir/$_source_dir"
