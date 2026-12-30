@@ -51,7 +51,7 @@
 <text x="856.0" y="234.0" class="hval-hi" text-anchor="end">3.79 GB (36.6%)</text>
 <text x="856.0" y="251.0" class="hval-hi" text-anchor="end">−427 MB</text>
 <text x="24.0" y="279.0" class="hlbl-hi">Fulgur High (CPU)</text>
-<text x="24.0" y="296.0" class="hmeta">CPU-only · 32 threads</text>
+<text x="24.0" y="296.0" class="hmeta">CPU · auto threads</text>
 <rect x="224.00" y="266.00" width="93.89" height="13.00" rx="3" class="bar-cpu"/>
 <text x="325.9" y="278.0" class="hval-hi">1.03</text>
 <rect x="224.00" y="283.00" width="204.33" height="6.50" rx="2" class="bar-cyan"/>
@@ -60,7 +60,7 @@
 <text x="856.0" y="296.0" class="hval-hi" text-anchor="end">−166 MB</text>
 <rect x="24.00" y="302.00" width="832.00" height="1.00" class="rule"/>
 <text x="24.0" y="332.0" class="hlbl">zstd -3 -T0</text>
-<text x="24.0" y="349.0" class="hmeta">CPU · 32 threads</text>
+<text x="24.0" y="349.0" class="hmeta">CPU · auto (-T0)</text>
 <rect x="224.00" y="319.00" width="138.79" height="13.00" rx="3" class="bar-peer"/>
 <text x="370.8" y="331.0" class="hval">1.52</text>
 <rect x="224.00" y="336.00" width="150.40" height="6.50" rx="2" class="bar-peer-sub"/>
@@ -68,7 +68,7 @@
 <text x="856.0" y="332.0" class="hval" text-anchor="end">4.22 GB (40.7%)</text>
 <text x="856.0" y="349.0" class="hmeta" text-anchor="end">baseline</text>
 <text x="24.0" y="377.0" class="hlbl">lz4 -1 -T0</text>
-<text x="24.0" y="394.0" class="hmeta">CPU · 32 threads</text>
+<text x="24.0" y="394.0" class="hmeta">CPU · auto (-T0)</text>
 <rect x="224.00" y="364.00" width="176.52" height="13.00" rx="3" class="bar-peer"/>
 <text x="408.5" y="376.0" class="hval">1.94</text>
 <rect x="224.00" y="381.00" width="211.31" height="6.50" rx="2" class="bar-peer-sub"/>

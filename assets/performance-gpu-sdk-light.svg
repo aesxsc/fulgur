@@ -82,5 +82,5 @@
 <rect x="508.00" y="396.00" width="45.29" height="11.00" rx="3" class="bar-peer"/>
 <text x="728.0" y="407.0" class="hval">10.4</text>
 <text x="856.0" y="407.0" class="hmeta" text-anchor="end">63.6%</text>
-<text x="24.0" y="466.0" class="hmeta">RTX 4070 Ti SUPER · 5 warm VRAM repeats · byte-verified CPU-decodable .fg chunks. Snappy omits checksums. Independent scales per column.</text>
+<text x="24.0" y="466.0" class="hmeta">RTX 4070 Ti SUPER · 5 warm VRAM repeats · byte-verified warmup · CPU-decodable .fg chunks. Snappy omits checksums. Independent scales per column.</text>
 </svg>

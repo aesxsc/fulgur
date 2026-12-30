@@ -73,7 +73,8 @@ enable GPU support.
 
 Each platform ships one consolidated SDK archive containing both CPU and CUDA
 libraries, headers (`include/fulgur.h` and `include/fulgur_cuda.h`), CMake
-package config, `pkg-config` files, examples, and license notices:
+package config, examples, and license notices (plus `pkg-config` files on
+Linux):
 
 - **Linux x86-64:** `Fulgur-0.1.0-linux-x86_64-sdk.tar.gz` ships static `-fPIC`
   `libfulgur.a` (CPU: `Fulgur::fulgur`, `fulgur.pc`) and static `-fPIC`
@@ -313,6 +314,10 @@ Linux links the CUDA runtime statically by default. On Windows CUDA 13.3+
 (where `cudart_static.lib` is absent), pass `-DCMAKE_CUDA_RUNTIME_LIBRARY=Shared`
 and `-DFULGUR_CUDA_RUNTIME_DLL=$env:CUDA_PATH/bin/x64/cudart64_13.dll`.
 
+To build the C/CUDA benchmark executables (`fg_bench`, `fg_device_bench`,
+`fg_cuda_batch_bench`), pass `-DFULGUR_BENCHMARK=ON` (and
+`-DFULGUR_NVCOMP_ROOT=/path/to/nvcomp` to include `nvCOMP` comparisons).
+
 The CUDA encoder writes `FULG v7` for LZ, `v17` for Fast, `v19` for High, and
 `FBW v56` for Extreme. For repeated host-buffer `fg_compress` calls on large
 inputs, allocating reusable page-locked input buffers with `cudaMallocHost`
@@ -344,8 +349,10 @@ cmake -S examples/cuda -B demo-cuda -DCMAKE_PREFIX_PATH="$prefix" &&
 ```
 
 Exit status **77** indicates no suitable GPU or driver was present; only status
-**0** confirms a completed GPU round trip. The SDK ships this project under
-`share/doc/Fulgur/examples/cuda`.
+**0** confirms a completed GPU round trip. On Windows, C++ consumers linking
+the static `/MT` `Fulgur::cuda` library should pass
+`-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded` to match the C runtime. The SDK
+ships this project under `share/doc/Fulgur/examples/cuda`.
 
 ### CUDA decoding
 
@@ -356,7 +363,10 @@ Use `fg_cuda_decoder_create()` with:
   v19`) writing a device-side `fg_cuda_decode_result`. With a non-NULL stream,
   synchronize the stream before reading `result.status` and `result.written`.
 - `fg_cuda_decompress_batch()`: single-launch batched device restore (zero
-  temporary workspace VRAM with `FG_CUDA_BATCH_LZ_ONLY` on `FULG v7`).
+  temporary workspace VRAM and zero host synchronization on non-NULL streams
+  when `FG_CUDA_BATCH_LZ_ONLY` is set for `FULG v7`). Pass non-NULL
+  `d_statuses`, synchronize the stream, and verify each `d_statuses[i] ==
+  FG_OK` before accepting `d_written[i]`.
 - `fg_cuda_decompress_stream()`: callback streaming with two overlapping GPU
   ranges and automatic CPU fallback.
 

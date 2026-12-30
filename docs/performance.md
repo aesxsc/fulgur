@@ -23,23 +23,43 @@ SDK calls are never conflated:
 
 ## Methodology and test environment
 
-- **Hardware and builds:** Linux x86-64, Ryzen 9 5900XT (16 cores / 32
-  threads), RTX 4070 Ti SUPER, CUDA 13.5. Suites ran against the final `0.1.0`
-  CUDA and CPU-only release builds. [Raw JSON](../bench/public/) records exact
-  binary SHA-256 digests and tool versions (`zstd 1.6.0`, `lz4 1.11.1`,
+- **Hardware, builds, and provenance:** Linux x86-64, Ryzen 9 5900XT (16 cores
+  / 32 threads), RTX 4070 Ti SUPER, CUDA 13.5. Flagship suites
+  (`v010-workloads-2026*.json`, `v010-holdout-*.json`, `v010-ltcb.json`,
+  `v010-bwt-compare.json`, `v010-silesia.json`, `v010-unseen-holdout.json`)
+  used the final `0.1.0` CUDA release binary (`2227746f…`) and separate
+  CPU-only binary (`8a6c04a6…`). The 6-command session workflow
+  (`v010-daemonless.json`), 15-file batch (`v010-batch.json`), and forced
+  `--backend cpu` `cpu-high` rows in the 18- and 33-file CLI suites were
+  captured with an earlier pre-release `0.1.0` CUDA-capable executable
+  (`4924080a…`, verified with the same `8a6c04a6…` CPU-only decoder); `cpu-high`
+  rows therefore represent forced CPU encoding on that executable rather than
+  the static musl or standalone CPU-only binary. [Raw JSON](../bench/public/)
+  records binary SHA-256 digests and tool versions (`zstd 1.6.0`, `lz4 1.11.1`,
   `xz 5.8.5`, `7-Zip 26.06`, `bzip3 1.5.5`, `bsc 3.4.1`, `nvCOMP 6.1`).
-- **Thread counts:** Multithreaded CPU tools (`zstd -T0`, `lz4 -T0`, `xz -T0`,
-  `7z -mmt=on`, `bzip3 -j 32`, `bsc`, and Fulgur CPU) use all 32 hardware
-  threads unless noted otherwise (`gzip -6` and `bzip2 -9` are single-threaded;
-  `lz4 -1` in `enwik9` and Silesia uses `lz4 v1.11.1`'s default multithreading).
+- **Thread counts:** Multithreaded CPU tools ran with automatic threading on
+  the 16C/32T host (`zstd -T0`, `lz4 -T0`, `xz -T0`, `7z -mmt=on`, `bsc`, and
+  Fulgur `--backend cpu`) unless an explicit thread count is shown
+  (`bzip3 -j 32`, `zstd -3 -T32`, single-threaded `gzip -6` and `bzip2 -9`, and
+  `lz4 -1` default multithreading in `enwik9` and Silesia). Ordinary `zstd -d`
+  and `lz4 -d` restores omit explicit thread flags.
 - **Cold vs. warm routing:** **Cold** runs pass `--no-gpu-session` (or
   `FULGUR_GPU_SESSION=0`), paying full process and CUDA startup on every
   command. **Warm** runs let a fresh CLI reuse an active per-user GPU session
-  (`FULGUR_GPU_SESSION=1`). With `--backend auto`, small inputs complete on CPU
-  while larger inputs route to CUDA; **CPU** rows force `--backend cpu`.
-- **Verification:** Every timed run verified 100% of restored bytes outside the
-  timers (`cmp` in everyday CLI, Wikipedia, and SDK harnesses; SHA-256 in
-  archival harnesses). CLI times cover process spawn, I/O to tmpfs without
+  (`FULGUR_GPU_SESSION=1`). Note that `bench/run.py` did not record
+  `FULGUR_GPU_SESSION` inside per-trial JSON metadata, and the cold multi-file
+  JSON files (`v010-workloads-2026.json`, `v010-holdout-cli.json`) recorded
+  CPU/peer rounds before CUDA rounds rather than rotating all configurations
+  together. With `--backend auto`, small inputs complete on CPU while larger
+  inputs route to CUDA; **CPU** rows force `--backend cpu`.
+- **Verification:** CLI multi-file (`bench/run.py`), Wikipedia
+  (`bench/wikipedia.py`), archival (`bwt_compare.py`, `silesia_compare.py`,
+  `unseen_holdout_compare.py`), host SDK, and resident VRAM harnesses verify
+  100% of restored bytes on every trial outside the timers (`cmp` or SHA-256).
+  The batched CUDA harness (`fg_cuda_batch_bench`) verifies the warmup pass per
+  configuration; the session-workflow harness (`bench/daemonless_compare.py`)
+  verifies the last output of repeated single-file runs and the final round of
+  each 6-command sequence. CLI times cover process spawn, I/O to tmpfs without
   fsync, and exit. All Fulgur CLI restores used the CPU-only build except the
   explicitly labeled `GPU restore` Extreme rows.
 - **Aggregation:** Rates use original decimal bytes (MB/s or GB/s). Stored is
@@ -48,14 +68,15 @@ SDK calls are never conflated:
   consistent; throughput divides total input by the sum of per-file medians,
   with min–max complete-round throughput in parentheses. Differences within 2%
   speed (or overlapping round ranges) or 0.5% size count as parity.
-- **Windows x64 notes:** On identical Ryzen 9 5900XT + RTX 4070 Ti SUPER
-  hardware under Windows 11 (MSVC 19.44, WDDM), archives are bit-identical and
-  large-file workflows (`enwik9`, 5.46 GB BWT), 128 MiB resident VRAM, batched
-  VRAM, and checked CUDA streaming match Linux. Fixed platform overheads appear
-  on small boundaries: ~0.25–0.45 ms WDDM launch latency on 16 MiB device calls
-  (amortized at 128 MiB), ~4 ms `CreateProcessW` + NTFS temp I/O on short CLI
-  runs, and ~10–15% single-thread MSVC vs. GCC 16.2 CPU codegen on `high` and
-  `extreme`.
+- **Windows x64 notes:** The 14 raw JSON files in `bench/public/` cover Linux
+  only. In pre-release native Windows 11 validation on identical Ryzen 9 5900XT
+  + RTX 4070 Ti SUPER hardware (MSVC 19.44, WDDM), archives were bit-identical
+  and large-file workflows (`enwik9`, 5.46 GB BWT), 128 MiB resident VRAM,
+  batched VRAM, and checked CUDA streaming matched Linux, while small
+  boundaries showed WDDM launch latency (~0.25–0.45 ms on 16 MiB calls,
+  amortized at 128 MiB), ~4 ms `CreateProcessW` + NTFS temp overhead on short
+  CLI calls, and ~10–15% single-thread MSVC vs. GCC 16.2 CPU codegen
+  differences on `high` and `extreme`.
 
 ## Large Text Compression Benchmark
 
@@ -68,11 +89,11 @@ reports separate medians; otherwise one run.
 
 | Encoder | Threads / mode | Archive bytes | Encode s | CPU restore s |
 | --- | --- | ---: | ---: | ---: |
-| Fulgur High (warm session) | warm `auto` | 265,329,925 | 0.405 (0.381–0.408) | 0.444 |
+| Fulgur High (warm session) | warm `cuda` (2 rounds) | 269,922,634 | 0.276 (0.272–0.281) | 0.402 (0.390–0.414) |
 | Fulgur High (cold auto) | cold `auto` | 271,524,187 | 0.501 (0.500–0.501) | 0.423 (0.418–0.435) |
 | Fulgur High (forced CUDA) | cold `cuda` | 269,922,634 | 0.494 (0.490–0.510) | 0.425 (0.416–0.434) |
-| Fulgur High (CPU) | CPU · 32T | 309,150,001 | 1.224 (1.219–1.248) | 0.461 (0.441–0.463) |
-| `zstd -3 -T0` | CPU · 32T | 312,109,709 | 0.565 (0.556–0.575) | 0.747 (0.747–0.774) |
+| Fulgur High (CPU) | CPU · auto | 309,150,001 | 1.224 (1.219–1.248) | 0.461 (0.441–0.463) |
+| `zstd -3 -T0` | CPU · `-T0` | 312,109,709 | 0.565 (0.556–0.575) | 0.747 (0.747–0.774) |
 | `lz4 -1` | CPU · default MT | 506,335,921 | 0.487 (0.483–0.493) | 0.453 (0.451–0.461) |
 
 Cold `auto` High cuts **40.6 MB (-13.0%)** off `zstd -3 -T0` while beating it in
@@ -98,9 +119,9 @@ and restores **1.62×** faster on CPU.
 | Encoder | Threads / mode | Archive bytes | Encode s | CPU restore s |
 | --- | --- | ---: | ---: | ---: |
 | Fulgur Extreme (CUDA) | cold `cuda` | 163,945,283 | 6.359 | 4.921 |
-| Fulgur Extreme (CPU) | CPU · 32T | 185,784,129 | 74.728 | 8.764 |
-| `xz -6 -T0` | CPU · 32T | 233,403,104 | 30.187 | 0.755 |
-| `zstd -19 -T0` | CPU · 32T | 235,328,939 | 45.600 | 0.779 |
+| Fulgur Extreme (CPU) | CPU · auto | 185,784,129 | 74.728 | 8.764 |
+| `xz -6 -T0` | CPU · `-T0` | 233,403,104 | 30.187 | 0.755 |
+| `zstd -19 -T0` | CPU · `-T0` | 235,328,939 | 45.600 | 0.779 |
 | `bzip2 -9` | CPU · 1T | 253,977,891 | 46.126 | 22.841 |
 | `gzip -6` | CPU · 1T | 323,742,882 | 25.726 | 2.613 |
 
@@ -115,7 +136,7 @@ binary), the self-contained LTCB footprint is **164.06 MB** source /
 **164.20 MB** binary. `xz` and `zstd` restore faster on CPU.
 
 [Raw `enwik9` trials](../bench/public/v010-ltcb.json) ·
-[Warm session `enwik9` trial](../bench/public/v010-daemonless.json)
+[Warm session `enwik9` trials](../bench/public/v010-workloads-2026-resident.json)
 
 ## 18 production files (2026)
 
@@ -133,10 +154,10 @@ runs one fresh process per file on tmpfs over two rotated rounds:
 | Fulgur Fast | cold `auto` | 4,012,095,676 | 38.69% | 2,110 (2,103–2,117) | 2,137 (2,131–2,144) |
 | Fulgur High | cold `auto` | 3,793,882,583 | 36.59% | 1,799 (1,768–1,831) | 2,099 (2,097–2,102) |
 | Fulgur High | cold `cuda` | 3,773,803,617 | 36.39% | 1,538 (1,537–1,539) | 2,070 (2,070–2,071) |
-| Fulgur High | CPU · 32T | 4,054,676,703 | 39.10% | 1,030 (1,030–1,030) | 2,241 (2,239–2,244) |
-| `zstd -6 -T0` | CPU · 32T | 4,078,785,422 | 39.34% | 1,168 (1,159–1,177) | 1,723 (1,711–1,736) |
-| `zstd -3 -T0` | CPU · 32T | 4,220,734,624 | 40.71% | 1,522 (1,520–1,525) | 1,650 (1,639–1,661) |
-| `lz4 -1 -T0` | CPU · 32T | 5,467,165,463 | 52.73% | 1,936 (1,936–1,937) | 2,318 (2,300–2,337) |
+| Fulgur High | CPU · auto | 4,054,676,703 | 39.10% | 1,030 (1,030–1,030) | 2,241 (2,239–2,244) |
+| `zstd -6 -T0` | CPU · `-T0` | 4,078,785,422 | 39.34% | 1,168 (1,159–1,177) | 1,723 (1,711–1,736) |
+| `zstd -3 -T0` | CPU · `-T0` | 4,220,734,624 | 40.71% | 1,522 (1,520–1,525) | 1,650 (1,639–1,661) |
+| `lz4 -1 -T0` | CPU · `-T0` | 5,467,165,463 | 52.73% | 1,936 (1,936–1,937) | 2,318 (2,300–2,337) |
 
 Warm `auto` Fast reaches **3,903 MB/s** (**2.02×** `lz4 -1 -T0` at **1.57 GB
 smaller**, and **2.56×** `zstd -3 -T0` at **326 MB smaller**). Warm `auto` High
@@ -183,16 +204,18 @@ file categories totaling 4,596,643,260 bytes (three rotated rounds on tmpfs):
 | Fulgur Fast | cold `auto` | 2,888,706,228 | 62.84% | 1,432 (1,326–1,486) | 1,853 (1,834–1,848) |
 | Fulgur High | cold `auto` | 2,647,044,370 | 57.59% | 1,214 (1,064–1,279) | 1,722 (1,698–1,726) |
 | Fulgur High | cold `cuda` | 2,615,271,845 | 56.90% | 831 (577–962) | 1,697 (1,691–1,698) |
-| Fulgur High | CPU · 32T | 2,752,475,369 | 59.88% | 818 (801–826) | 1,760 (1,740–1,769) |
-| `zstd -6 -T0` | CPU · 32T | 2,742,775,522 | 59.67% | 822 (810–830) | 1,613 (1,567–1,621) |
-| `zstd -3 -T0` | CPU · 32T | 2,811,922,005 | 61.17% | 1,127 (1,120–1,128) | 1,556 (1,545–1,556) |
-| `lz4 -1 -T0` | CPU · 32T | 3,315,109,706 | 72.12% | 1,679 (1,654–1,682) | 2,074 (2,039–2,070) |
+| Fulgur High | CPU · auto | 2,752,475,369 | 59.88% | 818 (801–826) | 1,760 (1,740–1,769) |
+| `zstd -6 -T0` | CPU · `-T0` | 2,742,775,522 | 59.67% | 822 (810–830) | 1,613 (1,567–1,621) |
+| `zstd -3 -T0` | CPU · `-T0` | 2,811,922,005 | 61.17% | 1,127 (1,120–1,128) | 1,556 (1,545–1,556) |
+| `lz4 -1 -T0` | CPU · `-T0` | 3,315,109,706 | 72.12% | 1,679 (1,654–1,682) | 2,074 (2,039–2,070) |
 
 Warm `auto` High runs at **2.39×** `zstd -3 -T0` and **1.61×** `lz4 -1 -T0`,
 saving **190.9 MB** vs `zstd -3` with smaller byte totals in **14/14
 categories**. Warm Fast hits **2,852 MB/s** (**2.53×** `zstd -3`, 87.1 MB
-smaller). Cold `auto` High (**1,214 MB/s**) still beats `zstd -3` (1,127 MB/s)
-while saving **164.9 MB**. CPU-only High matches `zstd -6 -T0` on encode speed
+smaller). Cold `auto` High records a higher median than `zstd -3` (1,214 vs
+1,127 MB/s) while saving **164.9 MB**, though its round range (1,064–1,279)
+overlaps `zstd -3` (1,120–1,128), placing encode speed at parity under the
+range rule. CPU High (`--backend cpu`) matches `zstd -6 -T0` on encode speed
 (818 vs 822 MB/s) and stored size (59.88% vs 59.67%) while restoring faster on
 CPU (1,760 vs 1,613 MB/s). `lz4 -1 -T0` remains faster on cold encode and CPU
 restore.
@@ -239,12 +262,12 @@ four real-world files totaling **5.46 GB** on tmpfs (`enwik9`, `HDFS.log`,
 | `zstd -19 -T0` | 593.1 MB | 10.87% | 28 | **1,884** | 235.3 MB | 98.3 MB | 152.5 MB | 107.0 MB |
 
 Fulgur Extreme saves **83.0 MB** over `bzip3 -b 256` and GPU `bsc`, **93.2 MB**
-over `xz -9e` at **29.5×** its encode speed, **105.1 MB** over `7z -mx=9` at
-**14.8×** its speed, and **115.2 MB** over `zstd --ultra -22` at **59×** its
-speed, winning `enwik9`, `HDFS.log`, and `ghcn-2020.csv`. Tradeoffs: `xz -9e`
-(139.9 MB) and `7z -mx=9` (141.0 MB) beat Extreme on `linux-6.12.tar`
-(143.6 MB), GPU `bsc` encodes faster, and `xz`, `7z`, and `zstd` restore faster
-on CPU.
+over `xz -9e` at **30.6×** its encode speed, **105.1 MB** over `7z -mx=9` at
+**15.2×** its speed, and **115.2 MB** over `zstd --ultra -22` at **62.9×** its
+speed (ratios computed from unrounded elapsed times), winning `enwik9`,
+`HDFS.log`, and `ghcn-2020.csv`. Tradeoffs: `xz -9e` (139.9 MB) and `7z -mx=9`
+(141.0 MB) beat Extreme on `linux-6.12.tar` (143.6 MB), GPU `bsc` encodes
+faster, and `xz`, `7z`, and `zstd` restore faster on CPU.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/performance-bwt-dark.svg">
@@ -313,12 +336,12 @@ weights). Run cold (`--no-gpu-session`) via the
 
 Fulgur Extreme leads the set at **1,420.5 MB (72.97%)**, 7.3 MB ahead of
 `bzip3 -b 64` with 2.58× faster CPU restore. Everyday High (1,432.0 MB at
-765 MB/s) beats `7z -mx=9` (1,437.0 MB) at 51× its encode speed, driven by
-FP32 and quantized weights (`mpnet.safetensors` and
-`qwen2.5-0.5b-instruct-q4_k_m.gguf`). Per-file losses: `7z -mx=9` wins
-`godot-demo-assets.tar` and `ruby-3.4.5.tar`; `bsc` wins `rust-1.90.tar` and
-`ncep-air-2023.nc`; `bzip3` wins both prose files; and everyday High beats
-Extreme on both neural-weight files.
+765 MB/s) matches `7z -mx=9` (1,437.0 MB, -0.35%, size parity under the 0.5%
+rule) at **50×** its encode speed, driven by FP32 and quantized weights
+(`mpnet.safetensors` and `qwen2.5-0.5b-instruct-q4_k_m.gguf`). Per-file losses:
+`7z -mx=9` wins `godot-demo-assets.tar` and `ruby-3.4.5.tar`; `bsc` wins
+`rust-1.90.tar` and `ncep-air-2023.nc`; `bzip3` wins both prose files; and
+everyday High beats Extreme on both neural-weight files.
 
 [Raw supplementary archival trials](../bench/public/v010-unseen-holdout.json)
 
@@ -374,8 +397,9 @@ call across three rotated runs ([raw trials](../bench/public/v010-warm-host.json
 
 High and Fast beat all four `nvCOMP 6.1` configurations on size, encode speed,
 and decode speed simultaneously. Tracked peak explicit device allocations on
-High are **496 MiB**, with **141 ms** median initialization. The SDK fell back
-to CPU on incompressible `luxembourg-261210.osm.pbf` across all three presets.
+High are **496 MiB**, with **134 ms** median initialization across 45 runs
+(134.25 ms). The SDK fell back to CPU on incompressible
+`luxembourg-261210.osm.pbf` across all three presets.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/performance-host-dark.svg">
@@ -413,12 +437,14 @@ stored and 2.05× its encode speed.
 
 ## Batched device buffers
 
-*In-process VRAM SDK boundary.* `fg_cuda_compress_batch` and
-`fg_cuda_decompress_batch` process independent device pointer arrays in a
-single launch with **0 B temporary workspace VRAM** and zero host
-synchronization on non-NULL streams for `FG_LZ`. Measured with
-`fg_cuda_batch_bench` across 6 real-world files (394.7 MB total, 5 repeats,
-byte-verified; [raw trials](../bench/public/v010-cuda-batch.json)):
+*In-process VRAM SDK boundary.* `fg_cuda_compress_batch` (`FG_LZ`) and
+`fg_cuda_decompress_batch` (with `FG_CUDA_BATCH_LZ_ONLY`) process independent
+device pointer arrays in a single launch with **0 B temporary workspace VRAM**
+and zero host synchronization on non-NULL streams (whole-buffer resident
+`fg_cuda_compress` and default mixed-format batch decode allocate reusable
+device workspaces). Measured with `fg_cuda_batch_bench` across 6 real-world
+files (394.7 MB total, 5 repeats, warmup pass byte-verified per configuration;
+[raw trials](../bench/public/v010-cuda-batch.json)):
 
 | Chunk size | Codec | Stored | Encode GB/s | Decode GB/s | Temp VRAM |
 | ---: | --- | ---: | ---: | ---: | ---: |
@@ -449,18 +475,37 @@ checksum verification, and `nvCOMP LZ4` stores 0.3–1.8 pp less across chunks.
 
 ## Reproduce
 
-Prepare CPU and CUDA builds (`CPU` and `CUDA`) via [`docs/build.md`](build.md)
-on a quiet Linux host with `/dev/shm` scratch space:
+Prepare CPU and CUDA builds via [`docs/build.md`](build.md). Include
+`-DFULGUR_BENCHMARK=ON` (and `-DFULGUR_NVCOMP_ROOT=/path/to/nvcomp` for
+`nvCOMP` baselines) to build `fg_bench`, `fg_device_bench`, and
+`fg_cuda_batch_bench`, and `-DFULGUR_BWT=ON` with `FULGUR_LIBCUBWT_SOURCE_DIR`
+for CUDA Extreme. Stage the public real-world corpora with
+`bench/real_corpus.py` (see [`bench/GENERAL-V1.md`](../bench/GENERAL-V1.md)):
 
 ```sh
+# 18-file production CLI (cold vs warm session) and 33-file suite
+FULGUR_GPU_SESSION=0 python3 bench/run.py prod-cold.json --suite fulgur \
+  --fulgur "$CUDA" --fulgur-decoder "$CPU" --corpus real-workloads-2026 \
+  --data-root "$DATA" --scratch-root /dev/shm --runs 2 \
+  --fulgur-point auto-fast --fulgur-point auto-high --fulgur-point cuda-high --fulgur-point cpu-high
+
+"$CUDA" gpu warm
+FULGUR_GPU_SESSION=1 python3 bench/run.py prod-warm.json --suite fulgur \
+  --fulgur "$CUDA" --fulgur-decoder "$CPU" --corpus real-workloads-2026 \
+  --data-root "$DATA" --scratch-root /dev/shm --runs 2 \
+  --fulgur-point auto-fast --fulgur-point auto-high --fulgur-point cuda-high --fulgur-point auto-lz
+"$CUDA" gpu stop
+
+# enwik9 (LTCB)
 python3 bench/wikipedia.py data/validation/enwik9 text.json --dataset enwik9 \
   --cpu "$CPU" --cuda "$CUDA" \
   --mode auto-high --mode cuda-high --mode cpu-high --mode zstd3 --mode lz4 \
   --mode cuda-extreme --mode cpu-extreme --mode xz --mode zstd19 --mode bzip2 --mode gzip
 
-python3 bench/gpu_resident_compare.py ./build/fg_device_bench ./build/fg_bench \
+# Resident VRAM and batched CUDA Device API (built in build/cuda with -DFULGUR_BENCHMARK=ON)
+python3 bench/gpu_resident_compare.py ./build/cuda/fg_device_bench ./build/cuda/fg_bench \
   "$DEV/real-general-v1-dev" device.json --scratch-root /dev/shm \
   --codec nvcomp-lz4 --codec nvcomp-gdeflate-1 --codec nvcomp-zstd-256k
 
-./build/fg_cuda_batch_bench "$DEV/real-general-v1-dev/censusdp1tract.sqlite" 65536 67108864 5
+./build/cuda/fg_cuda_batch_bench "$DEV/real-general-v1-dev/censusdp1tract.sqlite" 65536 67108864 5
 ```

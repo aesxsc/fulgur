@@ -18,10 +18,10 @@ licensed under Fulgur's [BSD 3-Clause License](LICENSE).
 
 ## Build and test locally
 
-Push and pull-request CI (`.github/workflows/ci.yml`) runs Linux CPU builds,
-shared-library ABI checks, Clang ASan/UBSan tests, Python binding tests, and
-packaging checks. Run local tests for CUDA, directory archive, or Windows paths
-before opening a PR.
+Push and pull-request CI (`.github/workflows/ci.yml`) runs Linux CPU builds
+(including directory archives), shared-library ABI checks, universal installer
+end-to-end tests, Clang ASan/UBSan tests, Python binding tests, and packaging
+checks. Run local tests for CUDA or Windows paths before opening a PR.
 
 ### Quick CPU build (no CUDA Toolkit or libarchive required)
 
@@ -36,10 +36,11 @@ Directory archive support (`-DFULGUR_ARCHIVE=ON`, the default) requires
 version first:
 
 ```sh
-cmake -D "WORK_DIR=$PWD/build/deps" -P release/libarchive.cmake
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -C build/deps/fulgur-libarchive.cmake
-cmake --build build
-ctest --test-dir build --output-on-failure
+cmake -D "WORK_DIR=$PWD/build-archive/deps" -P release/libarchive.cmake
+cmake -S . -B build-archive -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -C build-archive/deps/fulgur-libarchive.cmake -DFULGUR_ARCHIVE=ON
+cmake --build build-archive
+ctest --test-dir build-archive --output-on-failure
 ```
 
 If you change decoder code under `src/` or `include/fulgur.h`, regenerate and

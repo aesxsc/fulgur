@@ -28,7 +28,9 @@ curl -fsSL https://github.com/aesxsc/fulgur/releases/latest/download/install.sh 
 ```
 
 Installs the universal binary on glibc 2.34+ systems and falls back
-automatically to the static musl CPU binary on Alpine or older glibc.
+automatically to the static musl CPU binary on Alpine or older glibc. GPU
+acceleration requires an SM 75+ NVIDIA GPU and driver branch 580+; CPU mode
+needs no GPU or driver.
 
 Direct downloads:
 [`.tar.gz`](https://github.com/aesxsc/fulgur/releases/download/v0.1.0/Fulgur-0.1.0-linux-x86_64.tar.gz) ·
@@ -74,13 +76,13 @@ hardware requirements, or [`docs/build.md`](docs/build.md) to build from source.
 ## Usage
 
 ```sh
-fulgur report.bin                         # writes report.bin.fg, keeps original
-fulgur -d -o restored.bin report.bin.fg   # restores on CPU
-fulgur -l extreme --verify archive.tar    # archival density with CPU readback check
-fulgur -a -o backup.tar.fg logs/          # checksummed directory archive
-fulgur -x -o restored backup.tar.fg       # verify and extract safely
-tar -I fulgur -cf backup.tar.fg src/      # GNU tar compression filter
-fulgur bench --full                       # benchmark your own machine (~1-2 min)
+fulgur report.bin                                     # writes report.bin.fg, keeps original
+fulgur -d --backend cpu -o restored.bin report.bin.fg # restores on plain CPU
+fulgur -l extreme --verify archive.tar                # archival density with CPU readback check
+fulgur -a -o backup.tar.fg logs/                      # checksummed directory archive
+fulgur -x -o restored backup.tar.fg                   # verify and extract safely
+tar -I fulgur -cf backup.tar.fg src/                  # GNU tar compression filter
+fulgur bench --full                                   # benchmark your own machine (~1-2 min)
 ```
 
 | Preset | Role | Notes |
@@ -88,12 +90,13 @@ fulgur bench --full                       # benchmark your own machine (~1-2 min
 | `high` *(default)* | Everyday files, builds, backups | Strong density with fast GPU encode and CPU restore |
 | `fast` | High-throughput pipelines and logs | Fastest warm CLI throughput while beating `zstd -3` on size |
 | `extreme` | Archival storage | BWT, reversible prefilters, joint coding; CPU restore and GPU inverse BWT on large files |
-| `lz` | VRAM-resident and batched CUDA SDKs | Peak GPU throughput with zero temporary workspace VRAM |
+| `lz` | VRAM-resident and batched CUDA SDKs | Peak GPU throughput; 0 B temp VRAM on batched LZ |
 
 - **Automatic routing and GPU session:** `--backend auto` finishes small inputs
   on CPU and engages CUDA on larger workloads. After a GPU command, `fulgur`
   keeps a per-user helper alive for 60 s so follow-up commands skip CUDA
-  startup. Disable with `--no-gpu-session` or `FULGUR_GPU_SESSION=0`.
+  startup (auto-disabled in CI, Kubernetes, and SLURM; disable manually with
+  `--no-gpu-session` or `FULGUR_GPU_SESSION=0`).
 - **Integrity and durability:** CLI archives include a whole-stream XXH3-128
   checksum (`FGIC`). Add `--verify` for readback verification, `--sync` for
   fsync durability, or `--rm` to verify and sync before removing the source.
@@ -104,10 +107,11 @@ fulgur bench --full                       # benchmark your own machine (~1-2 min
 
 ## Performance
 
-Ryzen 9 5900XT (16C/32T), RTX 4070 Ti SUPER, CUDA 13.5, tmpfs. Every restored
-file and buffer is byte-verified outside the timers. Full tables, trial ranges,
-33-file category breakdowns, Windows measurements, and reproduction commands
-live in [`docs/performance.md`](docs/performance.md).
+Ryzen 9 5900XT (16C/32T), RTX 4070 Ti SUPER, CUDA 13.5, tmpfs. CLI suites
+byte-verify every trial outside the timers; batched CUDA and session-workflow
+harnesses verify complete outputs per configuration. Full tables, trial ranges,
+33-file category breakdowns, provenance notes, and reproduction commands live
+in [`docs/performance.md`](docs/performance.md).
 
 ### CLI (one fresh process per file)
 
@@ -116,10 +120,13 @@ live in [`docs/performance.md`](docs/performance.md).
 | Fulgur `fast` | warm session · `auto` | **37.56%** | **3.90 GB/s** | 2.05 GB/s |
 | Fulgur `high` | warm session · `auto` | **36.41%** | **3.12 GB/s** | 2.03 GB/s |
 | Fulgur `high` | cold start · `auto` | 36.59% | 1.80 GB/s | 2.10 GB/s |
-| Fulgur `high` | CPU-only · 32T | 39.10% | 1.03 GB/s | 2.24 GB/s |
-| `zstd -6 -T0` | CPU · 32T | 39.34% | 1.17 GB/s | 1.72 GB/s |
-| `zstd -3 -T0` | CPU · 32T | 40.71% | 1.52 GB/s | 1.65 GB/s |
-| `lz4 -1 -T0` | CPU · 32T | 52.73% | 1.94 GB/s | **2.32 GB/s** |
+| Fulgur `high` | CPU · auto | 39.10% | 1.03 GB/s | 2.24 GB/s |
+| `zstd -6 -T0` | CPU · `-T0` | 39.34% | 1.17 GB/s | 1.72 GB/s |
+| `zstd -3 -T0` | CPU · `-T0` | 40.71% | 1.52 GB/s | 1.65 GB/s |
+| `lz4 -1 -T0` | CPU · `-T0` | 52.73% | 1.94 GB/s | **2.32 GB/s** |
+
+*Cold `auto` finishes smaller files on CPU (`FULG v10`, slightly larger and
+faster to restore on CPU), whereas warm `auto` routes them to CUDA (`v19`).*
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/performance-cli-hero-dark.svg">
@@ -146,11 +153,17 @@ total density on the 12-file Silesia corpus (**44.62 MB / 21.05%**) and the
 In-process C/CUDA SDK rates exclude process startup and filesystem I/O and
 compare directly against `nvCOMP 6.1` on the same GPU:
 
-| SDK boundary | Fulgur | Stored | Encode | Decode | `nvCOMP 6.1` reference |
+| SDK boundary | Fulgur | Stored | Encode | GPU / SDK decode | `nvCOMP 6.1` reference |
 | --- | --- | ---: | ---: | ---: | --- |
 | Host buffers (PCIe incl., 3.54 GB) | `high` / `fast` | 60.8% / 64.1% | **4.44 / 5.93 GB/s** | **9.41 / 9.11 GB/s** | LZ4: 2.57 / 6.19 GB/s (81.0%) |
 | Resident VRAM (PCIe excl., 734 MB) | `lz` / `high` | 78.6% / 52.9% | **11.96 / 4.99 GB/s** | **36.96 / 19.50 GB/s** | LZ4: 4.66 / 36.89 GB/s (77.4%) |
-| Batched VRAM (64 KiB, 0 B temp VRAM) | `lz` batch | 79.6% | **17.76 GB/s** | **49.84 GB/s** | LZ4: 6.42 / 37.17 GB/s (78.3%) |
+| Batched VRAM (64 KiB, 0 B temp VRAM*) | `lz` batch | 79.6% | **17.76 GB/s** | **49.84 GB/s** | LZ4: 6.42 / 37.17 GB/s (78.3%) |
+
+*\*Native `fg_cuda_compress_batch` (`FG_LZ`) and `fg_cuda_decompress_batch`
+(`FG_CUDA_BATCH_LZ_ONLY`) use 0 B temporary workspace VRAM; whole-buffer
+resident `fg_cuda_compress` retains reusable device scratch. See
+[`docs/performance.md`](docs/performance.md#batched-device-buffers) for
+16 KiB and 256 KiB batches (where `nvCOMP LZ4` decodes faster at 16 KiB).*
 
 <details>
 <summary>Batched CUDA VRAM chart (Fulgur vs nvCOMP 6.1)</summary>
@@ -171,8 +184,8 @@ cases live in [`docs/performance.md`](docs/performance.md).
 ## C, CUDA, and Python SDKs
 
 Each platform ships one consolidated SDK archive with CMake
-(`Fulgur::fulgur` for CPU, `COMPONENTS CUDA` for `Fulgur::cuda`), `pkg-config`
-(`fulgur.pc`, `fulgur-cuda.pc`), and runnable C examples
+(`Fulgur::fulgur` for CPU, `COMPONENTS CUDA` for `Fulgur::cuda`), runnable C
+examples, and `pkg-config` files (`fulgur.pc`, `fulgur-cuda.pc`) on Linux
 ([`docs/build.md`](docs/build.md#sdk-quick-start)).
 
 - **C11 host and streaming API** ([`include/fulgur.h`](include/fulgur.h)):

@@ -57,7 +57,7 @@
 <polygon points="748.18,111.02 755.05,117.89 748.18,124.77 741.30,117.89" class="pt-lz4"/>
 <text x="735.2" y="121.9" class="hanno-peer" text-anchor="end">lz4 -1</text>
 <circle cx="645.28" cy="254.73" r="6.2" class="halo-cpu"/>
-<text x="631.3" y="251.7" class="hanno-peer" text-anchor="end">Fulgur High (CPU, 32T)</text>
+<text x="631.3" y="251.7" class="hanno-peer" text-anchor="end">Fulgur High (CPU, auto)</text>
 <text x="631.3" y="268.7" class="hanno-sub" text-anchor="end">309 MB · 817 MB/s</text>
 <line x1="463.63" y1="345.50" x2="463.63" y2="327.50" class="stem"/>
 <circle cx="463.63" cy="355.50" r="8.0" class="halo-v"/>
@@ -68,10 +68,10 @@
 <circle cx="745.07" cy="280.85" r="6.8" class="halo-fg"/>
 <text x="745.1" y="320.8" class="hanno-sm" text-anchor="middle">Fulgur High (cold auto)</text>
 <text x="745.1" y="337.8" class="hanno-sub" text-anchor="middle">272 MB · 2.00 GB/s</text>
-<line x1="768.84" y1="275.14" x2="768.84" y2="209.14" class="stem"/>
-<circle cx="768.84" cy="285.14" r="8.5" class="halo-fg"/>
-<text x="852.0" y="169.1" class="hanno" text-anchor="end">Fulgur High (warm auto)</text>
-<text x="852.0" y="186.1" class="hanno-sub" text-anchor="end">265 MB · 2.47 GB/s</text>
-<text x="852.0" y="203.1" class="hanno-c" text-anchor="end">2.25 GB/s CPU restore</text>
-<text x="24.0" y="456.0" class="hmeta">zstd, xz, bzip3, 7z, and Fulgur CPU use 32 threads; lz4 v1.11.1 uses default multithreading; gzip is 1T. Everyday: median of 3; archival: 1 run.</text>
+<line x1="811.52" y1="271.96" x2="811.52" y2="205.96" class="stem"/>
+<circle cx="811.52" cy="281.96" r="8.5" class="halo-fg"/>
+<text x="852.0" y="166.0" class="hanno" text-anchor="end">Fulgur High (warm session)</text>
+<text x="852.0" y="183.0" class="hanno-sub" text-anchor="end">270 MB · 3.62 GB/s</text>
+<text x="852.0" y="200.0" class="hanno-c" text-anchor="end">2.49 GB/s CPU restore</text>
+<text x="24.0" y="456.0" class="hmeta">Auto-threaded CPU tools (-T0 / default MT on 16C/32T host); bzip3 -j 32; gzip is 1T. Everyday: median of 3 (warm: 2); archival: 1 run.</text>
 </svg>

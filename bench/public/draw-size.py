@@ -421,10 +421,8 @@ def write_chart(stem, width, height, title, desc, body, emit_variants=True):
 # ---------------------------------------------------------------------------
 # Hero Chart 1: enwik9 (1.00 GB) Speed-Size Pareto Frontier (full width, airy)
 # ---------------------------------------------------------------------------
-def draw_frontier(wiki_data, wiki, bwt, daemonless):
+def draw_frontier(wiki_data, wiki, bwt, warm_enwik9):
     W, H = 880, 470
-    warm_row = next(r for r in daemonless["crossover"] if r["label"] == "enwik9-1000MB")["modes"]["resident-auto"]
-    require(warm_row["verified"], "Warm enwik9 must be verified")
     bwt_wiki = next(f for f in bwt["files"] if f["file"] == "enwik9")["codecs"]
     require(all(bwt_wiki[k]["verified"] for k in ("fulgur-extreme-cuda", "fulgur-extreme-cuda-gpudec",
                                                 "bzip3-b256-mt", "bsc-b128-e2-gpu", "xz-6-mt",
@@ -480,11 +478,11 @@ def draw_frontier(wiki_data, wiki, bwt, daemonless):
         lines.append(marker(cx, cy, shape, cls, 5.5))
         lines.append(T(cx + dx, cy + dy, label, "hanno-peer", align))
 
-    # Fulgur High (CPU, 32T) — clean hollow ring with label to its left (open whitespace)
+    # Fulgur High (CPU, auto) — clean hollow ring with label to its left (open whitespace)
     fg_cpu = wiki["cpu-high"]
     cx_cpu, cy_cpu = sx(fg_cpu["encode_mb_s"]), sy(fg_cpu["compressed_bytes"] / 1e6)
     lines.append(marker(cx_cpu, cy_cpu, "circle", "halo-cpu", 6.2))
-    lines.append(T(cx_cpu - 14, cy_cpu - 3, "Fulgur High (CPU, 32T)", "hanno-peer", "end"))
+    lines.append(T(cx_cpu - 14, cy_cpu - 3, "Fulgur High (CPU, auto)", "hanno-peer", "end"))
     lines.append(T(cx_cpu - 14, cy_cpu + 14, f'{fg_cpu["compressed_bytes"]/1e6:.0f} MB · {fg_cpu["encode_mb_s"]:.0f} MB/s', "hanno-sub", "end"))
 
     # Fulgur Extreme (CUDA)
@@ -506,16 +504,16 @@ def draw_frontier(wiki_data, wiki, bwt, daemonless):
     lines.append(T(cx_c, cy_c + 57, f'{fg_cold["compressed_bytes"]/1e6:.0f} MB · {fg_cold["encode_mb_s"]/1000:.2f} GB/s', "hanno-sub", "middle"))
 
     # Fulgur High (warm session) — flagship anchor with right-aligned callout clear of peers
-    wx, wy = sx(warm_row["encode_mb_s"]), sy(warm_row["compressed_bytes"] / 1e6)
+    wx, wy = sx(warm_enwik9["encode_mb_s"]), sy(warm_enwik9["compressed_bytes"] / 1e6)
     lines.append(L(wx, wy - 10, wx, wy - 76, "stem"))
     lines.append(marker(wx, wy, "circle", "halo-fg", 8.5))
-    lines.append(T(px1, wy - 116, "Fulgur High (warm auto)", "hanno", "end"))
-    lines.append(T(px1, wy - 99, f'{warm_row["compressed_bytes"]/1e6:.0f} MB · {warm_row["encode_mb_s"]/1000:.2f} GB/s', "hanno-sub", "end"))
-    lines.append(T(px1, wy - 82, f'{warm_row["decode_cpu_mb_s"]/1000:.2f} GB/s CPU restore', "hanno-c", "end"))
+    lines.append(T(px1, wy - 116, "Fulgur High (warm session)", "hanno", "end"))
+    lines.append(T(px1, wy - 99, f'{warm_enwik9["compressed_bytes"]/1e6:.0f} MB · {warm_enwik9["encode_mb_s"]/1000:.2f} GB/s', "hanno-sub", "end"))
+    lines.append(T(px1, wy - 82, f'{warm_enwik9["decode_cpu_mb_s"]/1000:.2f} GB/s CPU restore', "hanno-c", "end"))
 
     lines += hero_footer(
         W, H - 14,
-        "zstd, xz, bzip3, 7z, and Fulgur CPU use 32 threads; lz4 v1.11.1 uses default multithreading; gzip is 1T. Everyday: median of 3; archival: 1 run.",
+        "Auto-threaded CPU tools (-T0 / default MT on 16C/32T host); bzip3 -j 32; gzip is 1T. Everyday: median of 3 (warm: 2); archival: 1 run.",
     )
     write_chart("frontier", W, H, title, subtitle, lines)
 
@@ -534,9 +532,9 @@ def draw_cli_hero(work_count, raw_bytes, a, b):
         ("Fulgur Fast (warm)", "warm session · auto", b["auto-fast"], "gpu"),
         ("Fulgur High (warm)", "warm session · auto (default)", b[HIGH], "gpu"),
         ("Fulgur High (cold)", "cold start · auto", a[HIGH], "gpu"),
-        ("Fulgur High (CPU)", "CPU-only · 32 threads", a["cpu-high"], "cpu"),
-        ("zstd -3 -T0", "CPU · 32 threads", a[ZSTD], "peer"),
-        ("lz4 -1 -T0", "CPU · 32 threads", a[LZ4], "peer"),
+        ("Fulgur High (CPU)", "CPU · auto threads", a["cpu-high"], "cpu"),
+        ("zstd -3 -T0", "CPU · auto (-T0)", a[ZSTD], "peer"),
+        ("lz4 -1 -T0", "CPU · auto (-T0)", a[LZ4], "peer"),
     ]
     z3_bytes = a[ZSTD].size
 
@@ -652,7 +650,7 @@ def draw_gpu_sdk(batch_data):
     H = y + 26
     lines += hero_footer(
         W, H - 14,
-        "RTX 4070 Ti SUPER · 5 warm VRAM repeats · byte-verified CPU-decodable .fg chunks. Snappy omits checksums. Independent scales per column.",
+        "RTX 4070 Ti SUPER · 5 warm VRAM repeats · byte-verified warmup · CPU-decodable .fg chunks. Snappy omits checksums. Independent scales per column.",
     )
     write_chart("gpu-sdk", W, H, title, subtitle, lines)
 
@@ -660,14 +658,12 @@ def draw_gpu_sdk(batch_data):
 # ---------------------------------------------------------------------------
 # Detailed Evidence Charts (docs/performance.md) — unified visual language
 # ---------------------------------------------------------------------------
-def draw_enwik9(data, wiki, bwt, daemonless):
+def draw_enwik9(data, wiki, bwt, warm_enwik9):
     W = 960
-    repeated = [(HIGH, "Fulgur High (cold auto)"), ("cpu-high", "Fulgur High (CPU, 32T)"),
+    repeated = [(HIGH, "Fulgur High (cold auto)"), ("cpu-high", "Fulgur High (CPU, auto)"),
                 ("zstd3", "zstd -3 -T0"), ("lz4", "lz4 -1")]
     n = wiki[HIGH]["runs"]
     require(n > 1 and all(wiki[k]["runs"] == n for k, _ in repeated), "Check text trial counts")
-    warm_row = next(r for r in daemonless["crossover"] if r["label"] == "enwik9-1000MB")["modes"]["resident-auto"]
-    require(warm_row["verified"], "Warm enwik9 trial must be verified")
     bwt_wiki = next(f for f in bwt["files"] if f["file"] == "enwik9")["codecs"]
     archival = [
         ("Fulgur Extreme (CUDA)", bwt_wiki["fulgur-extreme-cuda"]),
@@ -678,18 +674,18 @@ def draw_enwik9(data, wiki, bwt, daemonless):
     ]
     require(all(c["verified"] for _, c in archival), "Archival enwik9 trials must be verified")
     title = f'{data["dataset"]} ({data["raw_bytes"] / 1e9:.2f} GB) · Everyday and archival comparison'
-    desc = f"Verified on tmpfs (Ryzen 9 5900XT + RTX 4070 Ti SUPER). Everyday medians of {n}; archival 1 run each. Bars start at zero."
+    desc = f"Verified on tmpfs (Ryzen 9 5900XT + RTX 4070 Ti SUPER). Everyday medians of {n} (warm: 2); archival 1 run each. Bars start at zero."
     lines = header(W, "LARGE TEXT COMPRESSION BENCHMARK", title, desc)
     lines += [
-        T(28, 114, "EVERYDAY  ·  MEDIAN OF 3 RUNS", "sec"),
+        T(28, 114, "EVERYDAY  ·  MEDIAN OF 2–3 RUNS", "sec"),
         T(280, 114, "ARCHIVE SIZE", "sec"),
         T(748, 114, "ENCODE", "sec", "end"),
         T(932, 114, "CPU RESTORE", "sec", "end"),
         R(28, 123, W - 56, 1, "rule"),
     ]
     everyday = [
-        ("Fulgur High (warm session)", warm_row["compressed_bytes"], warm_row["encode_s"],
-         warm_row["encode_mb_s"], warm_row["decode_cpu_s"], warm_row["decode_cpu_mb_s"]),
+        ("Fulgur High (warm session)", warm_enwik9["compressed_bytes"], warm_enwik9["encode_s"],
+         warm_enwik9["encode_mb_s"], warm_enwik9["decode_cpu_s"], warm_enwik9["decode_cpu_mb_s"]),
     ] + [
         (label, wiki[k]["compressed_bytes"], wiki[k]["encode_s"], wiki[k]["encode_mb_s"],
          wiki[k]["decode_s"], wiki[k]["decode_mb_s"])
@@ -716,7 +712,7 @@ def draw_enwik9(data, wiki, bwt, daemonless):
     lines += [
         R(28, y - 16, W - 56, 1, "rule"),
         T(28, y + 8, "ARCHIVAL DENSITY (BWT & LZMA2)  ·  1 RUN EACH", "sec"),
-        T(932, y + 8, "All 32 CPU threads where supported", "note", "end"),
+        T(932, y + 8, "Auto-threaded CPU (-T0 / -j 32 on 16C/32T host)", "note", "end"),
     ]
     y += 38
     for label, c in archival:
@@ -732,7 +728,7 @@ def draw_enwik9(data, wiki, bwt, daemonless):
             T(932, y + 16, f'{c["decode_mb_s"]:,.0f} MB/s', "note", "end"),
         ]
         y += 46
-    lines += footer(W, y + 14, "All Fulgur restores run on the portable CPU-only build.", "v010-ltcb.json · v010-bwt-compare.json")
+    lines += footer(W, y + 14, "All Fulgur restores run on the portable CPU-only build.", "v010-ltcb.json · v010-workloads-2026-resident.json · v010-bwt-compare.json")
     write_chart("enwik9", W, y + 32, title, desc, lines)
 
 
@@ -899,7 +895,7 @@ def draw_cuda_batch(batch_data):
     summary = batch_data["summary"]
     total_mb = summary["65536"]["fulgur-lz-batch"]["input_bytes"] / 1e6
     title = "Batched CUDA Device API vs. nvCOMP 6.1 · 64 KiB & 256 KiB chunks"
-    desc = f"{total_mb:.0f} MB across 6 real-world files in VRAM · zero host payload copy · 0 B temp VRAM for Fulgur LZ · 5 repeats verified"
+    desc = f"{total_mb:.0f} MB across 6 real-world files in VRAM · zero host payload copy · 0 B temp VRAM for Fulgur LZ · 5 repeats · warmup verified"
     lines = header(W, "BATCHED DEVICE MEMORY", title, desc)
     y = 114
     for cs_str, chunk_label in [("65536", "64 KiB CHUNKS (1,024 / 64 MiB)"), ("262144", "256 KiB CHUNKS (256 / 64 MiB)")]:
@@ -1019,6 +1015,15 @@ def main():
     bwt = load("bwt-compare")
     daemonless = load("daemonless")
     cuda_batch = load("cuda-batch")
+    work_res = load("workloads-2026-resident")
+    we = next(f for f in work_res["files"] if f["file"] == "enwik9" and f["codec"] == "cuda-high")
+    warm_enwik9 = {
+        "compressed_bytes": we["output"],
+        "encode_s": we["compress_s"],
+        "encode_mb_s": we["input"] / 1e6 / we["compress_s"],
+        "decode_cpu_s": we["decompress_s"],
+        "decode_cpu_mb_s": we["input"] / 1e6 / we["decompress_s"],
+    }
     hold, n, cli_rows, sizes, hold_a, hold_b = corpus_pair(
         "holdout-cli", "holdout-resident", "real-general-v2-holdout"
     )
@@ -1029,12 +1034,12 @@ def main():
     dev_n, device = sdk(True)
 
     # 3 flagship README charts
-    draw_frontier(data, wiki, bwt, daemonless)
+    draw_frontier(data, wiki, bwt, warm_enwik9)
     draw_cli_hero(len(work), sum(sz for sz, _ in work.values()), work_a, work_b)
     draw_gpu_sdk(cuda_batch)
 
     # Detailed docs/performance.md charts
-    draw_enwik9(data, wiki, bwt, daemonless)
+    draw_enwik9(data, wiki, bwt, warm_enwik9)
     draw_bwt(bwt)
     draw_silesia(load("silesia"))
     draw_cuda_batch(cuda_batch)
@@ -1115,7 +1120,7 @@ def main():
     mixed = daemonless["mixed6"]
     require(all(m["verified"] for m in mixed["modes"].values()), "mixed6 must verify every peer")
     title = f'Realistic 6-command CLI workflow · {mixed["raw_bytes"]/1e6:.1f} MB'
-    desc = "Fresh CLI invocations on tmpfs · median of 3 full sequences · every output SHA-256 verified"
+    desc = "Fresh CLI invocations on tmpfs · median of 3 full sequences · outputs SHA-256 verified on final round"
     lines = header(W, "SESSION WORKFLOW", title, desc)
     lines += [
         T(28, 114, "MODE", "sec"),

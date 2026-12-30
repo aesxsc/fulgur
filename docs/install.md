@@ -163,7 +163,7 @@ also exit automatically after 60 s idle).
 | --- | --- |
 | Linux x86-64 (prebuilt) | glibc 2.34+ (`libc`, `libm`, dynamic loader). NVIDIA GPU acceleration requires compute capability 7.5+ (Turing through Blackwell: SM 75, 80, 89, 90, 100, 120 + SM 75 PTX) and a CUDA 13.x-compatible NVIDIA driver (branch 580+) |
 | Windows x64 (prebuilt) | Windows 11 x64 (`KERNEL32.dll`, `bcrypt.dll`, `ADVAPI32.dll`, plus bundled `cudart64_13.dll`; no MSVC runtime or CUDA Toolkit install required). NVIDIA GPU acceleration requires SM 75+ and driver branch 580+ |
-| C / CUDA SDK | CMake 3.22+ or `pkg-config`. CPU consumers (`Fulgur::fulgur` / `fulgur.pc`) need no CUDA Toolkit; CUDA consumers (`COMPONENTS CUDA` / `fulgur-cuda.pc`) require a matching CUDA Toolkit at link time |
+| C / CUDA SDK | CMake 3.22+ (3.26+ for CUDA examples), plus `pkg-config` on Linux. CPU consumers (`Fulgur::fulgur` / `fulgur.pc`) need no CUDA Toolkit; CUDA consumers (`COMPONENTS CUDA` / `fulgur-cuda.pc`) require a matching CUDA Toolkit at link time |
 | Source builds | CMake 3.26+, C++17 compiler (C++20 for `rescue/` and tests), `libarchive` 3.8+ (optional with `-DFULGUR_ARCHIVE=OFF`) |
 
 Tracked device allocations on host-buffer workloads (excluding CUDA context

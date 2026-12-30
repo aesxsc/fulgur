@@ -88,15 +88,13 @@ unwrap the specified compression or preserve an exact member.
 
 ## Measure
 
-Reserve one machine-wide lease and retain the conditions sidecar. These
-development commands use a single bounded RAM-backed archive and exact
-comparison through pipes. Supply a separately built software CLI to validate
-Fulgur's archives. Use consistent drive and cache settings when
-making named-file measurements under the original protocol.
+Run on a quiet host and retain the host conditions sidecar. These commands use
+a single bounded RAM-backed archive and exact comparison through pipes. Supply
+a separately built CPU-only CLI to validate Fulgur's archives. Use consistent
+storage and cache settings when comparing named-file measurements.
 
 ```sh
-python3 bench/exclusive.py --conditions out/general-v1-dev.conditions.json -- \
-  python3 bench/run.py out/general-v1-dev.json --suite fulgur --with-zstd3 \
+python3 bench/run.py out/general-v1-dev.json --suite fulgur --with-zstd3 \
   --fulgur "$fulgur_cuda" --fulgur-decoder "$fulgur_cpu" --fulgur-backend auto \
   --preset high --corpus real-general-v1-dev --data-root "$data_root" \
   --memory-output --memory-limit-mib 1536 --pipe-diagnostics
