@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  linux-cpu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
+      - name: Build shared library, CLI, and rescue decoder
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=ON \
+            -DFULGUR_CUDA=OFF \
+            -DFULGUR_ARCHIVE=OFF \
+            -DBUILD_TESTING=ON
+          cmake --build build --parallel
+      - name: Run CTest (parallel)
+        run: ctest --test-dir build --parallel 4 --output-on-failure --no-tests=error
+      - name: Verify installer and packaging helpers
+        run: |
+          sh -n install.sh
+          sh install.sh --dry-run --dir /tmp/fulgur-ci-dry-run
+          sh install.sh --dry-run --static --dir /tmp/fulgur-ci-dry-run
+          python3 -m unittest tests/test_scoop.py tests/test_winget.py
+          python3 -m py_compile release/merge_release.py release/sbom.py \
+            release/stage_channels.py release/scoop.py release/winget.py \
+            bench/public/draw-size.py
+
+  sanitizers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      UBSAN_OPTIONS: halt_on_error=1
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
+      - name: Build with Clang ASan + UBSan
+        run: |
+          cmake -S . -B build-asan -G Ninja \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DFULGUR_CUDA=OFF \
+            -DFULGUR_ARCHIVE=OFF \
+            -DFULGUR_FUZZ=ON \
+            -DBUILD_TESTING=ON
+          cmake --build build-asan --parallel
+      - name: Run fast sanitized test suite
+        run: ctest --test-dir build-asan -L fast --parallel 4 --output-on-failure --no-tests=error
+
+  python:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build python3-venv
+      - name: Build wheel and run pytest
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install --quiet --upgrade pip pytest scikit-build-core
+          .venv/bin/pip wheel --no-deps -w wheels ./bindings/python
+          .venv/bin/pip install --quiet wheels/fulgur_compress-*.whl
+          .venv/bin/pytest -q bindings/python/tests

@@ -1,20 +1,15 @@
-name: Native release validation
+name: Release validation
 
 on:
   workflow_dispatch:
     inputs:
-      major_release_authorized:
-        type: boolean
-        description: Confirm explicit authorization to validate a major release milestone
-        required: true
-        default: false
       windows_cuda:
         type: boolean
-        description: Run the Windows CUDA validation job
+        description: Build and validate the Windows x64 CUDA release packages
         default: false
       cross_platform_only:
         type: boolean
-        description: Run only Linux ARM64 and macOS (Apple Silicon + Intel) native validation
+        description: Run only Linux ARM64 and macOS (Apple Silicon and Intel) validation
         default: false
 
 permissions:
@@ -23,8 +18,7 @@ permissions:
 jobs:
   cross-platform:
     if: >-
-      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
-      !github.event.repository.fork && inputs.major_release_authorized && !inputs.windows_cuda
+      !github.event.repository.fork && !inputs.windows_cuda
     strategy:
       fail-fast: false
       matrix:
@@ -117,9 +111,7 @@ jobs:
 
   cpu:
     if: >-
-      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
-      !github.event.repository.fork && inputs.major_release_authorized &&
-      !inputs.windows_cuda && !inputs.cross_platform_only
+      !github.event.repository.fork && !inputs.windows_cuda && !inputs.cross_platform_only
     strategy:
       fail-fast: false
       matrix:
@@ -189,8 +181,7 @@ jobs:
 
   windows-cuda:
     if: >-
-      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
-      !github.event.repository.fork && inputs.major_release_authorized && inputs.windows_cuda
+      !github.event.repository.fork && inputs.windows_cuda
     runs-on: windows-2022
     timeout-minutes: 35
     defaults:
