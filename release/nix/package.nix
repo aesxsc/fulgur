@@ -8,7 +8,6 @@
   libarchive,
   testers,
   nix-update-script,
-  fulgur,
 }:
 
 stdenv.mkDerivation (finalAttrs: {
@@ -43,7 +42,7 @@ stdenv.mkDerivation (finalAttrs: {
 
   passthru = {
     tests.version = testers.testVersion {
-      package = fulgur;
+      package = finalAttrs.finalPackage;
       command = "fulgur --version";
       version = "fulgur ${finalAttrs.version}";
     };

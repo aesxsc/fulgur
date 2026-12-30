@@ -157,6 +157,15 @@ jobs:
             $cli = Get-ChildItem unpacked -Recurse -File -Filter fulgur.exe
           } elseif ('${{ matrix.runner }}' -eq 'ubuntu-22.04') {
             bash tests/linux_package_reproducibility.sh build
+            $ver = (& ./build/fulgur --version).Split(' ')[1]
+            $stage = Join-Path $PWD 'ci-installer-stage'
+            $pkg = "Fulgur-$ver-linux-x86_64"
+            New-Item -ItemType Directory -Force -Path "$stage/$pkg/bin" | Out-Null
+            Copy-Item build/fulgur "$stage/$pkg/bin/fulgur"
+            Copy-Item build/fulgur "$stage/fulgur-linux-x86_64-static"
+            tar -C $stage -czf "$stage/$pkg.tar.gz" $pkg
+            bash -c "cd '$stage' && sha256sum '$pkg.tar.gz' fulgur-linux-x86_64-static > SHA256SUMS"
+            bash tests/test_universal_installer.sh $stage
             $cli = Get-Item build/fulgur
           } else {
             $cli = Get-Item build/fulgur
@@ -173,7 +182,7 @@ jobs:
           UBSAN_OPTIONS: halt_on_error=1
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          cmake -S . -B sanitized -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo -DFULGUR_ARCHIVE=OFF -DFULGUR_FUZZ=ON
+          cmake -S . -B sanitized -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo -DFULGUR_ARCHIVE=OFF -DFULGUR_FUZZ=ON
           cmake --build sanitized --parallel 2
           ctest --test-dir sanitized --output-on-failure --no-tests=error
           python tests/fuzz_corpus.py ./sanitized/fulgur sanitized/fuzz-seeds

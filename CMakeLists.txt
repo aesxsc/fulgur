@@ -48,8 +48,9 @@ if((CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE) AND NOT BUILD_SHARED_LIBS AND N
     # Keep GCC's cross-function optimizations within the static codec.
     target_compile_options(libfulgur PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,GNU>:-fno-semantic-interposition>)
 endif()
-# GCC 13.3 (Ubuntu 24.04) miscompiles src/codec.cpp under -O3 (breaking v7/v10 CPU decode),
-# while GCC 11.4/15.3/16.2, Clang, and GCC 13.3 -O2 pass all suites cleanly.
+# GCC 13.3 (Ubuntu 24.04) miscompiles src/codec.cpp under Release -O3
+# (breaking v7/v10 CPU decode), while GCC 11.4/15.3/16.2, Clang (including
+# ASan/UBSan), and GCC 13.3 -O2 pass all test and fuzz suites cleanly.
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
    CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 13 AND
    CMAKE_CXX_COMPILER_VERSION VERSION_LESS 14)
@@ -343,8 +344,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE)
         configure_file(cmake/fulgur.pc.in fulgur.pc @ONLY)
         install(FILES "${CMAKE_CURRENT_BINARY_DIR}/fulgur.pc"
                 DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig COMPONENT Development)
-    elseif(FULGUR_CUDA_DEVICE_API)
-        set(FULGUR_CUDA_PC_CFLAGS "-I\${cuda_root}/include")
+    else()
+        if(FULGUR_CUDA_DEVICE_API)
+            set(FULGUR_CUDA_PC_CFLAGS "-I\${cuda_root}/include")
+        else()
+            set(FULGUR_CUDA_PC_CFLAGS "")
+        endif()
         if(BUILD_SHARED_LIBS)
             set(FULGUR_CUDA_PC_LINK_FLAGS "-lfulgur")
         else()
@@ -373,7 +378,8 @@ foreach(component IN ITEMS Runtime Development)
             DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/Fulgur COMPONENT ${component})
 endforeach()
 if(FULGUR_BUILD_CLI)
-    install(FILES CHANGELOG.md docs/build.md docs/install.md docs/format.md docs/usage.md docs/benchmark.md
+    install(FILES CHANGELOG.md docs/build.md docs/install.md docs/format.md
+                  docs/compatibility.md docs/performance.md docs/usage.md docs/benchmark.md
             DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/Fulgur COMPONENT Runtime)
     if(UNIX)
         install(FILES docs/fulgur.1 DESTINATION ${CMAKE_INSTALL_MANDIR}/man1 COMPONENT Runtime)

@@ -22,22 +22,33 @@ jobs:
           persist-credentials: false
       - name: Install build tools
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
-      - name: Build shared library, CLI, and rescue decoder
+      - name: Build pinned libarchive
         run: |
-          cmake -S . -B build -G Ninja \
+          export CMAKE_BUILD_PARALLEL_LEVEL=4
+          cmake -D "WORK_DIR=$PWD/deps" -P release/libarchive.cmake
+      - name: Build shared library, CLI (with archives), and rescue decoder
+        run: |
+          cmake -S . -B build -G Ninja -C deps/fulgur-libarchive.cmake \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_SHARED_LIBS=ON \
             -DFULGUR_CUDA=OFF \
-            -DFULGUR_ARCHIVE=OFF \
+            -DFULGUR_ARCHIVE=ON \
             -DBUILD_TESTING=ON
           cmake --build build --parallel
       - name: Run CTest (parallel)
         run: ctest --test-dir build --parallel 4 --output-on-failure --no-tests=error
-      - name: Verify installer and packaging helpers
+      - name: Verify installer end-to-end and packaging helpers
         run: |
-          sh -n install.sh
-          sh install.sh --dry-run --dir /tmp/fulgur-ci-dry-run
-          sh install.sh --dry-run --static --dir /tmp/fulgur-ci-dry-run
+          set -euo pipefail
+          VER="$(./build/fulgur --version | awk '{print $2}')"
+          STAGE="$PWD/ci-installer-stage"
+          PKG="Fulgur-${VER}-linux-x86_64"
+          mkdir -p "$STAGE/${PKG}/bin"
+          cp build/fulgur "$STAGE/${PKG}/bin/fulgur"
+          cp build/fulgur "$STAGE/fulgur-linux-x86_64-static"
+          tar -C "$STAGE" -czf "$STAGE/${PKG}.tar.gz" "$PKG"
+          (cd "$STAGE" && sha256sum "${PKG}.tar.gz" fulgur-linux-x86_64-static > SHA256SUMS)
+          bash tests/test_universal_installer.sh "$STAGE"
           python3 -m unittest tests/test_scoop.py tests/test_winget.py
           python3 -m py_compile release/merge_release.py release/sbom.py \
             release/stage_channels.py release/scoop.py release/winget.py \

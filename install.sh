@@ -257,11 +257,11 @@ EOF
         fi
     }
 
-    TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/fulgur-install.XXXXXXXX")"
+    WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/fulgur-install.XXXXXXXX")"
     STAGE_BIN=""
     cleanup() {
         [ -n "$STAGE_BIN" ] && rm -f -- "$STAGE_BIN" 2>/dev/null || true
-        rm -rf -- "$TMPDIR" 2>/dev/null || true
+        rm -rf -- "$WORK_DIR" 2>/dev/null || true
     }
     trap cleanup EXIT
     trap 'cleanup; exit 130' INT
@@ -269,8 +269,8 @@ EOF
     trap 'cleanup; exit 129' HUP
 
     say "downloading ${ASSET}..."
-    fetch_asset "$ASSET" "${TMPDIR}/${ASSET}" || die "failed to download ${SOURCE_DESC}"
-    fetch_asset "SHA256SUMS" "${TMPDIR}/SHA256SUMS" || die "failed to download SHA256SUMS"
+    fetch_asset "$ASSET" "${WORK_DIR}/${ASSET}" || die "failed to download ${SOURCE_DESC}"
+    fetch_asset "SHA256SUMS" "${WORK_DIR}/SHA256SUMS" || die "failed to download SHA256SUMS"
 
     EXPECTED="$(
         awk -v f="$ASSET" '
@@ -286,34 +286,37 @@ EOF
                 if (count == 1) print digest
                 else exit 1
             }
-        ' "${TMPDIR}/SHA256SUMS"
+        ' "${WORK_DIR}/SHA256SUMS"
     )" || die "expected exactly 1 valid SHA256SUMS entry for ${ASSET}"
 
-    ACTUAL="$(sha256_of "${TMPDIR}/${ASSET}")"
+    ACTUAL="$(sha256_of "${WORK_DIR}/${ASSET}")"
     if [ "$ACTUAL" != "$EXPECTED" ]; then
         die "SHA-256 mismatch for ${ASSET} (expected ${EXPECTED}, got ${ACTUAL})"
     fi
     say "verified SHA-256 (${ACTUAL})"
 
     if [ "$KIND" = "static" ]; then
-        EXTRACTED_BIN="${TMPDIR}/${ASSET}"
+        EXTRACTED_BIN="${WORK_DIR}/${ASSET}"
     else
-        mkdir -p -- "${TMPDIR}/extract"
-        tar -xzf "${TMPDIR}/${ASSET}" -C "${TMPDIR}/extract" || die "failed to extract ${ASSET}"
-        EXTRACTED_BIN="${TMPDIR}/extract/${PKG_DIR}/bin/fulgur"
+        mkdir -p -- "${WORK_DIR}/extract"
+        tar -xzf "${WORK_DIR}/${ASSET}" -C "${WORK_DIR}/extract" || die "failed to extract ${ASSET}"
+        EXTRACTED_BIN="${WORK_DIR}/extract/${PKG_DIR}/bin/fulgur"
         [ -f "$EXTRACTED_BIN" ] || die "archive ${ASSET} is missing ${PKG_DIR}/bin/fulgur"
     fi
-    chmod 0755 -- "$EXTRACTED_BIN"
 
-    ACTUAL_VER="$("$EXTRACTED_BIN" --version 2>/dev/null || true)"
+    # Stage inside the destination directory before running --version so
+    # systems with a noexec /tmp verify the staged binary cleanly without
+    # modifying an existing target on failure.
+    mkdir -p -- "$INSTALL_DIR"
+    STAGE_BIN="$(mktemp "${INSTALL_DIR}/.fulgur.install.XXXXXXXX")"
+    cp -- "$EXTRACTED_BIN" "$STAGE_BIN"
+    chmod 0755 -- "$STAGE_BIN"
+
+    ACTUAL_VER="$("$STAGE_BIN" --version 2>/dev/null || true)"
     if [ "$ACTUAL_VER" != "fulgur ${VERSION}" ]; then
         die "unexpected binary version '${ACTUAL_VER:-<none>}' (expected 'fulgur ${VERSION}')"
     fi
 
-    mkdir -p -- "$INSTALL_DIR"
-    STAGE_BIN="${INSTALL_DIR}/.fulgur.install.$$"
-    cp -- "$EXTRACTED_BIN" "$STAGE_BIN"
-    chmod 0755 -- "$STAGE_BIN"
     mv -f -- "$STAGE_BIN" "$TARGET"
     STAGE_BIN=""
 

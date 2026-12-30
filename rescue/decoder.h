@@ -327,8 +327,11 @@ FG_API const char *fg_last_error(void);
 /* Configure global resource ceilings (0 restores automatic defaults):
    - Thread limit: caps internal CPU worker pools (1..256; 0 respects
      FULGUR_THREADS, Linux cgroup v2/v1 quotas, and CPU affinity).
+     fg_get_thread_limit() returns the effective resolved count (>= 1), not 0;
+     pass 0 to fg_set_thread_limit() to restore automatic sizing.
    - Decode memory limit: bounds host RAM for large FBW/Extreme blocks and
-     pipelined stream decoders.
+     pipelined stream decoders (0 = library default; FULGUR_MEMLIMIT is
+     handled by the CLI).
    - VRAM limit: caps GPU workspace budgets (0 respects FULGUR_MAX_VRAM_MIB
      or free device memory). */
 FG_API fg_status fg_set_thread_limit(unsigned threads);

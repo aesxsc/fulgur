@@ -100,7 +100,7 @@ if MinGW is on `PATH`).
 
 ### CUDA Extreme (`FBW v56`)
 
-Fetch [the pinned libcubwt source](../../docs/build.md#cuda-build) first:
+Fetch [the pinned libcubwt source](https://github.com/aesxsc/fulgur/blob/main/docs/build.md#cuda-build) first:
 
 ```sh
 python -m pip install ./bindings/python \
@@ -222,8 +222,11 @@ with torch.cuda.stream(stream):
 
 For many independent device buffers (columnar pages, tile caches, KV-cache
 blocks), `CudaEncoder.compress_batch_into` and
-`CudaDecoder.decompress_batch_into` launch a single GPU batch with zero
-temporary workspace VRAM on `lz`:
+`CudaDecoder.decompress_batch_into` launch a single GPU batch. On `lz`
+(with `lz_only=True` for decoding), the underlying native kernels use zero
+temporary workspace VRAM; the Python wrapper stages small temporary device
+descriptor arrays for pointer/size marshaling and synchronizes the stream to
+return Python byte counts:
 
 ```python
 import fulgur as fg

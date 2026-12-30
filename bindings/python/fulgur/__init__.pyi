@@ -208,4 +208,6 @@ class CudaDecoder(_Context):
     def decompress_batch_into(self, srcs: Sequence[_CudaArray], dsts: Sequence[_CudaArray], *,
                               stream: Optional[int] = ..., lz_only: bool = ...,
                               max_chunk_bytes: int = ...) -> list[int]: ...
+    # pipelined is accepted for Decoder API parity; GPU stream decode always
+    # uses bounded CUDA workspaces.
     def decompress_stream(self, reader: object, writer: object, *, pipelined: bool = ...) -> None: ...

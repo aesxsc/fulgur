@@ -20,8 +20,10 @@ typedef struct fg_cuda_decoder fg_cuda_decoder;
  * CUDA decoder: host, streaming, and device-resident decompression
  * ------------------------------------------------------------------------- */
 
-/* Create a reusable CUDA decoder on the current CUDA device. Create, call,
-   and destroy on the same device, one operation at a time per context.
+/* Create a reusable CUDA decoder bound to the calling thread's current CUDA
+   device (unlike fg_cuda_encoder_create, which takes an explicit device
+   parameter). Create, call, and destroy on the same device, one operation at
+   a time per context.
    Workspaces allocate lazily and remain resident until trim or destroy:
      - Independent v7 host restores:  ~48 MiB VRAM + ~32 MiB pinned host
      - Resident super-block restores: ~65 MiB initial, up to ~454 MiB linked
@@ -140,8 +142,11 @@ typedef struct fg_cuda_batch_options {
    fg_compress_bound(src_sizes[i]).
 
    For FG_LZ, executes in a single GPU launch with zero temporary workspace
-   VRAM and zero host synchronization on non-NULL streams. Per-chunk errors
-   isolate to that chunk (d_written[i] = 0, d_statuses[i] = status). */
+   VRAM and zero host synchronization on non-NULL streams. The call returns
+   submission/launch status and can return FG_OK while individual chunks fail
+   on device (setting d_written[i] = 0 and d_statuses[i] = status). Pass
+   non-NULL d_statuses, synchronize the stream, and verify d_statuses[i] ==
+   FG_OK before accepting d_written[i]. */
 FG_API fg_status fg_cuda_compress_batch(fg_cuda_encoder *encoder,
                                         const void *const *d_srcs,
                                         const size_t *d_src_sizes,
@@ -158,10 +163,18 @@ FG_API fg_status fg_cuda_compress_batch(fg_cuda_encoder *encoder,
    current CUDA device. d_statuses and options may be NULL. Destination ranges
    must be pairwise disjoint and disjoint from all sources.
 
-   FULG v7 (FG_LZ) batches decode in parallel with per-chunk Adler-32 checks,
-   zero temporary workspace VRAM, and (with FG_CUDA_BATCH_LZ_ONLY on a non-NULL
-   stream) zero host synchronization. Without FG_CUDA_BATCH_LZ_ONLY, Fast/High
-   (v17/v19) chunks fall back seamlessly to the GPU High decoder. */
+   FULGUR v7 (FG_LZ) batches decode in parallel with per-chunk Adler-32 checks.
+   With FG_CUDA_BATCH_LZ_ONLY on a non-NULL stream, execution uses zero
+   temporary workspace VRAM and zero host synchronization. Without
+   FG_CUDA_BATCH_LZ_ONLY, mixed Fast/High (v17/v19) chunks fall back to the
+   GPU High decoder, which may allocate internal device state and synchronize
+   the stream.
+
+   The call returns submission/launch status and can return FG_OK while
+   individual chunks fail on device (setting d_written[i] = 0 and
+   d_statuses[i] = status). Pass non-NULL d_statuses, synchronize the stream,
+   and check d_statuses[i] == FG_OK before using d_written[i] (both empty
+   outputs and failed chunks write d_written[i] = 0). */
 FG_API fg_status fg_cuda_decompress_batch(fg_cuda_decoder *decoder,
                                           const void *const *d_srcs,
                                           const size_t *d_src_sizes,
