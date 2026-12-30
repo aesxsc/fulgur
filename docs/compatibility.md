@@ -52,7 +52,7 @@ and [include/fulgur_cuda.h](../include/fulgur_cuda.h).
 
 - **Patch releases (`0.1.x`, `1.y.z`):** Bug fixes, security fixes, and
   performance improvements only. Strictly source- and binary-compatible.
-- **Minor releases (`0.x.0`, `1.x.0`):** Backward-compatible additions only —
+- **Minor releases (`0.x.0`, `1.x.0`):** Backward-compatible additions only:
   new functions, enum values, feature flags (`fg_build_features()`), or fields
   appended to `struct_size`-versioned structs.
 - **Major releases (`1.0.0`, `2.0.0`):** Only major versions may remove

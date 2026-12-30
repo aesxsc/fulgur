@@ -48,7 +48,7 @@ Set `FULGUR_ARCHIVE=OFF` for a library and stream CLI without libarchive, or
 `find_package(Fulgur CONFIG REQUIRED)` and link `Fulgur::fulgur`. CMake sets
 `Fulgur_VERSION` and `Fulgur_VERSION_STRING`; at runtime, `fg_version_string()`
 and `fg_build_features()` report the version and compiled capabilities
-(`FG_FEATURE_CUDA_ENCODE`, `FG_FEATURE_CUDA_DEVICE_API`,
+(`FG_FEATURE_CUDA`, `FG_FEATURE_CUDA_DEVICE_API`,
 `FG_FEATURE_CUDA_EXTREME`).
 
 Software High writes `FULG v10` in batches of up to 8 MiB. Software LZ and
@@ -75,11 +75,11 @@ Each platform ships one consolidated SDK archive containing both CPU and CUDA
 libraries, headers (`include/fulgur.h` and `include/fulgur_cuda.h`), CMake
 package config, `pkg-config` files, examples, and license notices:
 
-- **Linux x86-64:** `Fulgur-0.1.0-linux-x86_64-sdk.tar.gz` — static `-fPIC`
-  `libfulgur.a` (CPU, CMake `Fulgur::fulgur`, `fulgur.pc`) and static `-fPIC`
-  `libfulgur_cuda.a` (CUDA, CMake `COMPONENTS CUDA` -> `Fulgur::cuda`,
+- **Linux x86-64:** `Fulgur-0.1.0-linux-x86_64-sdk.tar.gz` ships static `-fPIC`
+  `libfulgur.a` (CPU: `Fulgur::fulgur`, `fulgur.pc`) and static `-fPIC`
+  `libfulgur_cuda.a` (CUDA: `COMPONENTS CUDA` -> `Fulgur::cuda`,
   `fulgur-cuda.pc`). CPU-only consumers never require a CUDA Toolkit.
-- **Windows x64:** `Fulgur-0.1.0-windows-x64-sdk.zip` — shared CPU
+- **Windows x64:** `Fulgur-0.1.0-windows-x64-sdk.zip` ships shared CPU
   `fulgur.dll`/`fulgur.lib` (`Fulgur::fulgur`, compatible with `/MD` and `/MT`)
   and static CUDA `fulgur_cuda.lib` (`Fulgur::cuda`, `/MT`).
 
@@ -209,9 +209,9 @@ undefined.
 
 Streaming uses unified flags on `fg_compress_stream()` and
 `fg_decompress_stream()`:
-- `FG_STREAM_CHECKED` — wrap output in an `FGIC v3` whole-stream XXH3-128
+- `FG_STREAM_CHECKED`: wrap output in an `FGIC v3` whole-stream XXH3-128
   checksum (decoders verify checked streams automatically).
-- `FG_STREAM_PIPELINED` — overlap CPU encoding with callbacks (one extra ~16
+- `FG_STREAM_PIPELINED`: overlap CPU encoding with callbacks (one extra ~16
   MiB batch; CUDA High reads two batches ahead) or decode independent ranges
   concurrently.
 
@@ -350,14 +350,14 @@ Exit status **77** indicates no suitable GPU or driver was present; only status
 ### CUDA decoding
 
 Use `fg_cuda_decoder_create()` with:
-- `fg_cuda_decompress_host()` — host-buffer restore (supports `FULG v7, v17,
+- `fg_cuda_decompress_host()`: host-buffer restore (supports `FULG v7, v17,
   v19` and large `FBW v56` inverse BWT, falling back to CPU for other frames).
-- `fg_cuda_decompress()` — direct device-to-device restore (`FULG v7, v17,
+- `fg_cuda_decompress()`: direct device-to-device restore (`FULG v7, v17,
   v19`) writing a device-side `fg_cuda_decode_result`. With a non-NULL stream,
   synchronize the stream before reading `result.status` and `result.written`.
-- `fg_cuda_decompress_batch()` — single-launch batched device restore (zero
+- `fg_cuda_decompress_batch()`: single-launch batched device restore (zero
   temporary workspace VRAM with `FG_CUDA_BATCH_LZ_ONLY` on `FULG v7`).
-- `fg_cuda_decompress_stream()` — callback streaming with two overlapping GPU
+- `fg_cuda_decompress_stream()`: callback streaming with two overlapping GPU
   ranges and automatic CPU fallback.
 
 Workspaces allocate lazily and persist for reuse (~48 MiB VRAM + 32 MiB pinned

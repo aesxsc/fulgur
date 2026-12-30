@@ -53,10 +53,10 @@ Initial public release of Fulgur.
 ### Distribution and platforms
 
 - Universal Linux x86-64 CLI distribution (`install.sh`, portable tarball,
-  zero-dependency musl static CPU fallback, `.deb`, `.rpm`, Arch AUR
-  `fulgur-bin`), consolidated CPU/CUDA Linux SDK tarball (`Fulgur::fulgur` and
+  zero-dependency musl static CPU fallback, `.deb`, `.rpm`, Arch `fulgur-bin`
+  `PKGBUILD`), consolidated CPU/CUDA Linux SDK tarball (`Fulgur::fulgur` and
   `Fulgur::cuda`), universal Windows x64 ZIP and consolidated SDK ZIP (with
-  WinGet and Scoop manifest generators), signed APT/DNF repository generator,
+  Scoop and WinGet manifest generators), signed APT/DNF repository generator,
   deterministic source tarball, CycloneDX 1.5 SBOM, and single aggregate
   `SHA256SUMS`.
 - Validated across Linux x86-64 (Ubuntu, Fedora, Arch), Linux ARM64 NEON,

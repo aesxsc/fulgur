@@ -309,7 +309,7 @@ tar -I 'fulgur -d' -xf backup.tar.fg
 
 Note that `tar -I fulgur` writes a plain compressed tar stream (restore it
 with `tar -I 'fulgur -d' -xf`), whereas `fulgur -a` writes an `FGAR` directory
-archive (extract with `fulgur -x`). Concatenated `.fg` frames are invalid —
+archive (extract with `fulgur -x`). Concatenated `.fg` frames are invalid;
 pass multiple archives as separate arguments (`fulgur -dc a.fg b.fg`) rather
 than concatenating them with `cat`.
 

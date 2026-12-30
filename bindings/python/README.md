@@ -1,16 +1,25 @@
 # Fulgur for Python
 
+Python bindings for Fulgur (`import fulgur`) supporting buffers, NumPy arrays,
+`fulgur.open()` streaming, and optional zero-copy CUDA device arrays.
+
 ## Install
 
-Install prebuilt portable CPU wheels from PyPI (`fulgur-compress` provides the
-`fulgur` import module):
+### Prebuilt Linux x86-64 CPU wheels (PyPI)
 
 ```sh
 python -m pip install fulgur-compress
 ```
 
-Or build from source (repository root, Python 3.10+ with C11 and C++17
-compilers):
+The PyPI package (`fulgur-compress`) ships portable `manylinux` **CPU-only**
+wheels for Linux x86-64 (Python 3.10–3.13) and imports as `fulgur`.
+
+For **CUDA acceleration and GPU device arrays**, or for **Windows, macOS, and
+ARM64**, install from a source checkout below.
+
+### Build from source
+
+From the repository root (Python 3.10+, CMake 3.26+, C11 and C++17 compilers):
 
 ```sh
 python -m venv .venv
@@ -18,7 +27,7 @@ python -m venv .venv
 python -m pip install ./bindings/python
 ```
 
-Try a checked round trip in that environment.
+### Quick check
 
 ```python
 import fulgur as fg
@@ -31,20 +40,18 @@ restored = fg.decompress(frame, max_output_size=len(data))
 assert restored == data
 ```
 
-Choose `max_output_size` from your application's byte budget before
-decoding untrusted input. Inspection validates framing and any
-outer checksum. Only trust payloads after successful decompression. If
-`info.size_known` is false, as for FBW frames, decompression grows its output
-within the limit. Codec errors raise `fg.FulgurError` with an integer
-`status` (for example `fg.FG_NO_SPACE`) and optional `detail` string populated
-from the C runtime's `fg_get_last_error()`. Discard destination contents after
-failure.
+Set `max_output_size` from your application's byte budget when decoding
+untrusted input. `inspect()` validates framing and any outer `FGIC` checksum,
+but payload integrity is guaranteed only after decompression succeeds. When
+`info.size_known` is false (for example on `FBW` frames), decompression grows
+its output within the limit. Codec errors raise `fg.FulgurError` with an
+integer `status` (such as `fg.FG_NO_SPACE`) and an optional `detail` string
+from `fg_get_last_error()`. Discard destination buffers after failure.
 
 ## Streaming files and resource controls
 
-Use `fulgur.open()` for standard Python binary (`"rb"`, `"wb"`) or text
-(`"rt"`, `"wt"`) streaming with bounded memory over file paths or existing
-file objects:
+Use `fulgur.open()` for standard binary (`"rb"`, `"wb"`) or text (`"rt"`,
+`"wt"`) streaming with bounded memory over file paths or file objects:
 
 ```python
 import fulgur as fg
@@ -57,12 +64,12 @@ with fg.open("events.jsonl.fg", "rt", encoding="utf-8") as inp:
     first_line = inp.readline()
 ```
 
-For callback- or file-like streaming without an intermediate background thread,
-call `fg.compress_stream(reader, writer, ...)` and
+For callback or file-like streaming without a background thread, use
+`fg.compress_stream(reader, writer, ...)` and
 `fg.decompress_stream(reader, writer, ...)` (or `Encoder.compress_stream`,
 `Decoder.decompress_stream`, `CudaDecoder.decompress_stream`).
 
-Process-wide resource limits mirror the CLI flags (`-T`, `--memlimit`,
+Process-wide resource caps mirror the CLI flags (`-T`, `--memlimit`,
 `--vram-limit`):
 
 ```python
@@ -71,11 +78,10 @@ fg.set_decode_memory_limit(1 << 30)     # 1 GiB host decode RAM ceiling
 fg.set_vram_limit(2 << 30)              # 2 GiB CUDA workspace VRAM ceiling
 ```
 
-## Alternative builds
+## CUDA and SDK builds
 
-Choose one of these builds in a fresh virtual environment instead of
-the default install. CUDA builds require a compatible Toolkit and host
-compiler. The extension has no Python runtime dependencies.
+Build in a fresh virtual environment. CUDA builds require a matching CUDA
+Toolkit and host compiler. The extension has no Python runtime dependencies.
 
 ### CUDA host and device APIs
 
@@ -83,17 +89,18 @@ compiler. The extension has no Python runtime dependencies.
 python -m pip install ./bindings/python -Ccmake.define.FULGUR_CUDA=ON
 ```
 
-This accelerates LZ, Fast and High. Extreme runs on the CPU.
+Accelerates `lz`, `fast`, and `high`; `extreme` runs on CPU unless built with
+`FULGUR_BWT=ON`.
 
-On Windows with Visual Studio 2022 and CUDA 13.x, build from an x64 Developer
-PowerShell using Ninja (`$env:CMAKE_GENERATOR = "Ninja"`) and pass
-`-Ccmake.define.CMAKE_CUDA_RUNTIME_LIBRARY=Shared` (and
-`-Ccmake.define.CMAKE_C_COMPILER=cl`, `-Ccmake.define.CMAKE_CXX_COMPILER=cl` if
-MinGW is also on `PATH`).
+On Windows with Visual Studio 2022 and CUDA 13.x, run from an x64 Developer
+PowerShell with Ninja (`$env:CMAKE_GENERATOR = "Ninja"`) and pass
+`-Ccmake.define.CMAKE_CUDA_RUNTIME_LIBRARY=Shared` (plus
+`-Ccmake.define.CMAKE_C_COMPILER=cl` and `-Ccmake.define.CMAKE_CXX_COMPILER=cl`
+if MinGW is on `PATH`).
 
-### CUDA Extreme (FBW v56)
+### CUDA Extreme (`FBW v56`)
 
-Prepare [the pinned libcubwt source](../../docs/build.md#cuda-build) first.
+Fetch [the pinned libcubwt source](../../docs/build.md#cuda-build) first:
 
 ```sh
 python -m pip install ./bindings/python \
@@ -102,13 +109,11 @@ python -m pip install ./bindings/python \
     -Ccmake.define.FULGUR_LIBCUBWT_SOURCE_DIR="$PWD/tools/libbsc/libbsc/bwt/libcubwt"
 ```
 
-### Installed SDK
+### Link against an installed SDK
 
-For a [local or consolidated SDK install](../../docs/build.md#sdk-quick-start),
-point CMake to the directory containing `FulgurConfig.cmake`. Pass
-`-Ccmake.define.FULGUR_CUDA=ON` when linking against a consolidated CPU+CUDA
-SDK to select `Fulgur::cuda` (without it, the consolidated SDK selects the
-CPU-only `Fulgur::fulgur` target).
+Point CMake at the directory containing `FulgurConfig.cmake`. Pass
+`-Ccmake.define.FULGUR_CUDA=ON` with a consolidated CPU+CUDA SDK to link
+`Fulgur::cuda` instead of CPU-only `Fulgur::fulgur`:
 
 ```sh
 python -m pip install ./bindings/python \
@@ -120,26 +125,24 @@ python -m pip install ./bindings/python \
     -Ccmake.define.FULGUR_CUDA=ON
 ```
 
-Alternatively use `-Ccmake.define.FULGUR_USE_SYSTEM_FULGUR=ON` to search
-the CMake package path. Make shared SDK libraries available to the runtime
-loader. For a shared CUDA runtime, set
-`-Ccmake.define.CMAKE_CUDA_RUNTIME_LIBRARY=Shared`. Linux defaults to static
-CUDA linking. Importing Fulgur and calling `fulgur.features()` do not probe
-GPUs. `fulgur.__version__` identifies the linked codec.
+Or set `-Ccmake.define.FULGUR_USE_SYSTEM_FULGUR=ON` to search CMake's package
+path. Make shared SDK libraries visible to the runtime loader. Linux defaults
+to static CUDA linking; pass `-Ccmake.define.CMAKE_CUDA_RUNTIME_LIBRARY=Shared`
+for a shared CUDA runtime. Importing `fulgur` and calling `fulgur.features()`
+never probe GPUs.
 
 ## Host buffers
 
-Use `fast`, `high` (default), `extreme`, or `lz`. One-shot `compress`
-and `compress_into` calls with `backend="auto"` use CPU directly for buffers
-under 256 KiB and try CUDA above that threshold. A reusable `Encoder` with
-`backend="auto"` selects CUDA at creation (falling back to CPU) and keeps its
-backend and workspaces between calls. Select `backend="cpu"` for software
-encoding or `backend="cuda", device=0` for a specific GPU. Use `Decoder` (or
-module-level `decompress` / `decompress_into` / `decompress_batch`) for portable
-host decoding. CUDA `extreme` requires `features().cuda_extreme` (built with
-`FULGUR_BWT=ON` and `libcubwt`, or linked against a release CUDA SDK); otherwise
-`backend="auto"` keeps the requested preset on CPU and `backend="cuda"` raises
-`FulgurError` (`FG_UNSUPPORTED`).
+Presets are `"fast"`, `"high"` (default), `"extreme"`, and `"lz"`. One-shot
+`compress()` and `compress_into()` with `backend="auto"` run on CPU below
+256 KiB and try CUDA above that threshold. A reusable `Encoder` with
+`backend="auto"` selects CUDA at creation when available and keeps its backend
+and workspaces across calls. Select `backend="cpu"` explicitly or
+`backend="cuda", device=0` for a specific GPU. Use `Decoder` or module-level
+`decompress()` / `decompress_into()` / `decompress_batch()` for portable CPU
+restoration. CUDA `extreme` requires `features().cuda_extreme`; otherwise
+`backend="auto"` uses CPU and `backend="cuda"` raises `FulgurError`
+(`FG_UNSUPPORTED`).
 
 ```python
 import fulgur as fg
@@ -155,18 +158,16 @@ assert written == src.nbytes
 assert dst.tobytes() == src.tobytes()
 ```
 
-The binding borrows C-contiguous buffers directly. Destinations must be writable
-and disjoint from inputs. Preserve shape and dtype separately. Codec calls release
-the GIL. Keep buffers exclusive until return and use one context per concurrent
-operation. A reusable encoder owns its workspace. Use `with` as above
-or call `close()` when finished.
+C-contiguous buffers are borrowed directly without copies. Destinations must be
+writable and disjoint from inputs. Preserve shape and dtype separately. Codec
+calls release the GIL; keep buffers exclusive until return and use one context
+per concurrent operation.
 
-### Batching many small buffers
+### Batching small buffers
 
 Compress or restore many independent buffers in one call with `compress_batch`
-(`Encoder.compress_batch`) and `decompress_batch`. CPU encoders parallelize
-across threads; CUDA encoders batch LZ tiles on the GPU and run concurrent
-queues for Fast and High.
+and `decompress_batch`. CPU encoders parallelize across threads; CUDA encoders
+batch `lz` tiles on GPU and use concurrent queues for `fast` and `high`.
 
 ```python
 import fulgur as fg
@@ -179,9 +180,9 @@ assert restored == [buf1, buf2, buf3]
 
 ## CUDA arrays
 
-With the CUDA device API enabled, use trusted `__cuda_array_interface__`
-exporters (version 2 or newer). Payloads stay on the GPU. Each call waits for
-completion and reads back only the byte count or decode result.
+When built with the CUDA device API, Fulgur accepts `__cuda_array_interface__`
+v2+ exporters (CuPy, PyTorch). Payloads stay in VRAM; each call synchronizes
+and reads back only the byte count or decode status.
 
 ```python
 import fulgur as fg
@@ -198,8 +199,8 @@ with cp.cuda.Device(0), cp.cuda.Stream(non_blocking=True) as stream:
     assert cp.array_equal(src, dst).item()
 ```
 
-PyTorch CUDA tensors can be passed directly. Use contiguous detached tensors
-and pass the current stream when the exporter omits it:
+With PyTorch CUDA tensors, pass contiguous detached tensors and the current
+stream:
 
 ```python
 import fulgur as fg
@@ -219,9 +220,9 @@ with torch.cuda.stream(stream):
 
 ### Batched GPU arrays
 
-For many independent device buffers (chunked columnar pages, tile caches,
-KV-cache blocks), call `CudaEncoder.compress_batch_into` and
-`CudaDecoder.decompress_batch_into` to launch a single GPU batch with zero
+For many independent device buffers (columnar pages, tile caches, KV-cache
+blocks), `CudaEncoder.compress_batch_into` and
+`CudaDecoder.decompress_batch_into` launch a single GPU batch with zero
 temporary workspace VRAM on `lz`:
 
 ```python
@@ -240,20 +241,17 @@ with cp.cuda.Device(0), cp.cuda.Stream(non_blocking=True) as stream:
     assert all(cp.array_equal(a, b).item() for a, b in zip(src_chunks, out_chunks))
 ```
 
-Use separate, unmasked, contiguous numeric allocations on the selected GPU.
-Encoder inputs require 16-byte alignment and destinations require 4-byte
-alignment. The exporter must describe valid allocation bounds and live pointers.
-With `stream=None`, Fulgur uses the advertised nonzero stream if present.
-Conflicting streams require explicit ordering and a stream argument. Pass
-`0` for synchronous operation on ready buffers or a live handle greater than
-2 for ordered work. Reserved stream values 1 and 2 are rejected, including
-in array metadata. Use an explicit non-default CuPy stream as shown above.
+Arrays must be separate, unmasked, contiguous numeric allocations on the
+selected GPU (16-byte aligned inputs, 4-byte aligned outputs). With
+`stream=None`, Fulgur uses the exporter's nonzero stream when present; pass `0`
+for synchronous execution on ready buffers or a live stream handle greater than
+2 (reserved stream values 1 and 2 are rejected).
 
-Device encoding supports LZ, Fast and High. Direct device decoding accepts complete FULG v7, v17, and v19 frames. For other frames or host data,
-use `CudaDecoder.decompress_host` or `decompress_host_into`. Check
-`last_backend` for `"cuda"`, `"cpu"` or `"none"`. Call `enc.trim()` or
-`dec.trim()` on idle contexts to release retained high-water device workspaces.
-Recreate the decoder after `FG_GPU_ERROR` or `FG_NO_MEMORY`.
+Device encoding supports `lz`, `fast`, and `high`. Direct device decoding
+accepts complete bare `FULG v7`, `v17`, and `v19` frames; for other frames or
+host buffers, use `CudaDecoder.decompress_host` or `decompress_host_into` and
+inspect `last_backend` (`"cuda"`, `"cpu"`, or `"none"`). Call `enc.trim()` or
+`dec.trim()` on idle contexts to release device workspaces. Recreate the
+decoder after `FG_GPU_ERROR` or `FG_NO_MEMORY`.
 
-After installation run `python -m pytest bindings/python/tests` from the
-repository root. GPU tests use the shared CUDA runtime through ctypes.
+Run tests from the repository root with `python -m pytest bindings/python/tests`.

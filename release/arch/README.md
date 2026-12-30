@@ -7,8 +7,7 @@ CLI (`fulgur-bin`):
 | --- | --- | --- | --- |
 | [`fulgur-bin`](fulgur-bin/PKGBUILD) | Prebuilt GPU + CPU | Universal Linux x86-64 CLI (runs on CPU everywhere and uses NVIDIA GPUs automatically without the CUDA Toolkit), man page, shell completions, license notices | `glibc>=2.34` (`nvidia-utils` optional at runtime) |
 
-`fulgur-bin` is not yet published on `aur.archlinux.org`. Until the AUR package
-is uploaded, install directly from the pinned `PKGBUILD` in this directory:
+Build and install directly from the pinned `PKGBUILD` in this directory:
 
 ```sh
 cd release/arch/fulgur-bin

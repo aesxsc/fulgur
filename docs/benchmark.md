@@ -30,50 +30,42 @@ CPU and CUDA** sequentially on NVIDIA GPU systems.
 
 Every `--full` report captures:
 
-- **Plain-English summary ("At a Glance"), bottom line & preset guide** — Opens
-  with clearly labeled projected time and archive-size estimates derived from
-  measured 96 MiB in-memory checked-stream rates (excluding disk I/O), a
-  data-driven bottom-line takeaway for your hardware, and quantified preset
-  tradeoffs (exact speedup and archive-size delta on your machine), followed by
-  detailed technical tables.
-- **Optional installed-tool comparison** — By default,
-  `--full` auto-detects installed `zstd`, `lz4`, and `gzip` and runs a
-  byte-verified CLI round trip on the same 24 MiB mixed slice (`6 × 4 MiB`)
-  against Fulgur's CLI (using an isolated temporary warm GPU session on Linux
-  and Windows CUDA, stopped automatically on exit). Pass `--compare zstd,lz4,xz,gzip` to
-  pick specific tools or `--no-compare` to skip peer comparisons.
-- **Privacy-safe hardware & build telemetry** — Fulgur version, UTC timestamp,
-  compiler, OS & kernel version, CPU model/cores/threads/affinity/L3 cache
-  topology/SIMD ISA, RAM, peak RSS, and (on CUDA systems) GPU model, compute
-  capability, SM count, L2 cache, bus width, VRAM, formatted CUDA driver
-  version, CUDA runtime, VRAM drop, and init time.
-  No hostnames, usernames, or file paths are recorded.
-- **Corpus v2 (6 representative deterministic archetypes, 16 MiB + 317 B each = 96 MiB):**
-  - `prose` (seed `464c4731`) — technical English prose with Zipfian vocabulary, headings, and long-range recurring passages
-  - `logs` (seed `abbacafe`) — structured JSON/HTTP observability events
-  - `tabular` (seed `7ab01a52`) — wide CSV numeric sensor telemetry with drifting floats and monotonic counters
-  - `source` (seed `50c0de77`) — C/C++-style indented source code and repeated symbols
-  - `binary` (seed `c001d00d`) — mixed 4 KiB pages with counters, BF16-like clustered-exponent floats, lookup tables, and mutated snapshots
-  - `random` (seed `97531bdf`) — full-width incompressible bytes exercising verbatim bypass
-- **All four presets and execution boundaries (identical inputs across backends)** —
-  CPU `lz`/`fast`/`high` (`buffer` + `checked`) and `extreme` (`24 MiB` slice
-  for both CPU and CUDA so cross-backend speedups and ratios stay strictly
-  apples-to-apples); on CUDA systems, CUDA `lz`/`fast`/`high`/`extreme`
-  (`buffer` + `checked` with both portable CPU restore and CUDA SDK restore),
-  resident VRAM (`device` wall + CUDA event rates), and **batched VRAM**
-  (`FG_LZ` with `0 B` temp workspace at `16 KiB`, `64 KiB`, and `256 KiB`
-  chunks, verifying GPU restore plus portable CPU spot-checks).
-- **Reliable statistics & startup diagnostics** — Median whole-pass rates,
-  min/max pass times, relative MAD% (from 3 passes onward), per-workload
-  breakdown across all 6 archetypes, **1-thread vs. auto-thread CPU scaling**
-  (`high` on 16 MiB `prose`), **in-process encoder startup probes** (`1 MiB`
-  and `8 MiB` `logs`), and **true cold-process CLI startup probes**
-  spawning a fresh `fulgur` process.
-- **`--save FILE` & `--compare-reports BASE TARGET` (alias `--diff`)** —
-  `--save` writes the versioned UTF-8 JSON report (schema 2 for `--full`) while
-  still printing the terminal summary. `--compare-reports` compares any two
-  saved JSON reports side-by-side (cross-machine or historical) with percentage
-  and multiplier deltas, and also supports `--json`.
+- **Summary ("At a Glance"), bottom line, and preset guide:** Projected time
+  and archive-size estimates derived from measured 96 MiB in-memory checked
+  stream rates (excluding disk I/O), a hardware summary, and quantified preset
+  tradeoffs, followed by detailed technical tables.
+- **Installed-tool comparison:** By default, `--full` auto-detects installed
+  `zstd`, `lz4`, and `gzip` and runs a byte-verified CLI round trip on the same
+  24 MiB mixed slice (`6 × 4 MiB`) against Fulgur's CLI (using an isolated
+  temporary warm GPU session on Linux and Windows CUDA, stopped on exit). Pass
+  `--compare zstd,lz4,xz,gzip` to pick specific tools or `--no-compare` to skip.
+- **Privacy-safe hardware and build telemetry:** Fulgur version, UTC timestamp,
+  compiler, OS and kernel version, CPU model, core/thread/affinity/L3 topology,
+  SIMD ISA, RAM, peak RSS, and (on CUDA systems) GPU model, compute capability,
+  SM count, L2 cache, bus width, VRAM, driver/runtime versions, VRAM drop, and
+  init time. No hostnames, usernames, or file paths are recorded.
+- **Corpus v2 (6 deterministic archetypes, 16 MiB + 317 B each = 96 MiB):**
+  - `prose` (seed `464c4731`): technical English prose with Zipfian vocabulary, headings, and long-range recurring passages
+  - `logs` (seed `abbacafe`): structured JSON/HTTP observability events
+  - `tabular` (seed `7ab01a52`): wide CSV numeric sensor telemetry with drifting floats and monotonic counters
+  - `source` (seed `50c0de77`): C/C++-style indented source code and repeated symbols
+  - `binary` (seed `c001d00d`): mixed 4 KiB pages with counters, clustered-exponent floats, lookup tables, and mutated snapshots
+  - `random` (seed `97531bdf`): incompressible bytes exercising verbatim bypass
+- **All four presets and execution boundaries:** Identical inputs across CPU
+  and CUDA (`lz`, `fast`, `high` on `buffer` and `checked`, plus `extreme` on
+  the same 24 MiB slice). On CUDA systems, also times CUDA SDK host restore,
+  resident VRAM (`device` wall and CUDA event rates), and batched VRAM (`FG_LZ`
+  with 0 B temp workspace at 16, 64, and 256 KiB chunks, with GPU and portable
+  CPU verification).
+- **Statistics and startup diagnostics:** Median whole-pass rates, min/max
+  pass times, relative MAD% (from 3 passes onward), per-archetype breakdown,
+  1-thread vs. auto-thread CPU scaling (`high` on 16 MiB `prose`), in-process
+  cold-start probes (1 MiB and 8 MiB `logs`), and cold-process CLI startup
+  probes.
+- **Saving and diffing (`--save`, `--compare-reports`, `--diff`):** `--save`
+  writes versioned schema-2 JSON while still printing the terminal summary.
+  `--compare-reports BASE TARGET` compares two saved reports side by side with
+  percentage and multiplier deltas (supports `--json`).
 
 ## Generated in-memory benchmark
 

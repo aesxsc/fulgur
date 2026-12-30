@@ -37,7 +37,7 @@ single aggregate `SHA256SUMS` manifest.
 | PyPI (`fulgur-compress`, Linux x86-64 CPU wheels) | Live | [`bindings/python/`](../bindings/python/README.md) · [`release/python-wheels.sh`](python-wheels.sh) |
 | WinGet (`Fulgur.Fulgur`) | Pending PR [`#522335`](https://github.com/microsoft/winget-pkgs/pull/522335) | [`release/winget.py`](winget.py) |
 | Nixpkgs (`fulgur`, CPU source build) | Pending PR [`#609541`](https://github.com/NixOS/nixpkgs/pull/609541) | [`release/nix/package.nix`](nix/package.nix) · [`release/nix/README.md`](nix/README.md) |
-| Arch Linux AUR (`fulgur-bin`) | Staged (`makepkg` works locally) | [`release/arch/fulgur-bin/PKGBUILD`](arch/fulgur-bin/PKGBUILD) · [`release/arch/stage-aur.sh`](arch/stage-aur.sh) |
+| Arch Linux `PKGBUILD` (`fulgur-bin`) | Local `makepkg -si` | [`release/arch/fulgur-bin/PKGBUILD`](arch/fulgur-bin/PKGBUILD) · [`release/arch/stage-aur.sh`](arch/stage-aur.sh) |
 | Channel manifest stager | Tool | [`release/stage_channels.py`](stage_channels.py) |
 
 ## Licensing and third-party notices

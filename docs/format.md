@@ -48,7 +48,11 @@ through EOF; concatenated frames are invalid.
 | Bare LZ | `FULG` | `u32 version` | At 8: records | 12 zero bytes |
 | Bare block sort | `FBW8` | `u8 0x15`, `u8 0x1e` | At 6: members | 4 zero bytes |
 
-![FGAR followed by FGIC, a FULG or FBW stream with its terminator, and the FGIC checksum](../assets/archive-flow.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/archive-flow-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="../assets/archive-flow-light.svg">
+  <img alt="FGAR followed by FGIC, a FULG or FBW stream with its terminator, and the FGIC checksum" src="../assets/archive-flow-light.svg" width="100%">
+</picture>
 
 EOF immediately follows the outermost terminator (or the 16-byte `FGIC`
 digest). Neither the `FGAR` prefix nor the digest itself is hashed.
