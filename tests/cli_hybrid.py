@@ -1,4 +1,4 @@
-"""Exercise daemonless adaptive hybrid CPU->GPU CLI execution and folder workflows."""
+"""Exercise adaptive in-process hybrid CPU->GPU CLI execution and folder workflows."""
 
 import argparse
 import hashlib
@@ -65,7 +65,7 @@ has_archives = bool(version_info.get("features", {}).get("archives", False))
 with tempfile.TemporaryDirectory() as probe_dir:
     probe_in = Path(probe_dir) / "probe.bin"
     probe_in.write_bytes(b"probe" * 1024)
-    probe_res = call("--no-daemon", "--backend", "cuda", "-c", probe_in, check=False)
+    probe_res = call("--no-gpu-session", "--backend", "cuda", "-c", probe_in, check=False)
     if probe_res.returncode == 0:
         has_gpu = True
     else:
@@ -83,12 +83,12 @@ with tempfile.TemporaryDirectory() as tmp:
     small_data = make_compressible_payload(2 << 20)
     small.write_bytes(small_data)
     small_fg = root / "small.fg"
-    res = call("--no-daemon", "--json", "-l", "high", "-o", small_fg, small)
+    res = call("--no-gpu-session", "--json", "-l", "high", "-o", small_fg, small)
     rep = json.loads(res.stdout)
     assert rep["backend"] == "cpu", rep
     info = json.loads(call("--info", "--json", small_fg).stdout)
     assert info["format"] == "FULG" and info["version"] == 10 and info["checked"], info
-    assert call("--no-daemon", "-d", "-c", small_fg).stdout == small_data
+    assert call("--no-gpu-session", "-d", "-c", small_fg).stdout == small_data
 
     # 2. Small directory archive (-a) finishes immediately on CPU without GPU init stall.
     if has_archives:
@@ -97,11 +97,11 @@ with tempfile.TemporaryDirectory() as tmp:
         for i in range(12):
             (small_dir / f"f_{i:02d}.txt").write_bytes(make_compressible_payload(128 << 10))
         small_ar = root / "small_dir.tar.fg"
-        ar_res = call("--no-daemon", "--json", "--verify", "-a", "-o", small_ar, small_dir)
+        ar_res = call("--no-gpu-session", "--json", "--verify", "-a", "-o", small_ar, small_dir)
         ar_rep = json.loads(ar_res.stdout)
         assert ar_rep["backend"] == "cpu" and ar_rep["members"] == 13, ar_rep
         ext_dir = root / "ext_small"
-        call("--no-daemon", "-x", "-o", ext_dir, small_ar)
+        call("--no-gpu-session", "-x", "-o", ext_dir, small_ar)
         for i in range(12):
             assert (ext_dir / "small_dir" / f"f_{i:02d}.txt").read_bytes() == (small_dir / f"f_{i:02d}.txt").read_bytes()
 
@@ -114,9 +114,9 @@ with tempfile.TemporaryDirectory() as tmp:
         bsha = sha256_bytes(bdata)
         for preset in ("lz", "fast", "high"):
             bfg = root / f"bound_{bsz}_{preset}.fg"
-            call("--no-daemon", "-f", "-q", "-l", preset, "-o", bfg, bpath)
+            call("--no-gpu-session", "-f", "-q", "-l", preset, "-o", bfg, bpath)
             bdec = root / f"bound_{bsz}_{preset}.dec"
-            call("--no-daemon", "-f", "-q", "-d", "--backend", "cpu", "-o", bdec, bfg)
+            call("--no-gpu-session", "-f", "-q", "-d", "--backend", "cpu", "-o", bdec, bfg)
             assert sha256_file(bdec) == bsha, (bsz, preset)
             bfg.unlink()
             bdec.unlink()
@@ -126,7 +126,7 @@ with tempfile.TemporaryDirectory() as tmp:
     short_payload = make_compressible_payload((9 << 20) + 123)
     short_fg = root / "short_pipe.fg"
     proc = subprocess.Popen(
-        [str(EXE), "--no-daemon", "-f", "-q", "-l", "high", "-o", str(short_fg), "-"],
+        [str(EXE), "--no-gpu-session", "-f", "-q", "-l", "high", "-o", str(short_fg), "-"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
     def drip_writer():
@@ -144,7 +144,7 @@ with tempfile.TemporaryDirectory() as tmp:
     err = proc.stderr.read() if proc.stderr else b""
     assert proc.returncode == 0, err.decode("utf-8", errors="replace")
     short_dec = root / "short_pipe.dec"
-    call("--no-daemon", "-f", "-q", "-d", "--backend", "cpu", "-o", short_dec, short_fg)
+    call("--no-gpu-session", "-f", "-q", "-d", "--backend", "cpu", "-o", short_dec, short_fg)
     assert sha256_file(short_dec) == sha256_bytes(short_payload)
     short_fg.unlink()
     short_dec.unlink()
@@ -177,18 +177,18 @@ with tempfile.TemporaryDirectory() as tmp:
                 ("high", 19, big, payload_sha),
             ):
                 fg_out = root / f"big_{preset}.fg"
-                r = call("--no-daemon", "--json", "-f", "-l", preset, "-o", fg_out, src_p)
+                r = call("--no-gpu-session", "--json", "-f", "-l", preset, "-o", fg_out, src_p)
                 j = json.loads(r.stdout)
                 assert j["backend"] == "cuda", (preset, j)
                 info = json.loads(call("--info", "--json", fg_out).stdout)
                 assert info["format"] == "FULG" and info["version"] == exp_ver and info["checked"], (preset, info)
                 dec_cpu = root / f"dec_cpu_{preset}.bin"
-                call("--no-daemon", "-f", "-d", "--backend", "cpu", "-o", dec_cpu, fg_out)
+                call("--no-gpu-session", "-f", "-d", "--backend", "cpu", "-o", dec_cpu, fg_out)
                 assert sha256_file(dec_cpu) == exp_sha, f"CPU decode mismatch on {preset}"
                 dec_cpu.unlink()
                 if args.device_api == "1":
                     dec_gpu = root / f"dec_gpu_{preset}.bin"
-                    call("--no-daemon", "-f", "-d", "--backend", "cuda", "-o", dec_gpu, fg_out)
+                    call("--no-gpu-session", "-f", "-d", "--backend", "cuda", "-o", dec_gpu, fg_out)
                     assert sha256_file(dec_gpu) == exp_sha, f"GPU decode mismatch on {preset}"
                     dec_gpu.unlink()
                 fg_out.unlink()
@@ -196,11 +196,11 @@ with tempfile.TemporaryDirectory() as tmp:
 
             # 4. Unknown-size stdin pipe transitions mid-stream to GPU and decodes bit-exact.
             pipe_fg = root / "pipe.fg"
-            r = call("--no-daemon", "--json", "-f", "-l", "high", "-o", pipe_fg, "-", data=fast_payload)
+            r = call("--no-gpu-session", "--json", "-f", "-l", "high", "-o", pipe_fg, "-", data=fast_payload)
             j = json.loads(r.stdout)
             assert j["backend"] == "cuda", j
             dec_pipe = root / "dec_pipe.bin"
-            call("--no-daemon", "-f", "-d", "--backend", "cpu", "-o", dec_pipe, pipe_fg)
+            call("--no-gpu-session", "-f", "-d", "--backend", "cpu", "-o", dec_pipe, pipe_fg)
             assert sha256_file(dec_pipe) == fast_sha
             dec_pipe.unlink()
             pipe_fg.unlink()
@@ -209,7 +209,7 @@ with tempfile.TemporaryDirectory() as tmp:
             rm_src = root / "rm_target.bin"
             rm_src.write_bytes(payload)
             rm_fg = root / "rm_target.bin.fg"
-            r = call("--no-daemon", "--json", "--verify", "--rm", "-l", "high", rm_src)
+            r = call("--no-gpu-session", "--json", "--verify", "--rm", "-l", "high", rm_src)
             j = json.loads(r.stdout)
             assert j["backend"] == "cuda" and not rm_src.exists() and rm_fg.exists(), j
             rm_fg.unlink()
@@ -222,11 +222,11 @@ with tempfile.TemporaryDirectory() as tmp:
                 for i in range(12):
                     (big_dir / f"part_{i:02d}.dat").write_bytes(chunk4)
                 big_ar = root / "big_dir.tar.fg"
-                r = call("--no-daemon", "--json", "--verify", "-a", "-o", big_ar, big_dir)
+                r = call("--no-gpu-session", "--json", "--verify", "-a", "-o", big_ar, big_dir)
                 j = json.loads(r.stdout)
                 assert j["backend"] == "cuda" and j["members"] == 13, j
                 ext_big = root / "ext_big"
-                call("--no-daemon", "-x", "-o", ext_big, big_ar)
+                call("--no-gpu-session", "-x", "-o", ext_big, big_ar)
                 for i in range(12):
                     assert sha256_file(ext_big / "big_dir" / f"part_{i:02d}.dat") == sha256_bytes(chunk4)
                 big_ar.unlink()
@@ -241,17 +241,17 @@ with tempfile.TemporaryDirectory() as tmp:
                 (rec_dir / f"tiny_{i:02d}.txt").write_bytes(tiny_data)
             for i in range(20):
                 (rec_dir / f"med_{i:02d}.dat").write_bytes(chunk4)
-            r = call("--no-daemon", "--json", "-r", "-f", rec_dir)
+            r = call("--no-gpu-session", "--json", "-r", "-f", rec_dir)
             recs = json.loads(r.stdout)
             assert len(recs) == 28, len(recs)
             assert any(item["backend"] == "cuda" for item in recs), recs
             for i in range(8):
                 out_f = rec_dir / f"tiny_{i:02d}.txt.fg"
-                assert call("--no-daemon", "-d", "-c", out_f).stdout == tiny_data
+                assert call("--no-gpu-session", "-d", "-c", out_f).stdout == tiny_data
             for i in range(20):
                 out_f = rec_dir / f"med_{i:02d}.dat.fg"
                 dec_m = root / "dec_m.bin"
-                call("--no-daemon", "-f", "-d", "-o", dec_m, out_f)
+                call("--no-gpu-session", "-f", "-d", "-o", dec_m, out_f)
                 assert sha256_file(dec_m) == sha256_bytes(chunk4)
                 dec_m.unlink()
 
@@ -260,11 +260,11 @@ with tempfile.TemporaryDirectory() as tmp:
                 no_gpu_env = os.environ.copy()
                 no_gpu_env["CUDA_VISIBLE_DEVICES"] = "-1" if sys.platform == "win32" else ""
                 fb_fg = root / "fallback.fg"
-                r = call("--no-daemon", "--json", "-f", "-l", "high", "-o", fb_fg, big, env=no_gpu_env)
+                r = call("--no-gpu-session", "--json", "-f", "-l", "high", "-o", fb_fg, big, env=no_gpu_env)
                 j = json.loads(r.stdout)
                 assert j["backend"] == "cpu", j
                 dec_fb = root / "dec_fb.bin"
-                call("--no-daemon", "-f", "-d", "-o", dec_fb, fb_fg, env=no_gpu_env)
+                call("--no-gpu-session", "-f", "-d", "-o", dec_fb, fb_fg, env=no_gpu_env)
                 assert sha256_file(dec_fb) == payload_sha
                 dec_fb.unlink()
                 fb_fg.unlink()
@@ -273,7 +273,7 @@ with tempfile.TemporaryDirectory() as tmp:
             if sys.platform == "linux":
                 int_out = root / "sigint.fg"
                 iproc = subprocess.Popen(
-                    [str(EXE), "--no-daemon", "-f", "-q", "-l", "high", "-o", str(int_out), str(big)],
+                    [str(EXE), "--no-gpu-session", "-f", "-q", "-l", "high", "-o", str(int_out), str(big)],
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 )
                 time.sleep(0.05)
@@ -291,10 +291,10 @@ with tempfile.TemporaryDirectory() as tmp:
                 bad_f.write_bytes(chunk4)
                 bad_f.chmod(0o000)
                 try:
-                    fr = call("--no-daemon", "-r", "-f", "-q", fail_dir, check=False)
+                    fr = call("--no-gpu-session", "-r", "-f", "-q", fail_dir, check=False)
                     assert fr.returncode != 0
                     assert not list(fail_dir.glob(".fulgur-*.tmp"))
-                    assert call("--no-daemon", "-d", "-c", fail_dir / "a_small.txt.fg").stdout == tiny_data
+                    assert call("--no-gpu-session", "-d", "-c", fail_dir / "a_small.txt.fg").stdout == tiny_data
                 finally:
                     bad_f.chmod(0o644)
         finally:

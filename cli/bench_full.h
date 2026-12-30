@@ -458,7 +458,7 @@ inline void execute_full(FullReport &r, const std::string &self_exe, const std::
             const size_t rem = jobs.size() - i;
             const double job_end = begin + std::max(0.2, (rows_deadline - begin) / double(rem));
             const size_t max_passes = is_ext ? 3u : (job.path == Device ? 7u : 5u);
-            const size_t min_passes = is_ext ? 3u : 5u;
+            const size_t min_passes = (rem > 1) ? 1u : (is_ext ? 1u : 3u);
 
             while (row.samples.size() < max_passes) {
                 const double now = since(start);

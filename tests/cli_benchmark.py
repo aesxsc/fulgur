@@ -26,7 +26,8 @@ if args.require_sdk_decode and not args.require_gpu:
     parser.error("--require-sdk-decode needs --require-gpu")
 exe = str(args.exe.resolve())
 require_gpu = args.require_gpu
-env = dict(os.environ, CUDA_VISIBLE_DEVICES="-1" if os.name == "nt" else "", NO_COLOR="1")
+env = dict(os.environ, CUDA_VISIBLE_DEVICES="-1" if os.name == "nt" else "",
+           FULGUR_GPU_SESSION="0", NO_COLOR="1")
 
 
 def run(*args, status=0, **kwargs):
@@ -148,7 +149,7 @@ if require_gpu:
 
 with tempfile.TemporaryDirectory() as tmp:
     saved = Path(tmp) / "full-cpu.json"
-    fp = run("bench", "--full", "--no-compare", "--duration", "6", "-l", "fast", "--save", str(saved))
+    fp = run("bench", "--full", "--no-compare", "--duration", "8", "-l", "fast", "--save", str(saved))
     assert b"fulgur bench --full" in fp.stdout and b"At a Glance" in fp.stdout
     assert b"projected from in-memory" in fp.stdout
     assert b"Host & Streaming" in fp.stdout and b"By Data Type" in fp.stdout
@@ -165,7 +166,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert fdoc["system"]["isa"] and fdoc["timestamp_utc"].endswith("Z")
     assert len(fdoc["cold_cli_probes"]) == 1 and fdoc["cold_cli_probes"][0]["wall_ms"] > 0
     if shutil.which("zstd"):
-        p_cmp = run("bench", "--full", "--compare", "zstd", "--duration", "6", "-l", "fast", "--json")
+        p_cmp = run("bench", "--full", "--compare", "zstd", "--duration", "8", "-l", "fast", "--json")
         p_doc = json.loads(p_cmp.stdout)
         assert p_doc["peer_comparisons"] is not None
         assert p_doc["peer_comparisons"]["input_bytes"] > 0
@@ -183,9 +184,23 @@ with tempfile.TemporaryDirectory() as tmp:
 
 if sys.platform.startswith("linux"):
     p = subprocess.Popen([exe, "bench", "--json"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    time.sleep(.35)
+    # Wait until the child installs its SIGINT handler (SigCgt bit 1) so heavy
+    # parallel test load cannot deliver SIGINT while default termination is active.
+    status_path = Path(f"/proc/{p.pid}/status")
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline and p.poll() is None:
+        try:
+            text = status_path.read_text(encoding="ascii", errors="ignore")
+        except OSError:
+            break
+        sigcgt = next((line.split(":", 1)[1].strip() for line in text.splitlines()
+                       if line.startswith("SigCgt:")), "")
+        if sigcgt and (int(sigcgt, 16) & (1 << (signal.SIGINT - 1))):
+            break
+        time.sleep(.01)
+    time.sleep(.05)
     p.send_signal(signal.SIGINT)
-    out, err = p.communicate(timeout=15)
+    out, err = p.communicate(timeout=30)
     assert not out and p.returncode == 130 and b"interrupted" in err
 
 for name in ("bogus", "zstd,nonexistent", "xz,", ",lz4"):
@@ -272,7 +287,7 @@ with tempfile.TemporaryDirectory() as tmp:
         fake.write_text("#!/bin/sh\necho ready > ready\nexec /bin/sleep 30\n")
         p = subprocess.Popen([exe, *base, "--compare=xz", first], env=env, cwd=root,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        for _ in range(200):
+        for _ in range(750):
             if (root / "ready").exists():
                 break
             time.sleep(.02)

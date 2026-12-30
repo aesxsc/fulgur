@@ -45,7 +45,7 @@ _fulgur() {
         return
     fi
 
-    if (( CURRENT >= 2 )) && [[ ${words[2]} == (gpu|daemon) ]]; then
+    if (( CURRENT >= 2 )) && [[ ${words[2]} == gpu ]]; then
         shift words
         (( CURRENT-- ))
         _fulgur_gpu
@@ -95,8 +95,6 @@ _fulgur() {
         '--vram-limit=[Cap CUDA workspace budget]:size:(0 512M 1G 2G 4G 8G)' \
         '--gpu-session[Use or start the per-user GPU session]' \
         '--no-gpu-session[Run CUDA in-process without the GPU session]' \
-        '--daemon[Alias for --gpu-session]' \
-        '--no-daemon[Alias for --no-gpu-session]' \
         '--stream-checksum[Verify record order with whole-stream checksum]' \
         '--no-stream-checksum[Write without whole-stream checksum]' \
         '--json[Emit JSON summary]' \

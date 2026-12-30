@@ -17,12 +17,12 @@ INPUTS = {
     'enwik9': (1_000_000_000, 'e206c3450ac99950df65bf70ef61a12d'),
 }
 MODES = {
-    f'{backend}-{preset}': (f'fulgur --no-daemon -f --backend {backend} -l {preset} -o archive.fg INPUT',
+    f'{backend}-{preset}': (f'fulgur --no-gpu-session -f --backend {backend} -l {preset} -o archive.fg INPUT',
                             'fulgur -d -f -o restored archive.fg')
-    for preset in ('high', 'extreme', 'max-ratio') for backend in ('cuda', 'cpu')
+    for preset in ('high', 'extreme') for backend in ('cuda', 'cpu')
 }
 MODES['auto-high'] = (
-    'fulgur --no-daemon -f --backend auto -l high -o archive.fg INPUT',
+    'fulgur --no-gpu-session -f --backend auto -l high -o archive.fg INPUT',
     'fulgur -d -f -o restored archive.fg',
 )
 MODES.update({

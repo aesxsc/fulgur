@@ -88,7 +88,7 @@ bool hybrid_should_start_gpu(fg_preset preset, uint64_t remaining_bytes,
                              double live_cpu_mbps = 0.0, bool warm = false,
                              const GpuProfile &gpu = {});
 
-// Adaptive daemonless hybrid stream compressor:
+// Adaptive in-process hybrid stream compressor:
 // starts compressing immediately on CPU, launches async CUDA when profitable,
 // hands off seamlessly mid-stream using compatible wire records (v19/v17/v7),
 // and overlaps GPU teardown with tail compression when permitted.

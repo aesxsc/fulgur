@@ -48,7 +48,7 @@ if((CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE) AND NOT BUILD_SHARED_LIBS AND N
     # Keep GCC's cross-function optimizations within the static codec.
     target_compile_options(libfulgur PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,GNU>:-fno-semantic-interposition>)
 endif()
-# GCC 13.3 (Ubuntu 24.04) miscompiles src/codec.cpp under -O3 (breaking v4/v7/v10 CPU decode),
+# GCC 13.3 (Ubuntu 24.04) miscompiles src/codec.cpp under -O3 (breaking v7/v10 CPU decode),
 # while GCC 11.4/15.3/16.2, Clang, and GCC 13.3 -O2 pass all suites cleanly.
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
    CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 13 AND
@@ -554,9 +554,6 @@ if(BUILD_TESTING)
                 target_compile_features(fulgur_retry_test PRIVATE cxx_std_17)
                 set_source_files_properties(tests/cli_retry_main.cpp PROPERTIES COMPILE_DEFINITIONS FG_CUDA)
                 target_link_libraries(fulgur_retry_test PRIVATE libfulgur)
-                if(WIN32)
-                    target_link_libraries(fulgur_retry_test PRIVATE psapi advapi32)
-                endif()
                 set(retry_test_args)
                 if(FULGUR_ARCHIVE)
                     fulgur_configure_archive(fulgur_retry_test FALSE)

@@ -23,7 +23,7 @@ def fulgur_codec(path, preset):
         func.argtypes = parameters
         return func
 
-    create = bind("encoder_create_with_backend", num, c.POINTER(ptr), num, num, num)
+    create = bind("encoder_create", num, c.POINTER(ptr), num, num, num)
     destroy = bind("encoder_destroy", None, ptr)
     bound = bind("compress_bound", size, size)
     compress = bind("compress", num, ptr, ptr, size, ptr, size, c.POINTER(size))
@@ -36,7 +36,7 @@ def fulgur_codec(path, preset):
 
     written = size()
     encoder = ptr()
-    checked(create(c.byref(encoder), {"fast": 1, "balanced": 2, "high": 3}[preset], 2, -1))
+    checked(create(c.byref(encoder), {"lz": 1, "fast": 2, "high": 3, "extreme": 4}[preset], 2, -1))
 
     def encode(output, source, length):
         checked(compress(encoder, source, length, output, len(output), c.byref(written)))
@@ -63,7 +63,7 @@ def main():
     parser.add_argument("--data-root", type=Path)
     parser.add_argument("--case", action="append", help="manifest filename to include")
     parser.add_argument("--fulgur", type=Path, help="shared Fulgur library for forced CPU comparison")
-    parser.add_argument("--preset", choices=["fast", "balanced", "high"], default="high")
+    parser.add_argument("--preset", choices=["lz", "fast", "high", "extreme"], default="high")
     args = parser.parse_args()
     zstd = c.CDLL(str(args.dll.resolve()))
 

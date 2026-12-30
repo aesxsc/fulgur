@@ -30,16 +30,16 @@ _fulgur_complete() {
         -d --decompress -t --test --info
         -a --archive -x --extract --list --strip-components -O --to-stdout --symlinks -L --dereference
         -c --stdout -o --output --output-dir-flat -f --force -k --keep --rm --verify --sync --sfx --sfx-stub --color --progress -r --recursive --include --exclude
-        -l --level --preset --backend --device -T --threads --memlimit --vram-limit --gpu-session --no-gpu-session --daemon --no-daemon --stream-checksum --no-stream-checksum
+        -l --level --preset --backend --device -T --threads --memlimit --vram-limit --gpu-session --no-gpu-session --stream-checksum --no-stream-checksum
         --json --jsonl -q --quiet -v --verbose -h --help -V --version
-        -b --benchmark bench gpu daemon
+        -b --benchmark bench gpu
     "
 
     local i is_bench=false is_gpu=false end_opts=false archive_input=false
     if (( cword >= 2 )); then
         case ${words[1]} in
             bench|-b|--benchmark) is_bench=true ;;
-            gpu|daemon) is_gpu=true ;;
+            gpu) is_gpu=true ;;
         esac
     fi
     for (( i = 1; i < cword; ++i )); do

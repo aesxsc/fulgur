@@ -9,7 +9,7 @@ end
 function __fulgur_is_gpu
     set -l cmd (commandline -opc)
     test (count $cmd) -ge 2
-    and contains -- $cmd[2] gpu daemon
+    and contains -- $cmd[2] gpu
 end
 
 function __fulgur_not_bench
@@ -70,8 +70,6 @@ complete -c fulgur -n __fulgur_not_bench -l memlimit -x -a '0 256M 512M 1G 2G 4G
 complete -c fulgur -n __fulgur_not_bench -l vram-limit -x -a '0 512M 1G 2G 4G 8G' -d 'Cap CUDA workspace budget'
 complete -c fulgur -n __fulgur_not_bench -l gpu-session -d 'Use or start the per-user GPU session'
 complete -c fulgur -n __fulgur_not_bench -l no-gpu-session -d 'Run CUDA in-process without the GPU session'
-complete -c fulgur -n __fulgur_not_bench -l daemon -d 'Alias for --gpu-session'
-complete -c fulgur -n __fulgur_not_bench -l no-daemon -d 'Alias for --no-gpu-session'
 complete -c fulgur -n __fulgur_not_bench -l stream-checksum -d 'Verify record order with whole-stream checksum'
 complete -c fulgur -n __fulgur_not_bench -l no-stream-checksum -d 'Write without whole-stream checksum'
 complete -c fulgur -n __fulgur_not_bench -l json -d 'Emit JSON summary'

@@ -218,7 +218,8 @@ Write an FGIC checksum covering the entire compressed stream (default).
 Testing and restoration verify it automatically, including record order.
 .TP
 .B \-\-no-stream-checksum
-Omit FGIC for older readers. Record checksums remain in place.
+Omit the FGIC wrapper and write a bare frame (for device-buffer consumers).
+Record checksums remain in place.
 These mutually exclusive switches apply only to compression and archive creation.
 .TP
 .B \-\-list

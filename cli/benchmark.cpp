@@ -698,7 +698,7 @@ void execute(Report &r, const std::atomic<int> &stop, Time start) {
             // Charge verification, copies and callbacks against the same deadline.
             while (result.samples.size() < 1000) {
                 const double now = since(start);
-                if (now + 1.05 * estimate > target) break;
+                if (!result.samples.empty() && now + 1.05 * estimate > target) break;
                 if (now + estimate > end && result.samples.size() >= (slow ? 1u : 3u)) break;
                 result.samples.push_back(pass());
                 estimate = 0.5 * (estimate + since(start) - now);

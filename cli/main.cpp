@@ -1044,7 +1044,7 @@ void print_help() {
     std::printf("\n%sIntegrity%s\n", s.accent, s.reset);
     std::puts("      --verify               Read back before publishing");
     std::puts("      --sync                 Flush output file and parent directory to disk");
-    std::puts("      --no-stream-checksum   Omit FGIC (for very old readers)");
+    std::puts("      --no-stream-checksum   Omit FGIC envelope (write bare frame)");
     std::puts("      --sfx                  Self-extracting executable");
     std::puts("      --sfx-stub PATH        Use a trusted standalone stub");
     std::printf("\n%sBackend and resources%s\n", s.accent, s.reset);

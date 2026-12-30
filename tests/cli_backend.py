@@ -106,7 +106,7 @@ with tempfile.TemporaryDirectory() as directory:
         info = json.loads(call("--info", "--json", "-", data=default.stdout).stdout)
         assert info["checked"] and info["version"] == 19, info
         # Small stdin streams complete on CPU without cold-booting CUDA unless overridden.
-        check_stream(call("-v", "--no-daemon", "-l", "high", "-c", "-", data=expected), b"cpu", expected)
+        check_stream(call("-v", "--no-gpu-session", "-l", "high", "-c", "-", data=expected), b"cpu", expected)
         check_stream(call("-v", "-l", "high", "-c", "-", data=expected, env=auto_env), b"cuda", expected)
         source.write_bytes(expected + b"b")
         selected = call("-v", "-l", "high", "-c", source, env=auto_env)
