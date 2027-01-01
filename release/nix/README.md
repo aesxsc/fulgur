@@ -1,14 +1,24 @@
-# Nix / Nixpkgs packaging
+# Nix packaging
 
-[`package.nix`](package.nix) follows the Nixpkgs `pkgs/by-name` layout
-(`pkgs/by-name/fu/fulgur/package.nix`) and pins the `v0.1.0` source tarball SRI
-hash. Upstream inclusion is tracked in
-[NixOS/nixpkgs#609541](https://github.com/NixOS/nixpkgs/pull/609541).
+Fulgur provides a root [`flake.nix`](../../flake.nix) for direct installation
+and a standalone [`package.nix`](package.nix) following the Nixpkgs
+`pkgs/by-name` layout (`pkgs/by-name/fu/fulgur/package.nix`). Upstream Nixpkgs
+inclusion ([NixOS/nixpkgs#609541](https://github.com/NixOS/nixpkgs/pull/609541))
+was deferred until the project has broader adoption.
+
+## Install with Nix flakes
+
+Run or install the portable CPU binary directly from GitHub (`FULGUR_CUDA=OFF`,
+supporting Linux x86-64, Linux ARM64, and macOS):
+
+```sh
+nix run github:aesxsc/fulgur -- --version
+nix profile install github:aesxsc/fulgur
+```
 
 ## Local build
 
-Build the portable CPU binary directly from this checkout (`FULGUR_CUDA=OFF`,
-supporting Linux x86-64, Linux ARM64, and macOS):
+Build from a local checkout without flakes:
 
 ```sh
 nix-build -E 'with import <nixpkgs> {}; callPackage ./release/nix/package.nix {}'

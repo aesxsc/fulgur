@@ -6,7 +6,7 @@ Generates ready-to-publish manifests in one command for:
   - Arch Linux AUR (aur/fulgur-bin/PKGBUILD + .SRCINFO)
   - Nixpkgs by-name (nix/pkgs/by-name/fu/fulgur/package.nix with SRI sha256)
   - Windows Scoop (scoop/bucket/fulgur.json, when Windows ZIP is present)
-  - Windows WinGet 1.10.0 portable (winget/manifests/f/Fulgur/Fulgur/<ver>/, when Windows ZIP is present)
+  - Windows WinGet 1.28.0 portable (winget/manifests/f/Fulgur/Fulgur/<ver>/, when Windows ZIP is present)
 
 Verifies every referenced release file against SHA256SUMS before staging.
 """

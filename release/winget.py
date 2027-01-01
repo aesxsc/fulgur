@@ -1,4 +1,4 @@
-"""Generate local WinGet 1.10.0 manifests for the universal Windows x64 portable ZIP."""
+"""Generate local WinGet 1.28.0 manifests for the universal Windows x64 portable ZIP."""
 
 import argparse
 import hashlib
@@ -9,7 +9,7 @@ from urllib.parse import unquote, urlsplit
 import zipfile
 
 
-SCHEMA = "1.10.0"
+SCHEMA = "1.28.0"
 LOCALE = "en-US"
 ARCHIVE = re.compile(r"Fulgur-(\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?)-windows-x64\.zip")
 

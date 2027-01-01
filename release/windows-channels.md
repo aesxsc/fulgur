@@ -32,7 +32,7 @@ winget validate --manifest "out/winget/manifests/f/Fulgur/Fulgur/$version"
 
 - **Scoop** (`release/scoop.py`) exposes `bin\fulgur.exe` as a per-user shim
   (published via [`aesxsc/scoop-bucket`](https://github.com/aesxsc/scoop-bucket)).
-- **WinGet** (`release/winget.py`) emits WinGet 1.10.0 `InstallerType: zip` /
+- **WinGet** (`release/winget.py`) emits WinGet 1.28.0 `InstallerType: zip` /
   `NestedInstallerType: portable` manifests registering `fulgur` from
   `Fulgur-<version>-windows-x64\bin\fulgur.exe` (pass `--package-id` to override
   `Fulgur.Fulgur`).

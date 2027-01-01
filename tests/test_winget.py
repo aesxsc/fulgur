@@ -42,8 +42,12 @@ class WingetManifestTest(unittest.TestCase):
             self.assertIn(f"InstallerSha256: {digest.upper()}", installer)
             self.assertIn("Fulgur-0.1.0-windows-x64\\\\bin\\\\fulgur.exe", installer)
             self.assertIn("PortableCommandAlias: fulgur", installer)
-            self.assertTrue((manifest_dir / "Fulgur.Fulgur.yaml").is_file())
-            self.assertTrue((manifest_dir / "Fulgur.Fulgur.locale.en-US.yaml").is_file())
+            self.assertIn("winget-manifest.installer.1.28.0.schema.json", installer)
+            self.assertIn("ManifestVersion: 1.28.0", installer)
+            version_manifest = (manifest_dir / "Fulgur.Fulgur.yaml").read_text(encoding="utf-8")
+            locale_manifest = (manifest_dir / "Fulgur.Fulgur.locale.en-US.yaml").read_text(encoding="utf-8")
+            self.assertIn("ManifestVersion: 1.28.0", version_manifest)
+            self.assertIn("ManifestVersion: 1.28.0", locale_manifest)
 
     def test_rejects_mismatched_checksum_and_bad_url(self):
         with tempfile.TemporaryDirectory() as tmp:

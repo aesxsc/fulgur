@@ -137,9 +137,12 @@ also exit automatically after 60 s idle).
   ```
   Builds the portable CPU binary from the verified `v0.1.0` source tarball
   ([`release/homebrew/fulgur.rb`](../release/homebrew/fulgur.rb)).
-- **Nix:** Upstream inclusion is tracked in
-  [NixOS/nixpkgs#609541](https://github.com/NixOS/nixpkgs/pull/609541). Build
-  locally today from [`release/nix/package.nix`](../release/nix/package.nix):
+- **Nix (Linux and macOS CPU source build):**
+  ```sh
+  nix profile install github:aesxsc/fulgur
+  ```
+  Or run without installing (`nix run github:aesxsc/fulgur -- --version`), or
+  build without flakes from [`release/nix/package.nix`](../release/nix/package.nix):
   ```sh
   nix-build -E 'with import <nixpkgs> {}; callPackage ./release/nix/package.nix {}'
   ```

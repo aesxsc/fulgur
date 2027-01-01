@@ -36,7 +36,7 @@ single aggregate `SHA256SUMS` manifest.
 | Scoop (`aesxsc/scoop-bucket`) | Live | [`release/scoop.py`](scoop.py) · [`release/windows-channels.md`](windows-channels.md) |
 | PyPI (`fulgur-compress`, Linux x86-64 CPU wheels) | Live | [`bindings/python/`](../bindings/python/README.md) · [`release/python-wheels.sh`](python-wheels.sh) |
 | WinGet (`Fulgur.Fulgur`) | Pending PR [`#522335`](https://github.com/microsoft/winget-pkgs/pull/522335) | [`release/winget.py`](winget.py) |
-| Nixpkgs (`fulgur`, CPU source build) | Pending PR [`#609541`](https://github.com/NixOS/nixpkgs/pull/609541) | [`release/nix/package.nix`](nix/package.nix) · [`release/nix/README.md`](nix/README.md) |
+| Nix flake (`github:aesxsc/fulgur`, CPU source build) | Live (`flake.nix`; Nixpkgs [`#609541`](https://github.com/NixOS/nixpkgs/pull/609541) deferred) | [`flake.nix`](../flake.nix) · [`release/nix/package.nix`](nix/package.nix) · [`release/nix/README.md`](nix/README.md) |
 | Arch Linux `PKGBUILD` (`fulgur-bin`) | Local `makepkg -si` | [`release/arch/fulgur-bin/PKGBUILD`](arch/fulgur-bin/PKGBUILD) · [`release/arch/stage-aur.sh`](arch/stage-aur.sh) |
 | Channel manifest stager | Tool | [`release/stage_channels.py`](stage_channels.py) |
 

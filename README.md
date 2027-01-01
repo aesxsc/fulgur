@@ -70,8 +70,9 @@ python -m pip install fulgur-compress
 ```
 
 See [`docs/install.md`](docs/install.md) for Windows ZIP setup, Arch `PKGBUILD`,
-Nix `package.nix`, pending upstream packages (WinGet, Nixpkgs), and
-hardware requirements, or [`docs/build.md`](docs/build.md) to build from source.
+Nix flake (`nix profile install github:aesxsc/fulgur`), pending WinGet package,
+and hardware requirements, or [`docs/build.md`](docs/build.md) to build from
+source.
 
 ## Usage
 
